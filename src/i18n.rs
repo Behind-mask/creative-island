@@ -218,7 +218,13 @@ pub fn duration(seconds: f64) -> String {
 
 /// "25 min", "1.5 min"; shorter than a minute: "10 seconds"
 pub fn minutes(m: f64) -> String {
-    if m < 1.0 { duration((m * 60.0).round()) } else { tf("timer.min", &[("n", &((m * 100.0).round() / 100.0).to_string())]) }
+    if m < 1.0 { duration((m * 60.0).round()) } else { tf("timer.min", &[("n", &decimal((m * 100.0).round() / 100.0))]) }
+}
+
+/// A number with the comma or point of the language.
+pub fn decimal(v: f64) -> String {
+    let s = v.to_string();
+    if matches!(current(), Lang::Id | Lang::Ru | Lang::Es | Lang::Pt) { s.replace('.', ",") } else { s }
 }
 
 /// A day, the way it stands in the notch's header: "Tue 22 Dec 2026".

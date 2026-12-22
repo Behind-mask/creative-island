@@ -57,6 +57,7 @@ pub struct App {
     key_faults: Vec<Fault>,
     keys_wait: bool, // off while a new one is chosen
     settings_window: Option<(WindowId, SettingsWindow)>,
+    show_section: Option<settings_window::Section>, // open the Settings there
     settings_frame: Instant, // its next one, while the caret blinks
     autostart: bool,
     calendars: CalendarStatus,
@@ -144,6 +145,7 @@ impl App {
             key_faults: Vec::new(),
             keys_wait: false,
             settings_window: None,
+            show_section: None,
             settings_frame: now,
             autostart: false,
             calendars: CalendarStatus::default(),
@@ -241,6 +243,11 @@ impl App {
             platform::watch_theme(self.tx.clone());
         }
         self.island.set_plan(s.plan());
+        let cx = &mut self.island.cx;
+        (cx.water.goal, cx.water.glass) = (s.water_goal.clamp(100.0, 20_000.0) as u32, s.water_glass.clamp(10.0, 5000.0) as u32);
+        cx.water.every = s.water_every.max(1.0) * 60.0;
+        cx.water.set_reminders(s.water_reminders, crate::island::unix_now());
+        cx.remind.hours = s.hours();
         self.island.top = s.top_gap.clamp(0.0, 60.0);
         self.island.set_media(if s.show_media { self.media.clone() } else { None });
         self.island.cx.meetings = if s.show_meetings { self.meetings.clone() } else { Vec::new() };
@@ -693,6 +700,12 @@ impl App {
                 let new = Settings { pomodoro_focus: m, ..self.settings.clone() };
                 self.change_settings(new);
             }
+            Some(Outcome::WaterReminders(on)) => {
+                let new = Settings { water_reminders: on, ..self.settings.clone() };
+                self.change_settings(new);
+            }
+            Some(Outcome::Settings(s)) => self.show_section = Some(s),
+            Some(Outcome::Pick(what)) => crate::pick::start(what, self.tx.clone()),
             None => {}
         }
     }
@@ -859,6 +872,11 @@ impl ApplicationHandler<AppEvent> for App {
                 self.calendars = s;
                 self.refresh_settings_window();
             }
+            AppEvent::Picture(Ok(p)) => {
+                self.island.cx.note.picture = Some(p);
+                self.island.touch();
+            }
+            AppEvent::Picture(Err(e)) => self.announce(t("pick.failed"), &e, "", ""),
             AppEvent::SystemTheme { dark } => self.desktop_is(dark),
             AppEvent::Menu(id) => self.menu(&id, el),
             AppEvent::Hotkey(id) => match self.hotkeys.as_ref().and_then(|h| h.what(id)) {
@@ -875,6 +893,13 @@ impl ApplicationHandler<AppEvent> for App {
             self.island.cx.keep();
             el.exit();
             return;
+        }
+        if let Some(s) = self.show_section.take() {
+            self.open_settings(el);
+            if let Some((_, w)) = &mut self.settings_window {
+                w.show(s);
+            }
+            self.refresh_settings_window();
         }
         let now = Instant::now();
         if let Some(st) = &mut self.stats {
@@ -910,20 +935,26 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
         let mut step = self.island.step(now);
+        let bells = std::mem::take(&mut step.bells);
+        if (!bells.is_empty() && self.settings.reminder_sound) || (step.chime && self.settings.timer_sound) {
+            sys::chime();
+        }
+        let news = step.notice.is_some() || !bells.is_empty();
+        for b in bells {
+            self.island.ring(b, &mut self.text);
+        }
         if let Some((title, body, colour)) = step.notice.take() {
             self.announce(&title, &body, "alarm", colour);
+        }
+        if news {
             // look again before drawing, so the message is the first thing to show
-            let (chime, opened, closed) = (step.chime, step.opened, step.closed);
+            let (opened, closed) = (step.opened, step.closed);
             step = self.island.step(now);
-            step.chime |= chime;
             step.opened |= opened;
             step.closed |= closed;
         }
         if let Some(st) = &mut self.stats {
             st.moving += (step.moving && step.redraw) as u32;
-        }
-        if step.chime && self.settings.timer_sound {
-            sys::chime();
         }
         if step.opened {
             if let Some(m) = &self.media_tx {

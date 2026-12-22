@@ -37,6 +37,28 @@ impl<A> Ui<'_, '_, A> {
         self.click(r, label, act);
     }
 
+    /// The same with an icon before its text, as wide as that. Returns the width.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tint_icon_button(&mut self, x: f32, cy: f32, h: f32, icon: Icon, label: &str, accent: Rgb, act: A) -> f32 {
+        let w = self.p.text_width(label, 10.0, true) + h + 14.0;
+        let r = Rect::new(x, cy - h / 2.0, w, h);
+        self.p.round_rect(r.x, r.y, r.w, r.h, h / 2.0, accent, self.a * if self.hovered(r) { 0.36 } else { 0.24 });
+        self.p.icon(icon, x + h / 2.0 - 5.0, cy - 8.0, 16.0, accent, self.a);
+        let text = self.theme.text;
+        self.label(label, x + h / 2.0 + 17.0, cy, 10.0, true, text, None, Align::Left);
+        self.click(r, label, act);
+        w
+    }
+
+    /// A value between a button for less and one for more, `w` wide in all. Each has its
+    /// name and what it does (None: no further).
+    pub fn stepper(&mut self, x: f32, cy: f32, w: f32, value: &str, less: (&str, Option<A>), more: (&str, Option<A>)) {
+        self.icon_button(Icon::ChevronLeft, x + 13.0, cy, 26.0, None, less.0, less.1);
+        self.icon_button(Icon::ChevronRight, x + w - 13.0, cy, 26.0, None, more.0, more.1);
+        let c = self.theme.text;
+        self.label(value, x + w / 2.0, cy, 9.5, true, c, Some(w - 56.0), Align::Center);
+    }
+
     /// A round button with an icon, in a pale tone of `accent` or grey.
     #[allow(clippy::too_many_arguments)]
     pub fn round_button(&mut self, icon: Icon, cx: f32, cy: f32, d: f32, accent: Option<Rgb>, label: &str, act: A) {

@@ -139,6 +139,8 @@ pub enum AppEvent {
     SystemTheme { dark: bool },
     /// A shortcut was pressed (its id).
     Hotkey(u32),
+    /// The picture chosen for the reminder.
+    Picture(Result<Arc<Pixmap>, String>),
 }
 
 /// Sends to the window's event loop from any thread.
@@ -154,18 +156,25 @@ pub fn seek_target(to: f64, length: f64) -> f64 {
 
 /// Decode a cover picture (PNG, JPEG, WebP) into a small square pixmap.
 pub fn decode_art(bytes: &[u8]) -> Option<Arc<Pixmap>> {
+    decode_picture(bytes, 128, 128).map(Arc::new)
+}
+
+/// The middle of a picture, as large as it fits, in `tw` by `th` pixels.
+pub fn decode_picture(bytes: &[u8], tw: u32, th: u32) -> Option<Pixmap> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
-    let s = w.min(h);
-    if s == 0 {
+    if w == 0 || h == 0 {
         return None;
     }
-    let sq = image::imageops::crop_imm(&img, (w - s) / 2, (h - s) / 2, s, s).to_image();
-    let small = image::imageops::resize(&sq, 128, 128, image::imageops::FilterType::Triangle);
-    let mut pm = Pixmap::new(128, 128)?;
+    let part = (w as f64 / tw as f64).min(h as f64 / th as f64);
+    let side = |t: u32, all: u32| ((t as f64 * part).round() as u32).clamp(1, all);
+    let (cw, ch) = (side(tw, w), side(th, h));
+    let cut = image::imageops::crop_imm(&img, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
+    let small = image::imageops::resize(&cut, tw, th, image::imageops::FilterType::Triangle);
+    let mut pm = Pixmap::new(tw, th)?;
     for (dst, src) in pm.pixels_mut().iter_mut().zip(small.pixels()) {
         let [r, g, b, a] = src.0;
         *dst = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
     }
-    Some(Arc::new(pm))
+    Some(pm)
 }

@@ -423,9 +423,15 @@ impl<'a> Painter<'a> {
 
     /// A square picture (a cover) with rounded corners.
     pub fn image(&mut self, img: &Pixmap, x: f32, y: f32, size: f32, radius: f32, a: f32) {
-        let Some(path) = rounded(x, y, size, size, radius) else { return };
-        let sx = size / img.width() as f32;
-        let sy = size / img.height() as f32;
+        self.picture(img, x, y, size, size, radius, a);
+    }
+
+    /// A picture with round corners.
+    #[allow(clippy::too_many_arguments)]
+    pub fn picture(&mut self, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, radius: f32, a: f32) {
+        let Some(path) = rounded(x, y, w, h, radius) else { return };
+        let sx = w / img.width() as f32;
+        let sy = h / img.height() as f32;
         let shader = Pattern::new(
             img.as_ref(),
             SpreadMode::Pad,
@@ -1055,6 +1061,29 @@ impl Painter<'_> {
     /// A line through the points, with round ends and corners.
     pub fn polyline(&mut self, pts: &[(f32, f32)], width: f32, rgb: Rgb, a: f32) {
         self.stroke(polyline_path(pts), width, rgb, a);
+    }
+
+    /// Water in a round glass, filled up to `level` (0 to 1); `phase` (0 to 1) moves the wave.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wave(&mut self, cx: f32, cy: f32, r: f32, level: f32, phase: f32, rgb: Rgb, a: f32) {
+        const N: i32 = 40;
+        let at = |i: i32| {
+            let dx = r * (2.0 * i as f32 / N as f32 - 1.0);
+            (dx, (r * r - dx * dx).max(0.0).sqrt())
+        };
+        let mut pb = PathBuilder::new();
+        for i in 0..=N {
+            let (dx, half) = at(i);
+            let y = r * (1.0 - 2.0 * level) + 0.055 * r * ((dx / r * 0.8 + phase) * std::f32::consts::TAU).sin();
+            let y = y.clamp(-half, half);
+            if i == 0 { pb.move_to(cx + dx, cy + y) } else { pb.line_to(cx + dx, cy + y) }
+        }
+        for i in (0..=N).rev() {
+            let (dx, half) = at(i);
+            pb.line_to(cx + dx, cy + half);
+        }
+        pb.close();
+        self.fill(pb.finish(), rgb, a);
     }
 
     fn fill_gradient(&mut self, path: Option<Path>, y: f32, h: f32, top: Rgb, bottom: Rgb, a: f32) {

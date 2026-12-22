@@ -119,7 +119,7 @@ impl<'a, 'b, A> Ui<'a, 'b, A> {
         Ui { p, theme, a, pointer, hits: Vec::new() }
     }
 
-    fn hovered(&self, r: Rect) -> bool {
+    pub fn hovered(&self, r: Rect) -> bool {
         self.pointer.is_some_and(|(x, y)| r.contains(x, y))
     }
 

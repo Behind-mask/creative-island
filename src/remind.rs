@@ -1,0 +1,229 @@
+//! When to remind of what: water, the repeating note, and later what other pages have.
+//! Nothing is queued while the computer sleeps or the app is closed. Each kind says when it
+//! is due next; when that has passed it rings once, however long ago it was.
+
+use std::collections::BTreeMap;
+
+use crate::days;
+use crate::draw::{Icon, Rgb};
+use crate::i18n::{t, tf};
+use crate::pages::{Action, Cx};
+use crate::ui::theme::rgb;
+
+pub const SNOOZE: f64 = 600.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Kind {
+    Water,
+    Note,
+}
+
+/// The hours in which repeating reminders may come, in minutes after midnight. They may go
+/// past midnight; from and to the same: always.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Hours {
+    pub from: u32,
+    pub to: u32,
+}
+
+impl Hours {
+    pub fn contains(&self, time: f64) -> bool {
+        let m = days::minute(time);
+        if self.from <= self.to { self.from == self.to || (self.from..self.to).contains(&m) } else { m >= self.from || m < self.to }
+    }
+
+    /// `time`, or when they begin next.
+    pub fn first(&self, time: f64) -> f64 {
+        if self.contains(time) {
+            return time;
+        }
+        let today = days::at(days::date(time), self.from);
+        if today >= time { today } else { days::at(days::plus(days::date(time), 1), self.from) }
+    }
+}
+
+/// A reminder for the pill: a message with buttons.
+pub struct Bell {
+    pub kind: Kind,
+    pub icon: Icon,
+    pub colour: Rgb,
+    pub title: String,
+    pub body: String,
+    /// The last one is the main one.
+    pub buttons: Vec<(&'static str, Action)>,
+}
+
+pub struct Reminders {
+    pub hours: Hours,
+    /// Put off until then.
+    snoozed: BTreeMap<Kind, f64>,
+}
+
+impl Default for Reminders {
+    fn default() -> Self {
+        Reminders { hours: Hours { from: 8 * 60, to: 22 * 60 }, snoozed: BTreeMap::new() }
+    }
+}
+
+impl Reminders {
+    pub fn snooze(&mut self, k: Kind, time: f64) {
+        self.snoozed.insert(k, time + SNOOZE);
+    }
+
+    /// It was dealt with: no need to come back.
+    pub fn forget(&mut self, k: Kind) {
+        self.snoozed.remove(&k);
+    }
+}
+
+fn bell(cx: &Cx, kind: Kind) -> Bell {
+    let snooze = (t("remind.snooze"), Action::Snooze(kind));
+    match kind {
+        Kind::Water => Bell {
+            kind,
+            icon: Icon::Drop,
+            colour: rgb(0x1F6BFF),
+            title: t("water.time").into(),
+            body: tf("water.so_far", &[("have", &cx.water.litres(cx.water.today(cx.time))), ("goal", &cx.water.litres(cx.water.goal))]),
+            buttons: vec![snooze, (t("water.drink"), Action::Drink)],
+        },
+        Kind::Note => Bell {
+            kind,
+            icon: Icon::Bell,
+            colour: rgb(0xD9487D),
+            title: cx.note.text(),
+            body: tf("reminder.repeats", &[("time", &crate::i18n::duration(cx.note.minutes() as f64 * 60.0))]),
+            buttons: vec![snooze, (t("done"), Action::Dismiss)],
+        },
+    }
+}
+
+/// When each kind is due, by its own plan.
+fn planned(cx: &Cx) -> Vec<(Kind, f64)> {
+    let h = &cx.remind.hours;
+    cx.water.next(h).map(|at| (Kind::Water, at)).into_iter().chain(cx.note.next().map(|at| (Kind::Note, at))).collect()
+}
+
+/// The reminders whose time has come. Asking again gives nothing until they are due again.
+pub fn due(cx: &mut Cx) -> Vec<Bell> {
+    let time = cx.time;
+    let mut kinds: Vec<Kind> = Vec::new();
+    for (k, at) in planned(cx) {
+        if at > time {
+            continue;
+        }
+        let quiet = !cx.remind.hours.contains(time);
+        match k {
+            Kind::Water => cx.water.rung(time),
+            Kind::Note => cx.note.rung(cx.now, time, &cx.remind.hours),
+        }
+        if !quiet {
+            kinds.push(k);
+        }
+    }
+    let back: Vec<Kind> = cx.remind.snoozed.iter().filter(|(_, at)| **at <= time).map(|(k, _)| *k).collect();
+    for k in back {
+        let late = cx.remind.snoozed.remove(&k).is_some_and(|at| time - at > SNOOZE);
+        if !kinds.contains(&k) && (!late || cx.remind.hours.contains(time)) {
+            kinds.push(k);
+        }
+    }
+    kinds.into_iter().map(|k| bell(cx, k)).collect()
+}
+
+/// When to ask again (Unix time).
+pub fn wake(cx: &Cx) -> Option<f64> {
+    planned(cx).into_iter().map(|(_, at)| at).chain(cx.remind.snoozed.values().copied()).min_by(f64::total_cmp)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const DAY: f64 = 86400.0;
+
+    /// Noon of some day, water every hour from 8 to 22.
+    fn cx() -> (Cx, f64) {
+        let noon = days::at(days::date(1_790_000_000.0), 12 * 60);
+        let mut c = Cx::new(Instant::now(), noon);
+        c.water.remind = true;
+        c.water.every = 3600.0;
+        c.water.rung(noon);
+        (c, noon)
+    }
+
+    /// Look at the moment `time`.
+    fn at(c: &mut Cx, time: f64) -> Vec<Kind> {
+        c.now += Duration::from_secs(1);
+        c.time = time;
+        due(c).into_iter().map(|b| b.kind).collect()
+    }
+
+    #[test]
+    fn hours_also_over_midnight() {
+        let d = days::date(1_790_000_000.0);
+        let t = |h: u32| days::at(d, h * 60);
+        let day = Hours { from: 480, to: 1320 };
+        assert_eq!([7, 8, 21, 22].map(|h| day.contains(t(h))), [false, true, true, false]);
+        assert_eq!((day.first(t(7)), day.first(t(9)), day.first(t(23))), (t(8), t(9), days::at(days::plus(d, 1), 480)));
+        let night = Hours { from: 1320, to: 360 };
+        assert_eq!([5, 6, 21, 22].map(|h| night.contains(t(h))), [true, false, false, true]);
+        assert!(Hours { from: 0, to: 0 }.contains(t(3)));
+    }
+
+    #[test]
+    fn quiet_outside_the_active_hours() {
+        let (mut c, noon) = cx();
+        let mut rang = Vec::new();
+        for m in 0..36 * 60 {
+            let time = noon + m as f64 * 60.0;
+            if !at(&mut c, time).is_empty() {
+                rang.push(days::hm(days::minute(time)));
+            }
+        }
+        assert_eq!(rang.len(), 9 + 14, "{rang:?}");
+        assert_eq!((rang[0].as_str(), rang[8].as_str(), rang[9].as_str()), ("13:00", "21:00", "08:00"));
+    }
+
+    #[test]
+    fn one_after_a_long_sleep() {
+        let (mut c, noon) = cx();
+        c.note.set(c.now, noon, |n| n.on = true);
+        let mut all = at(&mut c, noon + 2.0 * DAY);
+        all.sort();
+        assert_eq!(all, [Kind::Water, Kind::Note]);
+        assert_eq!(at(&mut c, noon + 2.0 * DAY + 1.0), []);
+        // awake again in the night: nothing now, and nothing kept for the morning but one
+        assert_eq!(at(&mut c, noon + 3.5 * DAY), []);
+        assert!(wake(&c).unwrap() > c.time);
+        assert_eq!(at(&mut c, noon + 3.5 * DAY + 60.0), []);
+    }
+
+    #[test]
+    fn snooze() {
+        let (mut c, noon) = cx();
+        assert_eq!(at(&mut c, noon + 3600.0), [Kind::Water]);
+        c.remind.snooze(Kind::Water, c.time);
+        assert_eq!(at(&mut c, noon + 3600.0 + SNOOZE - 1.0), []);
+        assert_eq!(wake(&c), Some(noon + 3600.0 + SNOOZE));
+        assert_eq!(at(&mut c, noon + 3600.0 + SNOOZE), [Kind::Water]);
+        assert_eq!(at(&mut c, noon + 3600.0 + SNOOZE + 1.0), []);
+        // drinking calls it off
+        c.remind.snooze(Kind::Water, c.time);
+        c.act(&Action::Drink);
+        assert_eq!(at(&mut c, noon + 3600.0 + 2.0 * SNOOZE), []);
+    }
+
+    #[test]
+    fn no_water_after_the_goal() {
+        let (mut c, noon) = cx();
+        for _ in 0..10 {
+            c.act(&Action::Drink);
+        }
+        assert_eq!(c.water.today(noon), 2000);
+        assert_eq!(at(&mut c, noon + 8.0 * 3600.0), []);
+        assert_eq!(days::hm(days::minute(wake(&c).unwrap())), "08:00", "tomorrow");
+    }
+}

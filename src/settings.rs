@@ -67,6 +67,17 @@ pub struct Settings {
     pub pomodoro_break: f64,
     pub pomodoro_long_break: f64,
     pub pomodoro_rounds: u32,
+    /// Millilitres of water: the day's goal and one glass.
+    pub water_goal: f64,
+    pub water_glass: f64,
+    /// Remind of drinking every so many minutes, until the goal is reached.
+    pub water_reminders: bool,
+    pub water_every: f64,
+    /// Repeating reminders come between these hours (22.5 is half past ten in the evening).
+    pub active_from: f64,
+    pub active_to: f64,
+    /// Play a sound with a reminder.
+    pub reminder_sound: bool,
 }
 
 /// Seconds.
@@ -135,6 +146,13 @@ impl Default for Settings {
             pomodoro_break: 5.0,
             pomodoro_long_break: 15.0,
             pomodoro_rounds: 4,
+            water_goal: 2000.0,
+            water_glass: 200.0,
+            water_reminders: false,
+            water_every: 60.0,
+            active_from: 8.0,
+            active_to: 22.0,
+            reminder_sound: true,
         }
     }
 }
@@ -171,6 +189,11 @@ impl Settings {
     /// The timer lengths that make sense, in minutes.
     pub fn timers(&self) -> Vec<f64> {
         self.timer_minutes.iter().copied().filter(|m| *m > 0.0 && m * 60.0 <= timer::MAX).collect()
+    }
+
+    pub fn hours(&self) -> crate::remind::Hours {
+        let minutes = |h: f64| (h * 60.0).round().rem_euclid(1440.0) as u32;
+        crate::remind::Hours { from: minutes(self.active_from), to: minutes(self.active_to) }
     }
 
     pub fn plan(&self) -> timer::Plan {

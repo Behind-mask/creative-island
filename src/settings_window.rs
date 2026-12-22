@@ -31,6 +31,9 @@ const SHORT: [f64; 8] = [2.0, 3.0, 4.0, 5.0, 8.0, 10.0, 15.0, 30.0];
 const MINUTES: [f64; 12] = [1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 45.0, 60.0, 90.0];
 const ROUNDS: [f64; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
 const PERCENT: [f64; 9] = [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0];
+const GOALS: [f64; 11] = [1000.0, 1250.0, 1500.0, 1750.0, 2000.0, 2250.0, 2500.0, 3000.0, 3500.0, 4000.0, 5000.0];
+const GLASSES: [f64; 9] = [100.0, 150.0, 200.0, 250.0, 300.0, 330.0, 400.0, 500.0, 750.0];
+const EVERY: [f64; 8] = [15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0];
 const GAPS: [f64; 13] = [0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 60.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,14 +44,15 @@ pub enum Section {
     Shortcuts,
     Music,
     Timer,
+    Reminders,
     Calendar,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 8] = [
+    const ALL: [Section; 9] = [
         Section::General, Section::Appearance, Section::Pages, Section::Shortcuts, Section::Music, Section::Timer,
-        Section::Calendar, Section::About,
+        Section::Reminders, Section::Calendar, Section::About,
     ];
 
     fn look(self) -> (&'static str, Icon) {
@@ -59,6 +63,7 @@ impl Section {
             Section::Shortcuts => ("settings.shortcuts", Icon::Sliders),
             Section::Music => ("settings.music", Icon::Note),
             Section::Timer => ("timer", Icon::Alarm),
+            Section::Reminders => ("settings.reminders", Icon::Bell),
             Section::Calendar => ("settings.calendar", Icon::Calendar),
             Section::About => ("settings.about", Icon::Info),
         }
@@ -292,6 +297,12 @@ impl SettingsWindow {
         }
     }
 
+    pub fn show(&mut self, s: Section) {
+        (self.section, self.scroll, self.key_fault) = (s, 0.0, None);
+        self.link.focus(false);
+        self.dirty = true;
+    }
+
     /// The link was good: make room for another one.
     pub fn link_added(&mut self, e: &mut TextEngine) {
         self.link.set_text("", e);
@@ -392,6 +403,7 @@ impl SettingsWindow {
                 rows.number("option.battery_low", low as f64, text, &PERCENT, |v| Act::BatteryLow(v as u8));
             }
             Section::Timer => timer(&mut rows, shown),
+            Section::Reminders => reminders(&mut rows, shown),
             Section::Calendar => self.calendar(&mut rows, shown, now),
             Section::About => about(&mut rows, shown),
         }
@@ -710,6 +722,24 @@ fn timer(rows: &mut Rows, shown: &Shown) {
     rows.minutes("phase.long_break", s, |s| &mut s.pomodoro_long_break);
     let n = s.pomodoro_rounds;
     rows.number("pomodoro.rounds", n as f64, n.to_string(), &ROUNDS, |v| Act::Rounds(v as u32));
+}
+
+fn reminders(rows: &mut Rows, shown: &Shown) {
+    let s = shown.settings;
+    rows.heading(t("page.water"));
+    let ml = |v: f64| tf("water.ml", &[("n", &v.to_string())]);
+    rows.number("option.water_goal", s.water_goal, ml(s.water_goal), &GOALS, |v| Act::Set(|s| &mut s.water_goal, v));
+    rows.number("option.water_glass", s.water_glass, ml(s.water_glass), &GLASSES, |v| Act::Set(|s| &mut s.water_glass, v));
+    rows.switch("option.water_reminders", Some("option.water_reminders_hint"), s.water_reminders, Act::Flip(|s| &mut s.water_reminders));
+    let every = duration(s.water_every * 60.0);
+    rows.number("reminder.every", s.water_every, every, &EVERY, |v| Act::Set(|s| &mut s.water_every, v));
+    rows.heading(t("settings.reminders"));
+    let hours: Vec<f64> = (0..48).map(|i| i as f64 / 2.0).collect();
+    let clock = |h: f64| crate::days::hm((h * 60.0).round().max(0.0) as u32);
+    rows.number("option.active_from", s.active_from, clock(s.active_from), &hours, |v| Act::Set(|s| &mut s.active_from, v));
+    rows.number("option.active_to", s.active_to, clock(s.active_to), &hours, |v| Act::Set(|s| &mut s.active_to, v));
+    rows.note(t("option.active_hint"));
+    rows.switch("option.reminder_sound", None, s.reminder_sound, Act::Flip(|s| &mut s.reminder_sound));
 }
 
 fn about(rows: &mut Rows, shown: &Shown) {

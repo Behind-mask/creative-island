@@ -6,7 +6,9 @@
 mod calendar;
 mod focus;
 mod music;
+mod reminder;
 mod typing;
+mod water;
 
 #[cfg(test)]
 pub use typing::Typing;
@@ -18,9 +20,14 @@ use crate::i18n::t;
 use crate::model::{MediaCmd, MediaInfo, Meeting};
 use crate::days;
 use crate::focus::{Countdown, Tab};
+use crate::note::Note;
+use crate::pick::What;
+use crate::remind::{self, Reminders};
+use crate::settings_window::Section;
 use crate::store::Store;
 use crate::ui::textfield::TextField;
 use crate::ui::{Rect, Ui};
+use crate::water::Water;
 
 pub const PAGE: (f32, f32) = (690.0, 247.0);
 const MEETING_AHEAD: f64 = 12.0 * 3600.0; // meetings this far ahead are shown
@@ -113,6 +120,15 @@ pub enum Action {
     SkipPhase,
     CancelTimer,
     DismissDone,
+    /// One glass more.
+    Drink,
+    WaterReminders(bool),
+    Reminder(reminder::Do),
+    Pick(What),
+    Settings(Section),
+    // on a reminder in the pill
+    Snooze(remind::Kind),
+    Dismiss,
 }
 
 /// What a click asks of the app.
@@ -123,6 +139,10 @@ pub enum Outcome {
     OpenUrl(String),
     /// A new length for the Pomodoro cycle's focus rounds, in minutes.
     PomodoroFocus(f64),
+    WaterReminders(bool),
+    Settings(Section),
+    /// Let someone choose a file.
+    Pick(What),
 }
 
 /// What the pages show: shared, so that two pages never disagree.
@@ -133,6 +153,9 @@ pub struct Cx {
     pub media: Option<MediaInfo>,
     pub meetings: Vec<Meeting>,
     pub timer: Countdown,
+    pub water: Water,
+    pub note: Note,
+    pub remind: Reminders,
     /// Charge from 0 to 1 and whether it is charging; None without a battery.
     pub battery: Option<(f32, bool)>,
     /// From 0 to 1 and whether it is muted; None when the system does not say.
@@ -143,22 +166,42 @@ pub struct Cx {
 
 impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
-        Cx { now, time, media: None, meetings: Vec::new(), timer: Countdown::default(), battery: None, volume: None, vinyl: true }
+        Cx {
+            now, time, media: None, meetings: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(),
+            remind: Reminders::default(), battery: None, volume: None, vinyl: true,
+        }
     }
 
     /// Take up what the files in the data folder hold. Returns what is wrong with them.
     pub fn load(&mut self) -> Vec<String> {
-        let mut wrong = Vec::new();
-        let (file, w) = Store::load("focus", 1);
-        wrong.extend(w);
-        self.timer.load(file, self.now, self.time);
-        wrong
+        let (focus, a) = Store::load("focus", 1);
+        self.timer.load(focus, self.now, self.time);
+        let (water, b) = Store::load("water", 1);
+        self.water.load(water);
+        let (note, c) = Store::load("reminder", 1);
+        self.note.load(note);
+        [a, b, c].into_iter().flatten().collect()
     }
 
     /// Bring the files up to date (each at most once a second). Returns what went wrong.
     pub fn keep(&mut self) -> Vec<String> {
         self.timer.remember(self.now, self.time);
-        [self.timer.file().flush(self.now)].into_iter().filter_map(Result::err).collect()
+        let now = self.now;
+        [self.timer.file().flush(now), self.water.file().flush(now), self.note.file().flush(now)].into_iter().filter_map(Result::err).collect()
+    }
+
+    /// What means the same on every page and on reminders. False: something else.
+    pub fn act(&mut self, a: &Action) -> bool {
+        match a {
+            Action::Drink => {
+                self.water.drink(self.now, self.time);
+                self.remind.forget(remind::Kind::Water);
+            }
+            Action::Snooze(k) => self.remind.snooze(*k, self.time),
+            Action::Dismiss => {}
+            _ => return false,
+        }
+        true
     }
 
     pub fn playing(&self) -> bool {
@@ -194,6 +237,9 @@ pub trait Page {
         None
     }
 
+    /// Another page is shown now, or the notch has closed.
+    fn left(&mut self, _cx: &mut Cx) {}
+
     /// Fields to type in. The one that is `focused` gets the keyboard.
     fn fields(&mut self) -> Vec<&mut TextField> {
         Vec::new()
@@ -217,7 +263,10 @@ pub trait Page {
 
 /// The pages that exist.
 pub fn all() -> Vec<Box<dyn Page>> {
-    let mut all: Vec<Box<dyn Page>> = vec![Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(calendar::Calendar)];
+    let mut all: Vec<Box<dyn Page>> = vec![
+        Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar),
+        Box::new(reminder::Reminder::new()),
+    ];
     if std::env::var_os("CREATIVE_ISLAND_TRY_TYPING").is_some() {
         all.push(Box::new(typing::Typing::new()));
     }
