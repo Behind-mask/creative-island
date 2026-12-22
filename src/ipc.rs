@@ -1,6 +1,8 @@
 //! One copy at a time, and commands from the command line:
 //!   creative-island --timer 5        start a 5-minute timer
+//!   creative-island --pause-timer    pause it, or let it go on
 //!   creative-island --cancel-timer
+//!   creative-island --pomodoro       start the Pomodoro cycle (--skip: its next step)
 //!   creative-island --level volume 40   show a level bar (for scripts and other programs)
 //!   creative-island --announce "Title" "Text"
 //!   creative-island --settings       open the settings file
@@ -22,7 +24,10 @@ creative-island: a pill at the top of the screen for music, timers, volume and m
 
 Usage: creative-island [OPTION]
   --timer MINUTES          start a timer
-  --cancel-timer           stop the timer
+  --pause-timer            pause the timer, or let it go on
+  --cancel-timer           stop the timer (or the Pomodoro cycle)
+  --pomodoro               start focus rounds with breaks in between
+  --skip                   go on to the next break or focus round
   --level KIND VALUE       show a level bar (KIND: volume or brightness, VALUE 0-100)
   --announce TITLE TEXT    show a short message
   --settings               open the settings file
@@ -42,6 +47,9 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
             _ => return Err("--timer needs minutes, e.g. --timer 5".into()),
         },
         ["--cancel-timer"] => Command::CancelTimer,
+        ["--pause-timer"] => Command::PauseTimer,
+        ["--pomodoro"] => Command::Pomodoro,
+        ["--skip"] => Command::PomodoroSkip,
         ["--level", kind, v] => match v.parse::<f64>() {
             Ok(value) if value.is_finite() => Command::Level { kind: kind.to_string(), value: value.clamp(0.0, 100.0) },
             _ => return Err("--level needs a kind and a number, e.g. --level volume 40".into()),
@@ -59,6 +67,9 @@ fn encode(c: &Command) -> String {
     match c {
         Command::Timer(s) => format!("timer\t{s}"),
         Command::CancelTimer => "cancel-timer".into(),
+        Command::PauseTimer => "pause-timer".into(),
+        Command::Pomodoro => "pomodoro".into(),
+        Command::PomodoroSkip => "pomodoro-skip".into(),
         Command::Level { kind, value } => format!("level\t{}\t{value}", clean(kind)),
         Command::Announce { title, body } => format!("announce\t{}\t{}", clean(title), clean(body)),
         Command::OpenSettings => "settings".into(),
@@ -71,6 +82,9 @@ fn decode(line: &str) -> Option<Command> {
     Some(match f.as_slice() {
         ["timer", s] => Command::Timer(s.parse().ok().filter(|s: &f64| s.is_finite() && *s > 0.0)?),
         ["cancel-timer"] => Command::CancelTimer,
+        ["pause-timer"] => Command::PauseTimer,
+        ["pomodoro"] => Command::Pomodoro,
+        ["pomodoro-skip"] => Command::PomodoroSkip,
         ["level", k, v] => Command::Level { kind: k.to_string(), value: v.parse::<f64>().ok()?.clamp(0.0, 100.0) },
         ["announce", t, b] => Command::Announce { title: t.to_string(), body: b.to_string() },
         ["settings"] => Command::OpenSettings,
@@ -142,6 +156,9 @@ mod tests {
         for c in [
             Command::Timer(300.0),
             Command::CancelTimer,
+            Command::PauseTimer,
+            Command::Pomodoro,
+            Command::PomodoroSkip,
             Command::Level { kind: "volume".into(), value: 40.0 },
             Command::Announce { title: "Hi\tthere".into(), body: "x".into() },
             Command::Quit,

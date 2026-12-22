@@ -18,6 +18,7 @@ pub const ORANGE: Rgb = (1.0, 0.62, 0.04);
 pub const GREEN: Rgb = (0.19, 0.82, 0.35);
 pub const BLUE: Rgb = (0.04, 0.52, 1.0);
 pub const GREY: Rgb = (0.25, 0.25, 0.27);
+pub const RED: Rgb = (1.0, 0.27, 0.23);
 pub const BLACK: Rgb = (0.0, 0.0, 0.0);
 
 /// "#rrggbb" as 0..1 values (blue when it can't be read).
@@ -58,6 +59,7 @@ pub enum Icon {
     Speaker(u8), // 0 muted, 1..3 waves
     Sun,
     Info,
+    Battery(bool), // charging
 }
 
 /// Fonts and the glyph cache, kept for the life of the app.
@@ -371,6 +373,15 @@ impl Painter<'_> {
                 self.fill(Some(PathBuilder::from_rect(
                     Rect::from_xywh(x + 7.2 * k, y + 7.0 * k, 1.6 * k, 5.0 * k).unwrap(),
                 )), rgb, a);
+            }
+            Icon::Battery(charging) => {
+                self.stroke(rounded(x + 1.0 * k, y + 4.0 * k, 12.0 * k, 8.0 * k, 2.0 * k), 1.3 * k, rgb, a);
+                self.fill(rounded(x + 14.0 * k, y + 6.4 * k, 1.4 * k, 3.2 * k, 0.6 * k), rgb, a);
+                if charging {
+                    self.fill(poly(&[(7.8, 4.6), (4.4, 8.5), (6.7, 8.5), (6.2, 11.4), (9.6, 7.5), (7.3, 7.5)]), rgb, a);
+                } else {
+                    self.fill(rounded(x + 2.8 * k, y + 5.8 * k, 3.6 * k, 4.4 * k, 0.8 * k), rgb, a);
+                }
             }
         }
     }

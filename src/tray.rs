@@ -1,6 +1,8 @@
 //! The tray icon (Windows, Linux) or menu-bar icon (macOS) and its menu: timers, what the
 //! pill shows, calendars, the settings file, start at login and Quit.
 
+use std::cell::RefCell;
+
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -11,12 +13,16 @@ pub struct Tray {
     _icon: TrayIcon,
     show_media: CheckMenuItem,
     show_volume: CheckMenuItem,
+    show_brightness: CheckMenuItem,
+    show_battery: CheckMenuItem,
     show_meetings: CheckMenuItem,
     always_show: CheckMenuItem,
     hide_fullscreen: CheckMenuItem,
     timer_sound: CheckMenuItem,
     autostart: CheckMenuItem,
     cal_status: MenuItem,
+    timer: Submenu,
+    timers: RefCell<Vec<f64>>, // the lengths now at the top of the timer menu
 }
 
 fn check(id: &str, text: &str, on: bool) -> CheckMenuItem {
@@ -37,12 +43,15 @@ impl Tray {
         })));
 
         let timer = Submenu::with_items("Timer", true, &[
-            &item("timer:60", "1 minute"),
-            &item("timer:300", "5 minutes"),
-            &item("timer:600", "10 minutes"),
-            &item("timer:1500", "25 minutes"),
             &PredefinedMenuItem::separator(),
+            &item("timer:pause", "Pause or continue"),
             &item("timer:cancel", "Cancel timer"),
+        ]).map_err(|e| e.to_string())?;
+
+        let pomodoro = Submenu::with_items("Pomodoro", true, &[
+            &item("pomodoro:start", "Start"),
+            &item("pomodoro:skip", "Skip to the next step"),
+            &item("timer:cancel", "Stop"),
         ]).map_err(|e| e.to_string())?;
 
         let cal_status = MenuItem::with_id("cal:status", "No calendar yet", false, None);
@@ -56,6 +65,8 @@ impl Tray {
 
         let show_media = check("set:show_media", "Show music and videos", s.show_media);
         let show_volume = check("set:show_volume", "Show volume changes", s.show_volume);
+        let show_brightness = check("set:show_brightness", "Show brightness changes", s.show_brightness);
+        let show_battery = check("set:show_battery", "Show battery alerts", s.show_battery);
         let show_meetings = check("set:show_meetings", "Show meetings", s.show_meetings);
         let always_show = check("set:always_show", "Always show the pill", s.always_show);
         let hide_fullscreen = check("set:hide_in_fullscreen", "Hide over full-screen programs", s.hide_in_fullscreen);
@@ -64,9 +75,12 @@ impl Tray {
         let menu = Menu::new();
         menu.append_items(&[
             &timer,
+            &pomodoro,
             &PredefinedMenuItem::separator(),
             &show_media,
             &show_volume,
+            &show_brightness,
+            &show_battery,
             &show_meetings,
             &calendar,
             &PredefinedMenuItem::separator(),
@@ -78,28 +92,53 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &item("quit", "Quit creative-island"),
         ]).map_err(|e| e.to_string())?;
-        Ok(Tray {
+        let tray = Tray {
             _icon: build_icon(menu)?,
             show_media,
             show_volume,
+            show_brightness,
+            show_battery,
             show_meetings,
             always_show,
             hide_fullscreen,
             timer_sound,
             autostart,
             cal_status,
-        })
+            timer,
+            timers: RefCell::new(Vec::new()),
+        };
+        tray.list_timers(s.timers());
+        Ok(tray)
+    }
+
+    /// The lengths at the top of the timer menu.
+    fn list_timers(&self, minutes: Vec<f64>) {
+        let mut shown = self.timers.borrow_mut();
+        if *shown == minutes {
+            return;
+        }
+        for _ in 0..shown.len() {
+            self.timer.remove_at(0);
+        }
+        for (i, m) in minutes.iter().enumerate() {
+            let text = if *m == 1.0 { "1 minute".to_string() } else { format!("{m} minutes") };
+            let _ = self.timer.insert(&item(&format!("timer:{}", m * 60.0), &text), i);
+        }
+        *shown = minutes;
     }
 
     /// Bring the ticks in line with the settings (after the file was edited by hand).
     pub fn sync(&self, s: &Settings, autostart: bool) {
         self.show_media.set_checked(s.show_media);
         self.show_volume.set_checked(s.show_volume);
+        self.show_brightness.set_checked(s.show_brightness);
+        self.show_battery.set_checked(s.show_battery);
         self.show_meetings.set_checked(s.show_meetings);
         self.always_show.set_checked(s.always_show);
         self.hide_fullscreen.set_checked(s.hide_in_fullscreen);
         self.timer_sound.set_checked(s.timer_sound);
         self.autostart.set_checked(autostart);
+        self.list_timers(s.timers());
     }
 
     pub fn calendar_status(&self, text: &str) {

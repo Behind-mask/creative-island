@@ -4,24 +4,30 @@
 //!
 //! It only shows when something is going on:
 //!   - music or a video playing: the cover on the left, moving bars on the right
-//!   - a timer you started (counts down; chimes when it is done)
+//!   - a timer you started (counts down; chimes when it is done), or the Pomodoro cycle
 //!   - a meeting from your calendar starting within 10 minutes (Join when it has a link)
-//!   - the volume changing (a level bar in the pill)
+//!   - the volume or the brightness changing (a level bar in the pill)
+//!   - the charger going in or out, and the battery running low
 //! Rest the pointer on the pill (or tap it) and it opens: what is playing with its controls
-//! and progress, your next meeting with a Join button, and a timer (1, 5, 10 or 25 minutes).
+//! and progress, your next meeting with a Join button, and a timer (set lengths,
+//! any other length, or Pomodoro).
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::draw::{hex_rgb, mmss, Align, Icon, Painter, Rgb, TextEngine, BLACK, BLUE, DIM, GREEN, GREY, ORANGE, WHITE};
+use crate::draw::{hex_rgb, mmss, Align, Icon, Painter, Rgb, TextEngine, BLACK, BLUE, DIM, GREEN, GREY, ORANGE, RED, WHITE};
+use crate::battery::{Alert, Reading};
 use crate::model::{MediaCmd, MediaInfo, Meeting};
+use crate::timer::{step_minutes, Phase, Plan, Pomodoro, Timer};
 
 /// The window, in points: room for the opened island and its shadow.
 pub const WIN_W: f32 = 480.0;
-pub const WIN_H: f32 = 240.0;
+pub const WIN_H: f32 = 280.0;
 const IDLE: (f32, f32) = (126.0, 24.0); // the empty pill ("always show")
 const COMPACT: (f32, f32) = (232.0, 26.0); // something live
 const OPEN_W: f32 = 440.0;
 const HUD: Duration = Duration::from_millis(1600);
+const BATTERY: Duration = Duration::from_millis(3000);
+const BATTERY_LOW: Duration = Duration::from_secs(8);
 const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
@@ -48,7 +54,11 @@ enum Hit {
     Media(MediaCmd),
     Join(String),
     StartTimer(f64),
+    PauseTimer,
     CancelTimer,
+    CustomStep(bool), // longer
+    StartPomodoro,
+    SkipPhase,
     DismissDone,
 }
 
@@ -60,6 +70,8 @@ pub enum Outcome {
 
 struct Hud {
     icon: Icon,
+    rgb: Rgb,
+    label: &'static str, // before the bar; may be empty
     level: f64,
     until: Instant,
 }
@@ -81,6 +93,8 @@ pub struct Step {
     pub wake: Instant,
     /// The timer has just rung.
     pub chime: bool,
+    /// Announce this (title, text): the next step of the Pomodoro cycle has begun.
+    pub notice: Option<(String, String)>,
     /// The pill has just opened: a good moment to ask the player where it is.
     pub opened: bool,
     /// Still growing, shrinking or fading.
@@ -103,13 +117,15 @@ pub struct Island {
     inside: bool,
     hover_since: Option<Instant>,
     leave_since: Option<Instant>,
-    timer_end: Option<Instant>,
-    timer_len: f64,
+    timer: Option<Timer>,
     timer_done: Option<Instant>,
+    custom: u32, // minutes on the - / + buttons
     hits: Vec<((f32, f32, f32, f32), Hit)>,
     bars_phase: f32,
     pub media: Option<MediaInfo>,
     pub meetings: Vec<Meeting>,
+    pub timer_minutes: Vec<f64>,
+    pub plan: Plan,
     pub always_show: bool,
     pub fullscreen: bool,
     pub top: f32, // gap between the screen's top edge and the pill
@@ -141,13 +157,15 @@ impl Island {
             inside: false,
             hover_since: None,
             leave_since: None,
-            timer_end: None,
-            timer_len: 0.0,
+            timer: None,
             timer_done: None,
+            custom: 15,
             hits: Vec::new(),
             bars_phase: 0.0,
             media: None,
             meetings: Vec::new(),
+            timer_minutes: Vec::new(),
+            plan: Plan::default(),
             always_show: false,
             fullscreen: false,
             top: 3.0,
@@ -200,7 +218,20 @@ impl Island {
             Icon::Speaker(1)
         };
         let level = if muted { 0.0 } else { value };
-        self.hud = Some(Hud { icon, level, until: Instant::now() + HUD });
+        self.hud = Some(Hud { icon, rgb: WHITE, label: "", level, until: Instant::now() + HUD });
+        self.dirty = true;
+    }
+
+    /// The charger went in or out, or the battery is running low.
+    pub fn battery(&mut self, alert: Alert, r: Reading) {
+        let (rgb, label, shown) = match alert {
+            Alert::Low => (RED, "Battery low", BATTERY_LOW),
+            Alert::Unplugged => (WHITE, "On battery", BATTERY),
+            Alert::Plugged if r.charging => (GREEN, "Charging", BATTERY),
+            Alert::Plugged => (GREEN, "Plugged in", BATTERY),
+        };
+        let icon = Icon::Battery(alert == Alert::Plugged);
+        self.hud = Some(Hud { icon, rgb, label, level: r.percent as f64, until: Instant::now() + shown });
         self.dirty = true;
     }
 
@@ -217,17 +248,36 @@ impl Island {
     }
 
     pub fn start_timer(&mut self, seconds: f64) {
-        let seconds = seconds.max(1.0);
-        self.timer_len = seconds;
-        self.timer_end = Some(Instant::now() + Duration::from_secs_f64(seconds));
+        self.set_timer(Some(Timer::new(seconds, Instant::now())));
+    }
+
+    pub fn start_pomodoro(&mut self) {
+        self.set_timer(Some(Timer::pomodoro(&self.plan, Instant::now())));
+    }
+
+    /// Pause the timer, or let it go on.
+    pub fn pause_timer(&mut self) {
+        if let Some(t) = &mut self.timer {
+            t.toggle_pause(Instant::now());
+            self.dirty = true;
+        }
+    }
+
+    /// The next step of the Pomodoro cycle, now.
+    pub fn skip_phase(&mut self) {
+        if let Some(t) = self.timer.and_then(|t| t.next(&self.plan, Instant::now())) {
+            self.set_timer(Some(t));
+        }
+    }
+
+    fn set_timer(&mut self, t: Option<Timer>) {
+        self.timer = t;
         self.timer_done = None;
         self.dirty = true;
     }
 
     pub fn cancel_timer(&mut self) {
-        self.timer_end = None;
-        self.timer_done = None;
-        self.dirty = true;
+        self.set_timer(None);
     }
 
     // -- what to show -----------------------------------------------------
@@ -243,7 +293,7 @@ impl Island {
             return (Some(Mode::Open), (OPEN_W, self.open_height()));
         }
         let t = unix_now();
-        let live = self.timer_end.is_some() || self.timer_done.is_some() || self.meeting(t).1 || self.playing();
+        let live = self.timer.is_some() || self.timer_done.is_some() || self.meeting(t).1 || self.playing();
         if live && !self.fullscreen {
             return (Some(Mode::Live), COMPACT);
         }
@@ -262,6 +312,11 @@ impl Island {
             h += 46.0;
         }
         h += 40.0; // timer row
+        h += match self.timer {
+            None if self.timer_done.is_none() => 34.0, // any length, Pomodoro
+            Some(t) if t.pomodoro.is_some() => 20.0,   // where the cycle is
+            _ => 0.0,
+        };
         h + 10.0
     }
 
@@ -272,7 +327,7 @@ impl Island {
         }
         match self.content {
             Some(Mode::Open) | Some(Mode::Hud) => Some(Duration::from_millis(250)),
-            _ if self.timer_end.is_some() => Some(Duration::from_millis(500)),
+            _ if self.timer.is_some_and(|t| !t.paused()) => Some(Duration::from_millis(500)),
             Some(Mode::Live) if self.playing() => Some(Duration::from_millis(100)),
             _ => None,
         }
@@ -281,11 +336,22 @@ impl Island {
     pub fn step(&mut self, now: Instant) -> Step {
         let mut chime = false;
         let mut opened = false;
-        if self.timer_end.is_some_and(|e| now >= e) {
-            self.timer_end = None;
-            self.timer_done = Some(now);
+        let mut notice = None;
+        if let Some(t) = self.timer.filter(|t| t.end().is_some_and(|e| now >= e)) {
+            let next = t.next(&self.plan, now);
+            self.set_timer(next);
+            match next.and_then(|n| n.pomodoro.map(|p| (p, n.len))) {
+                Some((p, len)) => {
+                    let title = match p.phase {
+                        Phase::Focus => "Time to focus",
+                        Phase::Break => "Time for a break",
+                        Phase::LongBreak => "Time for a long break",
+                    };
+                    notice = Some((title.to_string(), format!("{} · {}", self.phase_name(p), minutes(len / 60.0))));
+                }
+                None => self.timer_done = Some(now),
+            }
             chime = true;
-            self.dirty = true;
         }
         if self.timer_done.is_some_and(|d| now >= d + DONE_SHOWN) {
             self.timer_done = None;
@@ -391,7 +457,7 @@ impl Island {
         if let Some(e) = &self.event {
             soonest(e.until);
         }
-        if let Some(e) = self.timer_end {
+        if let Some(e) = self.timer.and_then(|t| t.end()) {
             soonest(e);
         }
         if let Some(d) = self.timer_done {
@@ -400,7 +466,7 @@ impl Island {
         if !self.meetings.is_empty() {
             soonest(now + Duration::from_secs(20)); // meetings come and go
         }
-        Step { visible, redraw, wake, chime, opened, moving }
+        Step { visible, redraw, wake, chime, notice, opened, moving }
     }
 
     /// For CREATIVE_ISLAND_DEBUG: the animation's state.
@@ -485,7 +551,11 @@ impl Island {
                 return Some(Outcome::OpenUrl(url));
             }
             Hit::StartTimer(s) => self.start_timer(s),
+            Hit::PauseTimer => self.pause_timer(),
             Hit::CancelTimer => self.cancel_timer(),
+            Hit::CustomStep(up) => self.custom = step_minutes(self.custom, up),
+            Hit::StartPomodoro => self.start_pomodoro(),
+            Hit::SkipPhase => self.skip_phase(),
             Hit::DismissDone => self.timer_done = None,
         }
         None
@@ -587,10 +657,14 @@ impl Island {
                 let mins = ((e.start - t) / 60.0).ceil() as i64;
                 p.text(&format!("in {mins} min"), r, cy - 8.0, 10.0, true, WHITE, a, None, Align::Right);
             }
-        } else if let Some(end) = self.timer_end {
-            let left = end.saturating_duration_since(Instant::now()).as_secs_f64();
-            p.icon(Icon::Alarm, l, cy - 8.0, 16.0, ORANGE, a);
-            p.text(&mmss(left + 0.99), r, cy - 8.0, 10.5, true, ORANGE, a, None, Align::Right);
+        } else if let Some(timer) = self.timer {
+            let rgb = timer_rgb(&timer);
+            let icon = if timer.paused() { Icon::Pause } else { Icon::Alarm };
+            p.icon(icon, l, cy - 8.0, 16.0, rgb, a);
+            if let Some(pom) = timer.pomodoro {
+                p.text(phase_word(pom.phase), l + 23.0, cy - 8.0, 10.0, true, rgb, a, None, Align::Left);
+            }
+            p.text(&mmss(timer.left(Instant::now()) + 0.99), r, cy - 8.0, 10.5, true, rgb, a, None, Align::Right);
         } else {
             self.art(p, l - 2.0, cy - 9.0, 18.0, 5.0, a);
             self.bars(p, r - 15.0, cy - 7.0, 14.0, a, GREEN);
@@ -600,12 +674,14 @@ impl Island {
     fn draw_hud(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
         let Some(hud) = &self.hud else { return };
         let cy = y + h / 2.0;
-        p.icon(hud.icon, x + 14.0, cy - 8.0, 16.0, WHITE, a);
-        let (bx, bw) = (x + 42.0, w - 42.0 - 52.0);
+        p.icon(hud.icon, x + 14.0, cy - 8.0, 16.0, hud.rgb, a);
+        let text = p.text(hud.label, x + 38.0, cy - 8.0, 10.0, true, hud.rgb, a, None, Align::Left);
+        let bx = x + if text > 0.0 { 38.0 + text + 12.0 } else { 42.0 };
+        let bw = x + w - 52.0 - bx;
         p.round_rect(bx, cy - 3.0, bw, 6.0, 3.0, WHITE, 0.22 * a);
         let lvl = (hud.level.clamp(0.0, 100.0) / 100.0) as f32;
         if lvl > 0.0 {
-            p.round_rect(bx, cy - 3.0, (bw * lvl).max(6.0), 6.0, 3.0, WHITE, a);
+            p.round_rect(bx, cy - 3.0, (bw * lvl).max(6.0), 6.0, 3.0, hud.rgb, a);
         }
         p.text(&format!("{}", hud.level.round() as i64), x + w - 16.0, cy - 8.0, 10.0, true, DIM, a, None, Align::Right);
     }
@@ -684,32 +760,111 @@ impl Island {
             }
             cy += 46.0;
         }
-        // timer
-        p.icon(Icon::Alarm, l, cy + 8.0, 16.0, ORANGE, a);
-        if let Some(end) = self.timer_end {
-            let left = end.saturating_duration_since(Instant::now()).as_secs_f64();
-            p.text(&mmss(left + 0.99), l + 26.0, cy + 4.0, 13.0, true, ORANGE, a, None, Align::Left);
-            let bx = l + 26.0 + 70.0;
-            let bw = r - 90.0 - bx;
-            p.round_rect(bx, cy + 14.0, bw, 4.0, 2.0, WHITE, 0.18 * a);
-            let frac = (left / self.timer_len.max(1.0)).clamp(0.0, 1.0) as f32;
-            p.round_rect(bx, cy + 14.0, (bw * frac).max(4.0), 4.0, 2.0, ORANGE, a);
+        self.draw_timer(p, l, r, cy, a);
+    }
+
+    fn draw_timer(&mut self, p: &mut Painter, l: f32, r: f32, cy: f32, a: f32) {
+        if let Some(timer) = self.timer {
+            let left = timer.left(Instant::now());
+            let rgb = timer_rgb(&timer);
+            p.icon(Icon::Alarm, l, cy + 8.0, 16.0, rgb, a);
+            let tw = p.text(&mmss(left + 0.99), l + 26.0, cy + 4.0, 13.0, true, rgb, a, None, Align::Left);
+            // from the right: Cancel, skip (Pomodoro), pause; the bar takes the rest
             self.button(p, "Cancel", r - 74.0, cy + 3.0, 74.0, 26.0, GREY, WHITE, a, Hit::CancelTimer);
-        } else if self.timer_done.is_some() {
+            let mut ix = r - 74.0 - 20.0;
+            if timer.pomodoro.is_some() {
+                self.icon_button(p, Icon::Next, ix, cy + 16.0, 14.0, a, Hit::SkipPhase, true);
+                ix -= 30.0;
+            }
+            let icon = if timer.paused() { Icon::Play } else { Icon::Pause };
+            self.icon_button(p, icon, ix, cy + 16.0, 16.0, a, Hit::PauseTimer, true);
+            let bx = l + 26.0 + tw.max(56.0) + 14.0;
+            let bw = ix - 20.0 - bx;
+            p.round_rect(bx, cy + 14.0, bw, 4.0, 2.0, WHITE, 0.18 * a);
+            let frac = (left / timer.len).clamp(0.0, 1.0) as f32;
+            p.round_rect(bx, cy + 14.0, (bw * frac).max(4.0), 4.0, 2.0, rgb, a);
+            if let Some(pom) = timer.pomodoro {
+                let mut text = self.phase_name(pom);
+                if timer.paused() {
+                    text += " · paused";
+                } else if let Some(n) = timer.next(&self.plan, Instant::now()) {
+                    let then = n.pomodoro.map_or("", |q| phase_word(q.phase)).to_lowercase();
+                    text += &format!(" · then {} {then}", minutes(n.len / 60.0));
+                }
+                p.text(&text, l + 26.0, cy + 31.0, 9.0, false, DIM, a, Some(r - l - 26.0), Align::Left);
+            }
+            return;
+        }
+        p.icon(Icon::Alarm, l, cy + 8.0, 16.0, ORANGE, a);
+        if self.timer_done.is_some() {
             p.text("Timer done", l + 26.0, cy + 6.0, 11.0, true, ORANGE, a, None, Align::Left);
             self.button(p, "OK", r - 60.0, cy + 3.0, 60.0, 26.0, ORANGE, BLACK, a, Hit::DismissDone);
-        } else {
-            p.text("Timer", l + 26.0, cy + 6.0, 11.0, true, WHITE, a, None, Align::Left);
-            let mut bx = r;
-            for mins in [25, 10, 5, 1] {
-                let lab = format!("{mins} min");
-                let bw = p.text_width(&lab, 9.5, true) + 22.0;
-                bx -= bw;
-                self.button(p, &lab, bx, cy + 3.0, bw, 26.0, GREY, WHITE, a, Hit::StartTimer(mins as f64 * 60.0));
-                bx -= 8.0;
+            return;
+        }
+        // the set lengths, as many as there is room for
+        let tx = l + 26.0 + p.text("Timer", l + 26.0, cy + 6.0, 11.0, true, WHITE, a, None, Align::Left) + 14.0;
+        let mut row = Vec::new();
+        let mut room = r - tx;
+        for m in self.timer_minutes.clone() {
+            let lab = minutes(m);
+            let bw = p.text_width(&lab, 9.5, true) + 22.0;
+            if bw > room {
+                break;
             }
+            room -= bw + 8.0;
+            row.push((lab, bw, m));
+        }
+        let mut bx = r;
+        for (lab, bw, m) in row.into_iter().rev() {
+            bx -= bw;
+            self.button(p, &lab, bx, cy + 3.0, bw, 26.0, GREY, WHITE, a, Hit::StartTimer(m * 60.0));
+            bx -= 8.0;
+        }
+        // any other length: - 15 min + Start; and Pomodoro
+        let y = cy + 36.0;
+        let mut bx = l + 26.0;
+        self.button(p, "−", bx, y, 26.0, 26.0, GREY, WHITE, a, Hit::CustomStep(false));
+        bx += 26.0;
+        p.text(&minutes(self.custom as f64), bx + 34.0, y + 5.0, 10.0, true, WHITE, a, None, Align::Center);
+        bx += 68.0;
+        self.button(p, "+", bx, y, 26.0, 26.0, GREY, WHITE, a, Hit::CustomStep(true));
+        bx += 26.0 + 10.0;
+        self.button(p, "Start", bx, y, 60.0, 26.0, ORANGE, BLACK, a, Hit::StartTimer(self.custom as f64 * 60.0));
+        let bw = p.text_width("Pomodoro", 9.5, true) + 26.0;
+        self.button(p, "Pomodoro", r - bw, y, bw, 26.0, GREY, WHITE, a, Hit::StartPomodoro);
+    }
+
+    /// "Focus 2 of 4", "Break", "Long break"
+    fn phase_name(&self, p: Pomodoro) -> String {
+        match p.phase {
+            Phase::Focus => format!("Focus {} of {}", p.round, self.plan.rounds.max(p.round)),
+            _ => phase_word(p.phase).to_string(),
         }
     }
+}
+
+fn phase_word(p: Phase) -> &'static str {
+    match p {
+        Phase::Focus => "Focus",
+        Phase::Break => "Break",
+        Phase::LongBreak => "Long break",
+    }
+}
+
+/// Orange while it runs, green for a break, grey while paused.
+fn timer_rgb(t: &Timer) -> Rgb {
+    if t.paused() {
+        DIM
+    } else if t.pomodoro.is_some_and(|p| p.phase != Phase::Focus) {
+        GREEN
+    } else {
+        ORANGE
+    }
+}
+
+/// "25 min", "1.5 min"; shorter than a minute: "10 s"
+fn minutes(m: f64) -> String {
+    if m < 1.0 { format!("{} s", (m * 60.0).round()) } else { format!("{} min", (m * 100.0).round() / 100.0) }
 }
 
 /// Local time of a Unix time, in a strftime-style format.
