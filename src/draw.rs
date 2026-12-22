@@ -92,6 +92,9 @@ pub enum Icon {
     Snow,
     Storm,
     Fog,
+    Pen,
+    Star(bool), // filled
+    Stop,
 }
 
 impl Icon {
@@ -300,7 +303,7 @@ impl TextEngine {
 
 /// cosmic-text 0.19 loses what stands before the first letter of a line from right to left
 /// ("5 دقائق"): with a mark that has no width such a line begins with a letter of its own.
-fn marked(s: &str) -> Cow<'_, str> {
+pub fn marked(s: &str) -> Cow<'_, str> {
     const MARK: char = '\u{200f}';
     let rtl = |c: char| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}');
     let other_first = s.chars().next().is_some_and(|c| !c.is_alphabetic() && c != MARK);
@@ -423,9 +426,15 @@ impl<'a> Painter<'a> {
 
     /// A square picture (a cover) with rounded corners.
     pub fn image(&mut self, img: &Pixmap, x: f32, y: f32, size: f32, radius: f32, a: f32) {
-        let Some(path) = rounded(x, y, size, size, radius) else { return };
-        let sx = size / img.width() as f32;
-        let sy = size / img.height() as f32;
+        self.picture(img, x, y, size, size, radius, a);
+    }
+
+    /// A picture with round corners.
+    #[allow(clippy::too_many_arguments)]
+    pub fn picture(&mut self, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, radius: f32, a: f32) {
+        let Some(path) = rounded(x, y, w, h, radius) else { return };
+        let sx = w / img.width() as f32;
+        let sy = h / img.height() as f32;
         let shader = Pattern::new(
             img.as_ref(),
             SpreadMode::Pad,
@@ -849,6 +858,19 @@ impl<'a> Painter<'a> {
                 self.stroke(rounded(x + 4.0 * k, y + 1.4 * k, 8.0 * k, 13.2 * k, 1.8 * k), 1.5 * k, rgb, a);
                 self.stroke(lines(&[&[(7.2, 12.2), (8.8, 12.2)]]), 1.2 * k, rgb, a);
             }
+            Icon::Pen => {
+                self.fill(poly(&[(10.6, 2.4), (13.6, 5.4), (5.4, 13.6), (1.8, 14.2), (2.4, 10.6)]), rgb, a);
+                self.stroke(lines(&[&[(12.4, 1.9), (14.1, 3.6)]]), 1.8 * k, rgb, a);
+            }
+            Icon::Star(full) => {
+                let pts: Vec<(f32, f32)> = (0..10).map(|i| {
+                    let (s, c) = (i as f32 * 36.0 - 90.0).to_radians().sin_cos();
+                    let r = if i % 2 == 0 { 7.0 } else { 3.1 };
+                    (8.0 + r * c, 8.5 + r * s)
+                }).collect();
+                if full { self.fill(poly(&pts), rgb, a) } else { self.stroke(poly(&pts), 1.3 * k, rgb, a) }
+            }
+            Icon::Stop => self.round_rect(x + 2.6 * k, y + 2.6 * k, 10.8 * k, 10.8 * k, 2.2 * k, rgb, a),
             Icon::Heart => self.fill(curve((8.0, 14.2), &[
                 [(2.0, 9.6), (1.2, 7.0), (1.2, 5.2)], [(1.2, 3.0), (2.8, 1.8), (4.5, 1.8)],
                 [(6.0, 1.8), (7.3, 2.6), (8.0, 4.0)], [(8.7, 2.6), (10.0, 1.8), (11.5, 1.8)],
@@ -1040,7 +1062,6 @@ impl Notch {
 }
 
 /// Shapes for the pages of the opened notch.
-#[allow(dead_code)] // some are first used by pages of phase 2
 impl Painter<'_> {
     /// Part of a ring. Degrees from 12 o'clock, clockwise; 360 or more is a full ring.
     #[allow(clippy::too_many_arguments)]
@@ -1055,6 +1076,29 @@ impl Painter<'_> {
     /// A line through the points, with round ends and corners.
     pub fn polyline(&mut self, pts: &[(f32, f32)], width: f32, rgb: Rgb, a: f32) {
         self.stroke(polyline_path(pts), width, rgb, a);
+    }
+
+    /// Water in a round glass, filled up to `level` (0 to 1); `phase` (0 to 1) moves the wave.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wave(&mut self, cx: f32, cy: f32, r: f32, level: f32, phase: f32, rgb: Rgb, a: f32) {
+        const N: i32 = 40;
+        let at = |i: i32| {
+            let dx = r * (2.0 * i as f32 / N as f32 - 1.0);
+            (dx, (r * r - dx * dx).max(0.0).sqrt())
+        };
+        let mut pb = PathBuilder::new();
+        for i in 0..=N {
+            let (dx, half) = at(i);
+            let y = r * (1.0 - 2.0 * level) + 0.055 * r * ((dx / r * 0.8 + phase) * std::f32::consts::TAU).sin();
+            let y = y.clamp(-half, half);
+            if i == 0 { pb.move_to(cx + dx, cy + y) } else { pb.line_to(cx + dx, cy + y) }
+        }
+        for i in (0..=N).rev() {
+            let (dx, half) = at(i);
+            pb.line_to(cx + dx, cy + half);
+        }
+        pb.close();
+        self.fill(pb.finish(), rgb, a);
     }
 
     fn fill_gradient(&mut self, path: Option<Path>, y: f32, h: f32, top: Rgb, bottom: Rgb, a: f32) {

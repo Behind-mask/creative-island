@@ -12,6 +12,7 @@
 //! Rest the pointer on the pill (or tap it) and it opens, flush with the top of the screen:
 //! one page at a time (`pages`), changed with the arrows, the dots or the wheel.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tiny_skia::Pixmap;
@@ -22,7 +23,9 @@ use crate::draw::{hex_rgb, mmss, Align, Icon, NotchLook, NotchPart, Painter, Rgb
 use crate::i18n::{duration, t, tf};
 use crate::idle::{Face, Glance, Idle, Times};
 use crate::model::{MediaInfo, Meeting};
-use crate::pages::{self, clock_time, day, phase_word, Action, Countdown, Cx, Outcome, Page, PageId};
+use crate::focus::{self, phase_word};
+use crate::pages::{self, clock_time, day, Action, Cx, Outcome, Page, PageId};
+use crate::remind::{self, Bell};
 use crate::timer::{Phase, Plan};
 use crate::ui::textfield::{Clip, TextField, Typed};
 use crate::ui::{hit_at, theme::Theme, Hit, Rect, Ui};
@@ -31,6 +34,9 @@ const IDLE: (f32, f32) = (126.0, 24.0); // at rest
 const SLIM: (f32, f32) = (72.0, 8.0); // at rest for long
 const COMPACT: (f32, f32) = (232.0, 26.0); // something live
 const EVENT_W: f32 = 440.0; // the widest message
+const BELL_W: f32 = 460.0; // ... with buttons
+const BELL: Duration = Duration::from_secs(30);
+const BELL_LEFT: Duration = Duration::from_secs(3); // after the pointer was on it
 const CLOSED_WIN: (f32, f32) = (480.0, 60.0); // the window while closed, without the gap above
 const RADIUS: f32 = 40.0; // of the opened notch
 const SIDE: f32 = 44.0; // left and right of a page: the arrows
@@ -83,6 +89,8 @@ struct Announcement {
     body: String,
     width: f32,
     until: Instant,
+    /// A reminder's: what they say, how wide they are and what they do.
+    buttons: Vec<(&'static str, f32, Action)>,
 }
 
 /// What the app should do after a step.
@@ -97,6 +105,8 @@ pub struct Step {
     pub chime: bool,
     /// Announce this (title, text, colour): the next step of the Pomodoro cycle has begun.
     pub notice: Option<(String, String, &'static str)>,
+    /// Reminders to show, with `Island::ring`.
+    pub bells: Vec<Bell>,
     /// The pill has just opened: a good moment to ask the player where it is.
     pub opened: bool,
     /// It has just closed.
@@ -117,6 +127,7 @@ pub struct Island {
     dirty: bool,
     hud: Option<Hud>,
     event: Option<Announcement>,
+    waiting: VecDeque<Announcement>, // reminders, one after the other
     expanded: bool,
     was_open: bool, // at the last step
     inside: bool,
@@ -183,6 +194,8 @@ impl Island {
         let now = Instant::now();
         let have: Vec<PageId> = pages.iter().map(|p| p.id()).collect();
         let shown = pages::arrange(&have, &[], &[]);
+        let mut cx = Cx::new(now, unix_now());
+        cx.pages = shown.clone();
         let start = [IDLE.0, IDLE.1, IDLE.1 / 2.0, 3.0];
         Island {
             cur: start,
@@ -196,6 +209,7 @@ impl Island {
             dirty: true,
             hud: None,
             event: None,
+            waiting: VecDeque::new(),
             expanded: false,
             was_open: false,
             inside: false,
@@ -216,7 +230,7 @@ impl Island {
             wheel: 0.0,
             wheel_rest: None,
             theme: Theme::dark(),
-            cx: Cx { now, time: unix_now(), media: None, meetings: Vec::new(), timer: Countdown::default(), battery: None, volume: None, vinyl: true },
+            cx,
             idle: Idle::new(now),
             was_done: false,
             clock: true,
@@ -256,6 +270,7 @@ impl Island {
     pub fn arrange_pages(&mut self, order: &[String], hidden: &[String], last: &str) {
         let have: Vec<PageId> = self.pages.iter().map(|p| p.id()).collect();
         self.shown = pages::arrange(&have, order, hidden);
+        self.cx.pages = self.shown.clone();
         if let (false, Some(p)) = (self.expanded, PageId::from_key(last)) {
             self.page = p;
         }
@@ -285,7 +300,7 @@ impl Island {
     /// for the pill otherwise.
     pub fn window_size(&self) -> (f32, f32) {
         let closed = (CLOSED_WIN.0, CLOSED_WIN.1 + self.top);
-        if !self.fixed_window && !self.expanded && self.cur[1] < 50.0 && self.cur[0] <= EVENT_W {
+        if !self.fixed_window && !self.expanded && self.cur[1] < 50.0 && self.cur[0] <= BELL_W {
             return closed;
         }
         self.pages.iter().map(|p| self.fitted(p.as_ref())).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
@@ -296,7 +311,7 @@ impl Island {
         self.expanded = true;
         self.leave_since = None;
         if !self.open_last_page {
-            let fits = if self.cx.timer.timer.is_some() || self.cx.timer.done.is_some() {
+            let fits = if self.cx.timer.busy() {
                 Some(PageId::Focus)
             } else if self.meeting().1 {
                 Some(PageId::Calendar)
@@ -309,6 +324,21 @@ impl Island {
         }
         self.slide = 0.0;
         self.dirty = true;
+    }
+
+    /// Questions for web services, as many as there are now.
+    pub fn asks(&mut self) -> Vec<crate::online::Ask> {
+        if self.expanded {
+            self.cx.refresh(self.page);
+        }
+        self.cx.refresh_prayer();
+        std::mem::take(&mut self.cx.asks)
+    }
+
+    /// The month the Calendar page (or Home) shows, while one of them is open.
+    pub fn wants_month(&self) -> Option<chrono::NaiveDate> {
+        let shows = self.expanded && matches!(self.page, PageId::Calendar | PageId::Home);
+        shows.then(|| self.cx.calendar.month(self.cx.time))
     }
 
     /// Keep it open whatever the pointer does, or no longer. Not kept for the next start.
@@ -335,7 +365,7 @@ impl Island {
 
     fn fields(&mut self) -> Vec<&mut TextField> {
         let page = self.page;
-        self.pages.iter_mut().find(|p| p.id() == page).map(|p| p.fields()).unwrap_or_default()
+        self.pages.iter_mut().find(|p| p.id() == page).map(|p| p.fields(&self.cx)).unwrap_or_default()
     }
 
     fn typing_in(&mut self) -> Option<&mut TextField> {
@@ -359,7 +389,7 @@ impl Island {
 
     fn stop_typing(&mut self) {
         for p in &mut self.pages {
-            for f in p.fields() {
+            for f in p.fields(&self.cx) {
                 if f.focused {
                     f.focus(false);
                     self.dirty = true;
@@ -411,9 +441,16 @@ impl Island {
         if from != i {
             self.slide = if i > from { 1.0 } else { -1.0 };
             self.stop_typing();
+            self.leave_page();
             self.page = to;
             self.held = None;
             self.dirty = true;
+        }
+    }
+
+    fn leave_page(&mut self) {
+        if let Some(p) = self.pages.iter_mut().find(|p| p.id() == self.page) {
+            p.left(&mut self.cx);
         }
     }
 
@@ -529,6 +566,19 @@ impl Island {
             body: body.into(),
             width: width.max(COMPACT.0 + 40.0).min(EVENT_W),
             until: Instant::now() + EVENT,
+            buttons: Vec::new(),
+        });
+        self.dirty = true;
+    }
+
+    /// A reminder in the pill. It waits for the one that is there now.
+    pub fn ring(&mut self, b: Bell, text: &mut TextEngine) {
+        let wide = |(label, act): (&'static str, Action)| (label, (text.width(label, 9.5, true) + 28.0).max(60.0), act);
+        let buttons: Vec<_> = b.buttons.into_iter().map(wide).collect();
+        let room = buttons.iter().map(|(_, w, _)| w + 8.0).sum::<f32>();
+        let width = 58.0 + text.width(&b.title, 10.0, true).max(text.width(&b.body, 9.0, false)) + 14.0 + room;
+        self.waiting.push_back(Announcement {
+            icon: b.icon, colour: b.colour, title: b.title, body: b.body, width: width.min(BELL_W), until: Instant::now(), buttons,
         });
         self.dirty = true;
     }
@@ -545,7 +595,7 @@ impl Island {
     }
 
     pub fn start_pomodoro(&mut self) {
-        self.cx.timer.start_pomodoro(Instant::now());
+        self.cx.timer.start_pomodoro(Instant::now(), "");
         self.dirty = true;
     }
 
@@ -555,9 +605,8 @@ impl Island {
         self.dirty = true;
     }
 
-    /// The lengths offered (minutes), and the Pomodoro cycle from its next step on.
-    pub fn set_timer_options(&mut self, minutes: Vec<f64>, plan: Plan) {
-        self.cx.timer.minutes = minutes;
+    /// The Pomodoro cycle from its next step on.
+    pub fn set_plan(&mut self, plan: Plan) {
         self.cx.timer.plan = plan;
         self.dirty = true;
     }
@@ -581,7 +630,7 @@ impl Island {
             return (Some(Mode::Open), (w, h));
         }
         let timer = &self.cx.timer;
-        let live = timer.timer.is_some() || timer.done.is_some() || self.meeting().1 || self.cx.playing();
+        let live = timer.busy() || self.meeting().1 || self.cx.playing();
         if live && !self.fullscreen {
             return (Some(Mode::Live), COMPACT);
         }
@@ -603,7 +652,7 @@ impl Island {
             Some(Mode::Open) => self.current().frame_every(&self.cx),
             Some(Mode::Hud) => Some(Duration::from_millis(250)),
             Some(Mode::Idle) => self.idle.frame_every(),
-            _ if self.cx.timer.end().is_some() => Some(Duration::from_millis(500)),
+            _ if self.cx.timer.end().is_some() || self.cx.timer.stopwatch.running() => Some(focus::TICK),
             Some(Mode::Live) if self.cx.playing() => Some(Duration::from_millis(100)),
             _ => None,
         }
@@ -625,6 +674,9 @@ impl Island {
         self.cx.time = self.time_of_day(now);
         let mut notice = None;
         if self.cx.timer.end().is_some_and(|e| now >= e) {
+            if self.cx.timer.pomodoro().is_some_and(|p| p.phase == Phase::Focus) {
+                self.cx.timer.round_done(now, self.cx.time);
+            }
             let next = self.cx.timer.next(now);
             self.cx.timer.set(next);
             match next.and_then(|n| n.pomodoro.map(|p| (p, n.len))) {
@@ -650,10 +702,20 @@ impl Island {
             self.hud = None;
             self.dirty = true;
         }
+        if let Some(e) = self.event.as_mut().filter(|e| self.inside && !e.buttons.is_empty()) {
+            e.until = e.until.max(now + BELL_LEFT); // someone is reading it
+        }
         if self.event.as_ref().is_some_and(|e| e.until <= now) {
             self.event = None;
             self.dirty = true;
         }
+        if self.event.is_none() && !self.wants_keyboard() {
+            if let Some(b) = self.waiting.pop_front() {
+                self.event = Some(Announcement { until: now + BELL, ..b });
+                self.dirty = true;
+            }
+        }
+        let bells = remind::due(&mut self.cx);
         // hover: open after a short rest on the pill, close a little after leaving it
         if let Some(since) = self.hover_since {
             if now >= since + HOVER_OPEN {
@@ -690,10 +752,14 @@ impl Island {
         }
         self.dirty |= self.idle.step(now);
         let (battery, timer) = (self.cx.battery.is_some(), self.cx.timer.timer.is_some());
+        let tasks = self.fullscreen && self.cx.tasks.count(self.cx.time).1 > 0;
+        let water = self.fullscreen && self.cx.water.used(self.cx.time);
         self.dirty |= self.idle.step_glance(now, self.fullscreen && self.clock && self.glances, |g| match g {
             Glance::Time => true,
             Glance::Battery => battery,
             Glance::Focus => timer,
+            Glance::Water => water,
+            Glance::Tasks => tasks,
         });
 
         let (mode, size) = self.decide(now);
@@ -763,6 +829,7 @@ impl Island {
         self.was_open = self.expanded;
         if closed {
             self.stop_typing();
+            self.leave_page();
         }
 
         // frames: 60 a second while moving, slower when only the bars or a countdown move,
@@ -803,6 +870,9 @@ impl Island {
         if let Some(t) = self.idle.wake_glance() {
             soonest(t);
         }
+        if let Some(at) = remind::wake(&self.cx) {
+            soonest(now + Duration::from_secs_f64((at - self.cx.time).clamp(0.01, 3600.0)));
+        }
         if ticks {
             soonest(now + Duration::from_secs_f64(60.05 - self.cx.time.rem_euclid(60.0))); // the clock
         }
@@ -812,7 +882,7 @@ impl Island {
         if !self.cx.meetings.is_empty() {
             soonest(now + Duration::from_secs(20)); // meetings come and go
         }
-        Step { visible, redraw, wake, chime, notice, opened, closed, moving }
+        Step { visible, redraw, wake, chime, notice, bells, opened, closed, moving }
     }
 
     /// For CREATIVE_ISLAND_DEBUG: the animation's state.
@@ -842,7 +912,7 @@ impl Island {
     /// Where the pointer is now (window points), None when it is elsewhere.
     pub fn set_pointer(&mut self, at: Option<(f32, f32)>, now: Instant) {
         let inside = at.is_some_and(|(x, y)| self.hit_pill(x, y));
-        if self.expanded && at != self.pointer {
+        if (self.expanded || self.event.is_some()) && at != self.pointer {
             // only a control that lights up or goes dark is worth a new frame
             let over = |at: Option<(f32, f32)>| at.and_then(|(x, y)| self.hits.iter().rposition(|h| h.rect.contains(x, y)));
             if over(at) != over(self.pointer) {
@@ -963,8 +1033,13 @@ impl Island {
                 None
             }
             Some(Mode::Event) => {
+                let what = hit_at(&self.hits, x, y).map(|h| h.action(x, y));
                 self.event = None;
-                None
+                if let Some(Action::GoTo(p)) = what {
+                    self.open();
+                    self.page = p;
+                }
+                self.act(what?)
             }
             _ if self.cx.timer.done.is_some() => {
                 self.cx.timer.done = None;
@@ -980,15 +1055,27 @@ impl Island {
 
     fn act(&mut self, a: Action) -> Option<Outcome> {
         self.dirty = true;
+        if self.cx.act(&a) {
+            return None;
+        }
         match a {
             Action::GoTo(p) => self.go(p),
             Action::Turn(by) => self.turn(by),
             Action::Unpin => self.toggle_pin(),
+            Action::Silence => return Some(Outcome::Silence),
             a => {
                 let i = self.pages.iter().position(|p| p.id() == self.page)?;
                 let out = self.pages[i].act(a, &mut self.cx);
-                if matches!(out, Some(Outcome::OpenUrl(_))) {
+                if matches!(out, Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Pick(_))) {
                     self.expanded = false;
+                }
+                if let Some(Outcome::GoTo(p)) = out {
+                    self.go(p);
+                    return None;
+                }
+                if let Some(Outcome::On(p, then)) = out {
+                    self.go(p);
+                    return if self.page == p { self.act(*then) } else { None };
                 }
                 return out;
             }
@@ -1193,6 +1280,13 @@ impl Island {
                 let (icon, rgb) = self.timer_look();
                 with_icon(p, icon, &mmss(left + 0.99), rgb)
             }
+            (Some(Glance::Tasks), _, _) => {
+                let (done, all) = self.cx.tasks.count(self.cx.time);
+                with_icon(p, Icon::Check, &format!("{done}/{all}"), th.good)
+            }
+            (Some(Glance::Water), _, _) => {
+                with_icon(p, Icon::Drop, &self.cx.water.litres(self.cx.water.today(self.cx.time)), th.text)
+            }
             (Some(Glance::Time), _, _) => {
                 p.text(&clock_time(self.cx.time), cx, cy - 8.75, 10.5, true, th.text, a, None, Align::Center);
             }
@@ -1238,6 +1332,10 @@ impl Island {
                 let size = (10.0 * (room - 1.0) / p.text_width(word, 10.0, true).max(1.0)).clamp(8.0, 10.0);
                 p.text(word, l + 23.0, cy - 5.0 - 0.3 * size, size, true, rgb, a, Some(room), Align::Left);
             }
+        } else if self.cx.timer.stopwatch.running() {
+            p.icon(Icon::Alarm, l, cy - 8.0, 16.0, th.alarm, a);
+            let time = mmss(self.cx.timer.stopwatch.read(self.cx.now));
+            p.text(&time, r, cy - 8.0, 10.5, true, th.alarm, a, None, Align::Right);
         } else {
             self.art(p, l - 2.0, cy - 9.0, 18.0, 5.0, a);
             self.bars(p, r - 15.0, cy - 7.0, 14.0, a, th.good);
@@ -1267,14 +1365,32 @@ impl Island {
         p.text(&format!("{}", hud.level.round() as i64), x + w - 16.0, cy - 8.0, 10.0, true, th.pill_dim, a, None, Align::Right);
     }
 
-    fn draw_event(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
+    fn draw_event(&mut self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
         let Some(ev) = &self.event else { return };
         let th = &self.theme;
         let cy = y + h / 2.0;
+        let mut ui = Ui::new(p, th, a, self.pointer);
+        let mut right = x + w - 8.0;
+        for (i, (label, bw, act)) in ev.buttons.iter().enumerate().rev() {
+            let r = Rect::new(right - bw, cy - 14.0, *bw, 28.0);
+            if i + 1 == ev.buttons.len() {
+                let alpha = if ui.hovered(r) { 0.85 } else { 1.0 };
+                ui.p.round_rect(r.x, r.y, r.w, r.h, 14.0, ev.colour, a * alpha);
+                ui.label(label, r.x + r.w / 2.0, cy, 9.5, true, WHITE, None, Align::Center);
+                ui.click(r, label, act.clone());
+            } else {
+                ui.button(r, label, act.clone());
+            }
+            right -= bw + 8.0;
+        }
+        self.hits = std::mem::take(&mut ui.hits);
+        let room = right - x - 48.0 - if ev.buttons.is_empty() { 10.0 } else { 6.0 };
         p.circle(x + 25.0, cy, 14.0, ev.colour, a);
         p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
-        p.text(&ev.title, x + 48.0, cy - 15.0, 10.0, true, th.text, a, Some(w - 48.0 - 18.0), Align::Left);
-        p.text(&ev.body, x + 48.0, cy + 1.0, 9.0, false, th.pill_dim, a, Some(w - 48.0 - 18.0), Align::Left);
+        // a long title is a little smaller
+        let size = (10.0 * (room - 1.0) / p.text_width(&ev.title, 10.0, true).max(1.0)).clamp(8.5, 10.0);
+        p.text(&ev.title, x + 48.0, cy - 15.0, size, true, th.text, a, Some(room), Align::Left);
+        p.text(&ev.body, x + 48.0, cy + 1.0, 9.0, false, th.pill_dim, a, Some(room), Align::Left);
     }
 
     /// The opened notch: header, arrows, dots and the page between them.

@@ -216,6 +216,31 @@ pub fn duration(seconds: f64) -> String {
     }
 }
 
+/// "25 min", "1.5 min"; shorter than a minute: "10 seconds"
+pub fn minutes(m: f64) -> String {
+    if m < 1.0 { duration((m * 60.0).round()) } else { tf("timer.min", &[("n", &decimal((m * 100.0).round() / 100.0))]) }
+}
+
+/// A number with the comma or point of the language.
+pub fn decimal(v: f64) -> String {
+    let s = v.to_string();
+    if matches!(current(), Lang::Id | Lang::Ru | Lang::Es | Lang::Pt) { s.replace('.', ",") } else { s }
+}
+
+/// A day close by: "Today", "Tomorrow", else "Thu 24 Dec".
+pub fn near_day(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    match (d - today).num_days() {
+        0 => t("today").into(),
+        1 => t("tomorrow").into(),
+        _ => {
+            let weekday = t(&format!("weekday.{}", d.weekday().num_days_from_monday()));
+            let month = t(&format!("month.{}", d.month()));
+            tf("date.short", &[("weekday", weekday), ("day", &d.day().to_string()), ("month", month)])
+        }
+    }
+}
+
 /// A day, the way it stands in the notch's header: "Tue 22 Dec 2026".
 pub fn date(d: &impl chrono::Datelike) -> String {
     let weekday = t(&format!("weekday.{}", d.weekday().num_days_from_monday()));

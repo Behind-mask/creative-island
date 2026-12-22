@@ -12,11 +12,25 @@ is going on:
 | **Volume and brightness** | a level bar in the pill when you change them |
 | **Battery** | the level when you plug in or unplug the charger, and a warning when it runs low |
 | **Meetings** | your next meeting from a calendar link, with a **Join** button for Zoom, Teams, Meet… |
+| **Reminders** | to drink water, of a note of your own, of tasks and of prayer times, with buttons to answer them |
 
-Rest the pointer on the pill (or tap it) and it opens: what's playing with
-previous / play-pause / next and the progress, your next meeting, and the timer: buttons for
-the usual lengths, **−** / **+** and **Start** for any other, and **Pomodoro**. Move away and
-it closes again. Everywhere else, clicks go straight through to the windows underneath.
+Rest the pointer on the pill (or tap it) and it opens on one of its pages. Turn them with the
+arrows, the dots or the wheel:
+
+| | |
+|---|---|
+| **Home** | *Daily*: music, the next days, the weather and water. *Work*: processor, memory and tasks instead of the last two |
+| **Music** | what's playing, with a progress bar to drag and the volume |
+| **Focus** | a timer, a Pomodoro cycle and a stopwatch; they go on after a restart |
+| **Water** | today's glasses, your goal and the last seven days |
+| **Tasks** | a to-do list with start and due times, and **Focus** to begin a Pomodoro on one |
+| **Calendar** | a month and what is on each day, from calendar links and `.ics` files, with your tasks |
+| **Prayer** | the next of the five prayers with a countdown, and the day's times |
+| **Reminder** | a note and a picture of your own that come back every so many minutes |
+| **Weather** | now and the next days, for your city and up to five more with a star |
+
+Move away and it closes again. Everywhere else, clicks go straight through to the windows
+underneath.
 
 ![The pill, opened](docs/open.png)
 
@@ -61,7 +75,9 @@ Download the file for your system from the
 It needs a compositor for the see-through corners (Xfce, Cinnamon, KDE and GNOME have one
 built in; in Xfce it's *Window Manager Tweaks → Compositor*). For media it uses MPRIS (any
 player that shows media controls), for the volume `pactl` (PulseAudio or PipeWire), and `curl`
-for calendars; all are there on usual desktops.
+for calendars, weather and prayer times; all are there on usual desktops. Choosing a picture or a
+sound file uses `zenity` or `kdialog`. An own sound for prayers is played by `mpv`, `ffplay`,
+`pw-play` or `paplay`, whichever is there (the last two know fewer kinds of files).
 
 ## Using it
 
@@ -85,6 +101,22 @@ Right-click the tray icon:
 - **Always show the pill** – a clock when nothing is going on, or else nothing at all.
 - **Hide over full-screen programs** – step aside for films, games and presentations.
 - **Chime when a timer ends**, **Start at login**, **Settings…**, **Quit**.
+
+### Weather and prayer times
+
+Both need your city: search for it, or press **Find my city**. Nothing is asked of any web
+service before you do one of the two. After that:
+
+| Service | What it gets | When |
+|---|---|---|
+| [Open-Meteo](https://open-meteo.com) | the name you search for; your city's place, rounded to about a kilometre | when you search; while Home or Weather is open, at most every 30 minutes |
+| [BigDataCloud](https://www.bigdatacloud.com) | only your internet address, as every website does | when you press **Find my city** |
+| [myQuran](https://api.myquran.com) (Kemenag) | which regency | for prayer times in Indonesia, about once a month |
+| [e-Solat](https://www.e-solat.gov.my) (JAKIM) | which zone | for prayer times in Malaysia, about once a year |
+
+For other countries there is no official source here: write the five times yourself (the pen on
+the page). You can do that in Indonesia and Malaysia, too. In Malaysia the app guesses the zone
+from the district; the arrows beside it choose another one of the state.
 
 ### Settings
 
@@ -133,8 +165,19 @@ The window keeps the settings in a small text file, which you can also edit by h
   "pomodoro_break": 5,
   "pomodoro_long_break": 15,
   "pomodoro_rounds": 4,
+  "water_goal": 2000,
+  "water_glass": 200,
+  "water_reminders": false,
+  "water_every": 60,
+  "active_from": 8,
+  "active_to": 22,
+  "reminder_sound": true,
+  "prayer_reminders": true,
+  "prayer_before": 0,
+  "prayer_sound": "tone",
+  "home_layout": "daily",
   "open_on": "hover",
-  "page_order": ["music", "focus", "calendar"],
+  "page_order": ["home", "music", "focus", "water", "tasks", "calendar", "prayer", "reminder", "weather"],
   "hidden_pages": [],
   "open_last_page": false,
   "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "" }
@@ -154,6 +197,11 @@ the battery or a running timer for a moment every ten minutes (not with `hidden`
 `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
 a turning record) or `cover`.
 
+`water_goal` and `water_glass` are in millilitres, `water_every` in minutes. `active_from` and
+`active_to` are the hours in which water and your own note may remind you (22.5 is half past
+ten in the evening). `prayer_before` reminds so many minutes early as well (0: not);
+`prayer_sound` is `tone`, `none` or the path of a sound file. `home_layout` is `daily` or `work`.
+
 `open_on` is `hover` (rest the pointer on the pill, or click it) or `click`. `page_order` and
 `hidden_pages` arrange the pages of the opened notch; with `open_last_page` it opens on the
 page you used last.
@@ -166,6 +214,9 @@ Super, or an F key.
 once more at half of it (0 turns it off). `timer_minutes` are the timer lengths offered in the
 pill (as many as fit) and the menu; the `pomodoro_` settings are in minutes, and
 `pomodoro_rounds` is how many focus rounds come before the long break.
+
+What you write on the pages (tasks, water, the note, your cities, imported calendars) is kept in
+`~/.local/share/creative-island` (Linux) or `%LOCALAPPDATA%\creative-island` (Windows).
 
 ### From scripts
 
@@ -221,7 +272,14 @@ src/media/        per system: what's playing
                     Linux   MPRIS over D-Bus (zbus)
                     Windows Global System Media Transport Controls (WinRT)
 src/volume.rs     per system: pactl / Windows endpoint volume
-src/calendar.rs   iCal links: events, repeats (rrule), Windows time zone names
+src/pages/        the pages of the opened notch, one file each
+src/ui/           the controls they are made of
+src/focus.rs, water.rs, tasks.rs, note.rs, weather.rs, place.rs, prayer.rs
+                  what the pages know (no drawing)
+src/remind.rs     when to remind of what
+src/online.rs, net.rs    questions for web services (curl)
+src/store.rs      files in the data folder
+src/calendar.rs   iCal links and files: events, repeats (rrule), Windows time zone names
 src/brightness.rs per system: backlight files / WMI
 src/battery.rs    per system: power supply files / GetSystemPowerStatus
 src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)

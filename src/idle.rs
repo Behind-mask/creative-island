@@ -45,9 +45,13 @@ pub enum Glance {
     Time,
     Battery,
     Focus,
+    /// Drunk today.
+    Water,
+    /// How many tasks are done.
+    Tasks,
 }
 
-const GLANCES: [Glance; 3] = [Glance::Time, Glance::Battery, Glance::Focus];
+const GLANCES: [Glance; 5] = [Glance::Time, Glance::Battery, Glance::Focus, Glance::Tasks, Glance::Water];
 
 pub struct Idle {
     pub times: Times,

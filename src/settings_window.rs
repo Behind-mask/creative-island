@@ -8,8 +8,8 @@ use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::hotkeys;
-use crate::i18n::{self, duration, t, tf, tn, Lang};
-use crate::pages::{arrange, minutes, PageId};
+use crate::i18n::{self, duration, minutes, t, tf, tn, Lang};
+use crate::pages::{arrange, PageId};
 use crate::settings::Settings;
 use crate::ui::textfield::{Clip, TextField, Typed};
 use crate::ui::theme::Theme;
@@ -31,6 +31,10 @@ const SHORT: [f64; 8] = [2.0, 3.0, 4.0, 5.0, 8.0, 10.0, 15.0, 30.0];
 const MINUTES: [f64; 12] = [1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 45.0, 60.0, 90.0];
 const ROUNDS: [f64; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
 const PERCENT: [f64; 9] = [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0];
+const GOALS: [f64; 11] = [1000.0, 1250.0, 1500.0, 1750.0, 2000.0, 2250.0, 2500.0, 3000.0, 3500.0, 4000.0, 5000.0];
+const GLASSES: [f64; 9] = [100.0, 150.0, 200.0, 250.0, 300.0, 330.0, 400.0, 500.0, 750.0];
+const BEFORE: [f64; 6] = [0.0, 5.0, 10.0, 15.0, 20.0, 30.0];
+const EVERY: [f64; 8] = [15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0];
 const GAPS: [f64; 13] = [0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 60.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,14 +45,16 @@ pub enum Section {
     Shortcuts,
     Music,
     Timer,
+    Reminders,
+    Prayer,
     Calendar,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 8] = [
+    const ALL: [Section; 10] = [
         Section::General, Section::Appearance, Section::Pages, Section::Shortcuts, Section::Music, Section::Timer,
-        Section::Calendar, Section::About,
+        Section::Reminders, Section::Prayer, Section::Calendar, Section::About,
     ];
 
     fn look(self) -> (&'static str, Icon) {
@@ -59,6 +65,8 @@ impl Section {
             Section::Shortcuts => ("settings.shortcuts", Icon::Sliders),
             Section::Music => ("settings.music", Icon::Note),
             Section::Timer => ("timer", Icon::Alarm),
+            Section::Reminders => ("settings.reminders", Icon::Bell),
+            Section::Prayer => ("page.prayer", Icon::Moon),
             Section::Calendar => ("settings.calendar", Icon::Calendar),
             Section::About => ("settings.about", Icon::Info),
         }
@@ -73,6 +81,8 @@ pub struct Shown<'a> {
     pub pages: Vec<PageId>,
     pub autostart: bool,
     pub pinned: bool,
+    /// A prayer sound is playing.
+    pub sounding: bool,
     /// How reading the calendars went.
     pub calendars: String,
     pub key_faults: &'a [hotkeys::Fault],
@@ -86,7 +96,11 @@ pub enum Ask {
     Autostart(bool),
     TogglePin,
     AddCalendar(String),
+    ImportCalendar,
     ReadCalendars,
+    ChooseSound,
+    /// Play the prayer sound, or stop it.
+    TrySound,
     OpenFile,
     OpenUrl(String),
 }
@@ -292,6 +306,12 @@ impl SettingsWindow {
         }
     }
 
+    pub fn show(&mut self, s: Section) {
+        (self.section, self.scroll, self.key_fault) = (s, 0.0, None);
+        self.link.focus(false);
+        self.dirty = true;
+    }
+
     /// The link was good: make room for another one.
     pub fn link_added(&mut self, e: &mut TextEngine) {
         self.link.set_text("", e);
@@ -392,6 +412,8 @@ impl SettingsWindow {
                 rows.number("option.battery_low", low as f64, text, &PERCENT, |v| Act::BatteryLow(v as u8));
             }
             Section::Timer => timer(&mut rows, shown),
+            Section::Reminders => reminders(&mut rows, shown),
+            Section::Prayer => prayer(&mut rows, shown),
             Section::Calendar => self.calendar(&mut rows, shown, now),
             Section::About => about(&mut rows, shown),
         }
@@ -454,6 +476,10 @@ impl SettingsWindow {
         }
         rows.y = at(order.len()) + GAP;
         rows.switch("pages.last", Some("pages.last_hint"), s.open_last_page, Act::Flip(|s| &mut s.open_last_page));
+        rows.choice("home_layout", &[
+            ("home.daily", Act::Change(|s| s.home_layout = "daily".into())),
+            ("home.work", Act::Change(|s| s.home_layout = "work".into())),
+        ], (s.home_layout == "work") as usize);
     }
 
     fn shortcuts(&mut self, rows: &mut Rows, shown: &Shown) {
@@ -490,7 +516,8 @@ impl SettingsWindow {
         rows.switch("option.show_meetings", None, s.show_meetings, Act::Flip(|s| &mut s.show_meetings));
         for (i, url) in s.calendars.iter().enumerate() {
             // only where it is: the whole link is as good as a password
-            let host = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest).split(['/', '?']).next().unwrap_or("");
+            let host = crate::calendar::file_name(url)
+                .unwrap_or_else(|| url.split_once("://").map_or(url.as_str(), |(_, rest)| rest).split(['/', '?']).next().unwrap_or(""));
             let label = t("calendar.remove");
             let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
             let (right, cy) = rows.row(&format!("{}. {host}", i + 1), None, None, w);
@@ -504,6 +531,10 @@ impl SettingsWindow {
         rows.ui.pill_button(rows.x + rows.w - w, rows.y + 4.0, 34.0, None, add, accent, Act::AddLink);
         rows.y += 34.0 + 12.0;
         rows.note(t("calendar.link_hint"));
+        let label = t("calendar.choose");
+        let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
+        let (right, cy) = rows.row(t("calendar.import"), Some(t("calendar.import_hint")), None, w);
+        rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(Ask::ImportCalendar));
         rows.note(&shown.calendars);
         if !s.calendars.is_empty() {
             let label = t("calendar.refresh");
@@ -712,6 +743,46 @@ fn timer(rows: &mut Rows, shown: &Shown) {
     rows.number("pomodoro.rounds", n as f64, n.to_string(), &ROUNDS, |v| Act::Rounds(v as u32));
 }
 
+fn reminders(rows: &mut Rows, shown: &Shown) {
+    let s = shown.settings;
+    rows.heading(t("page.water"));
+    let ml = |v: f64| tf("water.ml", &[("n", &v.to_string())]);
+    rows.number("option.water_goal", s.water_goal, ml(s.water_goal), &GOALS, |v| Act::Set(|s| &mut s.water_goal, v));
+    rows.number("option.water_glass", s.water_glass, ml(s.water_glass), &GLASSES, |v| Act::Set(|s| &mut s.water_glass, v));
+    rows.switch("option.water_reminders", Some("option.water_reminders_hint"), s.water_reminders, Act::Flip(|s| &mut s.water_reminders));
+    let every = duration(s.water_every * 60.0);
+    rows.number("reminder.every", s.water_every, every, &EVERY, |v| Act::Set(|s| &mut s.water_every, v));
+    rows.heading(t("settings.reminders_when"));
+    let hours: Vec<f64> = (0..48).map(|i| i as f64 / 2.0).collect();
+    let clock = |h: f64| crate::days::hm((h * 60.0).round().max(0.0) as u32);
+    rows.number("option.active_from", s.active_from, clock(s.active_from), &hours, |v| Act::Set(|s| &mut s.active_from, v));
+    rows.number("option.active_to", s.active_to, clock(s.active_to), &hours, |v| Act::Set(|s| &mut s.active_to, v));
+    rows.note(t("option.active_hint"));
+    rows.switch("option.reminder_sound", None, s.reminder_sound, Act::Flip(|s| &mut s.reminder_sound));
+}
+
+fn prayer(rows: &mut Rows, shown: &Shown) {
+    let s = shown.settings;
+    rows.switch("option.prayer_reminders", None, s.prayer_reminders, Act::Flip(|s| &mut s.prayer_reminders));
+    let before = if s.prayer_before > 0.0 { duration(s.prayer_before * 60.0) } else { t("prayer.not_before").into() };
+    rows.number("option.prayer_before", s.prayer_before, before, &BEFORE, |v| Act::Set(|s| &mut s.prayer_before, v));
+    let file = s.prayer_file();
+    rows.choice("prayer.sound", &[
+        ("prayer.tone", Act::Change(|s| s.prayer_sound = "tone".into())),
+        ("prayer.own", Act::Ask(Ask::ChooseSound)),
+        ("prayer.silent", Act::Change(|s| s.prayer_sound = "none".into())),
+    ], if file.is_some() { 1 } else if s.prayer_sound == "none" { 2 } else { 0 });
+    if let Some(f) = file {
+        let label = if shown.sounding { t("prayer.stop") } else { t("prayer.try") };
+        let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
+        let name = std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (right, cy) = rows.row(&name, None, None, w);
+        rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(Ask::TrySound));
+    }
+    rows.note(t("prayer.sound_hint"));
+    rows.note(t("prayer.sources"));
+}
+
 fn about(rows: &mut Rows, shown: &Shown) {
     let th = *rows.ui.theme;
     rows.ui.label("creative-island", rows.x + 2.0, rows.y + 8.0, 12.0, true, th.text, None, Align::Left);
@@ -844,6 +915,7 @@ mod tests {
 
     fn shown(s: &Settings) -> Shown<'_> {
         Shown {
+            sounding: false,
             settings: s,
             theme: Theme::dark(),
             pages: vec![PageId::Music, PageId::Focus, PageId::Calendar],

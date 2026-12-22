@@ -134,8 +134,8 @@ Sizes in points, bottom corner radius 40, top edge flush with the screen (square
   (The site claims 2.8 MB / 0.6 % and 32.3 MB / 1.9 %.)
   Measured at rest on 22 Dec 2026 (virtual screen, no tray, 60 s): 18.8 MB, 0.5 % with the clock and
   0.55 % with the eyes.
-- Glances over full screen show time, battery and timer (`idle.rs`, `Glance`). Tasks and water join
-  them with their pages (02-04, 02-03).
+- Glances over full screen show time, battery and timer (`idle.rs`, `Glance`). So do the
+  tasks and the water of the day, once there are any.
 
 ## 4. Architecture
 
@@ -186,6 +186,11 @@ Each plan owns its page file and model; 02-08 registers and joins them.
 | 02-06 Weather | 1 | `pages/weather.rs`, `weather.rs` | Open-Meteo search and forecast; 30 min cache; stars; stale data labelled when offline | Tests on saved responses |
 | 02-07 Prayer | 1 | `pages/prayer.rs`, `prayer.rs` | myQuran v3 (v2 and v3 both answered; the v3 city id is a hash), JAKIM zones, month cache, manual mode, Open-Meteo for villages, BigDataCloud for detected location after consent, sounds | Tests on saved responses; after Isha comes tomorrow's Fajr |
 | 02-08 Home, joining | 2 | `pages/home.rs`, `pages/mod.rs`, `sysinfo.rs` | Daily, Work and wide layouts from shared models; CPU, RAM, battery. The clipboard tile joins in 03-05 | Snapshot test of every page; tap +200 ml on Home, Water agrees |
+
+Phase 2, 22 Dec 2026: built and tried on a private screen. Release build at rest 0.5 % CPU and 21.7 MB
+(over the 20 MB goal: for 08-02), Home and Calendar open 1.3 to 2 %, Music with the record more than the
+goal of 3 % (08-02). No adhan comes with the app: people choose a file of their own. Not tried on a
+Windows computer yet, only compiled for it.
 
 ### Phase 3: Connected features (after 2)
 | Plan | Wave | Files | What to do | Verify |
@@ -251,4 +256,4 @@ Each plan owns its page file and model; 02-08 registers and joins them.
 | R3 | A notification-type X11 window may not get the keyboard | In 01-04, on Xfce, KDE and GNOME/XWayland | Set the input focus directly, or a separate input window. **Xfce, 22 Dec 2026: setting the focus directly works, both ways; a click took the keyboard until the window's `input` hint was off. KDE and GNOME not tried** |
 | R4 | Drawing on the CPU at 1000 pt, scale 2, 60 fps | In 01-03: frame time over 8 ms fails | Repaint only changed parts; then a GPU presenter. **22 Dec 2026, i5-6200U on power saving, virtual screen: repainting parts is in. Still over 8 ms: 8 of 187 frames at scale 1 (longest 18 ms), 36 of 173 at scale 2 (longest 37 ms), while opening, closing and changing page. Open for a GPU presenter** |
 | R5 | Windows features can be built by CI but not tried on the Linux development machine | Needs a Windows 10 and an 11 machine or VM from phase 4 | Those plans stay unverified: do not call them done |
-| R6 | cosmic-text 0.19 loses a number that begins a right-to-left line ("5 دقائق") | Found in 01-06. Labels: a zero-width mark goes in front (`draw::marked`). Text fields: not handled, the text would change | Before 02-04 (Tasks) and a release with Arabic: check a newer cosmic-text, or fix it there |
+| R6 | cosmic-text 0.19 loses a number that begins a right-to-left line ("5 دقائق") | Found in 01-06. Labels: a zero-width mark goes in front (`draw::marked`). Text fields: the marks are put in only while the picture is drawn (02-04) | Done. With a newer cosmic-text: check whether both can go |

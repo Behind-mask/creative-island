@@ -42,7 +42,8 @@ pub struct App {
     text: TextEngine,
     media_tx: Option<Sender<MediaCmd>>,
     volume_tx: Option<Sender<volume::Set>>,
-    cal_tx: Option<Sender<Vec<String>>>,
+    cal_tx: Option<Sender<calendar::Ask>>,
+    online_tx: Option<Sender<crate::online::Ask>>,
     tray: Option<Tray>,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
@@ -57,9 +58,12 @@ pub struct App {
     key_faults: Vec<Fault>,
     keys_wait: bool, // off while a new one is chosen
     settings_window: Option<(WindowId, SettingsWindow)>,
+    show_section: Option<settings_window::Section>, // open the Settings there
     settings_frame: Instant, // its next one, while the caret blinks
     autostart: bool,
     calendars: CalendarStatus,
+    sound: Option<crate::sound::Player>, // of a prayer
+    month: Option<chrono::NaiveDate>, // the one the calendars were asked for
     system_dark: Option<bool>, // how the desktop is
     watching_theme: bool,
     keyboard: bool,             // we asked for it, for a field
@@ -130,6 +134,7 @@ impl App {
             media_tx: None,
             volume_tx: None,
             cal_tx: None,
+            online_tx: None,
             tray: None,
             media: None,
             meetings: Vec::new(),
@@ -144,9 +149,12 @@ impl App {
             key_faults: Vec::new(),
             keys_wait: false,
             settings_window: None,
+            show_section: None,
             settings_frame: now,
             autostart: false,
             calendars: CalendarStatus::default(),
+            sound: None,
+            month: None,
             system_dark: None,
             watching_theme: false,
             keyboard: false,
@@ -199,6 +207,9 @@ impl App {
         }
         self.hotkeys = Some(Hotkeys::new(self.tx.clone()));
         self.apply_settings(None);
+        for w in self.island.cx.load() {
+            eprintln!("creative-island: {w}");
+        }
         self.island.warm_up(self.scale() as f32, &mut self.text);
         for c in std::mem::take(&mut self.pending) {
             self.command(c, el);
@@ -230,6 +241,7 @@ impl App {
         let s = &self.settings;
         self.island.clock = s.shows_clock();
         self.island.glances = s.glances;
+        self.island.cx.work = s.home_layout == "work";
         self.island.cx.vinyl = s.music_look != "cover";
         self.island.set_idle_times(s.idle.times());
         self.island.set_theme(theme::choose(&s.theme, self.system_dark));
@@ -237,10 +249,22 @@ impl App {
             self.watching_theme = true;
             platform::watch_theme(self.tx.clone());
         }
-        self.island.set_timer_options(s.timers(), s.plan());
+        self.island.set_plan(s.plan());
+        let cx = &mut self.island.cx;
+        (cx.water.goal, cx.water.glass) = (s.water_goal.clamp(100.0, 20_000.0) as u32, s.water_glass.clamp(10.0, 5000.0) as u32);
+        cx.water.every = s.water_every.max(1.0) * 60.0;
+        cx.water.set_reminders(s.water_reminders, crate::island::unix_now());
+        cx.remind.hours = s.hours();
+        (cx.prayer.remind, cx.prayer.before) = (s.prayer_reminders, s.prayer_before.clamp(0.0, 120.0) * 60.0);
+        cx.prayer.long_sound = s.prayer_file().is_some();
         self.island.top = s.top_gap.clamp(0.0, 60.0);
         self.island.set_media(if s.show_media { self.media.clone() } else { None });
         self.island.cx.meetings = if s.show_meetings { self.meetings.clone() } else { Vec::new() };
+        self.island.cx.calendar.any = !s.calendars.is_empty();
+        if !s.show_meetings {
+            self.island.cx.calendar.events.clear();
+        }
+        self.month = None; // ask again
         self.island.open_on_hover = s.open_on != "click";
         self.island.open_last_page = s.open_last_page;
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
@@ -250,7 +274,7 @@ impl App {
         self.island.touch();
         if old.is_some_and(|o| o.calendars != s.calendars) {
             if let Some(c) = &self.cal_tx {
-                let _ = c.send(s.calendars.clone());
+                let _ = c.send(calendar::Ask::Links(s.calendars.clone()));
             }
         }
         if i18n::choose(&s.language) {
@@ -284,6 +308,9 @@ impl App {
 
     /// Use changed settings and keep them.
     fn change_settings(&mut self, new: Settings) {
+        for gone in self.settings.calendars.iter().filter(|c| !new.calendars.contains(c)) {
+            calendar::drop_file(gone);
+        }
         let old = std::mem::replace(&mut self.settings, new);
         self.save();
         self.apply_settings(Some(&old));
@@ -291,10 +318,36 @@ impl App {
 
     /// Whether it was a calendar link (it may be there already).
     fn add_calendar(&mut self, text: &str) -> bool {
+        let path = std::path::Path::new(text.trim().trim_start_matches("file://"));
+        if path.is_absolute() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ics")) {
+            self.import_calendar(path);
+            return true;
+        }
         let Some(url) = settings::calendar_link(text) else {
             self.announce(t("calendar.bad_link"), t("calendar.bad_link_hint"), "calendar", "");
             return false;
         };
+        self.new_calendar(url);
+        true
+    }
+
+    /// Play this file, or stop what is playing.
+    fn play(&mut self, file: Option<&str>) {
+        self.sound = None; // (stops it)
+        self.sound = file.map(|f| crate::sound::Player::start(f, self.tx.clone()));
+        self.island.cx.prayer.sounding = self.sound.is_some();
+        self.island.touch();
+        self.refresh_settings_window();
+    }
+
+    fn import_calendar(&mut self, path: &std::path::Path) {
+        match calendar::take_file(path) {
+            Ok(entry) => self.new_calendar(entry),
+            Err(e) => self.announce(t("pick.failed"), &e, "calendar", ""),
+        }
+    }
+
+    fn new_calendar(&mut self, url: String) {
         if self.settings.calendars.contains(&url) {
             self.announce(t("calendar.known"), t("calendar.known_hint"), "calendar", "");
             self.refresh_calendars();
@@ -305,7 +358,6 @@ impl App {
             self.change_settings(new);
             self.announce(t("calendar.added"), t("calendar.added_hint"), "calendar", "");
         }
-        true
     }
 
     fn set_autostart(&mut self, on: bool) {
@@ -411,6 +463,7 @@ impl App {
                 w.dirty = true;
             }
             WindowEvent::ThemeChanged(t) => return self.desktop_is(t == winit::window::Theme::Dark),
+            WindowEvent::DroppedFile(path) => return self.import_calendar(&path),
             WindowEvent::Focused(false) => w.lost_keyboard(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::CursorMoved { position, .. } => w.moved(Some(points(position)), &mut self.text),
@@ -457,6 +510,12 @@ impl App {
                         w.link_added(&mut self.text);
                     }
                 }
+            }
+            Some(Ask::ImportCalendar) => crate::pick::start(crate::pick::What::Calendar, self.tx.clone()),
+            Some(Ask::ChooseSound) => crate::pick::start(crate::pick::What::Sound, self.tx.clone()),
+            Some(Ask::TrySound) => {
+                let file = self.settings.prayer_file().filter(|_| self.sound.is_none()).map(str::to_string);
+                self.play(file.as_deref());
             }
             Some(Ask::ReadCalendars) => self.refresh_calendars(),
             Some(Ask::OpenFile) => {
@@ -578,10 +637,7 @@ impl App {
             }
             "cal:refresh" => self.refresh_calendars(),
             "cal:clear" => {
-                let old = self.settings.clone();
-                self.settings.calendars.clear();
-                self.save();
-                self.apply_settings(Some(&old));
+                self.change_settings(Settings { calendars: Vec::new(), ..self.settings.clone() });
             }
             "autostart" => self.set_autostart(!sys::autostart_enabled()),
             "settings" => self.command(Command::OpenSettings, el),
@@ -592,7 +648,7 @@ impl App {
 
     fn refresh_calendars(&self) {
         if let Some(c) = &self.cal_tx {
-            let _ = c.send(self.settings.calendars.clone());
+            let _ = c.send(calendar::Ask::Links(self.settings.calendars.clone()));
         }
     }
 
@@ -602,6 +658,9 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        for w in self.island.cx.keep() {
+            eprintln!("creative-island: {w}");
+        }
         let m = settings::modified();
         if m != self.settings_mtime {
             self.settings_mtime = m;
@@ -683,7 +742,22 @@ impl App {
                 }
             }
             Some(Outcome::OpenUrl(u)) => sys::open_url(&u),
-            None => {}
+            Some(Outcome::PomodoroFocus(m)) => {
+                let new = Settings { pomodoro_focus: m, ..self.settings.clone() };
+                self.change_settings(new);
+            }
+            Some(Outcome::WaterReminders(on)) => {
+                let new = Settings { water_reminders: on, ..self.settings.clone() };
+                self.change_settings(new);
+            }
+            Some(Outcome::Settings(s)) => self.show_section = Some(s),
+            Some(Outcome::Pick(what)) => crate::pick::start(what, self.tx.clone()),
+            Some(Outcome::Work(on)) => {
+                let home_layout = if on { "work" } else { "daily" }.into();
+                self.change_settings(Settings { home_layout, ..self.settings.clone() });
+            }
+            Some(Outcome::Silence) => self.play(None),
+            Some(Outcome::GoTo(_) | Outcome::On(..)) | None => {} // (the island did it)
         }
     }
 
@@ -842,6 +916,27 @@ impl ApplicationHandler<AppEvent> for App {
                     self.island.touch();
                 }
             }
+            AppEvent::Month(m, events) => {
+                let v = &mut self.island.cx.calendar;
+                if self.settings.show_meetings {
+                    (v.loaded, v.events) = (Some(m), events);
+                    self.island.touch();
+                }
+            }
+            AppEvent::Online(a) => {
+                self.island.cx.answer(a);
+                self.island.touch();
+            }
+            AppEvent::SoundFile(Ok(file)) => self.change_settings(Settings { prayer_sound: file, ..self.settings.clone() }),
+            AppEvent::SoundFile(Err(e)) => self.announce(t("pick.failed"), &e, "", ""),
+            AppEvent::SoundOver(result) => {
+                self.play(None);
+                if let Err(e) = result {
+                    self.announce(t("sound.failed"), &e, "", "");
+                }
+            }
+            AppEvent::CalendarFile(Ok(entry)) => self.new_calendar(entry),
+            AppEvent::CalendarFile(Err(e)) => self.announce(t("pick.failed"), &e, "calendar", ""),
             AppEvent::CalendarStatus(s) => {
                 if let Some(t) = &self.tray {
                     t.calendar_status(&s.text());
@@ -849,6 +944,11 @@ impl ApplicationHandler<AppEvent> for App {
                 self.calendars = s;
                 self.refresh_settings_window();
             }
+            AppEvent::Picture(Ok(p)) => {
+                self.island.cx.note.picture = Some(p);
+                self.island.touch();
+            }
+            AppEvent::Picture(Err(e)) => self.announce(t("pick.failed"), &e, "", ""),
             AppEvent::SystemTheme { dark } => self.desktop_is(dark),
             AppEvent::Menu(id) => self.menu(&id, el),
             AppEvent::Hotkey(id) => match self.hotkeys.as_ref().and_then(|h| h.what(id)) {
@@ -862,8 +962,16 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if self.quit {
+            self.island.cx.keep();
             el.exit();
             return;
+        }
+        if let Some(s) = self.show_section.take() {
+            self.open_settings(el);
+            if let Some((_, w)) = &mut self.settings_window {
+                w.show(s);
+            }
+            self.refresh_settings_window();
         }
         let now = Instant::now();
         if let Some(st) = &mut self.stats {
@@ -899,20 +1007,42 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
         let mut step = self.island.step(now);
+        let bells = std::mem::take(&mut step.bells);
+        let prayer = bells.iter().any(|b| matches!(b.kind, crate::remind::Kind::Prayer(_)));
+        let others = bells.iter().any(|b| !matches!(b.kind, crate::remind::Kind::Prayer(_)));
+        if let Some(file) = self.settings.prayer_file().filter(|_| prayer).map(str::to_string) {
+            self.play(Some(&file));
+        }
+        let tone = prayer && self.settings.prayer_sound == "tone";
+        if tone || (others && self.settings.reminder_sound) || (step.chime && self.settings.timer_sound) {
+            sys::chime();
+        }
+        let news = step.notice.is_some() || !bells.is_empty();
+        for b in bells {
+            self.island.ring(b, &mut self.text);
+        }
+        for ask in self.island.asks() {
+            let tx = self.online_tx.get_or_insert_with(|| crate::online::start(self.tx.clone()));
+            let _ = tx.send(ask);
+        }
+        if let Some(m) = self.island.wants_month().filter(|m| self.month != Some(*m)) {
+            if let Some(c) = &self.cal_tx {
+                self.month = Some(m);
+                let _ = c.send(calendar::Ask::Month(m));
+            }
+        }
         if let Some((title, body, colour)) = step.notice.take() {
             self.announce(&title, &body, "alarm", colour);
+        }
+        if news {
             // look again before drawing, so the message is the first thing to show
-            let (chime, opened, closed) = (step.chime, step.opened, step.closed);
+            let (opened, closed) = (step.opened, step.closed);
             step = self.island.step(now);
-            step.chime |= chime;
             step.opened |= opened;
             step.closed |= closed;
         }
         if let Some(st) = &mut self.stats {
             st.moving += (step.moving && step.redraw) as u32;
-        }
-        if step.chime && self.settings.timer_sound {
-            sys::chime();
         }
         if step.opened {
             if let Some(m) = &self.media_tx {
@@ -972,6 +1102,7 @@ fn shown<'a>(
         pages: island.all_pages(),
         autostart,
         pinned: island.pinned(),
+        sounding: island.cx.prayer.sounding,
         calendars: calendars.text(),
         key_faults,
         file: settings::path().display().to_string(),

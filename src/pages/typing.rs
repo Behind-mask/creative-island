@@ -1,5 +1,4 @@
-//! Only to try typing until the first page that needs it is there (Tasks, whose place it
-//! takes): shown when CREATIVE_ISLAND_TRY_TYPING is set.
+//! For the tests of the keyboard: a page with a field of one line and one of several.
 
 use std::time::Duration;
 
@@ -40,7 +39,7 @@ impl Page for Typing {
         self.line.frame_every().or(self.block.frame_every())
     }
 
-    fn fields(&mut self) -> Vec<&mut TextField> {
+    fn fields(&mut self, _cx: &Cx) -> Vec<&mut TextField> {
         vec![&mut self.line, &mut self.block]
     }
 
