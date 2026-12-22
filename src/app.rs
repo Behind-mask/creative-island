@@ -695,7 +695,7 @@ impl App {
         let inside_window = local.filter(|(x, y)| (0.0..win.0).contains(x) && (0.0..win.1).contains(y));
         self.island.set_pointer(inside_window, now);
         self.island.look_toward(local);
-        let on_pill = inside_window.is_some_and(|(x, y)| self.island.hit_pill(x, y))
+        let on_pill = inside_window.is_some_and(|(x, y)| self.island.takes(x, y))
             || self.island.holding();
         if let Some(n) = self.notch_mut() {
             n.click_through(!on_pill);

@@ -185,6 +185,63 @@ fn waits_for_the_window() {
     assert_eq!(r.i.pill_rect().2, HOME.0);
 }
 
+/// The pointer on the right arrow of the wide Home page, which is then pressed.
+fn next_from_home(r: &mut Run) -> (f32, f32) {
+    r.open();
+    assert_eq!(r.i.page, PageId::Home);
+    let a = r.i.hits.iter().filter(|h| matches!(h.action(0.0, 0.0), Action::Turn(1))).last().expect("an arrow").rect;
+    let at = (a.x + a.w / 2.0, a.y + a.h / 2.0);
+    r.i.set_pointer(Some(at), r.t);
+    r.i.click(at.0, at.1, false);
+    rest(r, at, 2000);
+    at
+}
+
+/// The pointer stays where it is, as the app tells again and again.
+fn rest(r: &mut Run, at: (f32, f32), ms: u64) {
+    for _ in 0..ms / 16 {
+        r.i.set_pointer(Some(at), r.t);
+        r.ms(16);
+    }
+}
+
+#[test]
+fn stays_open_when_the_next_page_is_smaller() {
+    let mut r = Run::new(Island::new());
+    let at = next_from_home(&mut r);
+    let second = r.i.shown[1];
+    assert_eq!((r.i.mode, r.i.page), (Some(Mode::Open), second));
+    assert!(!r.i.hit_pill(at.0, at.1), "beside the smaller page");
+    // the same arrow again, without moving
+    assert!(r.i.takes(at.0, at.1));
+    r.i.click(at.0, at.1, false);
+    rest(&mut r, at, 2000);
+    assert_eq!((r.i.mode, r.i.page), (Some(Mode::Open), r.i.shown[2]));
+    // and the wheel
+    r.i.wheel(1.0, r.t);
+    rest(&mut r, at, 2000);
+    assert_eq!((r.i.mode, r.i.page), (Some(Mode::Open), r.i.shown[3]));
+    // on the way to the page: still open, but clicks there are for the window below
+    let way = (at.0 - 60.0, at.1);
+    assert!(!r.i.takes(way.0, way.1));
+    rest(&mut r, way, 1000);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+    // once on the page only the page counts
+    r.point(0.0, 100.0);
+    r.ms(500);
+    rest(&mut r, at, 1000);
+    assert_ne!(r.i.mode, Some(Mode::Open));
+}
+
+#[test]
+fn closes_when_the_pointer_leaves_after_a_page_change() {
+    let mut r = Run::new(Island::new());
+    next_from_home(&mut r);
+    r.i.set_pointer(None, r.t);
+    r.ms(1000);
+    assert_ne!(r.i.mode, Some(Mode::Open));
+}
+
 #[test]
 fn a_click_only_when_asked_so() {
     let mut r = Run::new(Island::new());
