@@ -14,6 +14,8 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt, Gravity, InputFocus, PropMode, Window as XWindow,
 };
+use x11rb::protocol::shape::{self, ConnectionExt as _};
+use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
 use x11rb::properties::WmHints;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -152,8 +154,22 @@ pub fn reserved_top() -> Option<i32> {
     r.value32()?.nth(1).map(|y| y as i32)
 }
 
-pub fn set_click_through(window: &Window, on: bool) {
-    let _ = window.set_cursor_hittest(!on);
+/// The parts of the window (pixels: x, y, width, height) that take clicks and touches; the rest
+/// lets them through. The X server keeps to it by itself, so a finger, which gives no sign before
+/// it lands, gets there too.
+pub fn set_click_areas(window: &Window, areas: &[(i32, i32, u32, u32)], _pointer_beside: bool) {
+    let (Some(c), Some(id)) = (self::x(), xid(window)) else {
+        let _ = window.set_cursor_hittest(!areas.is_empty());
+        return;
+    };
+    let small = |v: u32| v.min(u16::MAX as u32) as u16;
+    let r: Vec<Rectangle> = areas.iter()
+        .map(|a| Rectangle { x: a.0 as i16, y: a.1 as i16, width: small(a.2), height: small(a.3) })
+        .collect();
+    if let Ok(done) = c.conn.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &r) {
+        done.ignore_error(); // the window may be gone by now
+    }
+    let _ = c.conn.flush();
 }
 
 /// Where the pointer is on the whole screen, in pixels.

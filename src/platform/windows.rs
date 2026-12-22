@@ -74,8 +74,12 @@ pub fn prepare_window(window: &Window, kind: Kind) {
     }
 }
 
-pub fn set_click_through(window: &Window, on: bool) {
-    set_ex_style(window, Some(on));
+/// Which parts of the window take clicks and touches. Windows lets them through by itself where
+/// the picture is see-through, but not in the shadow: with the pointer beside the pill
+/// (`pointer_beside`) everything goes through. A finger gives no sign before it lands, so
+/// otherwise the window has to be ready for it.
+pub fn set_click_areas(window: &Window, areas: &[(i32, i32, u32, u32)], pointer_beside: bool) {
+    set_ex_style(window, Some(areas.is_empty() || pointer_beside));
 }
 
 /// Here nothing pushes the window away from its place.
