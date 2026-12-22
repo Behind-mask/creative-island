@@ -1,0 +1,61 @@
+//! creative-island: a pill at the top centre of the screen, in the spirit of the "island"
+//! around a phone's camera or a MacBook's notch. It shows what is playing, a timer, the
+//! volume when it changes and your next meeting, and opens when you rest the pointer on it.
+//! Runs on Windows, macOS and Linux (X11).
+
+#![cfg_attr(windows, windows_subsystem = "windows")] // no console window on Windows
+
+mod app;
+mod calendar;
+mod draw;
+mod ipc;
+mod island;
+mod media;
+mod model;
+mod platform;
+mod settings;
+mod sys;
+mod tray;
+mod volume;
+
+use winit::event_loop::EventLoop;
+
+use model::AppEvent;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = match ipc::parse(&args) {
+        Ok(c) => c,
+        Err(msg) => {
+            println!("{msg}");
+            let asked = args.iter().any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-V"));
+            std::process::exit(if asked { 0 } else { 2 });
+        }
+    };
+    let listener = match ipc::claim(cmd.as_ref()) {
+        ipc::Start::Handed => return,
+        ipc::Start::First(l) => l,
+    };
+    if matches!(cmd, Some(model::Command::Quit)) {
+        return; // nothing to quit
+    }
+
+    let mut builder = EventLoop::<AppEvent>::with_user_event();
+    platform::event_loop_options(&mut builder);
+    let event_loop = match builder.build() {
+        Ok(el) => el,
+        Err(e) => {
+            eprintln!("creative-island: can't reach the display: {e}");
+            std::process::exit(1);
+        }
+    };
+    let tx = event_loop.create_proxy();
+    if let Some(l) = listener {
+        ipc::serve(l, tx.clone());
+    }
+    let mut app = app::App::new(tx, cmd);
+    if let Err(e) = event_loop.run_app(&mut app) {
+        eprintln!("creative-island: {e}");
+        std::process::exit(1);
+    }
+}

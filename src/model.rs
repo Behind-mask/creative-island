@@ -1,0 +1,111 @@
+//! What the backends (media, volume, calendar, tray, other copies of the app) tell the
+//! window, and what the window asks of them.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use tiny_skia::Pixmap;
+
+/// What is playing right now, as the island draws it.
+#[derive(Clone, Debug)]
+pub struct MediaInfo {
+    pub title: String,
+    pub artist: String,
+    /// The program playing it ("spotify", "firefox", "Music"...).
+    pub app: String,
+    pub playing: bool,
+    /// Seconds; 0 when the player does not say.
+    pub length: f64,
+    /// Seconds into the track at `position_at`.
+    pub position: f64,
+    pub position_at: Instant,
+    pub can_next: bool,
+    pub can_prev: bool,
+    /// The cover, square, premultiplied.
+    pub art: Option<Arc<Pixmap>>,
+}
+
+impl MediaInfo {
+    /// Where the track is now (moves on by itself while playing).
+    pub fn position_now(&self, now: Instant) -> f64 {
+        let mut p = self.position;
+        if self.playing {
+            p += now.saturating_duration_since(self.position_at).as_secs_f64();
+        }
+        if self.length > 0.0 { p.clamp(0.0, self.length) } else { p.max(0.0) }
+    }
+
+    /// Same track, same state: nothing to redraw for.
+    pub fn same_as(&self, o: &MediaInfo) -> bool {
+        self.title == o.title
+            && self.artist == o.artist
+            && self.app == o.app
+            && self.playing == o.playing
+            && (self.length - o.length).abs() < 0.5
+            && self.can_next == o.can_next
+            && self.can_prev == o.can_prev
+            && self.art.as_ref().map(Arc::as_ptr) == o.art.as_ref().map(Arc::as_ptr)
+            && (self.position_now(Instant::now()) - o.position_now(Instant::now())).abs() < 1.5
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaCmd {
+    PlayPause,
+    Next,
+    Previous,
+    /// Ask the player again where it is in the track (the pill has just opened).
+    Refresh,
+}
+
+#[derive(Clone, Debug)]
+pub struct Meeting {
+    pub title: String,
+    /// Unix seconds.
+    pub start: f64,
+    pub end: f64,
+    /// A video call link, when the event has one.
+    pub link: String,
+}
+
+/// A command from the tray menu, the command line or a second copy of the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Timer(f64),
+    CancelTimer,
+    Level { kind: String, value: f64 },
+    Announce { title: String, body: String },
+    OpenSettings,
+    Quit,
+}
+
+#[derive(Debug)]
+pub enum AppEvent {
+    Media(Option<MediaInfo>),
+    Volume { level: f64, muted: bool },
+    Meetings(Vec<Meeting>),
+    CalendarStatus(String),
+    Menu(String),
+    Command(Command),
+}
+
+/// Sends to the window's event loop from any thread.
+pub type Tx = winit::event_loop::EventLoopProxy<AppEvent>;
+
+/// Decode a cover picture (PNG, JPEG, WebP) into a small square pixmap.
+pub fn decode_art(bytes: &[u8]) -> Option<Arc<Pixmap>> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let s = w.min(h);
+    if s == 0 {
+        return None;
+    }
+    let sq = image::imageops::crop_imm(&img, (w - s) / 2, (h - s) / 2, s, s).to_image();
+    let small = image::imageops::resize(&sq, 128, 128, image::imageops::FilterType::Triangle);
+    let mut pm = Pixmap::new(128, 128)?;
+    for (dst, src) in pm.pixels_mut().iter_mut().zip(small.pixels()) {
+        let [r, g, b, a] = src.0;
+        *dst = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
+    }
+    Some(Arc::new(pm))
+}

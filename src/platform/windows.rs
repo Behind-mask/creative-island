@@ -1,0 +1,178 @@
+//! Windows: a layered window (per-pixel see-through, drawn with UpdateLayeredWindow), kept
+//! on top, out of the task bar and Alt+Tab, never taking the keyboard focus.
+
+use std::sync::Arc;
+
+use tiny_skia::Pixmap;
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+    HBITMAP, HDC, HGDIOBJ,
+};
+use windows::Win32::UI::Shell::{
+    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, UpdateLayeredWindow, GWL_EXSTYLE, ULW_ALPHA,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+};
+use winit::event_loop::EventLoopBuilder;
+use winit::platform::windows::WindowAttributesExtWindows;
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::{Window, WindowAttributes};
+
+pub fn event_loop_options<T>(_b: &mut EventLoopBuilder<T>) {}
+
+pub fn window_attributes(a: WindowAttributes) -> WindowAttributes {
+    a.with_skip_taskbar(true).with_undecorated_shadow(false)
+}
+
+fn hwnd(window: &Window) -> Option<HWND> {
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+const OURS: u32 = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0;
+
+fn set_ex_style(window: &Window, click_through: Option<bool>) {
+    let Some(h) = hwnd(window) else { return };
+    unsafe {
+        let old = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let mut new = old | OURS;
+        match click_through {
+            Some(true) => new |= WS_EX_TRANSPARENT.0,
+            Some(false) => new &= !WS_EX_TRANSPARENT.0,
+            None => {}
+        }
+        if new != old {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, new as isize);
+        }
+    }
+}
+
+pub fn prepare_window(window: &Window) {
+    set_ex_style(window, Some(true));
+}
+
+pub fn set_click_through(window: &Window, on: bool) {
+    set_ex_style(window, Some(on));
+}
+
+/// Where the pointer is on the whole screen, in pixels (the app is per-monitor DPI aware).
+pub fn cursor_position(_scale: f64) -> Option<(f64, f64)> {
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p).ok()? };
+    Some((p.x as f64, p.y as f64))
+}
+
+/// A full-screen program (a game, a video, a presentation) is in front.
+pub fn fullscreen_app(_own: Option<&Window>) -> bool {
+    match unsafe { SHQueryUserNotificationState() } {
+        Ok(s) => s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE,
+        Err(_) => false,
+    }
+}
+
+pub struct Presenter {
+    window: Arc<Window>,
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    size: (u32, u32),
+}
+
+impl Presenter {
+    pub fn new(window: Arc<Window>) -> Option<Presenter> {
+        let dc = unsafe { CreateCompatibleDC(None) };
+        if dc.is_invalid() {
+            return None;
+        }
+        Some(Presenter { window, dc, bitmap: HBITMAP::default(), old: HGDIOBJ::default(), bits: std::ptr::null_mut(), size: (0, 0) })
+    }
+
+    fn resize(&mut self, w: u32, h: u32) -> bool {
+        unsafe {
+            if !self.bitmap.is_invalid() {
+                SelectObject(self.dc, self.old);
+                let _ = DeleteObject(self.bitmap.into());
+                self.bitmap = HBITMAP::default();
+            }
+            let mut info = BITMAPINFO::default();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32), // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let Ok(bmp) = CreateDIBSection(Some(self.dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                return false;
+            };
+            self.old = SelectObject(self.dc, bmp.into());
+            self.bitmap = bmp;
+            self.bits = bits as *mut u8;
+            self.size = (w, h);
+        }
+        true
+    }
+
+    /// Show a premultiplied RGBA picture the size of the window (all of it: `_damage`,
+    /// the part that changed, matters little here).
+    pub fn present(&mut self, pm: &Pixmap, _damage: (u32, u32, u32, u32)) {
+        let (w, h) = (pm.width(), pm.height());
+        if self.size != (w, h) && !self.resize(w, h) {
+            return;
+        }
+        let Some(hwnd) = hwnd(&self.window) else { return };
+        set_ex_style(&self.window, None); // winit may have rewritten the style
+        let n = (w * h * 4) as usize;
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, n) };
+        // premultiplied BGRA for the DIB
+        for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+            d[0] = s[2];
+            d[1] = s[1];
+            d[2] = s[0];
+            d[3] = s[3];
+        }
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            let screen = GetDC(None);
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                Some(screen),
+                None,
+                Some(&SIZE { cx: w as i32, cy: h as i32 }),
+                Some(self.dc),
+                Some(&POINT { x: 0, y: 0 }),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            ReleaseDC(None, screen);
+        }
+    }
+}
+
+impl Drop for Presenter {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.bitmap.is_invalid() {
+                SelectObject(self.dc, self.old);
+                let _ = DeleteObject(self.bitmap.into());
+            }
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}

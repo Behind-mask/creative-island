@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=creative-island
+Comment=A pill at the top of the screen for music, timers, volume and meetings
+Exec=creative-island
+Icon=media-playback-start
+Categories=Utility;AudioVideo;
+Terminal=false

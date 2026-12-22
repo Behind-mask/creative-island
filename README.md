@@ -1,0 +1,190 @@
+# creative-island
+
+A small black pill at the top centre of your screen, in the spirit of the "island" around a
+phone's camera or a MacBook's notch. It stays out of the way and only shows up when something
+is going on:
+
+| | |
+|---|---|
+| **Music and videos** | the cover and little bouncing bars while something plays (Spotify, browsers, VLC, Music…) |
+| **Timer** | a countdown in the pill, a chime when it's done |
+| **Volume** | a level bar in the pill when you change the volume |
+| **Meetings** | your next meeting from a calendar link, with a **Join** button for Zoom, Teams, Meet… |
+
+Rest the pointer on the pill (or tap it) and it opens: what's playing with
+previous / play-pause / next and the progress, your next meeting, and timer buttons
+(1, 5, 10, 25 minutes). Move away and it closes again. Everywhere else, clicks go straight
+through to the windows underneath.
+
+![The pill, opened](docs/open.png)
+
+![Playing](docs/compact.png)
+![Volume](docs/volume.png)
+![Timer](docs/timer.png)
+
+It runs on **Windows 10/11**, **macOS 11 or later** and **Linux** (X11 desktops such as Xfce,
+Cinnamon, MATE, KDE on X11; see [Limits](#limits) for Wayland). It's a single small program
+(written in Rust), uses about 10–20 MB of memory and next to no processor time while idle.
+
+## Install
+
+Download the file for your system from the
+[Releases page](https://github.com/Behind-mask/creative-island/releases).
+
+### Windows
+
+1. Download `creative-island-…-windows-x86_64.zip` and unzip it (for example into
+   `Documents\creative-island`).
+2. Double-click `creative-island.exe`. Windows may say *"Windows protected your PC"*, because
+   the program isn't signed by a paid certificate: click **More info → Run anyway**.
+3. The pill icon appears in the tray (bottom right; it may be behind the **^** arrow).
+   Right-click it for the menu and tick **Start at login** to have it start with Windows.
+
+### macOS
+
+1. Download `creative-island-…-macos-universal.zip` and double-click it to unzip. Move
+   **creative-island.app** to your **Applications** folder.
+2. The app isn't notarised by Apple, so the first time: **right-click the app → Open → Open**.
+   (If macOS still refuses, open **System Settings → Privacy & Security** and click
+   **Open Anyway**.)
+3. A pill icon appears in the menu bar. Tick **Start at login** in its menu if you like.
+4. On **macOS 15.4 and later**, Apple only lets its own apps read "Now Playing". There the app
+   asks **Music** and **Spotify** directly instead; macOS asks you once to allow that. Media
+   playing in a browser can't be shown on those macOS versions.
+
+### Linux
+
+1. Download `creative-island-…-linux-x86_64.tar.gz` and unpack it:
+   ```bash
+   tar -xzf creative-island-*-linux-x86_64.tar.gz
+   ```
+2. Copy the program somewhere on your path and start it:
+   ```bash
+   install -Dm755 creative-island/creative-island ~/.local/bin/creative-island
+   ```
+   ```bash
+   creative-island &
+   ```
+3. The pill icon appears in your panel's tray (on GNOME you need the *AppIndicator* extension
+   for the icon; the pill works without it). Tick **Start at login** in its menu.
+
+It needs a compositor for the see-through corners (Xfce, Cinnamon, KDE and GNOME have one
+built in; in Xfce it's *Window Manager Tweaks → Compositor*). For media it uses MPRIS (any
+player that shows media controls), for the volume `pactl` (PulseAudio or PipeWire), and `curl`
+for calendars; all are there on usual desktops.
+
+## Using it
+
+Right-click (macOS: click) the tray / menu-bar icon:
+
+- **Timer** – start a 1, 5, 10 or 25-minute timer, or cancel it.
+- **Show music and videos**, **Show volume changes**, **Show meetings** – turn each on or off.
+- **Calendar → Add calendar link from clipboard** – copy your calendar's private iCal link
+  first:
+  - *Google Calendar*: Settings → your calendar → *Secret address in iCal format*
+  - *Outlook / Microsoft 365*: Settings → Calendar → Shared calendars → *Publish a calendar* →
+    ICS link
+  - *Apple iCloud*: Calendar → share icon → *Public Calendar* → copy the `webcal://` link
+
+  The link stays on your computer (in the settings file) and is read every 15 minutes.
+- **Always show the pill** – keep a small empty pill on screen even when nothing is going on.
+- **Hide over full-screen programs** – step aside for films, games and presentations
+  (Windows and Linux; on macOS full-screen apps have their own Space anyway).
+- **Chime when a timer ends**, **Start at login**, **Open settings file…**, **Quit**.
+
+### Settings file
+
+The menu changes most settings; the rest are in a small text file (**Open settings file…**).
+The app notices when you save it.
+
+| System | Where |
+|---|---|
+| Windows | `%APPDATA%\creative-island\settings.json` |
+| macOS | `~/Library/Application Support/creative-island/settings.json` |
+| Linux | `~/.config/creative-island/settings.json` |
+
+```json
+{
+  "show_media": true,
+  "show_volume": true,
+  "show_meetings": true,
+  "calendars": ["https://calendar.google.com/calendar/ical/…/basic.ics"],
+  "always_show": false,
+  "top_gap": 3.0,
+  "hide_in_fullscreen": true,
+  "timer_sound": true
+}
+```
+
+`top_gap` is the space in points between the top of the screen and the pill (0 on macOS, so
+it sits at the notch).
+
+### From scripts
+
+A second copy of the program hands its command to the running one:
+
+```bash
+creative-island --timer 5
+```
+
+Also `--cancel-timer`, `--level volume 40` (or `brightness`), `--announce "Title" "Text"`,
+`--settings`, `--quit` and `--help`.
+
+## Build it yourself
+
+You need Rust (from [rustup.rs](https://rustup.rs)); then in this folder:
+
+```bash
+cargo build --release
+```
+
+The program is `target/release/creative-island` (`creative-island.exe` on Windows).
+
+- **Windows**: install Rust with the default (MSVC) choice; rustup offers to install the
+  Visual Studio C++ build tools it needs. Nothing else.
+- **macOS**: the Xcode command line tools (`xcode-select --install`). For one app that runs on
+  both Apple silicon and Intel Macs, build both targets and join them as
+  [the build workflow](.github/workflows/build.yml) does.
+- **Linux**: nothing besides Rust and a C linker (`build-essential` on Debian/Ubuntu,
+  `base-devel` on Arch). No GTK or other development packages.
+
+`cargo test` runs the tests (calendar reading, repeating meetings, command line).
+
+Every push to GitHub builds all three systems; pushing a tag such as `v0.1.0` makes a release
+with the downloads.
+
+## How it works
+
+```
+src/island.rs     the pill: what it shows, its animation, clicks (no system code)
+src/draw.rs       shapes, icons and text (tiny-skia, cosmic-text)
+src/app.rs        the window, the pointer, tray events, settings (winit)
+src/platform/     per system: see-through always-on-top window, click-through, pointer
+src/media/        per system: what's playing
+                    Linux   MPRIS over D-Bus (zbus)
+                    Windows Global System Media Transport Controls (WinRT)
+                    macOS   MediaRemote; Music/Spotify by AppleScript on 15.4+
+src/volume.rs     per system: pactl / Core Audio / Windows endpoint volume
+src/calendar.rs   iCal links: events, repeats (rrule), Windows time zone names
+src/tray.rs       the tray / menu-bar menu (tray-icon)
+src/ipc.rs        one copy at a time, commands from the command line (local port 48651)
+```
+
+## Limits
+
+- **Wayland** (GNOME and KDE on Wayland): Wayland doesn't let programs keep a window on top or
+  see the pointer, so the app uses XWayland where it's available, which works on most desktops.
+  On a pure Wayland session without XWayland it can't stay on top.
+- **macOS 15.4 and later**: media from browsers isn't shown (see Install).
+- **Brightness** keys aren't watched yet; scripts can show a level with `--level brightness 60`.
+- Calendar time zones: IANA names (`Europe/Berlin`) and the common Windows names Outlook uses
+  are understood; anything else is taken as your own time zone.
+
+## Trouble?
+
+Start it from a terminal with `CREATIVE_ISLAND_DEBUG=1 creative-island` to see what it does
+(how often it wakes up and draws), and any error messages.
+
+## Licence
+
+MIT: see [LICENSE](LICENSE).

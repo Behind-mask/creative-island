@@ -1,0 +1,107 @@
+# Builds creative-island on Linux, Windows and macOS for every push and pull request.
+# Pushing a tag like v0.1.0 also makes a GitHub release with the three downloads.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+          - os: windows-latest
+            name: windows-x86_64
+          - os: macos-latest
+            name: macos-universal
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          if [ "${{ runner.os }}" = macOS ]; then rustup target add x86_64-apple-darwin aarch64-apple-darwin; fi
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build (Linux, Windows)
+        if: runner.os != 'macOS'
+        run: cargo build --release --locked
+
+      - name: Build (macOS, Apple silicon + Intel)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+
+      - name: Package
+        shell: bash
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          mkdir -p dist
+          case "${{ runner.os }}" in
+            Linux)
+              mkdir -p pkg/creative-island
+              cp target/release/creative-island packaging/linux/creative-island.desktop README.md LICENSE pkg/creative-island/
+              tar -C pkg -czf dist/creative-island-$VERSION-${{ matrix.name }}.tar.gz creative-island
+              ;;
+            Windows)
+              mkdir -p pkg
+              cp target/release/creative-island.exe README.md LICENSE pkg/
+              (cd pkg && 7z a ../dist/creative-island-$VERSION-${{ matrix.name }}.zip .)
+              ;;
+            macOS)
+              APP=pkg/creative-island.app/Contents
+              mkdir -p "$APP/MacOS"
+              lipo -create -output "$APP/MacOS/creative-island" \
+                target/aarch64-apple-darwin/release/creative-island \
+                target/x86_64-apple-darwin/release/creative-island
+              sed "s/VERSION/$VERSION/g" packaging/macos/Info.plist > "$APP/Info.plist"
+              # ad-hoc signature: enough to run once allowed (see README), not notarised
+              codesign --force --deep --sign - pkg/creative-island.app
+              cp README.md LICENSE pkg/
+              (cd pkg && zip -qry ../dist/creative-island-$VERSION-${{ matrix.name }}.zip .)
+              ;;
+          esac
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: creative-island-${{ matrix.name }}
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes
