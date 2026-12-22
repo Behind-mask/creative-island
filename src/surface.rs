@@ -1,0 +1,207 @@
+//! A window of ours with the picture on it. The notch is an overlay; Settings is an ordinary
+//! window (later the Dock and the widgets are more of them).
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use tiny_skia::Pixmap;
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event_loop::ActiveEventLoop;
+use winit::window::{Window, WindowId, WindowLevel};
+
+use crate::draw::{Painter, TextEngine};
+use crate::platform;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// See-through, on top, out of the task bar; it never takes the keyboard by itself.
+    Overlay,
+    /// With a frame, in the task bar, resizable.
+    Ordinary,
+}
+
+/// A window's top-left corner and size, in pixels.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Place {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// How long a frame took, in ms: making the picture, and with handing it to the screen.
+pub struct Took {
+    pub drawing: f64,
+    pub all: f64,
+}
+
+pub struct Surface {
+    pub window: Arc<Window>,
+    presenter: Option<platform::Presenter>,
+    pixmap: Option<Pixmap>,
+    pub scale: f64,
+    /// Top-left corner, in pixels.
+    pub pos: (f64, f64),
+    placed: Option<Place>, // where we last asked it to be
+    /// How much was reserved at the top when `go_back` last looked.
+    tried: Option<i32>,
+    pub shown: bool,
+    click_through: bool,
+}
+
+impl Surface {
+    /// Not on screen yet: `show` it.
+    pub fn overlay(el: &ActiveEventLoop, title: &str, at: Option<Place>) -> Result<Surface, String> {
+        let attrs = Window::default_attributes()
+            .with_title(title)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_visible(false)
+            .with_active(false);
+        // the place is given up front: window managers place a window when it first shows
+        let attrs = match at {
+            Some(at) => attrs
+                .with_position(PhysicalPosition::new(at.x, at.y))
+                .with_inner_size(PhysicalSize::new(at.w, at.h)),
+            None => attrs,
+        };
+        let window = el.create_window(platform::window_attributes(attrs, Kind::Overlay)).map_err(|e| e.to_string())?;
+        platform::prepare_window(&window, Kind::Overlay);
+        let mut s = Surface::on(window, Kind::Overlay);
+        if let Some(at) = at {
+            s.pos = (at.x as f64, at.y as f64);
+            s.placed = Some(at);
+        }
+        Ok(s)
+    }
+
+    /// Sizes in points.
+    pub fn ordinary(el: &ActiveEventLoop, title: &str, size: (f64, f64), min: (f64, f64)) -> Result<Surface, String> {
+        let icon = winit::window::Icon::from_rgba(crate::draw::tray_icon_rgba(64, (0.24, 0.6, 1.0)), 64, 64).ok();
+        let attrs = Window::default_attributes()
+            .with_title(title)
+            .with_window_icon(icon)
+            .with_inner_size(LogicalSize::new(size.0, size.1))
+            .with_min_inner_size(LogicalSize::new(min.0, min.1));
+        let window = el.create_window(platform::window_attributes(attrs, Kind::Ordinary)).map_err(|e| e.to_string())?;
+        platform::prepare_window(&window, Kind::Ordinary);
+        let mut s = Surface::on(window, Kind::Ordinary);
+        s.shown = true;
+        s.window.request_redraw();
+        Ok(s)
+    }
+
+    fn on(window: Window, kind: Kind) -> Surface {
+        let window = Arc::new(window);
+        let presenter = platform::Presenter::new(window.clone(), kind);
+        if presenter.is_none() {
+            eprintln!("creative-island: could not draw on the window");
+        }
+        Surface {
+            scale: window.scale_factor(),
+            window,
+            presenter,
+            pixmap: None,
+            pos: (0.0, 0.0),
+            placed: None,
+            tried: None,
+            shown: false,
+            click_through: true,
+        }
+    }
+
+    pub fn id(&self) -> WindowId {
+        self.window.id()
+    }
+
+    /// Move and resize it, but only when something changed. The window manager may put it
+    /// somewhere else (below a top panel, say); `go_back` ends that.
+    pub fn place(&mut self, at: Place) {
+        if Some(at) != self.placed {
+            platform::set_geometry(&self.window, at.x, at.y, at.w, at.h);
+            // with only a new size, no event would correct a wrong guess
+            if self.placed.is_none_or(|p| (p.x, p.y) != (at.x, at.y)) {
+                self.pos = (at.x as f64, at.y as f64);
+            }
+            self.placed = Some(at);
+            self.tried = None;
+        }
+    }
+
+    /// A panel that was showing pushed the window down: back to its place once that is free.
+    pub fn go_back(&mut self) {
+        let Some(at) = self.placed.filter(|p| (p.x as f64, p.y as f64) != self.pos) else { return };
+        let Some(top) = platform::reserved_top() else { return };
+        if ask_again(at.y, top, self.tried) {
+            platform::set_geometry(&self.window, at.x, at.y, at.w, at.h);
+        }
+        self.tried = Some(top);
+    }
+
+    pub fn click_through(&mut self, on: bool) {
+        if on != self.click_through {
+            self.click_through = on;
+            platform::set_click_through(&self.window, on);
+        }
+    }
+
+    /// The system forgot it: it goes by the size, and some reset it when the window shows.
+    pub fn click_through_again(&self) {
+        platform::set_click_through(&self.window, self.click_through);
+    }
+
+    /// Paint and show it. `full`: send the whole window (it was just shown or exposed).
+    /// `draw` gets that, and the size in points; it returns the part it changed (points: x, y,
+    /// width, height).
+    pub fn paint(
+        &mut self, mut full: bool, text: &mut TextEngine,
+        draw: impl FnOnce(&mut Painter, bool, (f32, f32)) -> (f32, f32, f32, f32),
+    ) -> Option<Took> {
+        let presenter = self.presenter.as_mut()?;
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return None;
+        }
+        if self.pixmap.as_ref().is_none_or(|p| p.width() != size.width || p.height() != size.height) {
+            self.pixmap = Pixmap::new(size.width, size.height);
+            full = true;
+        }
+        let pm = self.pixmap.as_mut()?;
+        let t = Instant::now();
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let scale = self.scale as f32;
+        let mut p = Painter::new(pm.as_mut(), scale, text);
+        let (x, y, w, h) = draw(&mut p, full, (size.width as f32 / scale, size.height as f32 / scale));
+        let px = |v: f32| (v * scale).max(0.0);
+        let damage = if full {
+            (0, 0, size.width, size.height)
+        } else {
+            (px(x).floor() as u32, px(y).floor() as u32, px(w).ceil() as u32 + 2, px(h).ceil() as u32 + 2)
+        };
+        let drawing = ms(t);
+        presenter.present(pm, damage);
+        Some(Took { drawing, all: ms(t) })
+    }
+}
+
+/// Whether asking for the place at `y` can help: nothing is reserved there, or (another
+/// screen's panel may be what is counted) the reserved height is not what it was.
+fn ask_again(y: i32, reserved: i32, tried: Option<i32>) -> bool {
+    reserved <= y || tried != Some(reserved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ask_again;
+
+    #[test]
+    fn goes_back_when_the_panel_is_gone() {
+        assert!(ask_again(0, 0, Some(30)));
+        assert!(ask_again(0, 0, Some(0)));
+        assert!(ask_again(0, 30, None));
+        assert!(!ask_again(0, 30, Some(30)));
+        assert!(ask_again(0, 24, Some(30)));
+        assert!(ask_again(40, 30, Some(30)));
+    }
+}

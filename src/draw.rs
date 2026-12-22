@@ -1,13 +1,16 @@
 //! Drawing helpers: rounded shapes, simple vector icons and text, on a tiny-skia pixmap.
 //! Everything is given in window points; `Painter` scales to the screen's pixels.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use cosmic_text::{
-    Attrs, Buffer, Color, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping,
+    Attrs, Buffer, Color, Editor, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping,
     SwashCache, Weight, Wrap,
 };
 use tiny_skia::{
-    FillRule, FilterQuality, LineCap, LineJoin, Paint, Path, PathBuilder, Pattern, Pixmap,
-    PixmapMut, Rect, SpreadMode, Stroke, Transform,
+    FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
+    PathBuilder, Pattern, Pixmap, PixmapMut, Point, Rect, SpreadMode, Stroke, Transform,
 };
 
 pub type Rgb = (f32, f32, f32);
@@ -17,8 +20,6 @@ pub const DIM: Rgb = (0.63, 0.63, 0.65);
 pub const ORANGE: Rgb = (1.0, 0.62, 0.04);
 pub const GREEN: Rgb = (0.19, 0.82, 0.35);
 pub const BLUE: Rgb = (0.04, 0.52, 1.0);
-pub const GREY: Rgb = (0.25, 0.25, 0.27);
-pub const RED: Rgb = (1.0, 0.27, 0.23);
 pub const BLACK: Rgb = (0.0, 0.0, 0.0);
 
 /// "#rrggbb" as 0..1 values (blue when it can't be read).
@@ -62,6 +63,35 @@ pub enum Icon {
     Battery(bool), // charging
     Bluetooth,
     Wifi(bool), // connected
+    Drop,
+    Folder,
+    Clipboard,
+    Check,
+    Plus,
+    Close,
+    ChevronLeft,
+    ChevronRight,
+    Pin,
+    Gear,
+    Search,
+    Mic,
+    Lock,
+    Power,
+    Crop,
+    Airplane,
+    Moon,
+    Phone,
+    Heart,
+    Bell,
+    Sliders,
+    Expand,
+    Translate,
+    Location,
+    Cloud,
+    Rain,
+    Snow,
+    Storm,
+    Fog,
 }
 
 impl Icon {
@@ -84,7 +114,39 @@ impl Icon {
         } else if n.contains("music") || n.contains("audio-x") || n.contains("note") {
             Icon::Note
         } else {
-            Icon::Info
+            // whole names only: "pin" or "mic" also hide inside other words
+            match n.trim_end_matches("-symbolic") {
+                "drop" | "water" => Icon::Drop,
+                "folder" => Icon::Folder,
+                "clipboard" | "edit-paste" => Icon::Clipboard,
+                "check" | "done" | "object-select" => Icon::Check,
+                "plus" | "add" | "list-add" => Icon::Plus,
+                "close" | "window-close" => Icon::Close,
+                "left" | "go-previous" => Icon::ChevronLeft,
+                "right" | "go-next" => Icon::ChevronRight,
+                "pin" | "view-pin" => Icon::Pin,
+                "gear" | "settings" | "preferences-system" => Icon::Gear,
+                "search" | "edit-find" => Icon::Search,
+                "mic" | "microphone" | "audio-input-microphone" => Icon::Mic,
+                "lock" | "system-lock-screen" => Icon::Lock,
+                "power" | "system-shutdown" => Icon::Power,
+                "crop" | "capture" | "screenshot" => Icon::Crop,
+                "airplane" | "airplane-mode" => Icon::Airplane,
+                "moon" | "quiet" | "weather-clear-night" => Icon::Moon,
+                "phone" => Icon::Phone,
+                "heart" => Icon::Heart,
+                "bell" | "reminder" => Icon::Bell,
+                "sliders" => Icon::Sliders,
+                "expand" | "view-fullscreen" => Icon::Expand,
+                "translate" => Icon::Translate,
+                "location" | "mark-location" => Icon::Location,
+                "cloud" | "weather-overcast" | "weather-few-clouds" => Icon::Cloud,
+                "rain" | "weather-showers" => Icon::Rain,
+                "snow" | "weather-snow" => Icon::Snow,
+                "storm" | "weather-storm" => Icon::Storm,
+                "fog" | "weather-fog" => Icon::Fog,
+                _ => Icon::Info,
+            }
         }
     }
 }
@@ -94,7 +156,16 @@ pub struct TextEngine {
     fonts: FontSystem,
     cache: SwashCache,
     family: Option<String>,
+    /// Lines laid out lately: most of them stay the same from frame to frame.
+    lines: HashMap<LineKey, Buffer>,
+    /// Texts that did not fit and got a "…".
+    #[cfg(test)]
+    pub cut: Vec<String>,
 }
+
+/// Text, size in pixels, bold, width: numbers by their bits.
+type LineKey = (String, u32, bool, Option<u32>);
+const LINES_KEPT: usize = 256;
 
 impl TextEngine {
     pub fn new() -> TextEngine {
@@ -109,13 +180,50 @@ impl TextEngine {
                 f.families.iter().find(|(n, _)| n == w).map(|(n, _)| n.clone())
             })
         });
-        TextEngine { fonts, cache: SwashCache::new(), family }
+        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), #[cfg(test)] cut: Vec::new() }
     }
 
-    fn buffer(&mut self, s: &str, px: f32, bold: bool, max_w: Option<f32>) -> Buffer {
+    /// Let go of the letters and lines kept from earlier frames.
+    pub fn forget(&mut self) {
+        self.cache = SwashCache::new();
+        self.lines = HashMap::new();
+    }
+
+    /// What a text field needs: the fonts, and how its text looks.
+    pub fn for_editing(&mut self) -> (&mut FontSystem, Attrs<'_>) {
+        let fam = match &self.family {
+            Some(f) => Family::Name(f.as_str()),
+            None => Family::SansSerif,
+        };
+        (&mut self.fonts, Attrs::new().family(fam))
+    }
+
+    /// A line of text, laid out. Give it back with `keep`.
+    fn buffer(&mut self, s: &str, px: f32, bold: bool, max_w: Option<f32>) -> (LineKey, Buffer) {
+        let key = (s.to_string(), px.to_bits(), bold, max_w.map(f32::to_bits));
+        let buf = self.lines.remove(&key).unwrap_or_else(|| self.layout(s, px, bold, max_w, false));
+        (key, buf)
+    }
+
+    fn keep(&mut self, (key, buf): (LineKey, Buffer)) {
+        if self.lines.len() >= LINES_KEPT {
+            self.lines.clear();
+        }
+        self.lines.insert(key, buf);
+    }
+
+    /// Text on one line, cut with "…" at `max_w`; or wrapped there, on as many as it takes.
+    fn layout(&mut self, s: &str, px: f32, bold: bool, max_w: Option<f32>, wrap: bool) -> Buffer {
+        #[cfg(test)]
+        if let (Some(w), false) = (max_w, wrap) {
+            let all = self.layout(s, px, bold, None, false);
+            if Self::width_of(&all) > w + 0.5 {
+                self.cut.push(s.into());
+            }
+        }
         let mut buf = Buffer::new(&mut self.fonts, Metrics::new(px, (px * 1.25).ceil()));
-        buf.set_wrap(Wrap::None);
-        if max_w.is_some() {
+        buf.set_wrap(if wrap { Wrap::WordOrGlyph } else { Wrap::None });
+        if max_w.is_some() && !wrap {
             buf.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
         }
         buf.set_size(max_w, None);
@@ -124,7 +232,9 @@ impl TextEngine {
             None => Family::SansSerif,
         };
         let attrs = Attrs::new().family(fam).weight(if bold { Weight::SEMIBOLD } else { Weight::NORMAL });
-        buf.set_text(s, &attrs, Shaping::Advanced, None);
+        let s = &*marked(s);
+        // at the left also when it reads from right to left: the caller says where it goes
+        buf.set_text(s, &attrs, Shaping::Advanced, Some(cosmic_text::Align::Left));
         buf.shape_until_scroll(&mut self.fonts, false);
         buf
     }
@@ -133,15 +243,63 @@ impl TextEngine {
         buf.layout_runs().map(|r| r.line_w).fold(0.0, f32::max)
     }
 
+    /// `s` in lines no wider than `max_w` pixels, at most `max` of them. The last one holds
+    /// all the rest when there is more (to be cut with "…").
+    fn split(&mut self, s: &str, px: f32, bold: bool, max_w: f32, max: usize) -> Vec<String> {
+        let paragraphs: Vec<Cow<str>> = s.lines().map(marked).collect(); // (the places below are in these)
+        let mut out = Vec::new();
+        for (i, para) in paragraphs.iter().enumerate() {
+            let buf = self.layout(para, px, bold, Some(max_w), true);
+            // where each line starts (the lowest place: right-to-left text runs backwards)
+            let mut starts: Vec<usize> = buf.layout_runs()
+                .map(|r| r.glyphs.iter().map(|g| g.start).min().unwrap_or(0)).collect();
+            if starts.is_empty() {
+                starts.push(0);
+            }
+            for (j, &from) in starts.iter().enumerate() {
+                let more = j + 1 < starts.len() || i + 1 < paragraphs.len();
+                if out.len() + 1 == max && more {
+                    let mut rest = para[from..].trim().to_string();
+                    for p in paragraphs[i + 1..].iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+                        if !rest.is_empty() {
+                            rest.push(' ');
+                        }
+                        rest.push_str(p);
+                    }
+                    out.push(rest);
+                    return out;
+                }
+                let to = starts.get(j + 1).copied().unwrap_or(para.len());
+                out.push(para.get(from..to).unwrap_or("").trim().to_string());
+            }
+        }
+        out
+    }
+
     /// Width in points of one line of text at `size` (typographic points, as before).
     pub fn width(&mut self, s: &str, size: f32, bold: bool) -> f32 {
-        let buf = self.buffer(s, pt(size), bold, None);
-        Self::width_of(&buf)
+        let line = self.buffer(s, pt(size), bold, None);
+        let w = Self::width_of(&line.1);
+        self.keep(line);
+        w
+    }
+}
+
+/// cosmic-text 0.19 loses what stands before the first letter of a line from right to left
+/// ("5 دقائق"): with a mark that has no width such a line begins with a letter of its own.
+fn marked(s: &str) -> Cow<'_, str> {
+    const MARK: char = '\u{200f}';
+    let rtl = |c: char| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}');
+    let other_first = s.chars().next().is_some_and(|c| !c.is_alphabetic() && c != MARK);
+    if other_first && s.chars().find(|c| c.is_alphabetic()).is_some_and(rtl) {
+        Cow::Owned(format!("{MARK}{s}"))
+    } else {
+        Cow::Borrowed(s)
     }
 }
 
 /// Font points to pixels at 96 dpi (what the GTK island used).
-fn pt(size: f32) -> f32 {
+pub fn pt(size: f32) -> f32 {
     size * 96.0 / 72.0
 }
 
@@ -149,6 +307,9 @@ pub struct Painter<'a> {
     pub pm: PixmapMut<'a>,
     pub scale: f32,
     pub text: &'a mut TextEngine,
+    clips: Vec<Mask>, // the innermost clip is last, already cut to those around it
+    /// The pixel of the window at the picture's top-left: for painting a part of it.
+    origin: (i32, i32),
 }
 
 pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -180,9 +341,18 @@ fn paint(rgb: Rgb, a: f32) -> Paint<'static> {
     p
 }
 
-impl Painter<'_> {
+impl<'a> Painter<'a> {
+    pub fn new(pm: PixmapMut<'a>, scale: f32, text: &'a mut TextEngine) -> Painter<'a> {
+        Painter { pm, scale, text, clips: Vec::new(), origin: (0, 0) }
+    }
+
+    /// Paint a part of the window: `pm` is what begins at the pixel `origin`.
+    pub fn part(pm: PixmapMut<'a>, origin: (i32, i32), scale: f32, text: &'a mut TextEngine) -> Painter<'a> {
+        Painter { pm, scale, text, clips: Vec::new(), origin }
+    }
+
     fn ts(&self) -> Transform {
-        Transform::from_scale(self.scale, self.scale)
+        Transform::from_row(self.scale, 0.0, 0.0, self.scale, -self.origin.0 as f32, -self.origin.1 as f32)
     }
 
     /// Make an area (points) fully transparent again.
@@ -201,7 +371,7 @@ impl Painter<'_> {
     pub fn fill(&mut self, path: Option<Path>, rgb: Rgb, a: f32) {
         if let Some(p) = path {
             let t = self.ts();
-            self.pm.fill_path(&p, &paint(rgb, a), FillRule::Winding, t, None);
+            self.pm.fill_path(&p, &paint(rgb, a), FillRule::Winding, t, self.clips.last());
         }
     }
 
@@ -217,7 +387,7 @@ impl Painter<'_> {
         if let Some(p) = path {
             let st = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
             let t = self.ts();
-            self.pm.stroke_path(&p, &paint(rgb, a), &st, t, None);
+            self.pm.stroke_path(&p, &paint(rgb, a), &st, t, self.clips.last());
         }
     }
 
@@ -235,7 +405,7 @@ impl Painter<'_> {
         );
         let p = Paint { shader, anti_alias: true, ..Paint::default() };
         let t = self.ts();
-        self.pm.fill_path(&path, &p, FillRule::Winding, t, None);
+        self.pm.fill_path(&path, &p, FillRule::Winding, t, self.clips.last());
     }
 
     /// One line of text with its top at y; `size` in points. Returns its width.
@@ -246,18 +416,31 @@ impl Painter<'_> {
             return 0.0;
         }
         let sc = self.scale;
-        let mut buf = self.text.buffer(s, pt(size) * sc, bold, max_w.map(|w| w * sc));
-        let w = TextEngine::width_of(&buf);
+        let mut line = self.text.buffer(s, pt(size) * sc, bold, max_w.map(|w| w * sc));
+        let w = TextEngine::width_of(&line.1);
         let x0 = match align {
             Align::Left => x * sc,
             Align::Right => x * sc - w,
             Align::Center => x * sc - w / 2.0,
         };
-        let (ox, oy) = (x0.round() as i32, (y * sc).round() as i32);
+        // (letters may reach a little beyond their line)
+        let top = (y * sc).round() as i32 - self.origin.1;
+        let high = (pt(size) * sc * 1.25).ceil() as i32;
+        if top + 2 * high > 0 && top - high < self.pm.height() as i32 {
+            self.write(&mut line.1, x0.round() as i32, (y * sc).round() as i32, rgb, a);
+        }
+        self.text.keep(line);
+        w / sc
+    }
+
+    /// Put laid-out text on the picture with its top-left at (ox, oy), in pixels.
+    fn write(&mut self, buf: &mut Buffer, ox: i32, oy: i32, rgb: Rgb, a: f32) {
+        let (ox, oy) = (ox - self.origin.0, oy - self.origin.1);
         let color = Color::rgba(
             (rgb.0 * 255.0) as u8, (rgb.1 * 255.0) as u8, (rgb.2 * 255.0) as u8, 255,
         );
         let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let clip = self.clips.last().map(|m| m.data());
         let data = self.pm.data_mut();
         let TextEngine { fonts, cache, .. } = &mut *self.text;
         buf.draw(fonts, cache, color, |gx, gy, gw, gh, c| {
@@ -276,16 +459,49 @@ impl Painter<'_> {
                     if px < 0 || px >= pw {
                         continue;
                     }
-                    let i = ((py * pw + px) * 4) as usize;
-                    let inv = 1.0 - sa;
-                    data[i] = (r + data[i] as f32 * inv).round().min(255.0) as u8;
-                    data[i + 1] = (g + data[i + 1] as f32 * inv).round().min(255.0) as u8;
-                    data[i + 2] = (b + data[i + 2] as f32 * inv).round().min(255.0) as u8;
-                    data[i + 3] = (sa * 255.0 + data[i + 3] as f32 * inv).round().min(255.0) as u8;
+                    let at = (py * pw + px) as usize;
+                    let i = at * 4;
+                    let cover = clip.map_or(1.0, |m| m[at] as f32 / 255.0);
+                    if cover <= 0.0 {
+                        continue;
+                    }
+                    let inv = 1.0 - sa * cover;
+                    data[i] = (r * cover + data[i] as f32 * inv).round().min(255.0) as u8;
+                    data[i + 1] = (g * cover + data[i + 1] as f32 * inv).round().min(255.0) as u8;
+                    data[i + 2] = (b * cover + data[i + 2] as f32 * inv).round().min(255.0) as u8;
+                    data[i + 3] = (sa * cover * 255.0 + data[i + 3] as f32 * inv).round().min(255.0) as u8;
                 }
             }
         });
-        w / sc
+    }
+
+    /// The text of a field inside (x, y, w, h), moved `scroll` pixels to the left. The caret
+    /// is left to the field.
+    pub fn editor(&mut self, ed: &mut Editor, (x, y, w, h): (f32, f32, f32, f32), scroll: f32, rgb: Rgb, selected: Rgb, a: f32) {
+        let s = self.scale;
+        let (x, y) = (x - self.origin.0 as f32 / s, y - self.origin.1 as f32 / s);
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let (x0, y0) = (((x * s).round() as i32).max(0), ((y * s).round() as i32).max(0));
+        let (x1, y1) = ((((x + w) * s).round() as i32).min(pw), (((y + h) * s).round() as i32).min(ph));
+        let (ox, oy) = ((x * s - scroll).round() as i32, (y * s).round() as i32);
+        let color = |c: Rgb, a: u8| Color::rgba((c.0 * 255.0) as u8, (c.1 * 255.0) as u8, (c.2 * 255.0) as u8, a);
+        let data = self.pm.data_mut();
+        let TextEngine { fonts, cache, .. } = &mut *self.text;
+        ed.draw(fonts, cache, color(rgb, 255), color(rgb, 0), color(selected, 130), color(rgb, 255), |gx, gy, gw, gh, c| {
+            let sa = c.a() as f32 / 255.0 * a;
+            if sa <= 0.0 {
+                return;
+            }
+            let add = [c.r() as f32 * sa, c.g() as f32 * sa, c.b() as f32 * sa, 255.0 * sa];
+            for py in (gy + oy).max(y0)..(gy + oy + gh as i32).min(y1) {
+                for px in (gx + ox).max(x0)..(gx + ox + gw as i32).min(x1) {
+                    let i = (py * pw + px) as usize * 4;
+                    for (d, v) in data[i..i + 4].iter_mut().zip(add) {
+                        *d = (v + *d as f32 * (1.0 - sa) + 0.5).min(255.0) as u8;
+                    }
+                }
+            }
+        });
     }
 
     pub fn text_width(&mut self, s: &str, size: f32, bold: bool) -> f32 {
@@ -303,6 +519,39 @@ impl Painter<'_> {
                 if i == 0 { pb.move_to(qx, qy) } else { pb.line_to(qx, qy) }
             }
             pb.close();
+            pb.finish()
+        };
+        let lines = |ls: &[&[(f32, f32)]]| {
+            let mut pb = PathBuilder::new();
+            for l in ls {
+                for (i, &(px, py)) in l.iter().enumerate() {
+                    let (qx, qy) = p(px, py);
+                    if i == 0 { pb.move_to(qx, qy) } else { pb.line_to(qx, qy) }
+                }
+            }
+            pb.finish()
+        };
+        let curve = |from: (f32, f32), parts: &[[(f32, f32); 3]]| {
+            let mut pb = PathBuilder::new();
+            let (qx, qy) = p(from.0, from.1);
+            pb.move_to(qx, qy);
+            for [c1, c2, to] in parts {
+                let (c1, c2, to) = (p(c1.0, c1.1), p(c2.0, c2.1), p(to.0, to.1));
+                pb.cubic_to(c1.0, c1.1, c2.0, c2.1, to.0, to.1);
+            }
+            pb.close();
+            pb.finish()
+        };
+        let cloud = |dy: f32| {
+            let mut pb = PathBuilder::new();
+            for (px, py, r) in [(4.6, 9.0, 3.0), (8.4, 6.6, 3.9), (11.8, 9.2, 2.8)] {
+                let (cx, cy) = p(px, py + dy);
+                pb.push_circle(cx, cy, r * k);
+            }
+            let (qx, qy) = p(4.6, 8.0 + dy);
+            if let Some(r) = Rect::from_xywh(qx, qy, 7.2 * k, 4.0 * k) {
+                pb.push_rect(r);
+            }
             pb.finish()
         };
         match icon {
@@ -442,7 +691,419 @@ impl Painter<'_> {
                     self.stroke(pb.finish(), 1.6 * k, rgb, a);
                 }
             }
+            Icon::Drop => self.fill(curve((8.0, 1.5), &[
+                [(11.0, 5.5), (13.0, 7.8), (13.0, 10.0)], [(13.0, 12.8), (10.8, 15.0), (8.0, 15.0)],
+                [(5.2, 15.0), (3.0, 12.8), (3.0, 10.0)], [(3.0, 7.8), (5.0, 5.5), (8.0, 1.5)],
+            ]), rgb, a),
+            Icon::Folder => self.fill(poly(&[(1.5, 3.0), (6.2, 3.0), (7.8, 4.8), (14.5, 4.8), (14.5, 13.2), (1.5, 13.2)]), rgb, a),
+            Icon::Clipboard => {
+                self.stroke(rounded(x + 3.0 * k, y + 2.8 * k, 10.0 * k, 11.7 * k, 1.8 * k), 1.5 * k, rgb, a);
+                self.fill(rounded(x + 5.4 * k, y + 1.2 * k, 5.2 * k, 3.4 * k, 1.0 * k), rgb, a);
+            }
+            Icon::Check => self.stroke(lines(&[&[(3.0, 8.5), (6.5, 12.0), (13.0, 4.5)]]), 1.9 * k, rgb, a),
+            Icon::Plus => self.stroke(lines(&[&[(8.0, 3.0), (8.0, 13.0)], &[(3.0, 8.0), (13.0, 8.0)]]), 1.8 * k, rgb, a),
+            Icon::Close => self.stroke(lines(&[&[(4.0, 4.0), (12.0, 12.0)], &[(12.0, 4.0), (4.0, 12.0)]]), 1.8 * k, rgb, a),
+            Icon::ChevronLeft => self.stroke(lines(&[&[(10.0, 3.5), (5.5, 8.0), (10.0, 12.5)]]), 1.8 * k, rgb, a),
+            Icon::ChevronRight => self.stroke(lines(&[&[(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)]]), 1.8 * k, rgb, a),
+            Icon::Pin => {
+                self.fill(poly(&[(4.8, 1.5), (11.2, 1.5), (10.2, 3.2), (10.2, 6.6), (12.6, 9.6), (3.4, 9.6),
+                    (5.8, 6.6), (5.8, 3.2)]), rgb, a);
+                self.stroke(lines(&[&[(8.0, 10.2), (8.0, 14.6)]]), 1.4 * k, rgb, a);
+            }
+            Icon::Gear => {
+                let (cx, cy) = p(8.0, 8.0);
+                self.stroke(PathBuilder::from_circle(cx, cy, 3.9 * k), 2.2 * k, rgb, a);
+                let teeth: Vec<Vec<(f32, f32)>> = (0..8).map(|i| {
+                    let (s, c) = (i as f32 * 45.0).to_radians().sin_cos();
+                    vec![(8.0 + 5.4 * c, 8.0 + 5.4 * s), (8.0 + 6.4 * c, 8.0 + 6.4 * s)]
+                }).collect();
+                let teeth: Vec<&[(f32, f32)]> = teeth.iter().map(Vec::as_slice).collect();
+                self.stroke(lines(&teeth), 2.0 * k, rgb, a);
+            }
+            Icon::Search => {
+                let (cx, cy) = p(6.8, 6.8);
+                self.stroke(PathBuilder::from_circle(cx, cy, 4.6 * k), 1.6 * k, rgb, a);
+                self.stroke(lines(&[&[(10.3, 10.3), (14.0, 14.0)]]), 1.8 * k, rgb, a);
+            }
+            Icon::Mic => {
+                self.fill(rounded(x + 5.7 * k, y + 1.2 * k, 4.6 * k, 8.4 * k, 2.3 * k), rgb, a);
+                let cup = arc_points(8.0, 7.2, 4.7, 0.0, 180.0);
+                self.stroke(lines(&[&cup, &[(8.0, 12.0), (8.0, 14.6)], &[(5.6, 14.6), (10.4, 14.6)]]), 1.4 * k, rgb, a);
+            }
+            Icon::Lock => {
+                self.fill(rounded(x + 3.0 * k, y + 7.0 * k, 10.0 * k, 7.6 * k, 1.8 * k), rgb, a);
+                let mut bow = vec![(5.0, 6.9)];
+                bow.extend(arc_points(8.0, 4.8, 3.0, 180.0, 360.0));
+                bow.push((11.0, 6.9));
+                self.stroke(lines(&[&bow]), 1.6 * k, rgb, a);
+            }
+            Icon::Power => {
+                let ring = arc_points(8.0, 8.8, 5.4, -50.0, 230.0);
+                self.stroke(lines(&[&ring, &[(8.0, 1.8), (8.0, 7.6)]]), 1.6 * k, rgb, a);
+            }
+            Icon::Crop => self.stroke(lines(&[
+                &[(4.5, 1.2), (4.5, 11.5), (14.8, 11.5)], &[(1.2, 4.5), (11.5, 4.5), (11.5, 14.8)],
+            ]), 1.5 * k, rgb, a),
+            Icon::Airplane => self.fill(poly(&[
+                (8.0, 1.0), (9.2, 2.6), (9.2, 6.2), (15.0, 10.0), (15.0, 11.5), (9.2, 9.6), (9.2, 12.6), (11.0, 14.0),
+                (11.0, 15.0), (8.0, 14.2), (5.0, 15.0), (5.0, 14.0), (6.8, 12.6), (6.8, 9.6), (1.0, 11.5), (1.0, 10.0),
+                (6.8, 6.2), (6.8, 2.6),
+            ]), rgb, a),
+            Icon::Moon => {
+                // a disc with a smaller one, up and to the right, cut out of it
+                let mut edge = arc_points(8.0, 8.0, 6.2, 13.9, 266.5);
+                edge.extend(arc_points(11.0, 5.5, 5.0, 227.5, 52.9));
+                self.fill(poly(&edge), rgb, a);
+            }
+            Icon::Phone => {
+                self.stroke(rounded(x + 4.0 * k, y + 1.4 * k, 8.0 * k, 13.2 * k, 1.8 * k), 1.5 * k, rgb, a);
+                self.stroke(lines(&[&[(7.2, 12.2), (8.8, 12.2)]]), 1.2 * k, rgb, a);
+            }
+            Icon::Heart => self.fill(curve((8.0, 14.2), &[
+                [(2.0, 9.6), (1.2, 7.0), (1.2, 5.2)], [(1.2, 3.0), (2.8, 1.8), (4.5, 1.8)],
+                [(6.0, 1.8), (7.3, 2.6), (8.0, 4.0)], [(8.7, 2.6), (10.0, 1.8), (11.5, 1.8)],
+                [(13.2, 1.8), (14.8, 3.0), (14.8, 5.2)], [(14.8, 7.0), (14.0, 9.6), (8.0, 14.2)],
+            ]), rgb, a),
+            Icon::Bell => {
+                self.fill(curve((8.0, 1.4), &[
+                    [(5.0, 1.4), (4.0, 4.0), (4.0, 6.5)], [(4.0, 9.5), (2.4, 10.4), (2.4, 11.8)],
+                    [(6.0, 11.8), (10.0, 11.8), (13.6, 11.8)], [(13.6, 10.4), (12.0, 9.5), (12.0, 6.5)],
+                    [(12.0, 4.0), (11.0, 1.4), (8.0, 1.4)],
+                ]), rgb, a);
+                self.stroke(lines(&[&arc_points(8.0, 12.9, 1.5, 20.0, 160.0)]), 1.3 * k, rgb, a);
+            }
+            Icon::Sliders => {
+                self.stroke(lines(&[
+                    &[(1.8, 4.0), (7.6, 4.0)], &[(12.4, 4.0), (14.2, 4.0)], &[(1.8, 12.0), (3.6, 12.0)],
+                    &[(8.4, 12.0), (14.2, 12.0)],
+                ]), 1.5 * k, rgb, a);
+                for (px, py) in [(10.0, 4.0), (6.0, 12.0)] {
+                    let (cx, cy) = p(px, py);
+                    self.stroke(PathBuilder::from_circle(cx, cy, 1.9 * k), 1.5 * k, rgb, a);
+                }
+            }
+            Icon::Expand => self.stroke(lines(&[
+                &[(9.6, 2.4), (13.6, 2.4), (13.6, 6.4)], &[(13.6, 2.4), (9.4, 6.6)],
+                &[(6.4, 13.6), (2.4, 13.6), (2.4, 9.6)], &[(2.4, 13.6), (6.6, 9.4)],
+            ]), 1.5 * k, rgb, a),
+            Icon::Translate => self.stroke(lines(&[
+                &[(1.4, 3.6), (8.6, 3.6)], &[(5.0, 1.6), (5.0, 3.6)], &[(7.0, 3.6), (5.4, 6.8), (1.8, 9.6)],
+                &[(3.0, 3.6), (4.6, 6.8), (6.8, 8.6)], &[(8.0, 14.4), (11.2, 6.8), (14.4, 14.4)], &[(9.2, 11.9), (13.2, 11.9)],
+            ]), 1.3 * k, rgb, a),
+            Icon::Location => {
+                self.stroke(curve((8.0, 14.6), &[
+                    [(4.2, 10.6), (3.2, 8.6), (3.2, 6.3)], [(3.2, 3.6), (5.3, 1.5), (8.0, 1.5)],
+                    [(10.7, 1.5), (12.8, 3.6), (12.8, 6.3)], [(12.8, 8.6), (11.8, 10.6), (8.0, 14.6)],
+                ]), 1.5 * k, rgb, a);
+                let (cx, cy) = p(8.0, 6.3);
+                self.fill(PathBuilder::from_circle(cx, cy, 1.8 * k), rgb, a);
+            }
+            Icon::Cloud => self.fill(cloud(0.8), rgb, a),
+            Icon::Rain => {
+                self.fill(cloud(-1.8), rgb, a);
+                self.stroke(lines(&[
+                    &[(5.2, 11.8), (4.4, 14.2)], &[(8.4, 11.8), (7.6, 14.2)], &[(11.6, 11.8), (10.8, 14.2)],
+                ]), 1.3 * k, rgb, a);
+            }
+            Icon::Snow => {
+                self.fill(cloud(-1.8), rgb, a);
+                for (px, py) in [(4.8, 12.2), (8.2, 14.0), (11.6, 12.2)] {
+                    let (cx, cy) = p(px, py);
+                    self.fill(PathBuilder::from_circle(cx, cy, 0.95 * k), rgb, a);
+                }
+            }
+            Icon::Storm => {
+                self.fill(cloud(-1.8), rgb, a);
+                self.stroke(lines(&[&[(8.8, 11.2), (6.8, 13.2), (9.2, 13.2), (7.2, 15.2)]]), 1.2 * k, rgb, a);
+            }
+            Icon::Fog => self.stroke(lines(&[
+                &[(3.6, 3.8), (12.4, 3.8)], &[(1.6, 6.8), (11.0, 6.8)], &[(4.8, 9.8), (14.4, 9.8)], &[(3.0, 12.8), (11.6, 12.8)],
+            ]), 1.5 * k, rgb, a),
         }
+    }
+}
+
+/// Points along a circle, angles in degrees (0 is right, growing clockwise on screen).
+fn arc_points(cx: f32, cy: f32, r: f32, from: f32, to: f32) -> Vec<(f32, f32)> {
+    let n = ((to - from).abs() / 4.0).ceil().max(1.0) as usize;
+    (0..=n).map(|i| {
+        let (s, c) = (from + (to - from) * i as f32 / n as f32).to_radians().sin_cos();
+        (cx + r * c, cy + r * s)
+    }).collect()
+}
+
+fn polyline_path(pts: &[(f32, f32)]) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    for (i, &(x, y)) in pts.iter().enumerate() {
+        if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
+    }
+    pb.finish()
+}
+
+/// How the opened notch looks: colours from top to bottom, the thin light edge on the sides
+/// and bottom, and how much there is of the shadow and of all of it.
+#[derive(Clone, Copy)]
+pub struct NotchLook {
+    pub top: Rgb,
+    pub bottom: Rgb,
+    pub edge: Rgb,
+    pub edge_a: f32,
+    pub shadow: f32,
+    pub a: f32,
+}
+
+/// What to draw of the notch.
+#[derive(Clone, Copy, PartialEq)]
+pub enum NotchPart {
+    /// All of it, over what is there.
+    All,
+    /// The area well inside the edge: `Rim` follows, after the page.
+    Inside,
+    /// The edge and the shadow, removing everything else outside: for a page that is larger
+    /// than the notch while that grows.
+    Rim,
+}
+
+/// The soft shadow: how much larger each layer is (points; 1.6 times that below), how dark.
+const SHADOW: [(f32, f32); 2] = [(6.0, 0.05), (3.0, 0.08)];
+/// The shadow reaches this far (points) beyond the sides and the bottom.
+pub const SHADOW_REACH: (f32, f32) = (7.0, 11.0);
+
+/// The notch in pixels.
+struct Notch {
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    top_r: f32,
+    r: f32,
+    s: f32, // pixels in a point
+    look: NotchLook,
+}
+
+impl Notch {
+    /// How far (px, py) is outside the shape grown by `i` (1.6 times that below); negative
+    /// inside. `open`: there is no upper edge.
+    fn distance(&self, px: f32, py: f32, i: f32, open: bool) -> f32 {
+        let upper = !open && py < (self.y0 + self.y1) / 2.0;
+        let r = if upper { self.top_r } else { self.r } + i;
+        let qx = (self.x0 - i + r - px).max(px - (self.x1 + i - r));
+        let qy = if upper { self.y0 + r - py } else { py - (self.y1 + 1.6 * i - r) };
+        if qx > 0.0 && qy > 0.0 { (qx * qx + qy * qy).sqrt() - r } else { qx.max(qy) - r }
+    }
+
+    /// The colour (premultiplied, 0 to 1) at the middle of a pixel.
+    fn at(&self, px: f32, py: f32) -> [f32; 4] {
+        let l = &self.look;
+        let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
+        let mut c = [0.0f32; 4];
+        let mut over = |rgb: Rgb, a: f32| {
+            for (c, v) in c.iter_mut().zip([rgb.0, rgb.1, rgb.2, 1.0]) {
+                *c = v * a + *c * (1.0 - a);
+            }
+        };
+        let d = self.distance(px, py, 0.0, false);
+        if d > SHADOW_REACH.1 * self.s {
+            return c;
+        }
+        let body = cover(d) * l.a;
+        if body < 1.0 && l.shadow > 0.0 {
+            for (i, a) in SHADOW {
+                over(BLACK, cover(self.distance(px, py, i * self.s, true)) * a * l.shadow * l.a);
+            }
+        }
+        let t = ((py - self.y0) / (self.y1 - self.y0).max(1.0)).clamp(0.0, 1.0);
+        let mix = |a: f32, b: f32| (a + (b - a) * t).clamp(0.0, 1.0);
+        over((mix(l.top.0, l.bottom.0), mix(l.top.1, l.bottom.1), mix(l.top.2, l.bottom.2)), body);
+        if py > self.y0 + self.top_r {
+            // one point wide, just inside
+            let half = self.s / 2.0;
+            over(l.edge, cover((self.distance(px, py, 0.0, true) + half).abs() - half) * l.edge_a * l.a);
+        }
+        c
+    }
+
+    /// In the row at `py`: how far from both sides the colour stops changing, and whether
+    /// that is well inside the notch, where a page draws.
+    fn calm(&self, py: f32) -> (f32, bool) {
+        let rim = self.s + 1.0; // the edge line and the soft border
+        let widest = (self.r.max(self.top_r) + 1.0, false);
+        if py < self.y0 + 1.0 || py > self.y1 - rim {
+            return widest;
+        }
+        let side = |r: f32, into: f32| {
+            // `into`: how far into the corner this row is
+            let inner = r - rim;
+            if into <= 0.0 {
+                Some(rim)
+            } else if into >= inner {
+                None
+            } else {
+                Some(r - (inner * inner - into * into).sqrt())
+            }
+        };
+        match (side(self.top_r, self.y0 + self.top_r - py), side(self.r, py - (self.y1 - self.r))) {
+            (Some(a), Some(b)) => (a.max(b) + 1.0, true),
+            _ => widest,
+        }
+    }
+}
+
+/// Shapes for the pages of the opened notch.
+#[allow(dead_code)] // some are first used by pages of phase 2
+impl Painter<'_> {
+    /// Part of a ring. Degrees from 12 o'clock, clockwise; 360 or more is a full ring.
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(&mut self, cx: f32, cy: f32, r: f32, start: f32, sweep: f32, width: f32, rgb: Rgb, a: f32) {
+        if sweep.abs() >= 360.0 {
+            self.stroke(PathBuilder::from_circle(cx, cy, r), width, rgb, a);
+        } else if sweep != 0.0 {
+            self.polyline(&arc_points(cx, cy, r, start - 90.0, start - 90.0 + sweep), width, rgb, a);
+        }
+    }
+
+    /// A line through the points, with round ends and corners.
+    pub fn polyline(&mut self, pts: &[(f32, f32)], width: f32, rgb: Rgb, a: f32) {
+        self.stroke(polyline_path(pts), width, rgb, a);
+    }
+
+    fn fill_gradient(&mut self, path: Option<Path>, y: f32, h: f32, top: Rgb, bottom: Rgb, a: f32) {
+        let Some(path) = path else { return };
+        let stop = |at: f32, c: Rgb| {
+            let u = |v: f32| v.clamp(0.0, 1.0);
+            GradientStop::new(at, tiny_skia::Color::from_rgba(u(c.0), u(c.1), u(c.2), u(a)).expect("in range"))
+        };
+        let shader = LinearGradient::new(
+            Point::from_xy(0.0, y), Point::from_xy(0.0, y + h),
+            vec![stop(0.0, top), stop(1.0, bottom)], SpreadMode::Pad, Transform::identity(),
+        );
+        match shader {
+            Some(shader) => {
+                let p = Paint { shader, anti_alias: true, ..Paint::default() };
+                let t = self.ts();
+                self.pm.fill_path(&path, &p, FillRule::Winding, t, self.clips.last());
+            }
+            None => self.fill(Some(path), top, a), // no height: nothing to blend over
+        }
+    }
+
+    /// A rounded rectangle going from `top` to `bottom`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gradient_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, top: Rgb, bottom: Rgb, a: f32) {
+        self.fill_gradient(rounded(x, y, w, h, r), y, h, top, bottom, a);
+    }
+
+    /// The opened notch: flush with the top edge, round at the bottom, with a shadow and a
+    /// thin light edge on the sides and bottom. `top_r` rounds the upper corners too, on its
+    /// way from the pill. Rows of one colour are filled at once: this is most of a frame.
+    /// It does not look at clips.
+    #[allow(clippy::too_many_arguments)]
+    pub fn notch_shape(&mut self, x: f32, y: f32, w: f32, h: f32, top_r: f32, r: f32, look: NotchLook, part: NotchPart) {
+        let s = self.scale;
+        let r = r.min(w / 2.0).min(h).max(0.0);
+        let top_r = top_r.min(w / 2.0).min(h - r).max(0.0);
+        let (x, y) = (x - self.origin.0 as f32 / s, y - self.origin.1 as f32 / s);
+        let n = Notch { x0: x * s, x1: (x + w) * s, y0: y * s, y1: (y + h) * s, top_r: top_r * s, r: r * s, s, look };
+        let (pw, ph) = (self.pm.width() as usize, self.pm.height() as usize);
+        let col = |v: f32| (v.max(0.0) as usize).min(pw);
+        let (left, right) = (col((n.x0 - SHADOW_REACH.0 * s).floor()), col((n.x1 + SHADOW_REACH.0 * s).ceil()));
+        let cut = part == NotchPart::Rim;
+        let last = ((n.y1 + SHADOW_REACH.1 * s).ceil().max(0.0) as usize).min(ph);
+        let first = if cut { 0 } else { (n.y0.floor().max(0.0) as usize).min(last) };
+        let data = self.pm.data_mut();
+        if cut {
+            data[(last * pw * 4).min(pw * ph * 4)..].fill(0);
+        }
+        let put = |d: &mut [u8], c: [f32; 4]| {
+            // `cut`: in place of what is there; else over it
+            let under = if cut { 0.0 } else { 1.0 - c[3] };
+            for (d, c) in d.iter_mut().zip(c) {
+                *d = (c * 255.0 + *d as f32 * under + 0.5) as u8;
+            }
+        };
+        for (row, line) in data.chunks_exact_mut((pw * 4).max(1)).enumerate().take(last).skip(first) {
+            let py = row as f32 + 0.5;
+            let (side, page) = n.calm(py);
+            let (a, b) = (col((n.x0 + side).ceil()).max(left), col((n.x1 - side).floor()).min(right));
+            let (a, b) = if a < b { (a, b) } else { (right, right) };
+            if cut {
+                line[..left * 4].fill(0);
+                line[right * 4..].fill(0);
+            }
+            let sides = if part == NotchPart::Inside { (left..left).chain(right..right) } else { (left..a).chain(b..right) };
+            for px in sides {
+                put(&mut line[px * 4..px * 4 + 4], n.at(px as f32 + 0.5, py));
+            }
+            if a < b && (part == NotchPart::All || page == (part == NotchPart::Inside)) {
+                let c = n.at((a + b) as f32 / 2.0, py);
+                let one = c.map(|v| (v * 255.0 + 0.5) as u8);
+                let span = &mut line[a * 4..b * 4];
+                if cut || one[3] == 255 {
+                    // doubling what is filled: whole blocks are copied at once
+                    span[..4].copy_from_slice(&one);
+                    let mut done = 4;
+                    while done < span.len() {
+                        let more = done.min(span.len() - done);
+                        span.copy_within(..more, done);
+                        done += more;
+                    }
+                } else {
+                    for d in span.chunks_exact_mut(4) {
+                        put(d, c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Text wrapped to `w` on at most `max_lines` lines, "…" when there is more. Returns the
+    /// height it used.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_block(&mut self, s: &str, x: f32, y: f32, w: f32, max_lines: usize, size: f32, bold: bool, rgb: Rgb, a: f32) -> f32 {
+        if s.is_empty() || max_lines == 0 || w <= 0.0 {
+            return 0.0;
+        }
+        let sc = self.scale;
+        let px = pt(size) * sc;
+        let step = (px * 1.25).ceil();
+        let lines = self.text.split(s, px, bold, w * sc, max_lines);
+        for (i, line) in lines.iter().enumerate() {
+            if a > 0.0 && !line.is_empty() {
+                let mut line = self.text.buffer(line, px, bold, Some(w * sc));
+                self.write(&mut line.1, (x * sc).round() as i32, (y * sc + step * i as f32).round() as i32, rgb, a);
+                self.text.keep(line);
+            }
+        }
+        step * lines.len() as f32 / sc
+    }
+
+    /// Until `pop_clip`, paint only inside this rounded rectangle (and any clip around it).
+    /// Each one is a mask the size of the window: for a few places, not for every row.
+    pub fn push_clip(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        let t = self.ts();
+        let path = rounded(x, y, w, h, r);
+        let mask = match self.clips.last() {
+            Some(outer) => {
+                let mut m = outer.clone();
+                match &path {
+                    Some(p) => m.intersect_path(p, FillRule::Winding, true, t),
+                    None => m.clear(),
+                }
+                m
+            }
+            None => {
+                let Some(mut m) = Mask::new(self.pm.width(), self.pm.height()) else { return };
+                if let Some(p) = &path {
+                    m.fill_path(p, FillRule::Winding, true, t);
+                }
+                m
+            }
+        };
+        self.clips.push(mask);
+    }
+
+    pub fn pop_clip(&mut self) {
+        self.clips.pop();
     }
 }
 
@@ -466,4 +1127,147 @@ pub fn tray_icon_rgba(size: u32, rgb: Rgb) -> Vec<u8> {
         let c = p.demultiply();
         [c.red(), c.green(), c.blue(), c.alpha()]
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: u32 = 120;
+    const H: u32 = 80;
+    const RED: Rgb = (1.0, 0.0, 0.0);
+
+    /// Paint on a 120 x 80 point picture at each scale, then look at it.
+    fn at_scales(paint: impl Fn(&mut Painter), check: impl Fn(&dyn Fn(f32, f32) -> [u8; 4], f32)) {
+        let mut text = TextEngine::new();
+        for scale in [1.0, 1.5, 2.0] {
+            let mut pm = Pixmap::new((W as f32 * scale) as u32, (H as f32 * scale) as u32).unwrap();
+            paint(&mut Painter::new(pm.as_mut(), scale, &mut text));
+            let look = |x: f32, y: f32| {
+                let c = pm.pixel((x * scale) as u32, (y * scale) as u32).unwrap();
+                [c.red(), c.green(), c.blue(), c.alpha()]
+            };
+            check(&look, scale);
+        }
+    }
+
+    #[test]
+    fn right_to_left_lines_keep_all_letters() {
+        let mut e = TextEngine::new();
+        // every byte belongs to a letter in the picture
+        let mut all_there = |s: &str, w: Option<f32>, wrap: bool| {
+            let (b, len) = (e.layout(s, 14.0, false, w, wrap), marked(s).len());
+            let mut there = vec![false; len];
+            b.layout_runs().flat_map(|r| r.glyphs).for_each(|g| there[g.start..g.end].fill(true));
+            there.into_iter().all(|t| t)
+        };
+        for s in ["5 دقائق", "0 نقطة", "الإصدار 0.1.0", "مثل النظام · English", "12 ساعة و5 دقائق", "(3) اجتماعات", "5 minutes"] {
+            for (w, wrap) in [(None, false), (Some(400.0), false), (Some(400.0), true)] {
+                assert!(all_there(s, w, wrap), "{s} {w:?} {wrap}");
+            }
+        }
+        // the mark takes no room, and a number is not lost where lines begin
+        let long = "55 دقائق طويلة جدا و 66 ساعة و 77 يوما و 88 سنة";
+        for w in [60.0, 90.0, 130.0] {
+            let lines = e.split(long, 14.0, false, w, 9);
+            assert!(lines.len() > 1);
+            let words = |s: &str| s.replace('\u{200f}', "").split_whitespace().map(String::from).collect::<Vec<_>>();
+            assert_eq!(words(&lines.join(" ")), words(long), "{w}");
+        }
+    }
+
+    #[test]
+    fn arc_goes_clockwise_from_the_top() {
+        at_scales(|p| p.arc(40.0, 40.0, 20.0, 0.0, 90.0, 6.0, RED, 1.0), |at, _| {
+            assert_eq!(at(54.1, 25.9)[3], 255, "upper right is on the arc");
+            for (x, y) in [(40.0, 40.0), (25.9, 25.9), (54.1, 54.1), (25.9, 54.1)] {
+                assert_eq!(at(x, y)[3], 0, "({x}, {y}) is off the arc");
+            }
+        });
+        at_scales(|p| p.arc(40.0, 40.0, 20.0, 0.0, 400.0, 6.0, RED, 1.0), |at, _| {
+            for (x, y) in [(40.0, 20.0), (60.0, 40.0), (40.0, 60.0), (20.0, 40.0)] {
+                assert_eq!(at(x, y)[3], 255);
+            }
+        });
+    }
+
+    #[test]
+    fn gradient_reaches_both_ends() {
+        at_scales(|p| p.gradient_rect(10.0, 10.0, 60.0, 60.0, 8.0, RED, BLUE, 1.0), |at, _| {
+            let (top, bottom) = (at(40.0, 11.0), at(40.0, 68.5));
+            assert!(top[0] > 240 && top[2] < 15, "{top:?}");
+            assert!(bottom[0] < 20 && bottom[2] > 235, "{bottom:?}");
+            assert_eq!(at(10.0, 10.0)[3], 0, "round corner");
+        });
+    }
+
+    #[test]
+    fn notch_is_square_above_and_round_below() {
+        at_scales(|p| p.notch_shape(10.0, 0.0, 100.0, 60.0, 0.0, 20.0, NotchLook { top: BLACK, bottom: BLACK, edge: WHITE, edge_a: 0.5, shadow: 0.0, a: 1.0 }, NotchPart::All), |at, _| {
+            assert_eq!(at(10.6, 0.6)[3], 255, "top left filled");
+            assert_eq!(at(109.4, 0.6)[3], 255, "top right filled");
+            assert_eq!(at(11.0, 59.0)[3], 0, "bottom left round");
+            assert_eq!(at(109.0, 59.0)[3], 0, "bottom right round");
+            assert_eq!(at(60.0, 0.4)[0], 0, "no edge along the screen's top");
+            assert!(at(60.0, 59.4)[0] > 90, "edge along the bottom");
+            assert!(at(10.4, 30.0)[0] > 90, "edge along the side");
+        });
+    }
+
+    #[test]
+    fn nothing_outside_a_clip() {
+        at_scales(|p| {
+            p.push_clip(20.0, 20.0, 40.0, 30.0, 0.0);
+            p.round_rect(0.0, 0.0, 120.0, 80.0, 0.0, RED, 1.0);
+            p.text("MMMMMMMMMMMMMMMM", 0.0, 25.0, 14.0, true, WHITE, 1.0, None, Align::Left);
+            p.push_clip(40.0, 0.0, 80.0, 80.0, 0.0);
+            p.round_rect(0.0, 0.0, 120.0, 80.0, 0.0, BLUE, 1.0);
+            p.pop_clip();
+            p.pop_clip();
+            p.round_rect(100.0, 70.0, 10.0, 5.0, 0.0, RED, 1.0);
+        }, |at, _| {
+            for (x, y) in [(10.0, 30.0), (62.0, 30.0), (30.0, 18.0), (30.0, 52.0), (80.0, 30.0)] {
+                assert_eq!(at(x, y)[3], 0, "({x}, {y})");
+            }
+            assert_eq!(at(22.0, 48.0), [255, 0, 0, 255], "outer clip");
+            assert!(at(50.0, 48.0)[2] > 250, "inner clip lies inside the outer one");
+            assert_eq!(at(105.0, 72.0)[3], 255, "clip is gone again");
+        });
+    }
+
+    #[test]
+    fn text_block_wraps_and_stops() {
+        let mut text = TextEngine::new();
+        if text.width("words", 10.0, false) == 0.0 {
+            return; // a machine without fonts
+        }
+        let mut pm = Pixmap::new(W, H).unwrap();
+        let mut p = Painter::new(pm.as_mut(), 1.0, &mut text);
+        let long = "one two three four five six seven eight nine ten eleven twelve";
+        let one = p.text_block("one", 0.0, 0.0, 100.0, 3, 8.0, false, WHITE, 1.0);
+        let two = p.text_block(long, 0.0, 0.0, 100.0, 2, 8.0, false, WHITE, 1.0);
+        let three = p.text_block(long, 0.0, 0.0, 100.0, 3, 8.0, false, WHITE, 1.0);
+        assert!(one > 0.0);
+        assert!((two - 2.0 * one).abs() < 0.1 && (three - 3.0 * one).abs() < 0.1, "{one} {two} {three}");
+        assert_eq!(p.text_block("", 0.0, 0.0, 100.0, 3, 8.0, false, WHITE, 1.0), 0.0);
+
+        let lines = text.split(long, 11.0, false, 100.0, 3);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.join(" "), long, "nothing lost, no spaces left at the ends");
+        assert_eq!(text.split("a\nb\n\nc", 11.0, false, 100.0, 3), ["a", "b", "c"]);
+        assert_eq!(text.split("a\nb", 11.0, false, 100.0, 5), ["a", "b"]);
+        // Arabic and unbroken words must not split inside a character
+        let arabic = "اجتماع الفريق الساعة العاشرة والنصف صباحا في المكتب";
+        assert_eq!(text.split(arabic, 11.0, false, 100.0, 9).join(" "), arabic);
+        assert_eq!(text.split(&"é😀".repeat(20), 11.0, false, 60.0, 50).concat(), "é😀".repeat(20));
+    }
+
+    #[test]
+    fn icon_names() {
+        assert_eq!(Icon::from_name("water"), Icon::Drop);
+        assert_eq!(Icon::from_name("microphone"), Icon::Mic);
+        assert_eq!(Icon::from_name("weather-showers-symbolic"), Icon::Rain);
+        assert_eq!(Icon::from_name("battery-full-charging-symbolic"), Icon::Battery(true));
+        assert_eq!(Icon::from_name("spinner"), Icon::Info, "no 'pin' in there");
+    }
 }

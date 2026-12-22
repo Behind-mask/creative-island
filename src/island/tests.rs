@@ -1,0 +1,859 @@
+use super::*;
+use crate::pages::PAGE;
+
+/// The island as the app runs it, on a clock of its own.
+struct Run {
+    i: Island,
+    t: Instant,
+    text: TextEngine,
+}
+
+impl Run {
+    fn new(i: Island) -> Run {
+        let t = i.last;
+        let mut r = Run { i, t, text: TextEngine::new() };
+        r.i.epoch = Some((t, 1_790_000_010.0));
+        r.ms(500);
+        r
+    }
+
+    fn step(&mut self) -> Step {
+        let s = self.i.step(self.t);
+        self.i.win = self.i.window_size(); // the window follows
+        s
+    }
+
+    /// Time goes by; one frame each 16 ms. Returns the last step.
+    fn ms(&mut self, ms: u64) -> Step {
+        for _ in 0..ms / 16 {
+            self.t += Duration::from_millis(16);
+            self.step();
+        }
+        self.draw();
+        self.step()
+    }
+
+    fn draw(&mut self) -> Pixmap {
+        let mut pm = Pixmap::new(self.i.win.0 as u32, self.i.win.1 as u32).unwrap();
+        self.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut self.text), true);
+        pm
+    }
+
+    fn point(&mut self, dx: f32, y: f32) {
+        self.i.set_pointer(Some((self.i.win.0 / 2.0 + dx, y)), self.t);
+    }
+
+    /// Rest the pointer on the pill until it is open.
+    fn open(&mut self) {
+        self.point(0.0, 12.0);
+        self.ms(1000);
+        self.point(0.0, 12.0);
+        assert_eq!(self.i.mode, Some(Mode::Open));
+    }
+
+    fn press(&mut self, label: &str) -> Option<Outcome> {
+        let r = self.i.hits.iter().find(|h| h.label == label).unwrap_or_else(|| panic!("no {label}")).rect;
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        assert!(self.i.press(x, y, false, &mut self.text).is_none());
+        assert!(!self.i.release());
+        self.i.click(x, y, false)
+    }
+}
+
+fn media(playing: bool) -> MediaInfo {
+    MediaInfo {
+        title: "Sunset".into(), artist: "Band".into(), app: "x".into(), playing, length: 220.0, position: 70.0,
+        position_at: Instant::now(), can_next: true, can_prev: false, art: None,
+    }
+}
+
+#[test]
+fn opens_flush_and_closes_again() {
+    let mut r = Run::new(Island::new());
+    assert_eq!(r.i.window_size(), (480.0, 63.0), "a small window while closed");
+    r.open();
+    let (x, y, w, h, _) = r.i.pill_rect();
+    assert_eq!((w, h, y), (PAGE.0, PAGE.1, 0.0));
+    assert_eq!(x + w / 2.0, r.i.win.0 / 2.0);
+    let pm = r.draw();
+    assert_eq!(pm.pixel(x as u32 + 1, 0).unwrap().alpha(), 255, "square corner at the top");
+    assert!(pm.pixel(x as u32 + 1, h as u32 - 1).unwrap().alpha() < 60, "round below");
+    r.i.set_pointer(None, r.t);
+    r.ms(300);
+    assert!(r.i.expanded, "not at once");
+    r.ms(1500);
+    assert_eq!((r.i.mode, r.i.window_size()), (Some(Mode::Idle), (480.0, 63.0)));
+}
+
+#[test]
+fn nothing_sticks_out_while_it_grows_and_shrinks() {
+    let mut r = Run::new(Island::new());
+    r.i.set_media(Some(media(true)));
+    r.i.click(240.0, 12.0, false);
+    let mut seen = 0;
+    for n in 0..80 {
+        if n == 40 {
+            r.i.expanded = false;
+        }
+        r.t += Duration::from_millis(16);
+        r.step();
+        let (x, y, w, h, _) = r.i.pill_rect();
+        let pm = r.draw();
+        seen += (r.i.hits.len() > 3 && w < PAGE.0 - 1.0) as u32;
+        let width = pm.width() as usize;
+        for (i, p) in pm.pixels().iter().enumerate() {
+            let (px, py) = ((i % width) as f32, (i / width) as f32);
+            // beside it there is only its black shadow
+            if px + 1.0 < x || px > x + w || py > y + h {
+                assert!(p.red() < 3, "frame {n}: something at {px}, {py} beside {x} {w} {h}");
+            }
+        }
+    }
+    assert!(seen > 0, "a page was on it while it moved");
+}
+
+#[test]
+fn says_when_it_opens_and_closes() {
+    let mut r = Run::new(Island::new());
+    r.i.click(240.0, 12.0, false);
+    assert!(r.step().opened);
+    assert!(!r.step().opened);
+    r.i.expanded = false;
+    assert!(r.step().closed);
+    assert!(!r.step().closed);
+}
+
+#[test]
+fn waits_for_the_window() {
+    let mut r = Run::new(Island::new());
+    r.i.click(240.0, 12.0, false);
+    for _ in 0..60 {
+        r.t += Duration::from_millis(16);
+        r.i.step(r.t); // the window stays small
+        let (x, y, w, h, _) = r.i.pill_rect();
+        assert!(x >= 0.0 && w <= 480.0 && y + h <= 66.0);
+    }
+    r.i.set_pointer(Some((240.0, 12.0)), r.t);
+    r.i.expanded = true;
+    r.i.leave_since = None;
+    r.ms(800);
+    assert_eq!(r.i.pill_rect().2, PAGE.0);
+}
+
+#[test]
+fn a_click_only_when_asked_so() {
+    let mut r = Run::new(Island::new());
+    r.i.open_on_hover = false;
+    r.point(0.0, 12.0);
+    r.ms(2000);
+    assert_eq!(r.i.mode, Some(Mode::Idle));
+    r.i.click(240.0, 12.0, false);
+    r.ms(300);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+}
+
+#[test]
+fn arrows_dots_and_wheel_change_the_page() {
+    let mut r = Run::new(Island::new());
+    r.open();
+    assert_eq!(r.i.page(), PageId::Music);
+    r.press("Next page");
+    r.ms(400);
+    assert_eq!(r.i.page(), PageId::Focus);
+    r.press("Previous page");
+    r.ms(400);
+    r.press("Previous page");
+    r.ms(400);
+    assert_eq!(r.i.page(), PageId::Calendar, "round at the end");
+    r.press("Music");
+    r.ms(400);
+    assert_eq!(r.i.page(), PageId::Music);
+    // one page per turn, however fast it spins
+    r.i.wheel(1.0, r.t);
+    r.i.wheel(1.0, r.t);
+    r.i.wheel(3.0, r.t + Duration::from_millis(100));
+    assert_eq!(r.i.page(), PageId::Focus);
+    // small touchpad steps add up; a change of direction starts over
+    r.ms(400);
+    for d in [0.5, 0.4, -0.6, -0.5] {
+        r.i.wheel(d, r.t);
+    }
+    assert_eq!(r.i.page(), PageId::Music);
+}
+
+#[test]
+fn order_hiding_and_the_last_page() {
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let mut r = Run::new(Island::new());
+    r.i.arrange_pages(&s(&["calendar", "music"]), &s(&["focus"]), "");
+    r.open();
+    assert_eq!((r.i.page(), r.i.shown.len()), (PageId::Calendar, 2));
+    r.press("Next page");
+    r.i.set_pointer(None, r.t);
+    r.ms(1500);
+    r.i.open_last_page = true;
+    r.open();
+    assert_eq!(r.i.page(), PageId::Music);
+
+    let mut r = Run::new(Island::new());
+    r.i.open_last_page = true;
+    r.i.arrange_pages(&[], &[], "calendar"); // from the settings file
+    r.open();
+    assert_eq!(r.i.page(), PageId::Calendar);
+    r.i.arrange_pages(&[], &s(&["calendar"]), "calendar"); // hidden while it is open
+    assert_ne!(r.i.page(), PageId::Calendar);
+}
+
+#[test]
+fn opens_on_the_page_that_fits() {
+    let mut r = Run::new(Island::new());
+    r.i.set_media(Some(media(true)));
+    r.open();
+    assert_eq!(r.i.page(), PageId::Music);
+    r.i.set_pointer(None, r.t);
+    r.ms(1500);
+    r.i.cx.timer.start(r.t, 300.0);
+    r.open();
+    assert_eq!(r.i.page(), PageId::Focus);
+}
+
+#[test]
+fn pages_still_do_their_job() {
+    let mut r = Run::new(Island::new());
+    r.i.set_media(Some(media(true)));
+    r.i.cx.meetings = vec![Meeting { title: "Team".into(), start: 1.0, end: 9e9, link: "https://a.b/c".into() }];
+    r.open();
+    r.i.go(PageId::Music);
+    r.ms(400);
+    assert_eq!(r.press("Pause"), Some(Outcome::Media(crate::model::MediaCmd::PlayPause)));
+    assert!(r.i.hits.iter().all(|h| h.label != "Previous"), "the player can't go back");
+    r.i.go(PageId::Focus);
+    r.ms(400);
+    r.press("5 min");
+    assert_eq!(r.i.cx.timer.left(r.t).map(f64::round), Some(300.0));
+    r.ms(100);
+    r.press("Cancel");
+    assert!(r.i.cx.timer.timer.is_none());
+    r.i.go(PageId::Calendar);
+    r.ms(400);
+    assert_eq!(r.press("Join"), Some(Outcome::OpenUrl("https://a.b/c".into())));
+    assert!(!r.i.expanded, "closes for the call");
+}
+
+#[test]
+fn any_length_pause_and_pomodoro() {
+    let mut r = Run::new(Island::new());
+    let plan = Plan { focus: 60.0, short: 10.0, long: 30.0, rounds: 1 };
+    r.i.set_timer_options(vec![2.0, 0.5], plan);
+    r.open();
+    r.i.go(PageId::Focus);
+    r.ms(400);
+    for b in ["+", "+", "−"] {
+        r.press(b);
+        r.ms(50);
+    }
+    r.press("Start");
+    assert_eq!(r.i.cx.timer.length, 1200.0);
+    r.ms(100);
+    r.press("Pause");
+    let left = r.i.cx.timer.left(r.t);
+    r.ms(5000);
+    assert_eq!(r.i.cx.timer.left(r.t), left);
+    assert_eq!(r.i.frame_every(), None, "nothing moves while it is paused");
+    r.press("Continue");
+    r.ms(1000);
+    assert!(r.i.cx.timer.left(r.t) < left);
+    r.press("Cancel");
+    r.ms(100);
+    r.press("Pomodoro");
+    r.ms(100);
+    r.press("Skip");
+    assert_eq!(r.i.cx.timer.pomodoro().map(|p| p.phase), Some(Phase::LongBreak));
+    // the next step begins by itself, and says so
+    let (mut rang, end) = (None, r.t + Duration::from_secs(31));
+    while r.t < end {
+        r.t += Duration::from_millis(100);
+        let s = r.step();
+        assert_eq!(s.chime, s.notice.is_some());
+        rang = rang.or(s.notice);
+    }
+    assert_eq!(rang.map(|n| (n.0, n.1)), Some(("Time to focus".into(), "Focus 1 of 1 · 1 minute".into())));
+    assert_eq!(r.i.cx.timer.pomodoro().map(|p| p.phase), Some(Phase::Focus));
+}
+
+#[test]
+fn a_level_shows_over_an_open_page_and_goes_away_again() {
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.press("Next page");
+    r.i.level("volume", 40.0, false);
+    r.i.hud.as_mut().unwrap().until = r.t + HUD; // on our clock
+    r.ms(800);
+    assert_eq!(r.i.mode, Some(Mode::Hud));
+    r.point(0.0, 100.0); // where the page was: not on the small pill
+    r.ms(700);
+    assert_eq!(r.i.mode, Some(Mode::Hud));
+    for _ in 0..20 {
+        r.ms(48);
+        r.point(0.0, 100.0);
+    }
+    assert_eq!((r.i.mode, r.i.page()), (Some(Mode::Open), PageId::Focus));
+}
+
+#[test]
+fn sleeps_when_nothing_moves() {
+    let mut r = Run::new(Island::new());
+    let s = r.ms(500);
+    assert!(s.wake > r.t + Duration::from_secs(20) && !s.redraw, "until the next minute");
+    r.open();
+    r.ms(500);
+    r.step();
+    let s = r.step();
+    assert!(!s.redraw && !s.moving);
+    assert!(s.wake <= r.t + Duration::from_secs(61), "the clock goes on");
+    assert!(s.wake > r.t + Duration::from_millis(40));
+}
+
+#[test]
+fn smaller_on_a_small_screen() {
+    let mut r = Run::new(Island::new());
+    r.i.max_w = 460.0;
+    r.open();
+    let (x, _, w, h, _) = r.i.pill_rect();
+    assert_eq!(w, 460.0);
+    assert!((h - PAGE.1 * 460.0 / PAGE.0).abs() < 0.4);
+    for hit in &r.i.hits {
+        assert!(hit.rect.x >= x && hit.rect.x + hit.rect.w <= x + w && hit.rect.y + hit.rect.h <= h, "{}", hit.label);
+    }
+    r.press("Next page");
+    r.ms(400);
+    r.press("25 min");
+    assert_eq!(r.i.cx.timer.length, 1500.0);
+}
+
+/// A page with a slider, for tests.
+struct Slider(std::rc::Rc<std::cell::Cell<f64>>);
+
+impl Page for Slider {
+    fn id(&self) -> PageId {
+        PageId::Control
+    }
+    fn draw(&mut self, ui: &mut Ui<Action>, _cx: &Cx, area: Rect) {
+        let r = Rect::new(area.x, area.y, 200.0, 30.0);
+        ui.slider(r, crate::ui::Axis::Horizontal, 0.5, None, WHITE, "Level", |v| Action::StartTimer(v as f64));
+    }
+    fn act(&mut self, a: Action, _cx: &mut Cx) -> Option<Outcome> {
+        if let Action::StartTimer(v) = a {
+            self.0.set(v);
+        }
+        None
+    }
+}
+
+#[test]
+fn a_slider_follows_the_pointer_everywhere() {
+    let v = std::rc::Rc::new(std::cell::Cell::new(-1.0));
+    let mut r = Run::new(Island::with_pages(vec![Box::new(Slider(v.clone()))]));
+    r.open();
+    assert_eq!(r.i.hits.len(), 1, "no arrows or dots with a single page");
+    let at = r.i.hits[0].rect;
+    r.i.press(at.x + 50.0, at.y + 10.0, false, &mut r.text);
+    assert!((v.get() - 0.25).abs() < 1e-3);
+    r.i.set_pointer(None, r.t); // far outside, the button still down
+    r.i.pull(at.x + 900.0, 700.0, &mut r.text);
+    assert_eq!(v.get(), 1.0);
+    r.ms(1500);
+    assert!(r.i.expanded, "stays open while held");
+    assert!(r.i.release());
+    r.i.pull(at.x, at.y, &mut r.text);
+    assert_eq!(v.get(), 1.0, "let go");
+    r.ms(1500);
+    assert!(!r.i.expanded);
+}
+
+#[test]
+fn pinned_stays_and_is_not_forgotten_in_full_screen() {
+    let mut r = Run::new(Island::new());
+    r.i.toggle_pin();
+    r.ms(3000); // the pointer is nowhere near
+    assert_eq!(r.i.mode, Some(Mode::Open));
+    r.i.click(1.0, 200.0, false);
+    r.ms(600);
+    assert_eq!(r.i.mode, Some(Mode::Open), "a click beside it");
+    r.i.fullscreen = true;
+    r.ms(600);
+    assert_eq!(r.i.mode, None);
+    r.i.fullscreen = false;
+    r.ms(600);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+    let s = r.step();
+    assert!(s.wake > r.t + Duration::from_millis(40), "and sleeps");
+    r.press("Unpin");
+    r.ms(1500);
+    assert_eq!(r.i.mode, Some(Mode::Idle));
+}
+
+#[test]
+fn opened_by_a_shortcut_it_waits_for_the_pointer() {
+    let mut r = Run::new(Island::new());
+    r.i.toggle_open();
+    r.ms(3000);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+    r.point(0.0, 100.0);
+    r.ms(200);
+    r.i.set_pointer(None, r.t);
+    r.ms(1500);
+    assert_eq!(r.i.mode, Some(Mode::Idle));
+    r.i.toggle_open();
+    r.ms(500);
+    r.i.toggle_open();
+    r.ms(500);
+    assert_eq!(r.i.mode, Some(Mode::Idle), "a second time closes it");
+}
+
+#[test]
+fn takes_the_keyboard_only_for_a_field() {
+    struct Board;
+    impl Clip for Board {
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+        fn set(&mut self, _: String) {}
+    }
+    let mut r = Run::new(Island::with_pages(vec![Box::new(pages::Typing::new()), Box::new(Slider(Default::default()))]));
+    r.open();
+    assert!(!r.i.wants_keyboard(), "opening is not enough");
+    let press = |r: &mut Run, dx: f32, y: f32| {
+        let x = r.i.win.0 / 2.0 + dx;
+        r.i.press(x, y, false, &mut r.text);
+        r.i.release()
+    };
+    let field = |r: &mut Run, i: usize| r.i.fields()[i].text();
+    let key = |r: &mut Run, k: Key, t: Option<&str>| r.i.key(&k, t, ModifiersState::empty(), &mut Board, &mut r.text);
+    assert!(press(&mut r, 0.0, 65.0), "no click");
+    assert!(r.i.wants_keyboard());
+    key(&mut r, Key::Character("h".into()), Some("h"));
+    r.i.input_method("i", true, &mut r.text);
+    assert_eq!(field(&mut r, 0), "hi");
+    assert!(press(&mut r, 0.0, 120.0));
+    key(&mut r, Key::Character("x".into()), Some("x"));
+    assert_eq!((field(&mut r, 0).as_str(), field(&mut r, 1).as_str()), ("hi", "x"), "one field at a time");
+    // typing keeps it open with the pointer elsewhere; the caret blinks, no more
+    r.i.set_pointer(None, r.t);
+    r.ms(1000);
+    let mut frames = 0;
+    for _ in 0..200 {
+        r.t += Duration::from_millis(10);
+        frames += r.step().redraw as u32;
+    }
+    assert!(r.i.expanded);
+    assert!((3..=5).contains(&frames), "{frames} frames in 2 s");
+    let c = r.i.caret().unwrap();
+    assert!(c.0 > 0.0 && c.1 > 90.0 && c.1 < 180.0, "{c:?}");
+    // Esc gives the keyboard back
+    key(&mut r, Key::Named(winit::keyboard::NamedKey::Escape), None);
+    assert!(!r.i.wants_keyboard());
+    r.ms(1500);
+    assert!(!r.i.expanded);
+    // another window takes it: closed, unless pinned
+    for pinned in [false, true] {
+        r.i.set_pointer(None, r.t); // it only opens when the pointer comes anew
+        r.open();
+        r.i.pinned = pinned;
+        press(&mut r, 0.0, 65.0);
+        r.i.lost_keyboard();
+        assert_eq!((r.i.wants_keyboard(), r.i.expanded), (false, pinned));
+        r.ms(500);
+    }
+    // so does another page
+    press(&mut r, 0.0, 65.0);
+    r.i.turn(1);
+    assert!(!r.i.wants_keyboard());
+}
+
+/// The pages as pictures: UI_GALLERY=/some/folder cargo test gallery -- --ignored
+#[test]
+#[ignore]
+fn page_gallery() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let mut r = Run::new(Island::new());
+    let save = |r: &mut Run, name: &str| {
+        let (w, h) = r.i.win;
+        let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
+        r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text));
+        image::save_buffer(dir.join(format!("page-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+    };
+    r.open();
+    for p in r.i.shown.clone() {
+        r.i.go(p);
+        r.ms(500);
+        save(&mut r, &format!("{}-empty", p.key()));
+    }
+    let mut art = Pixmap::new(128, 128).unwrap();
+    Painter::new(art.as_mut(), 1.0, &mut r.text).gradient_rect(0.0, 0.0, 128.0, 128.0, 0.0, (0.4, 0.2, 0.6), (1.0, 0.6, 0.3), 1.0);
+    r.i.set_media(Some(MediaInfo { art: Some(std::sync::Arc::new(art)), ..media(true) }));
+    let t = unix_now();
+    let m = |title: &str, start: f64, link: &str| Meeting { title: title.into(), start: t + start, end: t + start + 1800.0, link: link.into() };
+    r.i.cx.meetings = vec![m("Team meeting", -300.0, "https://a.b"), m("Review of the December report with everyone from the office", 600.0, "https://a.b"), m("Evening workout", 9000.0, "")];
+    r.i.cx.timer.start(r.t, 300.0);
+    r.i.cx.battery = Some((0.84, false));
+    for p in r.i.shown.clone() {
+        r.i.go(p);
+        r.ms(500);
+        save(&mut r, p.key());
+    }
+    r.i.go(PageId::Focus);
+    r.i.cx.timer.start_pomodoro(r.t);
+    for name in ["focus-round", "focus-break"] {
+        r.ms(500);
+        save(&mut r, name);
+        r.i.cx.timer.skip(r.t);
+    }
+    r.i.cx.timer.pause(r.t);
+    r.ms(500);
+    save(&mut r, "focus-paused");
+    r.i.cx.meetings.clear();
+    r.i.set_pointer(None, r.t);
+    r.i.expanded = false;
+    r.i.cx.timer.pause(r.t);
+    r.i.cx.timer.skip(r.t);
+    r.ms(900);
+    save(&mut r, "small-pomodoro");
+    for (name, alert, percent) in [("small-low", Alert::Low, 20), ("small-charging", Alert::Plugged, 64)] {
+        r.i.battery(alert, Reading { percent, plugged: alert == Alert::Plugged, charging: alert == Alert::Plugged });
+        r.i.hud.as_mut().unwrap().until = r.t + Duration::from_secs(9);
+        r.ms(900);
+        save(&mut r, name);
+    }
+}
+
+#[test]
+fn every_language_fits() {
+    use crate::i18n::{self, Lang};
+    for l in Lang::ALL {
+        i18n::choose(l.code());
+        let mut r = Run::new(Island::new());
+        r.i.cx.battery = Some((0.84, false));
+        r.open();
+        let look = |r: &mut Run, what: &str| {
+            for p in r.i.shown.clone() {
+                r.i.go(p);
+                r.ms(500);
+                assert!(r.text.cut.is_empty(), "{} {what} {p:?}: {:?}", l.code(), r.text.cut);
+            }
+        };
+        look(&mut r, "empty");
+        r.i.set_media(Some(media(true)));
+        let t = unix_now();
+        let m = |start: f64| Meeting { title: String::new(), start: t + start, end: t + start + 1800.0, link: "https://a.b".into() };
+        r.i.cx.meetings = vec![m(-300.0), m(600.0), m(40_000.0)];
+        r.i.cx.timer.start(r.t, 1500.0);
+        look(&mut r, "busy");
+        r.i.cx.timer.start_pomodoro(r.t);
+        for _ in 0..8 {
+            look(&mut r, "cycle");
+            r.i.cx.timer.pause(r.t);
+            look(&mut r, "paused");
+            r.i.cx.timer.skip(r.t);
+        }
+        r.i.cx.timer.cancel();
+        r.i.cx.timer.done = Some(r.t);
+        look(&mut r, "done");
+        // a page's name ends before the battery's ring, on the longest day
+        let longest = (0..366).map(|d| pages::day(t + d as f64 * 86400.0)).map(|d| r.text.width(&d, 10.5, false)).fold(0.0, f32::max);
+        for p in PageId::ALL {
+            let end = 30.0 + r.text.width(p.title(), 10.5, true);
+            assert!(end + 8.0 < PAGE.0 / 2.0 - 20.0 - longest / 2.0 - 29.0, "{}: {}", l.code(), p.title());
+        }
+        // what the small pill says
+        for s in [i18n::t("timer.done").to_string(), i18n::tf("meeting.in_min", &[("m", "10")])] {
+            assert!(r.text.width(&s, 10.0, true) < COMPACT.0 - 48.0, "{}: {s}", l.code());
+        }
+        for p in [Phase::Focus, Phase::Break, Phase::LongBreak] {
+            assert!(r.text.width(phase_word(p), 8.0, true) < COMPACT.0 - 51.0 - r.text.width("45:00", 10.5, true), "{}: {p:?}", l.code());
+        }
+        for k in ["battery.low", "battery.unplugged", "battery.charging", "battery.plugged"] {
+            assert!(r.text.width(i18n::t(k), 10.0, true) < 290.0 - 134.0, "{}: {k}", l.code());
+        }
+    }
+}
+
+/// A frame that only repaints what moves looks exactly like one painted whole.
+#[test]
+fn part_frames_match_whole_ones() {
+    for (scale, max_w) in [(1.0f32, f32::INFINITY), (2.0, f32::INFINITY), (1.5, 460.0)] {
+        for page in [PageId::Music, PageId::Focus] {
+            let mut r = Run::new(Island::new());
+            r.i.max_w = max_w;
+            r.i.set_media(Some(media(true)));
+            r.i.cx.timer.start(r.t, 60.0);
+            r.open();
+            r.i.go(page);
+            r.ms(600);
+            let size = |v: f32| (v * scale) as u32;
+            let mut pm = Pixmap::new(size(r.i.win.0), size(r.i.win.1)).unwrap();
+            r.i.draw(&mut Painter::new(pm.as_mut(), scale, &mut r.text), true);
+            let before = pm.clone();
+            let mut parts = 0;
+            for _ in 0..60 {
+                r.t += Duration::from_millis(50);
+                if r.step().redraw {
+                    let part = r.i.only_moving;
+                    let d = r.i.draw(&mut Painter::new(pm.as_mut(), scale, &mut r.text), false);
+                    parts += (part && d.3 < 150.0) as u32;
+                    if part && parts % 5 == 1 {
+                        let mut whole = Pixmap::new(pm.width(), pm.height()).unwrap();
+                        r.i.draw(&mut Painter::new(whole.as_mut(), scale, &mut r.text), true);
+                        let most = pm.data().iter().zip(whole.data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                        assert!(most <= 2, "{page:?} at {scale}: {most}");
+                    }
+                }
+            }
+            assert!(parts > 5, "{page:?} {parts}");
+            assert!(pm.data() != before.data(), "something moved");
+        }
+    }
+}
+
+/// How long the parts of a frame take, after a pause like the ones between frames (the
+/// processor slows down in them): cargo test --release frame_times -- --ignored --nocapture
+#[test]
+#[ignore]
+fn frame_times() {
+    let mut text = TextEngine::new();
+    for scale in [1.0f32, 2.0] {
+        let mut r = Run::new(Island::new());
+        r.i.set_media(Some(media(true)));
+        r.open();
+        let (w, h) = r.i.win;
+        let mut pm = Pixmap::new((w * scale) as u32, (h * scale) as u32).unwrap();
+        let mut time = |name: &str, f: &mut dyn FnMut(&mut Painter)| {
+            for pause in [0, 16, 50] {
+            let mut all: Vec<f64> = (0..30)
+                .map(|_| {
+                    std::thread::sleep(Duration::from_millis(pause));
+                    let mut p = Painter::new(pm.as_mut(), scale, &mut text);
+                    let t = Instant::now();
+                    f(&mut p);
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            all.sort_by(f64::total_cmp);
+            println!("scale {scale} pause {pause:2} {name:10} middle {:6.2} ms, longest {:6.2} ms", all[15], all[29]);
+            }
+        };
+        let look = r.i.look(1.0);
+        time("clear", &mut |p| p.clear((0.0, 0.0, w, h)));
+        time("shadow", &mut |p| p.round_rect(4.0, -40.0, 702.0, 296.0, 46.0, BLACK, 0.05));
+        time("shape", &mut |p| p.notch_shape(10.0, 0.0, 690.0, 247.0, 0.0, 40.0, look, NotchPart::All));
+        time("cut", &mut |p| p.notch_shape(10.0, 0.0, 690.0, 247.0, 0.0, 40.0, look, NotchPart::Rim));
+        for page in r.i.shown.clone() {
+            r.i.page = page;
+            time(page.key(), &mut |p| r.i.draw_open(p, 1.0));
+        }
+        r.i.page = PageId::Music;
+        time("faded", &mut |p| r.i.draw_open(p, 0.77));
+        time("all", &mut |p| { r.i.draw(p, true); });
+        time("moving", &mut |p| {
+            r.i.only_moving = true;
+            r.i.draw(p, false);
+        });
+        r.i.cur[0] -= 40.0;
+        time("growing", &mut |p| { r.i.draw(p, true); });
+    }
+}
+
+/// Goes on for `for_s` seconds, stepping only when asked to: the number of steps, and each mode
+/// and width it came to rest at.
+fn sleep_through(r: &mut Run, for_s: u64) -> (u32, Vec<(Option<Mode>, f32)>) {
+    let end = r.t + Duration::from_secs(for_s);
+    let (mut steps, mut seen) = (0, vec![]);
+    while r.t < end {
+        let s = r.step();
+        steps += 1;
+        let now = (r.i.mode, r.i.target[0]);
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+        r.t = s.wake.max(r.t + Duration::from_millis(4)).min(end);
+    }
+    (steps, seen)
+}
+
+#[test]
+fn an_hour_at_rest() {
+    let mut r = Run::new(Island::new());
+    let (steps, seen) = sleep_through(&mut r, 3600);
+    assert!(steps < 1200, "{steps} wake-ups");
+    let widths: Vec<f32> = seen.iter().map(|s| s.1).collect();
+    assert!(seen.iter().all(|s| s.0 == Some(Mode::Idle)));
+    assert_eq!(widths[..4], [IDLE.0, SLIM.0, IDLE.0, SLIM.0]);
+    assert!((20..=24).contains(&widths.len()), "a peek every five minutes: {}", widths.len());
+}
+
+#[test]
+fn the_slim_pill_opens_too() {
+    let mut r = Run::new(Island::new());
+    sleep_through(&mut r, 400);
+    r.ms(500);
+    assert_eq!((r.i.pill_rect().2, r.i.pill_rect().3), SLIM);
+    assert!(!r.i.near(100.0, 20.0) && r.i.near(240.0, 60.0));
+    assert!(r.i.hit_pill(240.0, 0.0), "at the very top as well");
+    r.point(0.0, 0.0);
+    r.ms(100);
+    assert_eq!(r.i.idle.face(), Face::Clock);
+    r.ms(1500);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+}
+
+#[test]
+fn hidden_at_rest_when_asked_so() {
+    let mut r = Run::new(Island::new());
+    r.i.clock = false;
+    r.ms(1000);
+    let s = r.step();
+    assert!(!s.visible && s.wake > r.t + Duration::from_secs(1000));
+    r.i.fullscreen = true;
+    assert!(sleep_through(&mut r, 3600).1.iter().all(|s| s.0.is_none()), "no glances either");
+}
+
+#[test]
+fn only_glances_over_a_full_screen_program() {
+    let mut r = Run::new(Island::new());
+    r.i.fullscreen = true;
+    r.i.set_media(Some(media(true)));
+    r.i.set_battery(Some((0.8, false)));
+    let end = r.t + Duration::from_secs(3600);
+    let (mut shown, mut what) = (0.0, vec![]);
+    while r.t < end {
+        let before = r.t;
+        let s = r.step();
+        assert!(matches!(r.i.mode, None | Some(Mode::Glance)));
+        assert!(!r.i.hit_pill(240.0, 12.0) || r.i.mode.is_none(), "clicks go through");
+        if let Some(g) = r.i.idle.glance() {
+            if what.last() != Some(&g) {
+                what.push(g);
+            }
+        }
+        r.t = s.wake.max(r.t + Duration::from_millis(4));
+        shown += if s.visible { (r.t - before).as_secs_f64() } else { 0.0 };
+    }
+    assert_eq!(what, [Glance::Time, Glance::Battery, Glance::Time, Glance::Battery, Glance::Time], "no timer runs");
+    assert!((14.0..20.0).contains(&shown), "{shown} s in an hour");
+    r.i.glances = false;
+    assert!(sleep_through(&mut r, 3600).1.iter().skip(1).all(|s| s.0.is_none()));
+}
+
+#[test]
+fn smiles_after_the_timer() {
+    let mut r = Run::new(Island::new());
+    r.i.cx.timer.start(r.t, 1.0);
+    r.ms(1500);
+    assert_eq!(r.i.mode, Some(Mode::Live));
+    r.i.click(240.0, 12.0, false); // dismissed
+    r.ms(500);
+    assert_eq!((r.i.mode, r.i.idle.face()), (Some(Mode::Idle), Face::Eyes));
+    r.ms(5000);
+    assert_eq!(r.i.idle.face(), Face::Clock);
+}
+
+#[test]
+fn a_light_pill_shows_on_white() {
+    let mut r = Run::new(Island::new());
+    r.i.set_theme(Theme::light());
+    for open in [false, true] {
+        if open {
+            r.open();
+        }
+        r.ms(600);
+        let pm = r.draw();
+        let (x, y, w, h, _) = r.i.pill_rect();
+        // on a white window: along the middle row and column
+        let on_white = |px: u32, py: u32| pm.pixel(px, py).map_or(255, |p| p.red() as i32 + 255 - p.alpha() as i32);
+        let inside = on_white((x + w / 2.0) as u32 - 50, (y + h / 2.0) as u32);
+        let row = (y + h / 2.0) as u32;
+        let side = ((x as u32 - 3)..(x as u32 + 3)).map(|px| on_white(px, row)).min().unwrap();
+        let below = ((y + h) as u32 - 3..(y + h) as u32 + 3).map(|py| on_white((x + w / 2.0) as u32, py)).min().unwrap();
+        assert!(inside > 230 && side < 225 && below < 225, "open {open}: {inside} {side} {below}");
+    }
+}
+
+/// Pictures of the pill at rest, dark and light: UI_GALLERY=<folder> cargo test idle_gallery -- --ignored
+#[test]
+#[ignore]
+fn idle_gallery() {
+    let dir = std::env::var("UI_GALLERY").expect("UI_GALLERY: where to put the pictures");
+    let mut all = Pixmap::new(1920, 760).unwrap();
+    all.fill(tiny_skia::Color::WHITE);
+    for (col, theme) in [Theme::dark(), Theme::light()].into_iter().enumerate() {
+        for row in 0..12 {
+            let mut r = Run::new(Island::new());
+            r.i.set_theme(theme);
+            r.i.set_battery(Some((0.82, true)));
+            match row {
+                0 => {}
+                1..=4 => {
+                    sleep_through(&mut r, 62);
+                    match row {
+                        2 => r.i.look_toward(Some((140.0, 60.0))),
+                        3 => r.i.idle.cheer(r.t),
+                        _ => {}
+                    }
+                    if row == 4 {
+                        while r.i.idle.frame_every().is_none() {
+                            r.t += Duration::from_millis(16);
+                            r.step();
+                        }
+                        r.t += Duration::from_millis(32);
+                    }
+                }
+                5 => drop(sleep_through(&mut r, 400)),
+                6 | 7 => {
+                    r.i.fullscreen = true;
+                    sleep_through(&mut r, if row == 6 { 601 } else { 1201 });
+                    r.t += Duration::from_millis(1);
+                }
+                8 => r.i.set_media(Some(media(true))),
+                9 => r.i.cx.timer.start(r.t, 300.0),
+                10 => {
+                    r.i.level("volume", 60.0, false);
+                    r.i.hud.as_mut().unwrap().until = r.t + Duration::from_secs(9);
+                }
+                _ => {
+                    r.i.announce("Shortcut not available", "It is used by another program", "", "", &mut r.text);
+                    r.i.event.as_mut().unwrap().until = r.t + Duration::from_secs(9);
+                }
+            }
+            if row != 4 && row != 3 {
+                r.ms(700);
+            } else {
+                r.step();
+            }
+            let mut pm = Pixmap::new(960, 126).unwrap();
+            r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+            let (x, y) = (col as i32 * 960 + if row % 2 == 1 { 240 } else { -240 }, row / 2 * 126);
+            all.draw_pixmap(x, y, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+        }
+    }
+    all.save_png(format!("{dir}/idle.png")).unwrap();
+}
+
+#[test]
+fn hangs_from_the_edge_without_a_gap() {
+    for (top, corner) in [(0.0, 255), (3.0, 0)] {
+        for theme in [Theme::dark(), Theme::light()] {
+            let mut r = Run::new(Island::new());
+            r.i.top = top;
+            r.i.set_theme(theme);
+            r.ms(500);
+            let pm = r.draw();
+            let (x, y, w, h, _) = r.i.pill_rect();
+            assert_eq!((y, h), (top, IDLE.1));
+            for px in [x + 1.0, x + w - 2.0] {
+                assert!(pm.pixel(px as u32, 0).unwrap().alpha().abs_diff(corner) < 40, "gap {top}: the upper corner");
+                assert!(pm.pixel(px as u32, (y + h) as u32 - 1).unwrap().alpha() < 90, "gap {top}: round below");
+            }
+        }
+    }
+}

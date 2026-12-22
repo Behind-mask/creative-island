@@ -1,20 +1,22 @@
 //! Windows: a layered window (per-pixel see-through, drawn with UpdateLayeredWindow), kept
-//! on top, out of the task bar and Alt+Tab, never taking the keyboard focus.
+//! on top, out of the task bar and Alt+Tab, taking the keyboard only for a text field.
+//! Ordinary windows are drawn with BitBlt and keep their usual styles.
 
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
 use tiny_skia::Pixmap;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
-    HBITMAP, HDC, HGDIOBJ,
+    HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, UpdateLayeredWindow, GWL_EXSTYLE, ULW_ALPHA,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW, UpdateLayeredWindow, GWL_EXSTYLE, ULW_ALPHA,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use winit::event_loop::EventLoopBuilder;
@@ -22,9 +24,14 @@ use winit::platform::windows::WindowAttributesExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
 
+use crate::surface::Kind;
+
 pub fn event_loop_options<T>(_b: &mut EventLoopBuilder<T>) {}
 
-pub fn window_attributes(a: WindowAttributes) -> WindowAttributes {
+pub fn window_attributes(a: WindowAttributes, kind: Kind) -> WindowAttributes {
+    if kind == Kind::Ordinary {
+        return a;
+    }
     a.with_skip_taskbar(true).with_undecorated_shadow(false)
 }
 
@@ -37,11 +44,19 @@ fn hwnd(window: &Window) -> Option<HWND> {
 
 const OURS: u32 = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0;
 
+/// A field has the keyboard: the window may be active meanwhile.
+static TYPING: AtomicBool = AtomicBool::new(false);
+/// Which window was in front before.
+static BEFORE: AtomicIsize = AtomicIsize::new(0);
+
 fn set_ex_style(window: &Window, click_through: Option<bool>) {
     let Some(h) = hwnd(window) else { return };
     unsafe {
         let old = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let mut new = old | OURS;
+        if TYPING.load(Ordering::Relaxed) {
+            new &= !WS_EX_NOACTIVATE.0;
+        }
         match click_through {
             Some(true) => new |= WS_EX_TRANSPARENT.0,
             Some(false) => new &= !WS_EX_TRANSPARENT.0,
@@ -53,12 +68,19 @@ fn set_ex_style(window: &Window, click_through: Option<bool>) {
     }
 }
 
-pub fn prepare_window(window: &Window) {
-    set_ex_style(window, Some(true));
+pub fn prepare_window(window: &Window, kind: Kind) {
+    if kind == Kind::Overlay {
+        set_ex_style(window, Some(true));
+    }
 }
 
 pub fn set_click_through(window: &Window, on: bool) {
     set_ex_style(window, Some(on));
+}
+
+/// Here nothing pushes the window away from its place.
+pub fn reserved_top() -> Option<i32> {
+    None
 }
 
 /// Where the pointer is on the whole screen, in pixels (the app is per-monitor DPI aware).
@@ -66,6 +88,32 @@ pub fn cursor_position(_scale: f64) -> Option<(f64, f64)> {
     let mut p = POINT::default();
     unsafe { GetCursorPos(&mut p).ok()? };
     Some((p.x as f64, p.y as f64))
+}
+
+pub fn take_keyboard(window: &Window) {
+    let Some(h) = hwnd(window) else { return };
+    unsafe {
+        let before = GetForegroundWindow();
+        if before != h {
+            BEFORE.store(before.0 as isize, Ordering::Relaxed);
+        }
+        TYPING.store(true, Ordering::Relaxed);
+        set_ex_style(window, None);
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+pub fn has_keyboard(window: &Window) -> bool {
+    hwnd(window).is_some_and(|h| unsafe { GetForegroundWindow() } == h)
+}
+
+pub fn release_keyboard(window: &Window) {
+    let before = HWND(BEFORE.swap(0, Ordering::Relaxed) as *mut _);
+    if has_keyboard(window) && !before.is_invalid() {
+        let _ = unsafe { SetForegroundWindow(before) };
+    }
+    TYPING.store(false, Ordering::Relaxed);
+    set_ex_style(window, None);
 }
 
 /// A full-screen program (a game, a video, a presentation) is in front.
@@ -78,6 +126,7 @@ pub fn fullscreen_app(_own: Option<&Window>) -> bool {
 
 pub struct Presenter {
     window: Arc<Window>,
+    kind: Kind,
     dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
@@ -86,12 +135,12 @@ pub struct Presenter {
 }
 
 impl Presenter {
-    pub fn new(window: Arc<Window>) -> Option<Presenter> {
+    pub fn new(window: Arc<Window>, kind: Kind) -> Option<Presenter> {
         let dc = unsafe { CreateCompatibleDC(None) };
         if dc.is_invalid() {
             return None;
         }
-        Some(Presenter { window, dc, bitmap: HBITMAP::default(), old: HGDIOBJ::default(), bits: std::ptr::null_mut(), size: (0, 0) })
+        Some(Presenter { window, kind, dc, bitmap: HBITMAP::default(), old: HGDIOBJ::default(), bits: std::ptr::null_mut(), size: (0, 0) })
     }
 
     fn resize(&mut self, w: u32, h: u32) -> bool {
@@ -131,7 +180,9 @@ impl Presenter {
             return;
         }
         let Some(hwnd) = hwnd(&self.window) else { return };
-        set_ex_style(&self.window, None); // winit may have rewritten the style
+        if self.kind == Kind::Overlay {
+            set_ex_style(&self.window, None); // winit may have rewritten the style
+        }
         let n = (w * h * 4) as usize;
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, n) };
         // premultiplied BGRA for the DIB
@@ -140,6 +191,14 @@ impl Presenter {
             d[1] = s[1];
             d[2] = s[0];
             d[3] = s[3];
+        }
+        if self.kind == Kind::Ordinary {
+            unsafe {
+                let to = GetDC(Some(hwnd));
+                let _ = BitBlt(to, 0, 0, w as i32, h as i32, Some(self.dc), 0, 0, SRCCOPY);
+                ReleaseDC(Some(hwnd), to);
+            }
+            return;
         }
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
