@@ -3,6 +3,7 @@
 //! Core Animation layer.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Arc;
 
 use objc2::encode::{Encode, Encoding};
@@ -13,6 +14,8 @@ use winit::event_loop::EventLoopBuilder;
 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS, WindowAttributesExtMacOS};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
+
+use crate::surface::Kind;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -69,7 +72,10 @@ pub fn event_loop_options<T>(b: &mut EventLoopBuilder<T>) {
     b.with_activation_policy(ActivationPolicy::Accessory).with_default_menu(false);
 }
 
-pub fn window_attributes(a: WindowAttributes) -> WindowAttributes {
+pub fn window_attributes(a: WindowAttributes, kind: Kind) -> WindowAttributes {
+    if kind == Kind::Ordinary {
+        return a;
+    }
     a.with_transparent(true).with_has_shadow(false)
 }
 
@@ -80,9 +86,13 @@ fn ns_view(window: &Window) -> Option<*mut AnyObject> {
     }
 }
 
-pub fn prepare_window(window: &Window) {
+pub fn prepare_window(window: &Window, kind: Kind) {
     let Some(view) = ns_view(window) else { return };
     unsafe {
+        let _: () = msg_send![view, setWantsLayer: true];
+        if kind == Kind::Ordinary {
+            return;
+        }
         let win: *mut AnyObject = msg_send![view, window];
         if win.is_null() {
             return;
@@ -93,7 +103,6 @@ pub fn prepare_window(window: &Window) {
         let _: () = msg_send![win, setCollectionBehavior: (1usize << 0) | (1usize << 4) | (1usize << 6)];
         let _: () = msg_send![win, setHasShadow: false];
         let _: () = msg_send![win, setHidesOnDeactivate: false];
-        let _: () = msg_send![view, setWantsLayer: true];
     }
 }
 
@@ -118,6 +127,52 @@ pub fn cursor_position(scale: f64) -> Option<(f64, f64)> {
     }
 }
 
+/// The program that was active before us (an NSRunningApplication we hold on to).
+static BEFORE: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
+
+fn hold(app: *mut AnyObject) {
+    let old = BEFORE.swap(app, Ordering::Relaxed);
+    if !old.is_null() {
+        let _: () = unsafe { msg_send![old, release] };
+    }
+}
+
+pub fn take_keyboard(window: &Window) {
+    let Some(view) = ns_view(window) else { return };
+    unsafe {
+        let space: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let front: *mut AnyObject = msg_send![space, frontmostApplication];
+        let us: *mut AnyObject = msg_send![class!(NSRunningApplication), currentApplication];
+        if !front.is_null() && front != us {
+            let front: *mut AnyObject = msg_send![front, retain];
+            hold(front);
+        }
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![app, activateIgnoringOtherApps: true];
+        let win: *mut AnyObject = msg_send![view, window];
+        if !win.is_null() {
+            let _: () = msg_send![win, makeKeyWindow];
+        }
+    }
+}
+
+pub fn has_keyboard(window: &Window) -> bool {
+    let Some(view) = ns_view(window) else { return false };
+    unsafe {
+        let win: *mut AnyObject = msg_send![view, window];
+        !win.is_null() && msg_send![win, isKeyWindow]
+    }
+}
+
+pub fn release_keyboard(window: &Window) {
+    let before = BEFORE.load(Ordering::Relaxed);
+    if !before.is_null() && has_keyboard(window) {
+        // NSApplicationActivateIgnoringOtherApps
+        let _: bool = unsafe { msg_send![before, activateWithOptions: 2usize] };
+    }
+    hold(std::ptr::null_mut());
+}
+
 /// Full-screen programs live in Spaces of their own, which this window does not join.
 pub fn fullscreen_app(_own: Option<&Window>) -> bool {
     false
@@ -129,7 +184,7 @@ pub struct Presenter {
 }
 
 impl Presenter {
-    pub fn new(window: Arc<Window>) -> Option<Presenter> {
+    pub fn new(window: Arc<Window>, _kind: Kind) -> Option<Presenter> {
         let space = unsafe { CGColorSpaceCreateDeviceRGB() };
         if space.is_null() {
             return None;

@@ -2,33 +2,44 @@
 //! It knows nothing about windows or operating systems: the app feeds it what is going on
 //! and where the pointer is, calls `step` for each frame and `draw` to paint it.
 //!
-//! It only shows when something is going on:
+//! At rest it shows a clock, and the rest of `idle` (or nothing at all, a setting). It grows when
+//! something is going on:
 //!   - music or a video playing: the cover on the left, moving bars on the right
 //!   - a timer you started (counts down; chimes when it is done)
 //!   - a meeting from your calendar starting within 10 minutes (Join when it has a link)
 //!   - the volume changing (a level bar in the pill)
-//! Rest the pointer on the pill (or tap it) and it opens: what is playing with its controls
-//! and progress, your next meeting with a Join button, and a timer (1, 5, 10 or 25 minutes).
+//! Rest the pointer on the pill (or tap it) and it opens, flush with the top of the screen:
+//! one page at a time (`pages`), changed with the arrows, the dots or the wheel.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::draw::{hex_rgb, mmss, Align, Icon, Painter, Rgb, TextEngine, BLACK, BLUE, DIM, GREEN, GREY, ORANGE, WHITE};
-use crate::model::{MediaCmd, MediaInfo, Meeting};
+use tiny_skia::Pixmap;
+use winit::keyboard::{Key, ModifiersState};
 
-/// The window, in points: room for the opened island and its shadow.
-pub const WIN_W: f32 = 480.0;
-pub const WIN_H: f32 = 240.0;
-const IDLE: (f32, f32) = (126.0, 24.0); // the empty pill ("always show")
+use crate::draw::{hex_rgb, mmss, Align, Icon, NotchLook, NotchPart, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
+use crate::i18n::{t, tf};
+use crate::idle::{Face, Glance, Idle, Times};
+use crate::model::{MediaInfo, Meeting};
+use crate::pages::{self, clock_time, day, Action, Cx, Outcome, Page, PageId, Timer};
+use crate::ui::textfield::{Clip, TextField, Typed};
+use crate::ui::{hit_at, theme::Theme, Hit, Rect, Ui};
+
+const IDLE: (f32, f32) = (126.0, 24.0); // at rest
+const SLIM: (f32, f32) = (72.0, 8.0); // at rest for long
 const COMPACT: (f32, f32) = (232.0, 26.0); // something live
-const OPEN_W: f32 = 440.0;
+const EVENT_W: f32 = 440.0; // the widest message
+const CLOSED_WIN: (f32, f32) = (480.0, 60.0); // the window while closed, without the gap above
+const RADIUS: f32 = 40.0; // of the opened notch
+const SIDE: f32 = 44.0; // left and right of a page: the arrows
+const HEADER: f32 = 44.0;
+const FOOTER: f32 = 26.0; // the dots
 const HUD: Duration = Duration::from_millis(1600);
 const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
 const DONE_SHOWN: Duration = Duration::from_secs(60);
 const MEETING_SOON: f64 = 10.0 * 60.0;
-const MEETING_JOIN: f64 = 15.0 * 60.0; // Join shows this long before the start
-const MEETING_AHEAD: f64 = 12.0 * 3600.0; // the open view shows meetings this far ahead
+const WHEEL_REST: Duration = Duration::from_millis(250); // one page per turn of the wheel
 
 pub fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
@@ -37,25 +48,11 @@ pub fn unix_now() -> f64 {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     Idle,
+    Glance,
     Live,
     Hud,
     Event,
     Open,
-}
-
-#[derive(Clone, Debug)]
-enum Hit {
-    Media(MediaCmd),
-    Join(String),
-    StartTimer(f64),
-    CancelTimer,
-    DismissDone,
-}
-
-/// What a click asks of the app.
-pub enum Outcome {
-    Media(MediaCmd),
-    OpenUrl(String),
 }
 
 struct Hud {
@@ -85,13 +82,15 @@ pub struct Step {
     pub chime: bool,
     /// The pill has just opened: a good moment to ask the player where it is.
     pub opened: bool,
+    /// It has just closed.
+    pub closed: bool,
     /// Still growing, shrinking or fading.
     pub moving: bool,
 }
 
 pub struct Island {
-    cur: [f32; 3], // drawn width, height, corner radius
-    target: [f32; 3],
+    cur: [f32; 4], // drawn width, height, corner radius, gap above
+    target: [f32; 4],
     alpha: f32,
     target_alpha: f32,
     mode: Option<Mode>,
@@ -102,20 +101,54 @@ pub struct Island {
     hud: Option<Hud>,
     event: Option<Announcement>,
     expanded: bool,
+    was_open: bool, // at the last step
     inside: bool,
     hover_since: Option<Instant>,
     leave_since: Option<Instant>,
-    timer_end: Option<Instant>,
-    timer_len: f64,
-    timer_done: Option<Instant>,
-    hits: Vec<((f32, f32, f32, f32), Hit)>,
+    hits: Vec<Hit<Action>>,
+    held: Option<Hit<Action>>, // a slider that follows the pointer
+    selecting: bool,           // the pointer selects text in a field
+    pinned: bool,              // stays open whatever the pointer does
+    summoned: bool,            // opened by a shortcut: stays until the pointer has been here
+    pointer: Option<(f32, f32)>,
     bars_phase: f32,
-    pub media: Option<MediaInfo>,
-    pub meetings: Vec<Meeting>,
-    pub always_show: bool,
+    minute: i64, // the one on the header's clock
+    pages: Vec<Box<dyn Page>>,
+    shown: Vec<PageId>, // in order
+    page: PageId,
+    slide: f32, // a page coming in: from 1 (right) or -1 (left) to 0
+    wheel: f32,
+    wheel_rest: Option<Instant>,
+    theme: Theme,
+    pub cx: Cx,
+    idle: Idle,
+    was_done: bool, // the timer had rung, at the last step
+    /// At rest it shows a clock; otherwise nothing.
+    pub clock: bool,
+    /// Show a glance now and then over a full-screen program.
+    pub glances: bool,
     pub fullscreen: bool,
+    #[cfg(test)]
+    epoch: Option<(Instant, f64)>, // the time of day follows the test's clock
+    /// Open by resting the pointer on it, not only by a click.
+    pub open_on_hover: bool,
+    /// Open on the page used last, not on the one that fits what is going on.
+    pub open_last_page: bool,
     pub top: f32, // gap between the screen's top edge and the pill
+    /// The window (points): the pill is in the middle of it.
+    pub win: (f32, f32),
+    /// The widest the opened notch may be on this screen.
+    pub max_w: f32,
+    /// The window keeps the size of the opened notch all the time.
+    pub fixed_window: bool,
     drawn: Option<(f32, f32, f32, f32)>, // the area painted last time
+    only_moving: bool, // the frame to draw now is only due to what moves by itself on a page
+    part: Option<Pixmap>, // where that is painted
+}
+
+/// Where a page draws, in a notch of (w, h) at (x, y).
+fn page_area(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(x + SIDE, y + HEADER, w - 2.0 * SIDE, h - HEADER - FOOTER)
 }
 
 fn union(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
@@ -126,10 +159,17 @@ fn union(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> (f32, f32, f32, f3
 
 impl Island {
     pub fn new() -> Island {
+        Island::with_pages(pages::all())
+    }
+
+    fn with_pages(pages: Vec<Box<dyn Page>>) -> Island {
         let now = Instant::now();
+        let have: Vec<PageId> = pages.iter().map(|p| p.id()).collect();
+        let shown = pages::arrange(&have, &[], &[]);
+        let start = [IDLE.0, IDLE.1, IDLE.1 / 2.0, 3.0];
         Island {
-            cur: [IDLE.0, IDLE.1, IDLE.1 / 2.0],
-            target: [IDLE.0, IDLE.1, IDLE.1 / 2.0],
+            cur: start,
+            target: start,
             alpha: 0.0,
             target_alpha: 0.0,
             mode: None,
@@ -140,20 +180,233 @@ impl Island {
             hud: None,
             event: None,
             expanded: false,
+            was_open: false,
             inside: false,
             hover_since: None,
             leave_since: None,
-            timer_end: None,
-            timer_len: 0.0,
-            timer_done: None,
             hits: Vec::new(),
+            held: None,
+            selecting: false,
+            pinned: false,
+            summoned: false,
+            pointer: None,
             bars_phase: 0.0,
-            media: None,
-            meetings: Vec::new(),
-            always_show: false,
+            minute: 0,
+            page: shown[0],
+            shown,
+            pages,
+            slide: 0.0,
+            wheel: 0.0,
+            wheel_rest: None,
+            theme: Theme::dark(),
+            cx: Cx { now, time: unix_now(), media: None, meetings: Vec::new(), timer: Timer::default(), battery: None },
+            idle: Idle::new(now),
+            was_done: false,
+            clock: true,
+            glances: true,
+            #[cfg(test)]
+            epoch: None,
             fullscreen: false,
+            open_on_hover: true,
+            open_last_page: false,
             top: 3.0,
+            win: CLOSED_WIN,
+            max_w: f32::INFINITY,
+            fixed_window: false,
             drawn: None,
+            only_moving: false,
+            part: None,
+        }
+    }
+
+    /// Draw every page once where nobody sees it: the first time takes longest, as the
+    /// letters have to be made.
+    pub fn warm_up(&mut self, scale: f32, text: &mut TextEngine) {
+        let (page, win) = (self.page, self.win);
+        self.win = self.pages.iter().map(|p| self.fitted(p.as_ref())).fold((1.0, 1.0), |a, (w, h, _)| (w.max(a.0), h.max(a.1)));
+        let size = |v: f32| (v * scale).ceil() as u32;
+        if let Some(mut pm) = Pixmap::new(size(self.win.0), size(self.win.1)) {
+            for p in self.shown.clone() {
+                self.page = p;
+                self.draw_open(&mut Painter::new(pm.as_mut(), scale, text), 1.0);
+            }
+        }
+        (self.page, self.win) = (page, win);
+        self.hits.clear();
+    }
+
+    /// Which pages there are and in what order; `last`: the one used last.
+    pub fn arrange_pages(&mut self, order: &[String], hidden: &[String], last: &str) {
+        let have: Vec<PageId> = self.pages.iter().map(|p| p.id()).collect();
+        self.shown = pages::arrange(&have, order, hidden);
+        if let (false, Some(p)) = (self.expanded, PageId::from_key(last)) {
+            self.page = p;
+        }
+        if !self.shown.contains(&self.page) {
+            self.page = self.shown[0];
+        }
+        self.dirty = true;
+    }
+
+    pub fn page(&self) -> PageId {
+        self.page
+    }
+
+    fn current(&self) -> &dyn Page {
+        let i = self.pages.iter().position(|p| p.id() == self.page).unwrap_or(0);
+        self.pages[i].as_ref()
+    }
+
+    /// A page's size on this screen, and how much it is scaled down for that.
+    fn fitted(&self, page: &dyn Page) -> (f32, f32, f32) {
+        let (w, h) = page.size(&self.cx);
+        let f = (self.max_w / w).min(1.0);
+        (w * f, h * f, f)
+    }
+
+    /// The window this needs now (points): room for any page while open or closing, a strip
+    /// for the pill otherwise.
+    pub fn window_size(&self) -> (f32, f32) {
+        let closed = (CLOSED_WIN.0, CLOSED_WIN.1 + self.top);
+        if !self.fixed_window && !self.expanded && self.cur[1] < 50.0 && self.cur[0] <= EVENT_W {
+            return closed;
+        }
+        self.pages.iter().map(|p| self.fitted(p.as_ref())).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
+    }
+
+    /// Open it, on the page that fits what the pill shows.
+    fn open(&mut self) {
+        self.expanded = true;
+        self.leave_since = None;
+        if !self.open_last_page {
+            let fits = if self.cx.timer.end.is_some() || self.cx.timer.done.is_some() {
+                Some(PageId::Focus)
+            } else if self.meeting().1 {
+                Some(PageId::Calendar)
+            } else if self.cx.playing() {
+                Some(PageId::Music)
+            } else {
+                None
+            };
+            self.page = fits.filter(|p| self.shown.contains(p)).unwrap_or(self.shown[0]);
+        }
+        self.slide = 0.0;
+        self.dirty = true;
+    }
+
+    /// Keep it open whatever the pointer does, or no longer. Not kept for the next start.
+    pub fn toggle_pin(&mut self) {
+        self.pinned = !self.pinned;
+        if self.pinned && !self.expanded {
+            self.open();
+        }
+        self.dirty = true;
+    }
+
+    /// Open it from the keyboard, or close it.
+    pub fn toggle_open(&mut self) {
+        if self.expanded {
+            (self.expanded, self.pinned) = (false, false);
+        } else {
+            self.open();
+            self.summoned = true;
+        }
+        self.dirty = true;
+    }
+
+    // -- typing -----------------------------------------------------------
+
+    fn fields(&mut self) -> Vec<&mut TextField> {
+        let page = self.page;
+        self.pages.iter_mut().find(|p| p.id() == page).map(|p| p.fields()).unwrap_or_default()
+    }
+
+    fn typing_in(&mut self) -> Option<&mut TextField> {
+        self.fields().into_iter().find(|f| f.focused)
+    }
+
+    /// It stays open whatever the pointer does.
+    pub fn pinned(&self) -> bool {
+        self.pinned
+    }
+
+    /// The pages that exist, shown or not.
+    pub fn all_pages(&self) -> Vec<PageId> {
+        self.pages.iter().map(|p| p.id()).collect()
+    }
+
+    /// A field is waiting for text: the window needs the keyboard.
+    pub fn wants_keyboard(&mut self) -> bool {
+        self.expanded && self.typing_in().is_some()
+    }
+
+    fn stop_typing(&mut self) {
+        for p in &mut self.pages {
+            for f in p.fields() {
+                if f.focused {
+                    f.focus(false);
+                    self.dirty = true;
+                }
+            }
+        }
+        self.selecting = false;
+    }
+
+    /// Another window has the keyboard now.
+    pub fn lost_keyboard(&mut self) {
+        self.stop_typing();
+        if !self.pinned {
+            self.expanded = false;
+            self.dirty = true;
+        }
+    }
+
+    pub fn key(&mut self, key: &Key, text: Option<&str>, m: ModifiersState, clip: &mut dyn Clip, e: &mut TextEngine) -> Option<Outcome> {
+        self.dirty = true;
+        match self.typing_in()?.key(key, text, m, clip, e) {
+            Typed::Submit => {
+                let i = self.pages.iter().position(|p| p.id() == self.page)?;
+                return self.pages[i].submitted(&mut self.cx);
+            }
+            Typed::Leave => self.stop_typing(),
+            Typed::Yes | Typed::No => {}
+        }
+        None
+    }
+
+    /// Finished text from an input method, or text it is still working on.
+    pub fn input_method(&mut self, text: &str, finished: bool, e: &mut TextEngine) {
+        self.dirty = true;
+        if let Some(f) = self.typing_in() {
+            if finished { f.insert(text, e) } else { f.compose(text) }
+        }
+    }
+
+    /// The caret in window points: x, y, width, height.
+    pub fn caret(&mut self) -> Option<(f32, f32, f32, f32)> {
+        let f = self.fitted(self.current()).2;
+        self.typing_in().map(|t| t.caret()).map(|c| (c.x * f, c.y * f, c.w * f, c.h * f))
+    }
+
+    fn go(&mut self, to: PageId) {
+        let at = |p| self.shown.iter().position(|x| *x == p);
+        let (Some(from), Some(i)) = (at(self.page), at(to)) else { return };
+        if from != i {
+            self.slide = if i > from { 1.0 } else { -1.0 };
+            self.stop_typing();
+            self.page = to;
+            self.held = None;
+            self.dirty = true;
+        }
+    }
+
+    /// Some pages on or back, round at the ends.
+    fn turn(&mut self, by: i32) {
+        let n = self.shown.len() as i32;
+        let i = self.shown.iter().position(|p| *p == self.page).unwrap_or(0) as i32;
+        if n > 1 {
+            self.go(self.shown[(i + by).rem_euclid(n) as usize]);
+            self.slide = by.signum() as f32; // also from the last page to the first
         }
     }
 
@@ -163,27 +416,53 @@ impl Island {
     }
 
     pub fn set_media(&mut self, m: Option<MediaInfo>) {
-        self.media = m;
+        self.cx.media = m;
         self.dirty = true;
     }
 
-    fn playing(&self) -> bool {
-        self.media.as_ref().is_some_and(|m| m.playing)
+    pub fn set_theme(&mut self, t: Theme) {
+        self.theme = t;
+        self.dirty = true;
     }
 
-    fn next_meeting(&self, t: f64) -> Option<&Meeting> {
-        self.meetings.iter().find(|e| e.end > t && e.start - t < MEETING_AHEAD)
+    pub fn set_idle_times(&mut self, t: Times) {
+        self.idle.times = t;
+    }
+
+    pub fn set_battery(&mut self, b: Option<(f32, bool)>) {
+        self.dirty |= self.cx.battery != b;
+        self.cx.battery = b;
+    }
+
+    /// Where the pointer is, also outside the window (window points): the eyes follow it.
+    pub fn look_toward(&mut self, at: Option<(f32, f32)>) {
+        let (x, y, w, h, _) = self.pill_rect();
+        let at = at.map(|(px, py)| (px - x - w / 2.0, py - y - h / 2.0));
+        self.dirty |= self.idle.look_toward(at) && self.mode == Some(Mode::Idle);
+    }
+
+    /// The pointer is so near that it may soon be on the pill, or be looked at.
+    pub fn near(&self, x: f32, y: f32) -> bool {
+        let slim = self.mode == Some(Mode::Idle) && self.idle.face() == Face::Slim;
+        let (px, _, w, h, _) = self.pill_rect();
+        let (left, right, below) = if slim { (px - 60.0, px + w + 60.0, h + 60.0) } else { (-150.0, self.win.0 + 150.0, self.win.1 + 150.0) };
+        (left..right).contains(&x) && y < below
+    }
+
+    /// Unix seconds, for the clocks.
+    fn time_of_day(&self, _now: Instant) -> f64 {
+        #[cfg(test)]
+        if let Some((from, t)) = self.epoch {
+            return t + (_now - from).as_secs_f64();
+        }
+        unix_now()
     }
 
     /// (the next meeting, whether it is starting about now)
-    fn meeting(&self, t: f64) -> (Option<&Meeting>, bool) {
-        match self.next_meeting(t) {
-            None => (None, false),
-            Some(e) => {
-                let live = e.start - MEETING_SOON <= t && t < e.end.min(e.start + 600.0);
-                (Some(e), live)
-            }
-        }
+    fn meeting(&self) -> (Option<&Meeting>, bool) {
+        let t = self.cx.time;
+        let e = self.cx.upcoming().next();
+        (e, e.is_some_and(|e| e.start - MEETING_SOON <= t && t < e.end.min(e.start + 600.0)))
     }
 
     // -- what other parts of the app hand over ---------------------------
@@ -214,23 +493,19 @@ impl Island {
             colour: if colour.trim().is_empty() { BLUE } else { hex_rgb(colour) },
             title: title.into(),
             body: body.into(),
-            width: width.max(COMPACT.0 + 40.0).min(OPEN_W),
+            width: width.max(COMPACT.0 + 40.0).min(EVENT_W),
             until: Instant::now() + EVENT,
         });
         self.dirty = true;
     }
 
     pub fn start_timer(&mut self, seconds: f64) {
-        let seconds = seconds.max(1.0);
-        self.timer_len = seconds;
-        self.timer_end = Some(Instant::now() + Duration::from_secs_f64(seconds));
-        self.timer_done = None;
+        self.cx.timer.start(Instant::now(), seconds);
         self.dirty = true;
     }
 
     pub fn cancel_timer(&mut self) {
-        self.timer_end = None;
-        self.timer_done = None;
+        self.cx.timer.cancel();
         self.dirty = true;
     }
 
@@ -243,30 +518,22 @@ impl Island {
         if let Some(ev) = self.event.as_ref().filter(|e| e.until > now) {
             return (Some(Mode::Event), (ev.width, 44.0));
         }
-        if self.expanded {
-            return (Some(Mode::Open), (OPEN_W, self.open_height()));
+        if self.expanded && !(self.pinned && self.fullscreen) {
+            let (w, h, _) = self.fitted(self.current());
+            return (Some(Mode::Open), (w, h));
         }
-        let t = unix_now();
-        let live = self.timer_end.is_some() || self.timer_done.is_some() || self.meeting(t).1 || self.playing();
+        let timer = &self.cx.timer;
+        let live = timer.end.is_some() || timer.done.is_some() || self.meeting().1 || self.cx.playing();
         if live && !self.fullscreen {
             return (Some(Mode::Live), COMPACT);
         }
-        if self.always_show && !self.fullscreen {
-            return (Some(Mode::Idle), IDLE);
+        if self.clock && !self.fullscreen {
+            return (Some(Mode::Idle), if self.idle.face() == Face::Slim { SLIM } else { IDLE });
+        }
+        if self.idle.glance().is_some() {
+            return (Some(Mode::Glance), IDLE);
         }
         (None, IDLE)
-    }
-
-    fn open_height(&self) -> f32 {
-        let mut h = 14.0;
-        if self.media.is_some() {
-            h += 92.0;
-        }
-        if self.next_meeting(unix_now()).is_some() {
-            h += 46.0;
-        }
-        h += 40.0; // timer row
-        h + 10.0
     }
 
     /// Something moves on its own: the bars while music plays, a running timer, the open view.
@@ -275,24 +542,37 @@ impl Island {
             return None;
         }
         match self.content {
-            Some(Mode::Open) | Some(Mode::Hud) => Some(Duration::from_millis(250)),
-            _ if self.timer_end.is_some() => Some(Duration::from_millis(500)),
-            Some(Mode::Live) if self.playing() => Some(Duration::from_millis(100)),
+            Some(Mode::Open) => self.current().frame_every(&self.cx),
+            Some(Mode::Hud) => Some(Duration::from_millis(250)),
+            Some(Mode::Idle) => self.idle.frame_every(),
+            _ if self.cx.timer.end.is_some() => Some(Duration::from_millis(500)),
+            Some(Mode::Live) if self.cx.playing() => Some(Duration::from_millis(100)),
             _ => None,
+        }
+    }
+
+    /// A clock is on it: it changes every minute.
+    fn shows_the_time(&self) -> bool {
+        match self.mode {
+            Some(Mode::Open) => true,
+            Some(Mode::Idle) => self.idle.face() == Face::Clock,
+            Some(Mode::Glance) => self.idle.glance() == Some(Glance::Time),
+            _ => false,
         }
     }
 
     pub fn step(&mut self, now: Instant) -> Step {
         let mut chime = false;
-        let mut opened = false;
-        if self.timer_end.is_some_and(|e| now >= e) {
-            self.timer_end = None;
-            self.timer_done = Some(now);
+        self.cx.now = now;
+        self.cx.time = self.time_of_day(now);
+        if self.cx.timer.end.is_some_and(|e| now >= e) {
+            self.cx.timer.end = None;
+            self.cx.timer.done = Some(now);
             chime = true;
             self.dirty = true;
         }
-        if self.timer_done.is_some_and(|d| now >= d + DONE_SHOWN) {
-            self.timer_done = None;
+        if self.cx.timer.done.is_some_and(|d| now >= d + DONE_SHOWN) {
+            self.cx.timer.done = None;
             self.dirty = true;
         }
         if self.hud.as_ref().is_some_and(|h| h.until <= now) {
@@ -308,13 +588,19 @@ impl Island {
             if now >= since + HOVER_OPEN {
                 self.hover_since = None;
                 if matches!(self.mode, Some(Mode::Idle) | Some(Mode::Live)) && !self.expanded {
-                    self.expanded = true;
-                    opened = true;
-                    self.dirty = true;
+                    self.open();
                 }
             }
         }
-        if self.expanded && !self.inside {
+        if self.pinned && !self.fullscreen && !self.expanded {
+            self.expanded = true; // also after a full-screen program
+            self.dirty = true;
+        }
+        self.summoned &= self.expanded && !self.inside;
+        let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.wants_keyboard();
+        if self.expanded && (stays || self.mode != Some(Mode::Open)) {
+            self.leave_since = None; // or a level or message is in its place: wait for it to end
+        } else if self.expanded && !self.inside {
             let since = *self.leave_since.get_or_insert(now);
             if now >= since + LEAVE_CLOSE {
                 self.leave_since = None;
@@ -322,6 +608,22 @@ impl Island {
                 self.dirty = true;
             }
         }
+
+        // at rest: from when it last did something else or had the pointer on it
+        let done = self.cx.timer.done.is_some();
+        if std::mem::replace(&mut self.was_done, done) && !done && self.cx.timer.end.is_none() {
+            self.idle.cheer(now);
+        }
+        if self.mode != Some(Mode::Idle) || self.inside {
+            self.idle.touch(now);
+        }
+        self.dirty |= self.idle.step(now);
+        let (battery, timer) = (self.cx.battery.is_some(), self.cx.timer.end.is_some());
+        self.dirty |= self.idle.step_glance(now, self.fullscreen && self.clock && self.glances, |g| match g {
+            Glance::Time => true,
+            Glance::Battery => battery,
+            Glance::Focus => timer,
+        });
 
         let (mode, size) = self.decide(now);
         if mode.is_some() {
@@ -331,27 +633,46 @@ impl Island {
             self.dirty = true;
         }
         self.mode = mode;
-        let radius = if mode == Some(Mode::Open) { 22.0 } else { size.1 / 2.0 };
-        self.target = [size.0, size.1, radius];
+        let (radius, gap) = if mode == Some(Mode::Open) { (RADIUS, 0.0) } else { (size.1 / 2.0, self.top) };
+        self.target = [size.0, size.1, radius, gap];
+        let ticks = self.shows_the_time();
+        if ticks {
+            let minute = (self.cx.time / 60.0).floor() as i64;
+            if minute != self.minute {
+                self.minute = minute;
+                self.dirty = true;
+            }
+        }
         let was_hidden = self.target_alpha == 0.0 && self.alpha == 0.0;
         self.target_alpha = if mode.is_some() { 1.0 } else { 0.0 };
         if mode.is_some() && was_hidden {
             // appearing: start small
-            self.cur = [IDLE.0 * 0.6, IDLE.1 * 0.7, IDLE.1 * 0.35];
+            self.cur = [IDLE.0 * 0.6, IDLE.1 * 0.7, IDLE.1 * 0.35, self.top];
         }
 
         let dt = now.saturating_duration_since(self.last).as_secs_f32().min(0.05);
         self.last = now;
         let k = 1.0 - (-dt * 16.0).exp(); // quick spring-like ease
         let mut moving = false;
-        for i in 0..3 {
-            let d = self.target[i] - self.cur[i];
+        // never larger than the window is by now
+        let room = [self.win.0 - 8.0, self.win.1 - 2.0, f32::MAX, f32::MAX];
+        for i in 0..4 {
+            let to = self.target[i].min(room[i]);
+            let d = to - self.cur[i];
             if d.abs() > 0.3 {
                 self.cur[i] += d * k;
                 moving = true;
             } else {
-                self.cur[i] = self.target[i];
+                self.cur[i] = to;
             }
+        }
+        if self.slide != 0.0 {
+            self.slide -= self.slide * k;
+            if self.slide.abs() < 0.02 {
+                self.slide = 0.0;
+            }
+            self.dirty = true;
+            moving = true;
         }
         let da = self.target_alpha - self.alpha;
         if da.abs() > 0.02 {
@@ -367,11 +688,18 @@ impl Island {
             self.expanded = false;
         }
 
+        let (opened, closed) = (self.expanded && !self.was_open, !self.expanded && self.was_open);
+        self.was_open = self.expanded;
+        if closed {
+            self.stop_typing();
+        }
+
         // frames: 60 a second while moving, slower when only the bars or a countdown move,
         // and right away when something changed (whatever else wakes the app)
         let every = if moving { Some(Duration::from_millis(16)) } else { self.frame_every() };
         let redraw = self.dirty || (every.is_some() && now >= self.next_frame);
         if redraw {
+            self.only_moving = !self.dirty && !moving && self.mode == Some(Mode::Open);
             self.dirty = false;
             self.next_frame = now + every.unwrap_or(Duration::from_secs(3600));
         } else if every.is_none() {
@@ -395,16 +723,25 @@ impl Island {
         if let Some(e) = &self.event {
             soonest(e.until);
         }
-        if let Some(e) = self.timer_end {
+        if let Some(e) = self.cx.timer.end {
             soonest(e);
         }
-        if let Some(d) = self.timer_done {
+        if self.mode == Some(Mode::Idle) {
+            soonest(self.idle.wake(now));
+        }
+        if let Some(t) = self.idle.wake_glance() {
+            soonest(t);
+        }
+        if ticks {
+            soonest(now + Duration::from_secs_f64(60.05 - self.cx.time.rem_euclid(60.0))); // the clock
+        }
+        if let Some(d) = self.cx.timer.done {
             soonest(d + DONE_SHOWN);
         }
-        if !self.meetings.is_empty() {
+        if !self.cx.meetings.is_empty() {
             soonest(now + Duration::from_secs(20)); // meetings come and go
         }
-        Step { visible, redraw, wake, chime, opened, moving }
+        Step { visible, redraw, wake, chime, opened, closed, moving }
     }
 
     /// For CREATIVE_ISLAND_DEBUG: the animation's state.
@@ -416,27 +753,37 @@ impl Island {
 
     /// The pill's rectangle in window points: x, y, width, height, corner radius.
     pub fn pill_rect(&self) -> (f32, f32, f32, f32, f32) {
-        let [w, h, r] = self.cur;
-        ((WIN_W - w) / 2.0, self.top, w, h, r)
+        let [w, h, r, top] = self.cur;
+        ((self.win.0 - w) / 2.0, top, w, h, r)
     }
 
     /// Whether the pointer at (x, y) (window points) is on the pill as it is drawn.
     pub fn hit_pill(&self, x: f32, y: f32) -> bool {
-        if self.alpha < 0.05 {
-            return false;
+        if self.alpha < 0.05 || self.content == Some(Mode::Glance) {
+            return false; // a glance is only to look at: the program below gets the clicks
         }
         let (px, py, w, h, _) = self.pill_rect();
+        // the slim pill is easy to miss: up to the edge of the screen counts too
+        let py = if h < IDLE.1 - 2.0 { 0.0 } else { py };
         px <= x && x <= px + w && py <= y && y <= py + h
     }
 
     /// Where the pointer is now (window points), None when it is elsewhere.
     pub fn set_pointer(&mut self, at: Option<(f32, f32)>, now: Instant) {
         let inside = at.is_some_and(|(x, y)| self.hit_pill(x, y));
+        if self.expanded && at != self.pointer {
+            // only a control that lights up or goes dark is worth a new frame
+            let over = |at: Option<(f32, f32)>| at.and_then(|(x, y)| self.hits.iter().rposition(|h| h.rect.contains(x, y)));
+            if over(at) != over(self.pointer) {
+                self.dirty = true;
+            }
+        }
+        self.pointer = at;
         if inside != self.inside {
             self.inside = inside;
             if inside {
                 self.leave_since = None;
-                if matches!(self.mode, Some(Mode::Idle) | Some(Mode::Live)) {
+                if self.open_on_hover && matches!(self.mode, Some(Mode::Idle) | Some(Mode::Live)) {
                     self.hover_since = Some(now);
                 }
             } else {
@@ -449,18 +796,88 @@ impl Island {
         }
     }
 
+    /// The button goes down at (x, y): a slider there follows the pointer from now on.
+    pub fn press(&mut self, x: f32, y: f32, shift: bool, e: &mut TextEngine) -> Option<Outcome> {
+        self.held = None;
+        self.selecting = false;
+        if self.content != Some(Mode::Open) {
+            return None;
+        }
+        let (now, f) = (self.cx.now, self.fitted(self.current()).2);
+        let hit = hit_at(&self.hits, x, y).cloned();
+        let mut on = false;
+        for field in self.fields() {
+            if hit.is_none() && field.contains(x / f, y / f) {
+                field.press(x / f, y / f, shift, now, e);
+                on = true;
+            } else if field.focused && hit.is_none() {
+                field.focus(false);
+            }
+        }
+        if on {
+            // only one at a time
+            for field in self.fields() {
+                if field.focused && !field.contains(x / f, y / f) {
+                    field.focus(false);
+                }
+            }
+            self.selecting = true;
+            self.dirty = true;
+            return None;
+        }
+        self.held = hit.filter(|h| h.is_drag());
+        self.pull(x, y, e)
+    }
+
+    /// The pointer moves to (x, y) with the button down.
+    pub fn pull(&mut self, x: f32, y: f32, e: &mut TextEngine) -> Option<Outcome> {
+        if self.selecting {
+            let f = self.fitted(self.current()).2;
+            self.typing_in()?.drag(x / f, y / f, e);
+            self.dirty = true;
+            return None;
+        }
+        let a = self.held.as_ref()?.action(x, y);
+        self.act(a)
+    }
+
+    /// The button is up again. True when it held a slider or selected text: then it is no
+    /// click.
+    pub fn release(&mut self) -> bool {
+        std::mem::take(&mut self.selecting) | self.held.take().is_some()
+    }
+
+    pub fn holding(&self) -> bool {
+        self.held.is_some() || self.selecting
+    }
+
+    /// The wheel, in turns of one notch each; forward is towards the next page.
+    pub fn wheel(&mut self, turns: f32, now: Instant) {
+        if self.mode != Some(Mode::Open) || self.wheel_rest.is_some_and(|t| now < t) {
+            self.wheel = 0.0;
+            return;
+        }
+        if self.wheel * turns < 0.0 {
+            self.wheel = 0.0;
+        }
+        self.wheel += turns;
+        if self.wheel.abs() >= 0.999 {
+            self.turn(self.wheel.signum() as i32);
+            self.wheel = 0.0;
+            self.wheel_rest = Some(now + WHEEL_REST);
+        }
+    }
+
     /// A click or tap at (x, y), window points.
     pub fn click(&mut self, x: f32, y: f32, touch: bool) -> Option<Outcome> {
         self.dirty = true;
         match self.content {
             Some(Mode::Open) => {
-                let hit = self.hits.iter()
-                    .find(|((hx, hy, hw, hh), _)| *hx <= x && x <= hx + hw && *hy <= y && y <= hy + hh)
-                    .map(|(_, h)| h.clone());
-                if let Some(h) = hit {
-                    return self.act(h);
+                if let Some(h) = hit_at(&self.hits, x, y) {
+                    let a = h.action(x, y);
+                    return self.act(a);
                 }
-                if !self.hit_pill(x, y) || touch {
+                if !self.pinned && (!self.hit_pill(x, y) || touch) {
                     self.expanded = false; // a tap on an empty spot closes it again
                 }
                 None
@@ -469,28 +886,32 @@ impl Island {
                 self.event = None;
                 None
             }
-            _ if self.timer_done.is_some() => {
-                self.timer_done = None;
+            _ if self.cx.timer.done.is_some() => {
+                self.cx.timer.done = None;
                 None
             }
             _ => {
                 self.hover_since = None;
-                self.expanded = true;
+                self.open();
                 None
             }
         }
     }
 
-    fn act(&mut self, h: Hit) -> Option<Outcome> {
-        match h {
-            Hit::Media(c) => return Some(Outcome::Media(c)),
-            Hit::Join(url) => {
-                self.expanded = false;
-                return Some(Outcome::OpenUrl(url));
+    fn act(&mut self, a: Action) -> Option<Outcome> {
+        self.dirty = true;
+        match a {
+            Action::GoTo(p) => self.go(p),
+            Action::Turn(by) => self.turn(by),
+            Action::Unpin => self.toggle_pin(),
+            a => {
+                let i = self.pages.iter().position(|p| p.id() == self.page)?;
+                let out = self.pages[i].act(a, &mut self.cx);
+                if matches!(out, Some(Outcome::OpenUrl(_))) {
+                    self.expanded = false;
+                }
+                return out;
             }
-            Hit::StartTimer(s) => self.start_timer(s),
-            Hit::CancelTimer => self.cancel_timer(),
-            Hit::DismissDone => self.timer_done = None,
         }
         None
     }
@@ -499,7 +920,12 @@ impl Island {
 
     /// Paint the pill. Only the area around it (now and last time) is cleared and painted;
     /// that area is returned (points: x, y, width, height) so only it needs to go to screen.
-    pub fn draw(&mut self, p: &mut Painter) -> (f32, f32, f32, f32) {
+    pub fn draw(&mut self, p: &mut Painter, whole: bool) -> (f32, f32, f32, f32) {
+        if std::mem::take(&mut self.only_moving) && !whole && self.drawn.is_some() {
+            if let Some(r) = self.draw_part(p) {
+                return r;
+            }
+        }
         let now = if self.alpha > 0.01 {
             let (x, y, w, h, _) = self.pill_rect();
             Some((x - 10.0, 0.0, w + 20.0, y + h + 14.0)) // with the shadow
@@ -517,6 +943,40 @@ impl Island {
         damage
     }
 
+    /// Paint only what moves by itself on the page, when the page says where that is.
+    fn draw_part(&mut self, p: &mut Painter) -> Option<(f32, f32, f32, f32)> {
+        let (x, y, w, _, _) = self.pill_rect();
+        let (_, _, f) = self.fitted(self.current());
+        let (pw, ph) = self.current().size(&self.cx);
+        let area = page_area((x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
+        let r = self.current().moving_part(&self.cx, area)?;
+        // whole pixels, inside the window
+        let s = p.scale * f;
+        let (x0, y0) = ((r.x * s).floor().max(0.0) as usize, (r.y * s).floor().max(0.0) as usize);
+        let (full, high) = (p.pm.width() as usize, p.pm.height() as usize);
+        let (x1, y1) = ((((r.x + r.w) * s).ceil().max(0.0) as usize).min(full), (((r.y + r.h) * s).ceil().max(0.0) as usize).min(high));
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let (w, h) = (x1 - x0, y1 - y0);
+        let mut part = match self.part.take().filter(|q| (q.width() as usize, q.height() as usize) == (w, h)) {
+            Some(mut q) => {
+                q.data_mut().fill(0);
+                q
+            }
+            None => Pixmap::new(w as u32, h as u32)?,
+        };
+        self.paint(&mut Painter::part(part.as_mut(), (x0 as i32, y0 as i32), p.scale, p.text));
+        let to = p.pm.data_mut();
+        for (i, row) in part.data().chunks_exact(w * 4).enumerate() {
+            let at = ((y0 + i) * full + x0) * 4;
+            to[at..at + w * 4].copy_from_slice(row);
+        }
+        self.part = Some(part);
+        let s = p.scale;
+        Some((x0 as f32 / s, y0 as f32 / s, w as f32 / s, h as f32 / s))
+    }
+
     fn paint(&mut self, p: &mut Painter) {
         self.hits.clear();
         if self.alpha <= 0.01 {
@@ -524,33 +984,73 @@ impl Island {
         }
         let alpha = self.alpha;
         let (x, y, w, h, r) = self.pill_rect();
-        // soft shadow under the opened island
-        if h > 40.0 {
-            for (i, a) in [(6.0, 0.05), (3.0, 0.08)] {
-                p.round_rect(x - i, y, w + 2.0 * i, h + i * 1.6, r + i, BLACK, a * alpha);
-            }
-        }
-        p.round_rect(x, y, w, h, r, BLACK, alpha);
         // the content fades in once the pill has (nearly) its new size
         let (tw, th) = (self.target[0], self.target[1]);
         let off = ((tw - w).abs() / tw.max(1.0)).max((th - h).abs() / th.max(1.0));
         let a = alpha * (1.0 - off * 4.0).max(0.0);
+        let cut = self.content == Some(Mode::Open) && a > 0.02 && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5);
+        // from the black pill to the notch: how far it is open
+        let open = ((h - 50.0) / 60.0).clamp(0.0, 1.0);
+        // without a gap above, it hangs from the edge of the screen: flat at the top
+        let flush = self.top < 0.5;
+        let top_r = if flush { 0.0 } else { r * (1.0 - open) };
+        if open > 0.0 {
+            let part = if cut { NotchPart::Inside } else { NotchPart::All };
+            p.notch_shape(x, y, w, h, top_r, r, self.look(open), part);
+        } else if h > 40.0 {
+            // soft shadow under a message
+            for (i, a) in [(6.0, 0.05), (3.0, 0.08)] {
+                p.round_rect(x - i, y, w + 2.0 * i, h + i * 1.6, r + i, BLACK, a * alpha);
+            }
+        }
+        if open == 0.0 {
+            // (the upper corners are then above the window)
+            let (y, h) = if flush { (y - r, h + r) } else { (y, h) };
+            let edge = self.theme.pill_edge_alpha;
+            if edge > 0.0 {
+                // a light pill would be lost on a white window
+                if self.cur[1] <= 40.0 {
+                    for (i, a) in [(4.0, 0.04), (2.0, 0.07)] {
+                        p.round_rect(x - i, y, w + 2.0 * i, h + i * 1.5, r + i, BLACK, a * alpha);
+                    }
+                }
+                p.round_rect(x - 0.75, y - 0.75, w + 1.5, h + 1.5, r + 0.75, self.theme.edge, edge * alpha);
+            }
+            p.round_rect(x, y, w, h, r, self.theme.pill, alpha);
+        }
         let Some(content) = self.content else { return };
         if a <= 0.02 {
             return;
         }
         match content {
-            Mode::Idle => {}
+            Mode::Idle => self.draw_idle(p, x, y, w, h, a),
+            Mode::Glance => self.draw_glance(p, x, y, w, h, a),
             Mode::Live => self.draw_live(p, x, y, w, h, a),
             Mode::Hud => self.draw_hud(p, x, y, w, h, a),
             Mode::Event => self.draw_event(p, x, y, w, h, a),
-            Mode::Open => self.draw_open(p, x, y, w, a),
+            Mode::Open => {
+                // the page has its final size at once: cut it off where the notch still grows
+                self.draw_open(p, a);
+                if cut && open > 0.0 {
+                    p.notch_shape(x, y, w, h, top_r, r, self.look(open), NotchPart::Rim);
+                }
+            }
+        }
+    }
+
+    /// The notch's colours, from the closed pill (0) to fully open (1).
+    fn look(&self, open: f32) -> NotchLook {
+        let t = &self.theme;
+        let part = |from: f32, to: f32| from + (to - from) * open;
+        let mix = |c: Rgb| (part(t.pill.0, c.0), part(t.pill.1, c.1), part(t.pill.2, c.2));
+        NotchLook {
+            top: mix(t.bg_top), bottom: mix(t.bg_bottom), edge: t.edge, edge_a: part(t.pill_edge_alpha, t.edge_alpha), shadow: 1.0, a: self.alpha,
         }
     }
 
     /// Four little bars bouncing to the music.
     fn bars(&self, p: &mut Painter, x: f32, y: f32, h: f32, a: f32, rgb: Rgb) {
-        let playing = self.playing();
+        let playing = self.cx.playing();
         for i in 0..4 {
             let fi = i as f32;
             let v = if playing {
@@ -565,7 +1065,7 @@ impl Island {
 
     #[allow(clippy::too_many_arguments)]
     fn art(&self, p: &mut Painter, x: f32, y: f32, size: f32, radius: f32, a: f32) {
-        match self.media.as_ref().and_then(|m| m.art.clone()) {
+        match self.cx.media.as_ref().and_then(|m| m.art.clone()) {
             Some(img) => p.image(&img, x, y, size, radius, a),
             None => {
                 p.round_rect(x, y, size, size, radius, (0.22, 0.22, 0.24), a);
@@ -575,160 +1075,141 @@ impl Island {
         }
     }
 
-    fn draw_live(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
-        let t = unix_now();
-        let (e, meeting_live) = self.meeting(t);
-        let (l, r, cy) = (x + 9.0, x + w - 11.0, y + h / 2.0);
-        if self.timer_done.is_some() {
-            p.icon(Icon::Alarm, l, cy - 8.0, 16.0, ORANGE, a);
-            p.text("Timer done", r, cy - 8.0, 10.0, true, ORANGE, a, None, Align::Right);
-        } else if let (true, Some(e)) = (meeting_live, e) {
-            p.icon(Icon::Calendar, l, cy - 8.0, 16.0, BLUE, a);
-            if t >= e.start {
-                let label = if e.link.is_empty() { "Now" } else { "Join" };
-                p.text(label, r, cy - 8.0, 10.0, true, GREEN, a, None, Align::Right);
-            } else {
-                let mins = ((e.start - t) / 60.0).ceil() as i64;
-                p.text(&format!("in {mins} min"), r, cy - 8.0, 10.0, true, WHITE, a, None, Align::Right);
+    /// At rest: the clock, the eyes, or one fading into the other. Nothing on the slim pill.
+    fn draw_idle(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
+        if self.idle.face() == Face::Slim {
+            return;
+        }
+        let (cx, cy, rgb) = (x + w / 2.0, y + h / 2.0, self.theme.text);
+        let eyes = self.idle.eyes(self.cx.now);
+        if eyes < 1.0 {
+            p.text(&clock_time(self.cx.time), cx, cy - 8.75, 10.5, true, rgb, a * (1.0 - eyes), None, Align::Center);
+        }
+        if eyes > 0.0 {
+            self.idle.draw_eyes(p, cx, cy, self.cx.now, rgb, a * eyes);
+        }
+    }
+
+    /// Over a full-screen program: one thing, for a moment.
+    fn draw_glance(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
+        let (cx, cy, th) = (x + w / 2.0, y + h / 2.0, &self.theme);
+        let with_icon = |p: &mut Painter, icon: Icon, text: &str, rgb: Rgb| {
+            let left = cx - (22.0 + p.text_width(text, 10.5, true)) / 2.0;
+            p.icon(icon, left, cy - 8.0, 16.0, rgb, a);
+            p.text(text, left + 22.0, cy - 8.0, 10.5, true, rgb, a, None, Align::Left);
+        };
+        // (it may have ended while the pill fades away)
+        match (self.idle.glance(), self.cx.battery, self.cx.timer.left(self.cx.now)) {
+            (Some(Glance::Battery), Some((level, charging)), _) => {
+                with_icon(p, Icon::Battery(charging), &tf("percent", &[("n", &(level * 100.0).round().to_string())]), th.text)
             }
-        } else if let Some(end) = self.timer_end {
-            let left = end.saturating_duration_since(Instant::now()).as_secs_f64();
-            p.icon(Icon::Alarm, l, cy - 8.0, 16.0, ORANGE, a);
-            p.text(&mmss(left + 0.99), r, cy - 8.0, 10.5, true, ORANGE, a, None, Align::Right);
+            (Some(Glance::Focus), _, Some(left)) => with_icon(p, Icon::Alarm, &mmss(left + 0.99), th.alarm),
+            (Some(Glance::Time), _, _) => {
+                p.text(&clock_time(self.cx.time), cx, cy - 8.75, 10.5, true, th.text, a, None, Align::Center);
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_live(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
+        let (now, th) = (self.cx.time, &self.theme);
+        let (e, meeting_live) = self.meeting();
+        let (l, r, cy) = (x + 9.0, x + w - 11.0, y + h / 2.0);
+        if self.cx.timer.done.is_some() {
+            p.icon(Icon::Alarm, l, cy - 8.0, 16.0, th.alarm, a);
+            p.text(t("timer.done"), r, cy - 8.0, 10.0, true, th.alarm, a, None, Align::Right);
+        } else if let (true, Some(e)) = (meeting_live, e) {
+            p.icon(Icon::Calendar, l, cy - 8.0, 16.0, th.info, a);
+            if now >= e.start {
+                let label = if e.link.is_empty() { t("meeting.now") } else { t("meeting.join") };
+                p.text(label, r, cy - 8.0, 10.0, true, th.good, a, None, Align::Right);
+            } else {
+                let mins = ((e.start - now) / 60.0).ceil() as i64;
+                p.text(&tf("meeting.in_min", &[("m", &mins.to_string())]), r, cy - 8.0, 10.0, true, th.text, a, None, Align::Right);
+            }
+        } else if let Some(left) = self.cx.timer.left(self.cx.now) {
+            p.icon(Icon::Alarm, l, cy - 8.0, 16.0, th.alarm, a);
+            p.text(&mmss(left + 0.99), r, cy - 8.0, 10.5, true, th.alarm, a, None, Align::Right);
         } else {
             self.art(p, l - 2.0, cy - 9.0, 18.0, 5.0, a);
-            self.bars(p, r - 15.0, cy - 7.0, 14.0, a, GREEN);
+            self.bars(p, r - 15.0, cy - 7.0, 14.0, a, th.good);
         }
     }
 
     fn draw_hud(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
         let Some(hud) = &self.hud else { return };
+        let th = &self.theme;
         let cy = y + h / 2.0;
-        p.icon(hud.icon, x + 14.0, cy - 8.0, 16.0, WHITE, a);
+        p.icon(hud.icon, x + 14.0, cy - 8.0, 16.0, th.text, a);
         let (bx, bw) = (x + 42.0, w - 42.0 - 52.0);
-        p.round_rect(bx, cy - 3.0, bw, 6.0, 3.0, WHITE, 0.22 * a);
+        p.round_rect(bx, cy - 3.0, bw, 6.0, 3.0, th.text, 0.22 * a);
         let lvl = (hud.level.clamp(0.0, 100.0) / 100.0) as f32;
         if lvl > 0.0 {
-            p.round_rect(bx, cy - 3.0, (bw * lvl).max(6.0), 6.0, 3.0, WHITE, a);
+            p.round_rect(bx, cy - 3.0, (bw * lvl).max(6.0), 6.0, 3.0, th.text, a);
         }
-        p.text(&format!("{}", hud.level.round() as i64), x + w - 16.0, cy - 8.0, 10.0, true, DIM, a, None, Align::Right);
+        p.text(&format!("{}", hud.level.round() as i64), x + w - 16.0, cy - 8.0, 10.0, true, th.pill_dim, a, None, Align::Right);
     }
 
     fn draw_event(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
         let Some(ev) = &self.event else { return };
+        let th = &self.theme;
         let cy = y + h / 2.0;
         p.circle(x + 25.0, cy, 14.0, ev.colour, a);
         p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
-        p.text(&ev.title, x + 48.0, cy - 15.0, 10.0, true, WHITE, a, Some(w - 48.0 - 18.0), Align::Left);
-        p.text(&ev.body, x + 48.0, cy + 1.0, 9.0, false, DIM, a, Some(w - 48.0 - 18.0), Align::Left);
+        p.text(&ev.title, x + 48.0, cy - 15.0, 10.0, true, th.text, a, Some(w - 48.0 - 18.0), Align::Left);
+        p.text(&ev.body, x + 48.0, cy + 1.0, 9.0, false, th.pill_dim, a, Some(w - 48.0 - 18.0), Align::Left);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn button(&mut self, p: &mut Painter, label: &str, x: f32, y: f32, w: f32, h: f32, bg: Rgb, fg: Rgb, a: f32, hit: Hit) {
-        p.round_rect(x, y, w, h, h / 2.0, bg, a);
-        p.text(label, x + w / 2.0, y + (h - 16.0) / 2.0, 9.5, true, fg, a, None, Align::Center);
-        self.hits.push(((x, y, w, h), hit));
-    }
+    /// The opened notch: header, arrows, dots and the page between them.
+    fn draw_open(&mut self, p: &mut Painter, a: f32) {
+        let (x, y, w, _, _) = self.pill_rect();
+        let (_, _, f) = self.fitted(self.current());
+        // on a small screen everything is drawn smaller, in the page's own measures
+        p.scale *= f;
+        let (pw, ph) = self.current().size(&self.cx);
+        // (while it still grows, the page is already where it will be)
+        let (x, y) = ((x + w / 2.0) / f - pw / 2.0, y / f);
+        let theme = self.theme;
+        let mut ui = Ui::new(p, &theme, a, self.pointer.map(|(x, y)| (x / f, y / f)));
 
-    #[allow(clippy::too_many_arguments)]
-    fn icon_button(&mut self, p: &mut Painter, icon: Icon, cx: f32, cy: f32, size: f32, a: f32, hit: Hit, enabled: bool) {
-        p.icon(icon, cx - size / 2.0, cy - size / 2.0, size, WHITE, a * if enabled { 1.0 } else { 0.35 });
-        if enabled {
-            self.hits.push(((cx - size / 2.0 - 6.0, cy - size / 2.0 - 6.0, size + 12.0, size + 12.0), hit));
+        let cy = y + 24.0;
+        let mid = x + pw / 2.0;
+        ui.label(self.page.title(), x + 30.0, cy, 10.5, true, theme.text, None, Align::Left);
+        let date = day(self.cx.time);
+        let dw = ui.label(&date, mid - 20.0, cy, 10.5, false, theme.text, None, Align::Center);
+        ui.label(&clock_time(self.cx.time), mid - 20.0 + dw / 2.0 + 28.0, cy, 11.0, true, theme.text, None, Align::Left);
+        if let Some((level, charging)) = self.cx.battery {
+            let rgb = if level > 0.2 || charging { theme.accents.tasks } else { theme.accents.calendar };
+            ui.ring(mid - 20.0 - dw / 2.0 - 20.0, cy, 8.0, 2.5, level, rgb);
         }
-    }
 
-    fn draw_open(&mut self, p: &mut Painter, x: f32, y: f32, w: f32, a: f32) {
-        let mut cy = y + 14.0;
-        let (l, r) = (x + 18.0, x + w - 18.0);
-        let t = unix_now();
-        if let Some(info) = self.media.clone() {
-            self.art(p, l, cy, 58.0, 12.0, a);
-            let tx = l + 70.0;
-            p.text(&info.title, tx, cy + 4.0, 11.0, true, WHITE, a, Some(r - tx - 130.0), Align::Left);
-            let sub = if info.artist.is_empty() { capitalize(&info.app) } else { info.artist.clone() };
-            p.text(&sub, tx, cy + 24.0, 9.5, false, DIM, a, Some(r - tx - 130.0), Align::Left);
-            self.bars(p, tx + 1.0, cy + 44.0, 10.0, a * 0.9, GREEN);
-            let bcy = cy + 22.0;
-            self.icon_button(p, Icon::Previous, r - 104.0, bcy, 18.0, a, Hit::Media(MediaCmd::Previous), info.can_prev);
-            let pp = if info.playing { Icon::Pause } else { Icon::Play };
-            self.icon_button(p, pp, r - 60.0, bcy, 24.0, a, Hit::Media(MediaCmd::PlayPause), true);
-            self.icon_button(p, Icon::Next, r - 16.0, bcy, 18.0, a, Hit::Media(MediaCmd::Next), info.can_next);
-            let py = cy + 68.0;
-            if info.length > 0.0 {
-                let pos = info.position_now(Instant::now());
-                p.text(&mmss(pos), l, py - 6.0, 8.5, false, DIM, a, None, Align::Left);
-                p.text(&format!("-{}", mmss(info.length - pos)), r, py - 6.0, 8.5, false, DIM, a, None, Align::Right);
-                let (bx, bw) = (l + 40.0, r - l - 84.0);
-                p.round_rect(bx, py + 1.0, bw, 4.0, 2.0, WHITE, 0.2 * a);
-                let frac = (pos / info.length).clamp(0.0, 1.0) as f32;
-                p.round_rect(bx, py + 1.0, (bw * frac).max(4.0), 4.0, 2.0, WHITE, 0.85 * a);
-            }
-            cy += 92.0;
+        if self.pinned {
+            ui.icon_button(Icon::Pin, x + pw - 34.0, cy, 24.0, None, t("shell.unpin"), Some(Action::Unpin));
         }
-        if let Some(e) = self.next_meeting(t).cloned() {
-            p.round_rect(l, cy + 2.0, 4.0, 32.0, 2.0, hex_rgb("#0A84FF"), a);
-            p.text(&e.title, l + 14.0, cy + 1.0, 10.5, true, WHITE, a, Some(r - l - 110.0), Align::Left);
-            let when = if e.start <= t {
-                format!("Now · until {}", local_time(e.end, "%-I:%M %p"))
-            } else {
-                let mins = ((e.start - t) / 60.0).ceil() as i64;
-                let rel = if mins < 60 {
-                    format!("in {mins} min")
-                } else if mins % 60 != 0 {
-                    format!("in {} h {} min", mins / 60, mins % 60)
-                } else {
-                    format!("in {} h", mins / 60)
-                };
-                format!("{} – {} · {}", local_time(e.start, "%-I:%M"), local_time(e.end, "%-I:%M %p"), rel)
-            };
-            p.text(&when, l + 14.0, cy + 19.0, 9.0, false, DIM, a, Some(r - l - 110.0), Align::Left);
-            if !e.link.is_empty() && e.start - MEETING_JOIN <= t && t < e.end {
-                self.button(p, "Join", r - 64.0, cy + 5.0, 64.0, 26.0, GREEN, WHITE, a, Hit::Join(e.link.clone()));
-            }
-            cy += 46.0;
+
+        let page = page_area(x, y, pw, ph);
+        if self.shown.len() > 1 {
+            let cy = page.y + page.h / 2.0;
+            ui.icon_button(Icon::ChevronLeft, x + 22.0, cy, 24.0, None, t("shell.previous_page"), Some(Action::Turn(-1)));
+            ui.icon_button(Icon::ChevronRight, x + pw - 22.0, cy, 24.0, None, t("shell.next_page"), Some(Action::Turn(1)));
+            let names: Vec<&str> = self.shown.iter().map(|p| p.title()).collect();
+            let at = self.shown.iter().position(|p| *p == self.page).unwrap_or(0);
+            ui.dots(mid, y + ph - 14.0, &names, at, |i| Action::GoTo(self.shown[i]));
         }
-        // timer
-        p.icon(Icon::Alarm, l, cy + 8.0, 16.0, ORANGE, a);
-        if let Some(end) = self.timer_end {
-            let left = end.saturating_duration_since(Instant::now()).as_secs_f64();
-            p.text(&mmss(left + 0.99), l + 26.0, cy + 4.0, 13.0, true, ORANGE, a, None, Align::Left);
-            let bx = l + 26.0 + 70.0;
-            let bw = r - 90.0 - bx;
-            p.round_rect(bx, cy + 14.0, bw, 4.0, 2.0, WHITE, 0.18 * a);
-            let frac = (left / self.timer_len.max(1.0)).clamp(0.0, 1.0) as f32;
-            p.round_rect(bx, cy + 14.0, (bw * frac).max(4.0), 4.0, 2.0, ORANGE, a);
-            self.button(p, "Cancel", r - 74.0, cy + 3.0, 74.0, 26.0, GREY, WHITE, a, Hit::CancelTimer);
-        } else if self.timer_done.is_some() {
-            p.text("Timer done", l + 26.0, cy + 6.0, 11.0, true, ORANGE, a, None, Align::Left);
-            self.button(p, "OK", r - 60.0, cy + 3.0, 60.0, 26.0, ORANGE, BLACK, a, Hit::DismissDone);
-        } else {
-            p.text("Timer", l + 26.0, cy + 6.0, 11.0, true, WHITE, a, None, Align::Left);
-            let mut bx = r;
-            for mins in [25, 10, 5, 1] {
-                let lab = format!("{mins} min");
-                let bw = p.text_width(&lab, 9.5, true) + 22.0;
-                bx -= bw;
-                self.button(p, &lab, bx, cy + 3.0, bw, 26.0, GREY, WHITE, a, Hit::StartTimer(mins as f64 * 60.0));
-                bx -= 8.0;
-            }
+
+        ui.a = a * (1.0 - self.slide.abs());
+        let area = Rect { x: page.x + 24.0 * self.slide, ..page };
+        let i = self.pages.iter().position(|p| p.id() == self.page).unwrap_or(0);
+        self.pages[i].draw(&mut ui, &self.cx, area);
+
+        self.hits = std::mem::take(&mut ui.hits);
+        for h in &mut self.hits {
+            let r = h.rect;
+            h.rect = Rect::new(r.x * f, r.y * f, r.w * f, r.h * f);
         }
+        p.scale /= f;
     }
 }
 
-/// Local time of a Unix time, in a strftime-style format.
-pub fn local_time(t: f64, fmt: &str) -> String {
-    use chrono::TimeZone;
-    match chrono::Local.timestamp_opt(t.floor() as i64, 0) {
-        chrono::LocalResult::Single(d) | chrono::LocalResult::Ambiguous(d, _) => d.format(fmt).to_string(),
-        chrono::LocalResult::None => String::new(),
-    }
-}
-
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + &c.as_str().to_lowercase(),
-        None => String::new(),
-    }
-}
+#[cfg(test)]
+mod tests;

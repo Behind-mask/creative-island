@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use chrono::{NaiveDateTime, TimeZone, Utc};
 
-use crate::model::{AppEvent, Meeting, Tx};
+use crate::model::{AppEvent, CalendarStatus, Meeting, Tx};
 
 const EVERY: Duration = Duration::from_secs(15 * 60);
 
@@ -21,13 +21,7 @@ pub fn start(tx: Tx, urls: Vec<String>) -> Sender<Vec<String>> {
             let mut urls = urls;
             loop {
                 let (meetings, errors) = read_all(&urls);
-                let status = if urls.is_empty() {
-                    "No calendar yet".to_string()
-                } else if errors.is_empty() {
-                    format!("{} calendar(s), {} meeting(s) ahead", urls.len(), meetings.len())
-                } else {
-                    errors.join("; ")
-                };
+                let status = CalendarStatus { calendars: urls.len(), meetings: meetings.len(), errors };
                 if tx.send_event(AppEvent::Meetings(meetings)).is_err() {
                     return;
                 }
@@ -43,7 +37,7 @@ pub fn start(tx: Tx, urls: Vec<String>) -> Sender<Vec<String>> {
     send
 }
 
-fn read_all(urls: &[String]) -> (Vec<Meeting>, Vec<String>) {
+fn read_all(urls: &[String]) -> (Vec<Meeting>, Vec<(usize, String)>) {
     let now = Utc::now().timestamp() as f64;
     let (lo, hi) = (now - 86400.0, now + 2.0 * 86400.0);
     let mut out = Vec::new();
@@ -51,7 +45,7 @@ fn read_all(urls: &[String]) -> (Vec<Meeting>, Vec<String>) {
     for (i, url) in urls.iter().enumerate() {
         match crate::sys::fetch(url) {
             Ok(bytes) => out.extend(meetings_from_ics(&String::from_utf8_lossy(&bytes), lo, hi)),
-            Err(e) => errors.push(format!("calendar {}: {e}", i + 1)),
+            Err(e) => errors.push((i, e)),
         }
     }
     out.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -289,7 +283,6 @@ pub fn meetings_from_ics(text: &str, lo: f64, hi: f64) -> Vec<Meeting> {
             .unwrap_or(start);
         let len = (end - start).max(0.0);
         let title = get(ev, "SUMMARY").map(|(_, _, s)| unescape(s)).unwrap_or_default();
-        let title = if title.trim().is_empty() { "Busy".to_string() } else { title };
         let link = ["X-GOOGLE-CONFERENCE", "X-MICROSOFT-SKYPETEAMSMEETINGURL", "URL", "LOCATION", "DESCRIPTION"]
             .iter()
             .find_map(|k| get(ev, k).and_then(|(_, _, v)| meeting_link(&unescape(v))))

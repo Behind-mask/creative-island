@@ -1,0 +1,976 @@
+//! The Settings window: a list of sections at the left, the options of one of them at the
+//! right. It keeps no settings of its own: it draws the ones in use and says what a click
+//! asks for, so a file changed by hand shows here at once.
+
+use std::time::{Duration, Instant};
+
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+
+use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
+use crate::hotkeys;
+use crate::i18n::{self, duration, t, tf, tn, Lang};
+use crate::pages::{arrange, PageId};
+use crate::settings::Settings;
+use crate::ui::textfield::{Clip, TextField, Typed};
+use crate::ui::theme::Theme;
+use crate::ui::{hit_at, Hit, Rect, Ui};
+
+/// Points.
+pub const SIZE: (f64, f64) = (780.0, 580.0);
+pub const MIN_SIZE: (f64, f64) = (640.0, 400.0);
+
+const SIDE: f32 = 190.0;
+const EDGE: f32 = 24.0; // around the options
+const PAD: f32 = 14.0; // inside a row
+const GAP: f32 = 6.0;
+const PAGE_ROW: f32 = 42.0;
+const WEBSITE: &str = env!("CARGO_PKG_REPOSITORY");
+
+const LONG: [f64; 10] = [15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0];
+const SHORT: [f64; 8] = [2.0, 3.0, 4.0, 5.0, 8.0, 10.0, 15.0, 30.0];
+const GAPS: [f64; 13] = [0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 60.0];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Section {
+    General,
+    Appearance,
+    Pages,
+    Shortcuts,
+    Music,
+    Calendar,
+    About,
+}
+
+impl Section {
+    const ALL: [Section; 7] = [
+        Section::General, Section::Appearance, Section::Pages, Section::Shortcuts, Section::Music, Section::Calendar, Section::About,
+    ];
+
+    fn look(self) -> (&'static str, Icon) {
+        match self {
+            Section::General => ("settings.general", Icon::Gear),
+            Section::Appearance => ("settings.appearance", Icon::Sun),
+            Section::Pages => ("settings.pages", Icon::Folder),
+            Section::Shortcuts => ("settings.shortcuts", Icon::Sliders),
+            Section::Music => ("settings.music", Icon::Note),
+            Section::Calendar => ("settings.calendar", Icon::Calendar),
+            Section::About => ("settings.about", Icon::Info),
+        }
+    }
+}
+
+/// What the window shows besides its own state.
+pub struct Shown<'a> {
+    pub settings: &'a Settings,
+    pub theme: Theme,
+    /// The pages that exist.
+    pub pages: Vec<PageId>,
+    pub autostart: bool,
+    pub pinned: bool,
+    /// How reading the calendars went.
+    pub calendars: String,
+    pub key_faults: &'a [hotkeys::Fault],
+    pub file: String,
+}
+
+/// What it asks of the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Save(Box<Settings>),
+    Autostart(bool),
+    TogglePin,
+    AddCalendar(String),
+    ReadCalendars,
+    OpenFile,
+    OpenUrl(String),
+}
+
+/// An option that is on or off.
+type Flag = fn(&mut Settings) -> &mut bool;
+/// An option that is a number, from a list of them.
+type Number = fn(&mut Settings) -> &mut f64;
+
+#[derive(Clone)]
+enum Act {
+    Go(Section),
+    Change(fn(&mut Settings)),
+    Flip(Flag),
+    Set(Number, f64),
+    TopGap(f32),
+    Language(&'static str),
+    HidePage(PageId, bool),
+    Grab(PageId),
+    Record(&'static str),
+    NoKeys(&'static str),
+    RemoveCalendar(usize),
+    AddLink,
+    Ask(Ask),
+}
+
+/// A page on its way to another place in the list.
+struct Dragged {
+    page: PageId,
+    /// Where in its row it was taken.
+    grip: f32,
+    order: Vec<PageId>,
+}
+
+pub struct SettingsWindow {
+    section: Section,
+    scroll: f32,
+    size: (f32, f32),
+    tall: f32, // the options, all of them
+    pointer: Option<(f32, f32)>,
+    pressed: Option<Rect>,
+    hits: Vec<Hit<Act>>,
+    link: TextField,
+    typing: bool, // the pointer was pressed in the field
+    recording: Option<&'static str>,
+    key_fault: Option<hotkeys::Fault>,
+    dragged: Option<Dragged>,
+    list_top: f32,
+    pub dirty: bool,
+    /// Not drawn yet.
+    pub fresh: bool,
+}
+
+impl SettingsWindow {
+    pub fn new() -> SettingsWindow {
+        SettingsWindow {
+            section: Section::General,
+            scroll: 0.0,
+            size: (SIZE.0 as f32, SIZE.1 as f32),
+            tall: 0.0,
+            pointer: None,
+            pressed: None,
+            hits: Vec::new(),
+            link: TextField::new("", false),
+            typing: false,
+            recording: None,
+            key_fault: None,
+            dragged: None,
+            list_top: 0.0,
+            dirty: true,
+            fresh: true,
+        }
+    }
+
+    pub fn pointer(&self) -> Option<(f32, f32)> {
+        self.pointer
+    }
+
+    /// It waits for a new shortcut: the ones in use must not act meanwhile.
+    pub fn recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    pub fn frame_every(&self) -> Option<Duration> {
+        self.link.frame_every()
+    }
+
+    /// The caret, while there is something to type in.
+    pub fn caret(&self) -> Option<Rect> {
+        self.link.focused.then(|| self.link.caret())
+    }
+
+    // -- the pointer and the keyboard -------------------------------------
+
+    fn under(&self, at: Option<(f32, f32)>) -> Option<Rect> {
+        at.and_then(|(x, y)| hit_at(&self.hits, x, y)).map(|h| h.rect)
+    }
+
+    pub fn moved(&mut self, at: Option<(f32, f32)>, e: &mut TextEngine) {
+        self.dirty |= self.under(at) != self.under(self.pointer) || self.dragged.is_some() || self.typing;
+        self.pointer = at;
+        let Some((x, y)) = at else { return };
+        if self.typing {
+            self.link.drag(x, y, e);
+        }
+        if let Some(d) = &mut self.dragged {
+            let row = ((y - d.grip - self.list_top) / (PAGE_ROW + GAP)).round().max(0.0) as usize;
+            d.order.retain(|p| *p != d.page);
+            d.order.insert(row.min(d.order.len()), d.page);
+        }
+    }
+
+    pub fn press(&mut self, x: f32, y: f32, shift: bool, now: Instant, shown: &Shown, e: &mut TextEngine) {
+        self.dirty = true;
+        self.pointer = Some((x, y));
+        self.recording = None;
+        let in_field = self.section == Section::Calendar && self.link.contains(x, y);
+        if in_field != self.link.focused {
+            self.link.focus(in_field);
+        }
+        self.typing = in_field;
+        if in_field {
+            self.link.press(x, y, shift, now, e);
+            return;
+        }
+        let Some(h) = hit_at(&self.hits, x, y) else { return };
+        if let Act::Grab(page) = h.action(x, y) {
+            let order = arrange(&shown.pages, &shown.settings.page_order, &[]);
+            self.dragged = Some(Dragged { page, grip: y - h.rect.y, order });
+        } else {
+            self.pressed = Some(h.rect);
+        }
+    }
+
+    pub fn release(&mut self, shown: &Shown) -> Option<Ask> {
+        self.dirty = true;
+        self.typing = false;
+        if let Some(d) = self.dragged.take() {
+            if d.order == arrange(&shown.pages, &shown.settings.page_order, &[]) {
+                return None;
+            }
+            // (pages of a newer version keep their place at the end)
+            let mut order: Vec<String> = d.order.iter().map(|p| p.key().to_string()).collect();
+            let others: Vec<String> = shown.settings.page_order.iter().filter(|k| !order.contains(k)).cloned().collect();
+            order.extend(others);
+            return save(shown, |s| s.page_order = order);
+        }
+        let (was, (x, y)) = (self.pressed.take()?, self.pointer?);
+        let act = hit_at(&self.hits, x, y).filter(|h| h.rect == was)?.action(x, y);
+        self.act(act, shown)
+    }
+
+    fn act(&mut self, a: Act, shown: &Shown) -> Option<Ask> {
+        match a {
+            Act::Go(s) => {
+                if s != self.section {
+                    (self.section, self.scroll, self.key_fault) = (s, 0.0, None);
+                    self.link.focus(false);
+                }
+                None
+            }
+            Act::Change(f) => save(shown, f),
+            Act::Flip(f) => save(shown, |s| *f(s) = !*f(s)),
+            Act::Set(f, v) => save(shown, |s| *f(s) = v),
+            Act::TopGap(v) => save(shown, |s| s.top_gap = v),
+            Act::Language(code) => save(shown, |s| s.language = code.into()),
+            Act::HidePage(p, hide) => save(shown, |s| {
+                s.hidden_pages.retain(|k| k != p.key());
+                if hide {
+                    s.hidden_pages.push(p.key().into());
+                }
+            }),
+            Act::Grab(_) => None, // it began when the button went down
+            Act::Record(name) => {
+                (self.recording, self.key_fault) = (Some(name), None);
+                None
+            }
+            Act::NoKeys(name) => {
+                self.key_fault = None;
+                save(shown, |s| _ = s.shortcuts.insert(name.into(), String::new()))
+            }
+            Act::RemoveCalendar(i) => save(shown, |s| {
+                if i < s.calendars.len() {
+                    s.calendars.remove(i);
+                }
+            }),
+            Act::AddLink => Some(Ask::AddCalendar(self.link.text())),
+            Act::Ask(a) => Some(a),
+        }
+    }
+
+    /// The link was good: make room for another one.
+    pub fn link_added(&mut self, e: &mut TextEngine) {
+        self.link.set_text("", e);
+        self.link.focus(false);
+        self.dirty = true;
+    }
+
+    /// Down is forward.
+    pub fn wheel(&mut self, points: f32) {
+        let to = (self.scroll + points).clamp(0.0, (self.tall - self.size.1).max(0.0));
+        self.dirty |= to != self.scroll;
+        self.scroll = to;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn key(&mut self, key: &Key, at: PhysicalKey, text: Option<&str>, m: ModifiersState, shown: &Shown, clip: &mut dyn Clip, e: &mut TextEngine) -> Option<Ask> {
+        self.dirty = true;
+        if let Some(name) = self.recording {
+            if *key == Key::Named(NamedKey::Escape) {
+                self.recording = None;
+                return None;
+            }
+            let keys = keys_text(key, at, m)?;
+            self.recording = None;
+            let mut s = shown.settings.clone();
+            s.shortcuts.insert(name.into(), keys);
+            self.key_fault = hotkeys::fault(&s.shortcuts, name).map(|why| (name, why));
+            return (self.key_fault.is_none() && s != *shown.settings).then(|| Ask::Save(Box::new(s)));
+        }
+        if self.link.focused {
+            match self.link.key(key, text, m, clip, e) {
+                Typed::Submit => return Some(Ask::AddCalendar(self.link.text())),
+                Typed::Leave => self.link.focus(false),
+                Typed::Yes | Typed::No => {}
+            }
+            return None;
+        }
+        let page = self.size.1 - 60.0;
+        match key {
+            Key::Named(NamedKey::ArrowDown) => self.wheel(40.0),
+            Key::Named(NamedKey::ArrowUp) => self.wheel(-40.0),
+            Key::Named(NamedKey::PageDown) => self.wheel(page),
+            Key::Named(NamedKey::PageUp) => self.wheel(-page),
+            Key::Named(NamedKey::Tab) => {
+                let n = Section::ALL.len();
+                let i = Section::ALL.iter().position(|s| *s == self.section).unwrap_or(0);
+                let to = if m.shift_key() { i + n - 1 } else { i + 1 };
+                self.act(Act::Go(Section::ALL[to % n]), shown);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    pub fn input_method(&mut self, text: &str, finished: bool, e: &mut TextEngine) {
+        if self.link.focused {
+            if finished { self.link.insert(text, e) } else { self.link.compose(text) }
+            self.dirty = true;
+        }
+    }
+
+    /// Another window has the keyboard now.
+    pub fn lost_keyboard(&mut self) {
+        self.recording = None;
+        self.link.focus(false);
+        self.dirty = true;
+    }
+
+    // -- the picture --------------------------------------------------------
+
+    pub fn draw(&mut self, p: &mut Painter, size: (f32, f32), shown: &Shown, now: Instant) {
+        self.dirty = false;
+        self.size = size;
+        self.scroll = self.scroll.clamp(0.0, (self.tall - size.1).max(0.0));
+        let th = shown.theme;
+        p.round_rect(0.0, 0.0, size.0, size.1, 0.0, th.bg_bottom, 1.0);
+        let pointer = self.pointer.filter(|_| self.dragged.is_none());
+        let mut ui = Ui::new(p, &th, 1.0, pointer);
+
+        let mut rows = Rows { ui: &mut ui, x: SIDE + EDGE, w: size.0 - SIDE - 2.0 * EDGE, y: EDGE - self.scroll };
+        rows.title(t(self.section.look().0));
+        match self.section {
+            Section::General => general(&mut rows, shown),
+            Section::Appearance => appearance(&mut rows, shown),
+            Section::Pages => self.pages(&mut rows, shown),
+            Section::Shortcuts => self.shortcuts(&mut rows, shown),
+            Section::Music => {
+                rows.switch("option.show_media", None, shown.settings.show_media, Act::Flip(|s| &mut s.show_media));
+                rows.switch("option.show_volume", None, shown.settings.show_volume, Act::Flip(|s| &mut s.show_volume));
+                rows.switch("option.timer_sound", None, shown.settings.timer_sound, Act::Flip(|s| &mut s.timer_sound));
+            }
+            Section::Calendar => self.calendar(&mut rows, shown, now),
+            Section::About => about(&mut rows, shown),
+        }
+        self.tall = rows.y + self.scroll + EDGE - GAP;
+        if self.tall > size.1 {
+            let h = (size.1 * size.1 / self.tall).max(30.0);
+            let y = (size.1 - h) * self.scroll / (self.tall - size.1);
+            ui.p.round_rect(size.0 - 8.0, y + 3.0, 4.0, h - 6.0, 2.0, th.faint, 1.0);
+        }
+
+        ui.p.round_rect(0.0, 0.0, SIDE, size.1, 0.0, th.bg_top, 1.0);
+        for (i, s) in Section::ALL.into_iter().enumerate() {
+            let r = Rect::new(10.0, EDGE - 8.0 + 38.0 * i as f32, SIDE - 20.0, 34.0);
+            let on = s == self.section;
+            if on || ui.pointer.is_some_and(|(x, y)| r.contains(x, y)) {
+                ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control, if on { 1.0 } else { 0.5 });
+            }
+            let ((name, icon), cy) = (s.look(), r.y + r.h / 2.0);
+            ui.p.icon(icon, r.x + 11.0, cy - 8.0, 16.0, if on { th.accents.control } else { th.dim }, 1.0);
+            ui.label(t(name), r.x + 38.0, cy, 10.0, on, th.text, Some(r.w - 46.0), Align::Left);
+            ui.click(r, t(name), Act::Go(s));
+        }
+        self.hits = std::mem::take(&mut ui.hits);
+    }
+
+    fn pages(&mut self, rows: &mut Rows, shown: &Shown) {
+        rows.note(t("pages.hint"));
+        let s = shown.settings;
+        let order = match &self.dragged {
+            Some(d) => d.order.clone(),
+            None => arrange(&shown.pages, &s.page_order, &[]),
+        };
+        let on = arrange(&shown.pages, &s.page_order, &s.hidden_pages);
+        self.list_top = rows.y;
+        let held = self.dragged.as_ref().zip(self.pointer).map(|(d, (_, y))| (d.page, y - d.grip));
+        // the one being moved comes last, above the others
+        let at = |i: usize| self.list_top + (PAGE_ROW + GAP) * i as f32;
+        let places = order.iter().enumerate().map(|(i, p)| (*p, at(i)));
+        let (moving, still): (Vec<_>, Vec<_>) = places.partition(|(p, _)| held.is_some_and(|(h, _)| h == *p));
+        let last = at(order.len().saturating_sub(1));
+        for (p, y) in still.into_iter().chain(moving) {
+            let y = match held {
+                Some((h, y)) if h == p => y.clamp(self.list_top, last),
+                _ => y,
+            };
+            let shows = on.contains(&p);
+            let r = Rect::new(rows.x, y, rows.w, PAGE_ROW);
+            let th = *rows.ui.theme;
+            let lifted = held.is_some_and(|(h, _)| h == p);
+            rows.ui.p.round_rect(r.x, r.y, r.w, r.h, 10.0, if lifted { th.control_hover } else { th.control }, if lifted { 1.0 } else { 0.55 });
+            let cy = y + PAGE_ROW / 2.0;
+            for i in 0..6 {
+                let (dx, dy) = ((i % 2) as f32 * 5.0, (i / 2) as f32 * 5.0);
+                rows.ui.p.circle(r.x + 15.0 + dx, cy - 5.0 + dy, 1.4, th.dim, 1.0);
+            }
+            rows.ui.label(p.title(), r.x + 34.0, cy, 10.0, true, if shows { th.text } else { th.dim }, Some(r.w - 100.0), Align::Left);
+            rows.ui.click(r, p.title(), Act::Grab(p));
+            let only = shows && on.len() == 1;
+            rows.ui.switch(r.x + r.w - PAD, cy, shows, p.title(), (!only).then_some(Act::HidePage(p, shows)));
+        }
+        rows.y = at(order.len()) + GAP;
+        rows.switch("pages.last", Some("pages.last_hint"), s.open_last_page, Act::Flip(|s| &mut s.open_last_page));
+    }
+
+    fn shortcuts(&mut self, rows: &mut Rows, shown: &Shown) {
+        rows.note(t("shortcut.hint"));
+        for name in hotkeys::names() {
+            let title = t(match name {
+                "toggle_pin" => "shortcut.toggle_pin",
+                _ => "shortcut.open_notch",
+            });
+            let keys = hotkeys::keys(&shown.settings.shortcuts, name);
+            let fault = self.key_fault.iter().chain(shown.key_faults).find(|(n, _)| *n == name).map(|(_, why)| why.as_str());
+            let waits = self.recording == Some(name);
+            let label = match keys {
+                _ if waits => t("shortcut.press"),
+                "" => t("shortcut.none"),
+                k => k,
+            };
+            let w = (rows.ui.p.text_width(label, 9.5, true) + 28.0).max(120.0);
+            let bad = rows.ui.theme.accents.calendar;
+            let (right, cy) = rows.row(title, fault, Some(bad), w + 34.0);
+            let r = Rect::new(right - w - 34.0, cy - 15.0, w, 30.0);
+            rows.ui.button(r, label, Act::Record(name));
+            if waits {
+                let c = rows.ui.theme.accents.control;
+                rows.ui.p.round_rect(r.x + 8.0, r.y + r.h - 3.0, r.w - 16.0, 2.0, 1.0, c, 1.0);
+            }
+            let off = (!keys.is_empty()).then_some(Act::NoKeys(name));
+            rows.ui.icon_button(Icon::Close, right - 13.0, cy, 24.0, None, t("shortcut.off"), off);
+        }
+    }
+
+    fn calendar(&mut self, rows: &mut Rows, shown: &Shown, now: Instant) {
+        let s = shown.settings;
+        rows.switch("option.show_meetings", None, s.show_meetings, Act::Flip(|s| &mut s.show_meetings));
+        for (i, url) in s.calendars.iter().enumerate() {
+            // only where it is: the whole link is as good as a password
+            let host = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest).split(['/', '?']).next().unwrap_or("");
+            let label = t("calendar.remove");
+            let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
+            let (right, cy) = rows.row(&format!("{}. {host}", i + 1), None, None, w);
+            rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::RemoveCalendar(i));
+        }
+        let add = t("calendar.add");
+        let w = rows.ui.p.text_width(add, 9.5, true) + 28.0;
+        self.link.placeholder = t("calendar.link").into();
+        self.link.draw(rows.ui, Rect::new(rows.x, rows.y + 4.0, rows.w - w - 8.0, 34.0), now);
+        let accent = rows.ui.theme.accents.control;
+        rows.ui.pill_button(rows.x + rows.w - w, rows.y + 4.0, 34.0, None, add, accent, Act::AddLink);
+        rows.y += 34.0 + 12.0;
+        rows.note(t("calendar.link_hint"));
+        rows.note(&shown.calendars);
+        if !s.calendars.is_empty() {
+            let label = t("calendar.refresh");
+            let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
+            rows.ui.button(Rect::new(rows.x, rows.y, w, 32.0), label, Act::Ask(Ask::ReadCalendars));
+            rows.y += 32.0 + GAP;
+        }
+    }
+}
+
+fn save(shown: &Shown, f: impl FnOnce(&mut Settings)) -> Option<Ask> {
+    let mut s = shown.settings.clone();
+    f(&mut s);
+    (s != *shown.settings).then(|| Ask::Save(Box::new(s)))
+}
+
+/// Options one below the other.
+struct Rows<'r, 'a, 'b> {
+    ui: &'r mut Ui<'a, 'b, Act>,
+    x: f32,
+    w: f32,
+    y: f32,
+}
+
+impl Rows<'_, '_, '_> {
+    fn title(&mut self, text: &str) {
+        let c = self.ui.theme.text;
+        self.ui.label(text, self.x, self.y + 10.0, 15.0, true, c, Some(self.w), Align::Left);
+        self.y += 36.0;
+    }
+
+    fn heading(&mut self, text: &str) {
+        let c = self.ui.theme.dim;
+        self.ui.label(text, self.x + 2.0, self.y + 18.0, 9.5, true, c, Some(self.w), Align::Left);
+        self.y += 32.0;
+    }
+
+    /// Some lines of plain text.
+    fn note(&mut self, text: &str) {
+        let c = self.ui.theme.dim;
+        self.y += self.ui.p.text_block(text, self.x + 2.0, self.y, self.w - 4.0, 6, 9.0, false, c, 1.0) + 10.0;
+    }
+
+    /// The box of an option with its name; a control `control` wide goes at the right.
+    /// Returns its right end and its middle.
+    fn row(&mut self, title: &str, hint: Option<&str>, hint_rgb: Option<Rgb>, control: f32) -> (f32, f32) {
+        let th = *self.ui.theme;
+        let (x, w) = (self.x + PAD, self.w - 2.0 * PAD - control - 12.0);
+        let p = &mut self.ui.p;
+        let high = p.text_block(title, x, 0.0, w, 3, 10.0, true, th.text, 0.0);
+        let more = hint.map_or(0.0, |h| p.text_block(h, x, 0.0, w, 4, 9.0, false, th.dim, 0.0) + 2.0);
+        let h = (high + more + 18.0).max(44.0);
+        p.round_rect(self.x, self.y, self.w, h, 10.0, th.control, 0.55);
+        let y = self.y + (h - high - more) / 2.0;
+        p.text_block(title, x, y, w, 3, 10.0, true, th.text, 1.0);
+        if let Some(s) = hint {
+            p.text_block(s, x, y + high + 2.0, w, 4, 9.0, false, hint_rgb.unwrap_or(th.dim), 1.0);
+        }
+        let cy = self.y + h / 2.0;
+        self.y += h + GAP;
+        (self.x + self.w - PAD, cy)
+    }
+
+    fn switch(&mut self, title: &str, hint: Option<&str>, on: bool, act: Act) {
+        let (right, cy) = self.row(t(title), hint.map(t), None, 40.0);
+        self.ui.switch(right, cy, on, t(title), Some(act));
+    }
+
+    /// Several choices; below the name when there is no room beside it.
+    fn choice(&mut self, title: &str, options: &[(&str, Act)], chosen: usize) {
+        let labels: Vec<&str> = options.iter().map(|(l, _)| t(l)).collect();
+        let widest = labels.iter().map(|l| self.ui.p.text_width(l, 9.0, true)).fold(40.0, f32::max);
+        let w = (widest + 26.0) * labels.len() as f32;
+        let name = self.ui.p.text_width(t(title), 10.0, true);
+        let r = if w + name + 2.0 * PAD + 16.0 <= self.w {
+            let (right, cy) = self.row(t(title), None, None, w);
+            Rect::new(right - w, cy - 15.0, w, 30.0)
+        } else {
+            let th = *self.ui.theme;
+            let (x, y) = (self.x, self.y);
+            self.ui.p.round_rect(x, y, self.w, 78.0, 10.0, th.control, 0.55);
+            self.ui.label(t(title), x + PAD, y + 20.0, 10.0, true, th.text, Some(self.w - 2.0 * PAD), Align::Left);
+            self.y += 78.0 + GAP;
+            Rect::new(x + PAD, y + 38.0, w.min(self.w - 2.0 * PAD), 30.0)
+        };
+        self.ui.segmented(r, &labels, chosen, |i| options[i].1.clone());
+    }
+
+    /// A number with a button for less and one for more.
+    fn number(&mut self, title: &str, value: f64, text: String, steps: &[f64], act: impl Fn(f64) -> Act) {
+        const VALUE: f32 = 104.0;
+        let (right, cy) = self.row(t(title), None, None, VALUE + 56.0);
+        let less = steps.iter().rev().find(|s| **s < value - 0.01).map(|s| act(*s));
+        let more = steps.iter().find(|s| **s > value + 0.01).map(|s| act(*s));
+        self.ui.icon_button(Icon::ChevronLeft, right - VALUE - 43.0, cy, 26.0, None, t("less"), less);
+        self.ui.icon_button(Icon::ChevronRight, right - 13.0, cy, 26.0, None, t("more"), more);
+        let c = self.ui.theme.text;
+        self.ui.label(&text, right - 28.0 - VALUE / 2.0, cy, 9.5, false, c, Some(VALUE), Align::Center);
+    }
+
+    fn time(&mut self, title: &str, s: &Settings, get: Number, steps: &[f64]) {
+        let v = *get(&mut s.clone());
+        self.number(title, v, duration(v), steps, |v| Act::Set(get, v));
+    }
+}
+
+fn general(rows: &mut Rows, shown: &Shown) {
+    let s = shown.settings;
+    rows.heading(t("language"));
+    let chosen = Lang::from_tag(&s.language);
+    let system = format!("{} · {}", t("language.system"), i18n::system().name());
+    let all = std::iter::once((None, system.as_str(), "system")).chain(Lang::ALL.map(|l| (Some(l), l.name(), l.code())));
+    let half = (rows.w - GAP) / 2.0;
+    for (i, (lang, name, code)) in all.enumerate() {
+        // the system's has the first line to itself
+        let (column, line, w) = if i == 0 { (0, 0, rows.w) } else { ((i - 1) % 2, i.div_ceil(2), half) };
+        let r = Rect::new(rows.x + (half + GAP) * column as f32, rows.y + (36.0 + GAP) * line as f32, w, 36.0);
+        let (th, cy) = (*rows.ui.theme, r.y + r.h / 2.0);
+        let on = lang == chosen;
+        let over = rows.ui.pointer.is_some_and(|(x, y)| r.contains(x, y));
+        rows.ui.p.round_rect(r.x, r.y, r.w, r.h, 10.0, if on || over { th.control_hover } else { th.control }, if on { 1.0 } else { 0.55 });
+        match lang {
+            Some(l) => flag(rows.ui.p, l, r.x + 12.0, cy - 8.0),
+            None => rows.ui.p.icon(Icon::Translate, r.x + 16.0, cy - 8.0, 16.0, th.dim, 1.0),
+        }
+        rows.ui.label(name, r.x + 46.0, cy, 9.5, on, th.text, Some(r.w - 76.0), Align::Left);
+        if on {
+            rows.ui.p.icon(Icon::Check, r.x + r.w - 26.0, cy - 7.0, 14.0, th.accents.control, 1.0);
+        }
+        rows.ui.click(r, name, Act::Language(code));
+    }
+    rows.y += (36.0 + GAP) * 5.0 + 8.0;
+    rows.switch("option.autostart", None, shown.autostart, Act::Ask(Ask::Autostart(!shown.autostart)));
+    rows.switch("option.hide_in_fullscreen", None, s.hide_in_fullscreen, Act::Flip(|s| &mut s.hide_in_fullscreen));
+    rows.switch("option.glances", Some("option.glances_hint"), s.glances, Act::Flip(|s| &mut s.glances));
+}
+
+fn appearance(rows: &mut Rows, shown: &Shown) {
+    let s = shown.settings;
+    let theme = match s.theme.as_str() {
+        "light" => 1,
+        "system" => 2,
+        _ => 0,
+    };
+    rows.choice("theme", &[
+        ("theme.dark", Act::Change(|s| s.theme = "dark".into())),
+        ("theme.light", Act::Change(|s| s.theme = "light".into())),
+        ("theme.system", Act::Change(|s| s.theme = "system".into())),
+    ], theme);
+    rows.choice("open_on", &[
+        ("open_on.hover", Act::Change(|s| s.open_on = "hover".into())),
+        ("open_on.click", Act::Change(|s| s.open_on = "click".into())),
+    ], (s.open_on == "click") as usize);
+    rows.switch("pin", None, shown.pinned, Act::Ask(Ask::TogglePin));
+    let gap = s.top_gap as f64;
+    rows.number("top_gap", gap, tn("points", gap.round().max(0.0) as u64), &GAPS, |v| Act::TopGap(v as f32));
+    rows.heading(t("idle"));
+    let clock = if s.shows_clock() { Act::Change(|s| s.idle_style = "hidden".into()) } else { Act::Change(|s| s.idle_style = "clock".into()) };
+    rows.switch("option.clock", Some("option.clock_hint"), s.shows_clock(), clock);
+    rows.time("idle.eyes_after", s, |s| &mut s.idle.eyes_after, &LONG);
+    rows.time("idle.slim_after", s, |s| &mut s.idle.slim_after, &LONG);
+    rows.time("idle.peek_every", s, |s| &mut s.idle.peek_every, &LONG);
+    rows.time("idle.peek_for", s, |s| &mut s.idle.peek_for, &SHORT);
+    rows.time("idle.glance_every", s, |s| &mut s.idle.glance_every, &LONG);
+    rows.time("idle.glance_for", s, |s| &mut s.idle.glance_for, &SHORT);
+}
+
+fn about(rows: &mut Rows, shown: &Shown) {
+    let th = *rows.ui.theme;
+    rows.ui.label("creative-island", rows.x + 2.0, rows.y + 8.0, 12.0, true, th.text, None, Align::Left);
+    rows.y += 26.0;
+    rows.note(t("about.text"));
+    rows.note(&tf("about.version", &[("version", env!("CARGO_PKG_VERSION"))]));
+    let label = t("about.open");
+    let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
+    for (title, hint, ask) in [
+        ("about.file", shown.file.as_str(), Ask::OpenFile),
+        ("about.website", WEBSITE.trim_start_matches("https://"), Ask::OpenUrl(WEBSITE.into())),
+    ] {
+        let (right, cy) = rows.row(t(title), Some(hint), None, w);
+        rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(ask));
+    }
+}
+
+/// A key press the way the settings file has it, such as "Ctrl+Alt+N". None: only Ctrl and
+/// the like so far, or a key without a name.
+fn keys_text(key: &Key, at: PhysicalKey, m: ModifiersState) -> Option<String> {
+    let PhysicalKey::Code(code) = at else { return None };
+    let held = [KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::ShiftLeft,
+                KeyCode::ShiftRight, KeyCode::SuperLeft, KeyCode::SuperRight, KeyCode::Fn, KeyCode::CapsLock, KeyCode::NumLock];
+    if held.contains(&code) {
+        return None;
+    }
+    let name = format!("{code:?}");
+    let place = name.strip_prefix("Key").or(name.strip_prefix("Digit")).unwrap_or(&name).to_string();
+    let last = match key {
+        // the letter on the key (the shortcut looks for that; on macOS for the place)
+        Key::Character(c) if !cfg!(target_os = "macos") && c.len() == 1 && c.chars().all(|c| c.is_ascii_alphanumeric()) => c.to_uppercase(),
+        _ => place,
+    };
+    let mut out = String::new();
+    for (on, name) in [(m.control_key(), "Ctrl+"), (m.alt_key(), "Alt+"), (m.shift_key(), "Shift+"), (m.super_key(), "Super+")] {
+        if on {
+            out += name;
+        }
+    }
+    Some(out + &last)
+}
+
+/// A flag, 24 by 16 points. Languages have none of their own: these are of a country where
+/// each is spoken (English: the United Kingdom, Arabic: the Emirates, whose flag has no
+/// writing that would be unreadable this small).
+fn flag(p: &mut Painter, l: Lang, x: f32, y: f32) {
+    const W: f32 = 24.0;
+    const H: f32 = 16.0;
+    const WHITE: Rgb = (1.0, 1.0, 1.0);
+    const RED: Rgb = (0.80, 0.07, 0.15);
+    const YELLOW: Rgb = (1.0, 0.80, 0.0);
+    p.round_rect(x - 0.75, y - 0.75, W + 1.5, H + 1.5, 3.5, (0.5, 0.5, 0.5), 0.6);
+    p.push_clip(x, y, W, H, 3.0);
+    let bar = |p: &mut Painter, rx: f32, ry: f32, w: f32, h: f32, c: Rgb| p.round_rect(x + rx, y + ry, w, h, 0.0, c, 1.0);
+    match l {
+        Lang::En => {
+            bar(p, 0.0, 0.0, W, H, (0.0, 0.14, 0.42));
+            for (width, c) in [(3.6, WHITE), (1.3, RED)] {
+                p.polyline(&[(x, y), (x + W, y + H)], width, c, 1.0);
+                p.polyline(&[(x + W, y), (x, y + H)], width, c, 1.0);
+            }
+            for (width, c) in [(5.4, WHITE), (3.0, RED)] {
+                bar(p, (W - width) / 2.0, 0.0, width, H, c);
+                bar(p, 0.0, (H - width) / 2.0, W, width, c);
+            }
+        }
+        Lang::Id => {
+            bar(p, 0.0, 0.0, W, H / 2.0, RED);
+            bar(p, 0.0, H / 2.0, W, H / 2.0, WHITE);
+        }
+        Lang::Ms => {
+            let blue = (0.0, 0.0, 0.40);
+            bar(p, 0.0, 0.0, W, H, WHITE);
+            for i in 0..7 {
+                bar(p, 0.0, H / 7.0 * i as f32, W, H / 14.0, RED);
+            }
+            bar(p, 0.0, 0.0, W / 2.0, H * 8.0 / 14.0, blue);
+            p.circle(x + 4.6, y + 4.6, 3.1, YELLOW, 1.0);
+            p.circle(x + 5.6, y + 4.6, 2.6, blue, 1.0);
+            p.circle(x + 7.6, y + 4.6, 1.6, YELLOW, 1.0);
+        }
+        Lang::Ar => {
+            bar(p, 0.0, 0.0, W, H / 3.0, (0.0, 0.45, 0.18));
+            bar(p, 0.0, H / 3.0, W, H / 3.0, WHITE);
+            bar(p, 0.0, H * 2.0 / 3.0, W, H / 3.0, (0.0, 0.0, 0.0));
+            bar(p, 0.0, 0.0, W / 4.0, H, RED);
+        }
+        Lang::Ru => {
+            bar(p, 0.0, 0.0, W, H / 3.0, WHITE);
+            bar(p, 0.0, H / 3.0, W, H / 3.0, (0.0, 0.22, 0.65));
+            bar(p, 0.0, H * 2.0 / 3.0, W, H / 3.0, RED);
+        }
+        Lang::Es => {
+            bar(p, 0.0, 0.0, W, H, RED);
+            bar(p, 0.0, H / 4.0, W, H / 2.0, YELLOW);
+        }
+        Lang::Pt => {
+            bar(p, 0.0, 0.0, W, H, RED);
+            bar(p, 0.0, 0.0, W * 0.4, H, (0.0, 0.4, 0.0));
+            p.circle(x + W * 0.4, y + H / 2.0, 3.6, YELLOW, 1.0);
+            p.circle(x + W * 0.4, y + H / 2.0, 2.3, RED, 1.0);
+            p.circle(x + W * 0.4, y + H / 2.0, 1.4, WHITE, 1.0);
+        }
+    }
+    p.pop_clip();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use tiny_skia::Pixmap;
+
+    use super::*;
+
+    struct NoClip;
+    impl Clip for NoClip {
+        fn get(&mut self) -> Option<String> {
+            None
+        }
+        fn set(&mut self, _: String) {}
+    }
+
+    struct T {
+        w: SettingsWindow,
+        s: Settings,
+        e: TextEngine,
+        size: (f32, f32),
+    }
+
+    fn shown(s: &Settings) -> Shown<'_> {
+        Shown {
+            settings: s,
+            theme: Theme::dark(),
+            pages: vec![PageId::Music, PageId::Focus, PageId::Calendar],
+            autostart: false,
+            pinned: false,
+            calendars: "2 calendars".into(),
+            key_faults: &[],
+            file: "/home/someone/.config/creative-island/settings.json".into(),
+        }
+    }
+
+    impl T {
+        fn new() -> T {
+            T { w: SettingsWindow::new(), s: Settings::default(), e: TextEngine::new(), size: (780.0, 1000.0) }
+        }
+
+        fn draw(&mut self) -> Pixmap {
+            let mut pm = Pixmap::new(self.size.0 as u32, self.size.1 as u32).unwrap();
+            let mut p = Painter::new(pm.as_mut(), 1.0, &mut self.e);
+            self.w.draw(&mut p, self.size, &shown(&self.s), Instant::now());
+            pm
+        }
+
+        fn go(&mut self, s: Section) {
+            self.w.act(Act::Go(s), &shown(&self.s));
+            self.draw();
+        }
+
+        fn press(&mut self, x: f32, y: f32) {
+            self.w.press(x, y, false, Instant::now(), &shown(&self.s), &mut self.e);
+        }
+
+        fn release(&mut self) -> Option<Ask> {
+            let ask = self.w.release(&shown(&self.s));
+            if let Some(Ask::Save(s)) = &ask {
+                self.s = (**s).clone();
+            }
+            self.draw();
+            ask
+        }
+
+        fn key(&mut self, c: &str, code: KeyCode, m: ModifiersState) -> Option<Ask> {
+            self.w.key(&Key::Character(c.into()), PhysicalKey::Code(code), Some(c), m, &shown(&self.s), &mut NoClip, &mut self.e)
+        }
+    }
+
+    /// Names of the options, those inside others as "idle.eyes_after".
+    fn names(v: &serde_json::Value, before: &str, out: &mut Vec<(String, serde_json::Value)>) {
+        for (k, v) in v.as_object().unwrap() {
+            if k == "idle" { names(v, "idle.", out) } else { out.push((format!("{before}{k}"), v.clone())) }
+        }
+    }
+
+    #[test]
+    fn every_option_is_there() {
+        let mut t = T::new();
+        t.s.calendars = vec!["https://a.b/c.ics".into()];
+        let all = |s: &Settings| {
+            let mut v = Vec::new();
+            names(&serde_json::to_value(s).unwrap(), "", &mut v);
+            v
+        };
+        let (base, before) = (t.s.clone(), all(&t.s));
+        let mut changed = BTreeSet::new();
+        for section in Section::ALL {
+            t.go(section);
+            for i in 0..t.w.hits.len() {
+                let r = t.w.hits[i].rect;
+                let act = t.w.hits[i].action(r.x, r.y);
+                if matches!(act, Act::Go(_)) {
+                    continue;
+                }
+                if let Some(Ask::Save(s)) = t.w.act(act, &shown(&base)) {
+                    let differs = all(&s).into_iter().zip(&before).filter(|(a, b)| a != *b).map(|(a, _)| a.0);
+                    changed.extend(differs);
+                }
+            }
+        }
+        // by dragging: see below; by itself, when a page is left
+        changed.extend(["page_order", "last_page"].map(String::from));
+        let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
+        assert_eq!(changed, wanted);
+    }
+
+    #[test]
+    fn nothing_is_cut_off_in_any_language() {
+        for size in [MIN_SIZE, SIZE] {
+            let mut t = T::new();
+            t.size = (size.0 as f32, 1100.0);
+            t.s.calendars = vec!["https://calendar.google.com/calendar/ical/x/basic.ics".into()];
+            for l in Lang::ALL {
+                t.s.language = l.code().into();
+                i18n::choose(l.code());
+                for section in Section::ALL {
+                    t.e.cut.clear();
+                    t.go(section);
+                    // (the field's hint may be cut: it scrolls away with the first letter)
+                    t.e.cut.retain(|c| c != i18n::t("calendar.link"));
+                    assert!(t.e.cut.is_empty(), "{} {section:?} {}: {:?}", l.code(), size.0, t.e.cut);
+                    for h in &t.w.hits {
+                        assert!(h.rect.x >= 0.0 && h.rect.x + h.rect.w <= t.size.0, "{} {section:?}: {}", l.code(), h.label);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pages_move_and_hide() {
+        let mut t = T::new();
+        t.go(Section::Pages);
+        let row = |i: usize, top: f32| top + (PAGE_ROW + GAP) * i as f32 + 20.0;
+        let top = t.w.list_top;
+        t.press(300.0, row(0, top));
+        t.w.moved(Some((300.0, row(2, top) + 5.0)), &mut t.e);
+        t.draw();
+        assert!(matches!(t.release(), Some(Ask::Save(_))));
+        assert_eq!(t.s.page_order, ["focus", "calendar", "music"]);
+        // put down where it was
+        t.press(300.0, row(1, top));
+        assert_eq!(t.release(), None);
+        // off, off, and the last one stays
+        for i in 0..3 {
+            t.press(780.0 - EDGE - PAD - 20.0, row(i, top));
+            let ask = t.release();
+            assert_eq!(ask.is_some(), i < 2, "{i}");
+        }
+        assert_eq!(t.s.hidden_pages, ["focus", "calendar"]);
+    }
+
+    #[test]
+    fn a_new_shortcut() {
+        let mut t = T::new();
+        t.go(Section::Shortcuts);
+        let start = |t: &mut T| {
+            t.w.act(Act::Record("open_notch"), &shown(&t.s));
+            assert!(t.w.recording());
+        };
+        let (ctrl, alt) = (ModifiersState::CONTROL, ModifiersState::ALT);
+        start(&mut t);
+        assert_eq!(t.w.key(&Key::Named(NamedKey::Control), PhysicalKey::Code(KeyCode::ControlLeft), None, ctrl, &shown(&t.s), &mut NoClip, &mut t.e), None);
+        assert!(t.w.recording(), "it waits for the last key");
+        let Some(Ask::Save(s)) = t.key("j", KeyCode::KeyJ, ctrl | alt) else { panic!("not saved") };
+        assert_eq!(s.shortcuts["open_notch"], "Ctrl+Alt+J");
+        assert!(!t.w.recording());
+        for (c, code, m) in [("j", KeyCode::KeyJ, ModifiersState::empty()), ("n", KeyCode::KeyN, ctrl | alt)] {
+            start(&mut t);
+            assert_eq!(t.key(c, code, m), None, "alone, or there already");
+            assert!(t.w.key_fault.is_some());
+        }
+        assert_eq!(keys_text(&Key::Character("!".into()), PhysicalKey::Code(KeyCode::Digit1), ctrl | ModifiersState::SHIFT).unwrap(), "Ctrl+Shift+1");
+        for code in [KeyCode::ArrowUp, KeyCode::F5, KeyCode::Space, KeyCode::Comma, KeyCode::Home] {
+            let keys = keys_text(&Key::Named(NamedKey::Home), PhysicalKey::Code(code), ctrl).unwrap();
+            let map = [("toggle_pin".to_string(), keys)].into();
+            assert_eq!(hotkeys::fault(&map, "toggle_pin"), None);
+        }
+    }
+
+    #[test]
+    fn a_click_needs_both_halves_on_the_same_control() {
+        let mut t = T::new();
+        t.go(Section::Music);
+        let h: Vec<Rect> = t.w.hits.iter().take(2).map(|h| h.rect).collect();
+        t.press(h[0].x + 5.0, h[0].y + 5.0);
+        t.w.moved(Some((h[1].x + 5.0, h[1].y + 5.0)), &mut t.e);
+        assert_eq!(t.release(), None);
+        t.press(h[0].x + 5.0, h[0].y + 5.0);
+        assert!(matches!(t.release(), Some(Ask::Save(_))) && !t.s.show_media);
+    }
+
+    #[test]
+    fn scrolls_only_as_far_as_there_is_something() {
+        let mut t = T::new();
+        t.size.1 = 400.0;
+        t.go(Section::Appearance);
+        t.w.wheel(5000.0);
+        assert!(t.w.scroll > 100.0 && (t.w.scroll - (t.w.tall - 400.0)).abs() < 0.5);
+        t.w.wheel(-9000.0);
+        assert_eq!(t.w.scroll, 0.0);
+    }
+
+    /// Pictures of every section in every language, to look at:
+    /// CREATIVE_ISLAND_PICTURES=folder cargo test -- --ignored pictures_of_settings
+    #[test]
+    #[ignore]
+    fn pictures_of_settings() {
+        let dir = std::path::PathBuf::from(std::env::var("CREATIVE_ISLAND_PICTURES").unwrap());
+        let mut t = T::new();
+        t.size = (780.0, 720.0);
+        t.s.calendars = vec!["https://calendar.google.com/calendar/ical/x/basic.ics".into()];
+        for l in Lang::ALL {
+            t.s.language = l.code().into();
+            i18n::choose(l.code());
+            for section in Section::ALL {
+                t.go(section);
+                t.draw().save_png(dir.join(format!("{}-{section:?}.png", l.code()))).unwrap();
+            }
+        }
+    }
+}

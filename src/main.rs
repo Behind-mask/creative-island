@@ -8,14 +8,25 @@
 mod app;
 mod calendar;
 mod draw;
+mod hotkeys;
+mod i18n;
+mod idle;
 mod ipc;
 mod island;
 mod media;
 mod model;
+mod net;
+mod pages;
 mod platform;
+mod secrets;
 mod settings;
+mod settings_window;
+mod store;
+mod surface;
 mod sys;
+mod sysinfo;
 mod tray;
+mod ui;
 mod volume;
 
 use winit::event_loop::EventLoop;
@@ -23,6 +34,9 @@ use winit::event_loop::EventLoop;
 use model::AppEvent;
 
 fn main() {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    platform::name_the_charset();
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = match ipc::parse(&args) {
         Ok(c) => c,

@@ -1,14 +1,19 @@
 //! The tray icon (Windows, Linux) or menu-bar icon (macOS) and its menu: timers, what the
-//! pill shows, calendars, the settings file, start at login and Quit.
+//! pill shows, calendars, start at login, the Settings window and Quit.
 
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
+use crate::i18n::{t, tn};
 use crate::model::{AppEvent, Tx};
 use crate::settings::Settings;
 
 pub struct Tray {
-    _icon: TrayIcon,
+    icon: TrayIcon,
+    items: Items,
+}
+
+struct Items {
     show_media: CheckMenuItem,
     show_volume: CheckMenuItem,
     show_meetings: CheckMenuItem,
@@ -27,6 +32,64 @@ fn item(id: &str, text: &str) -> MenuItem {
     MenuItem::with_id(id, text, true, None)
 }
 
+/// The menu in the language in use.
+fn build_menu(s: &Settings, autostart: bool, calendars: &str) -> Result<(Menu, Items), String> {
+    let timer = Submenu::with_items(t("timer"), true, &[
+        &item("timer:60", &tn("minutes", 1)),
+        &item("timer:300", &tn("minutes", 5)),
+        &item("timer:600", &tn("minutes", 10)),
+        &item("timer:1500", &tn("minutes", 25)),
+        &PredefinedMenuItem::separator(),
+        &item("timer:cancel", t("tray.cancel_timer")),
+    ]).map_err(|e| e.to_string())?;
+
+    let cal_status = MenuItem::with_id("cal:status", short(calendars), false, None);
+    let calendar = Submenu::with_items(t("settings.calendar"), true, &[
+        &item("cal:add", t("calendar.from_clipboard")),
+        &item("cal:refresh", t("calendar.refresh")),
+        &item("cal:clear", t("calendar.clear")),
+        &PredefinedMenuItem::separator(),
+        &cal_status,
+    ]).map_err(|e| e.to_string())?;
+
+    let items = Items {
+        show_media: check("set:show_media", t("option.show_media"), s.show_media),
+        show_volume: check("set:show_volume", t("option.show_volume"), s.show_volume),
+        show_meetings: check("set:show_meetings", t("option.show_meetings"), s.show_meetings),
+        always_show: check("set:always_show", t("option.clock"), s.shows_clock()),
+        hide_fullscreen: check("set:hide_in_fullscreen", t("option.hide_in_fullscreen"), s.hide_in_fullscreen),
+        timer_sound: check("set:timer_sound", t("option.timer_sound"), s.timer_sound),
+        autostart: check("autostart", t("option.autostart"), autostart),
+        cal_status,
+    };
+    let menu = Menu::new();
+    menu.append_items(&[
+        &timer,
+        &PredefinedMenuItem::separator(),
+        &items.show_media,
+        &items.show_volume,
+        &items.show_meetings,
+        &calendar,
+        &PredefinedMenuItem::separator(),
+        &items.always_show,
+        &items.hide_fullscreen,
+        &items.timer_sound,
+        &items.autostart,
+        &item("settings", t("tray.settings")),
+        &PredefinedMenuItem::separator(),
+        &item("quit", t("tray.quit")),
+    ]).map_err(|e| e.to_string())?;
+    Ok((menu, items))
+}
+
+fn short(text: &str) -> String {
+    let mut s: String = text.chars().take(70).collect();
+    if s.len() < text.len() {
+        s.push('…');
+    }
+    s
+}
+
 impl Tray {
     pub fn new(tx: Tx, s: &Settings, autostart: bool) -> Result<Tray, String> {
         let tx = std::sync::Mutex::new(tx);
@@ -35,79 +98,31 @@ impl Tray {
                 let _ = tx.send_event(AppEvent::Menu(e.id.0));
             }
         })));
+        let (menu, items) = build_menu(s, autostart, t("calendar.no"))?;
+        Ok(Tray { icon: build_icon(menu)?, items })
+    }
 
-        let timer = Submenu::with_items("Timer", true, &[
-            &item("timer:60", "1 minute"),
-            &item("timer:300", "5 minutes"),
-            &item("timer:600", "10 minutes"),
-            &item("timer:1500", "25 minutes"),
-            &PredefinedMenuItem::separator(),
-            &item("timer:cancel", "Cancel timer"),
-        ]).map_err(|e| e.to_string())?;
-
-        let cal_status = MenuItem::with_id("cal:status", "No calendar yet", false, None);
-        let calendar = Submenu::with_items("Calendar", true, &[
-            &item("cal:add", "Add calendar link from clipboard"),
-            &item("cal:refresh", "Read calendars now"),
-            &item("cal:clear", "Remove all calendars"),
-            &PredefinedMenuItem::separator(),
-            &cal_status,
-        ]).map_err(|e| e.to_string())?;
-
-        let show_media = check("set:show_media", "Show music and videos", s.show_media);
-        let show_volume = check("set:show_volume", "Show volume changes", s.show_volume);
-        let show_meetings = check("set:show_meetings", "Show meetings", s.show_meetings);
-        let always_show = check("set:always_show", "Always show the pill", s.always_show);
-        let hide_fullscreen = check("set:hide_in_fullscreen", "Hide over full-screen programs", s.hide_in_fullscreen);
-        let timer_sound = check("set:timer_sound", "Chime when a timer ends", s.timer_sound);
-        let autostart = check("autostart", "Start at login", autostart);
-        let menu = Menu::new();
-        menu.append_items(&[
-            &timer,
-            &PredefinedMenuItem::separator(),
-            &show_media,
-            &show_volume,
-            &show_meetings,
-            &calendar,
-            &PredefinedMenuItem::separator(),
-            &always_show,
-            &hide_fullscreen,
-            &timer_sound,
-            &autostart,
-            &item("settings", "Open settings file…"),
-            &PredefinedMenuItem::separator(),
-            &item("quit", "Quit creative-island"),
-        ]).map_err(|e| e.to_string())?;
-        Ok(Tray {
-            _icon: build_icon(menu)?,
-            show_media,
-            show_volume,
-            show_meetings,
-            always_show,
-            hide_fullscreen,
-            timer_sound,
-            autostart,
-            cal_status,
-        })
+    /// The same menu in another language.
+    pub fn rename(&mut self, s: &Settings, autostart: bool, calendars: &str) {
+        if let Ok((menu, items)) = build_menu(s, autostart, calendars) {
+            self.icon.set_menu(Some(Box::new(menu)));
+            self.items = items;
+        }
     }
 
     /// Bring the ticks in line with the settings (after the file was edited by hand).
     pub fn sync(&self, s: &Settings, autostart: bool) {
-        self.show_media.set_checked(s.show_media);
-        self.show_volume.set_checked(s.show_volume);
-        self.show_meetings.set_checked(s.show_meetings);
-        self.always_show.set_checked(s.always_show);
-        self.hide_fullscreen.set_checked(s.hide_in_fullscreen);
-        self.timer_sound.set_checked(s.timer_sound);
-        self.autostart.set_checked(autostart);
+        self.items.show_media.set_checked(s.show_media);
+        self.items.show_volume.set_checked(s.show_volume);
+        self.items.show_meetings.set_checked(s.show_meetings);
+        self.items.always_show.set_checked(s.shows_clock());
+        self.items.hide_fullscreen.set_checked(s.hide_in_fullscreen);
+        self.items.timer_sound.set_checked(s.timer_sound);
+        self.items.autostart.set_checked(autostart);
     }
 
     pub fn calendar_status(&self, text: &str) {
-        let mut t: String = text.chars().take(70).collect();
-        if t.len() < text.len() {
-            t.push('…');
-        }
-        self.cal_status.set_text(t);
+        self.items.cal_status.set_text(short(text));
     }
 }
 

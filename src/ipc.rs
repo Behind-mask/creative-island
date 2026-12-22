@@ -3,7 +3,8 @@
 //!   creative-island --cancel-timer
 //!   creative-island --level volume 40   show a level bar (for scripts and other programs)
 //!   creative-island --announce "Title" "Text" [--icon wifi] [--color "#0a84ff"]
-//!   creative-island --settings       open the settings file
+//!   creative-island --pin            keep the notch open, or no longer
+//!   creative-island --settings       open the settings
 //!   creative-island --quit
 //! The first copy listens on a local-only TCP port (127.0.0.1); a second copy hands its
 //! command over and exits.
@@ -12,7 +13,7 @@
 //! 127.0.0.1:48651, send one line of tab-separated fields, and read the reply line
 //! "creative-island 1" (anything else: it is not running). The lines:
 //!   timer SECONDS | cancel-timer | level KIND VALUE | announce TITLE BODY [ICON [COLOUR]]
-//!   | settings | quit
+//!   | pin | settings | quit
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -33,7 +34,8 @@ Usage: creative-island [OPTION]
   --announce TITLE TEXT [--icon NAME] [--color #RRGGBB]
                            show a short message (NAME: battery, battery-charging,
                            bluetooth, wifi, wifi-off, calendar, alarm, music, info)
-  --settings               open the settings file
+  --pin                    keep the notch open, or no longer
+  --settings               open the settings
   --quit                   quit the running copy
   --help, --version
 With no option it starts (or does nothing if it already runs).";
@@ -55,6 +57,7 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
             _ => return Err("--level needs a kind and a number, e.g. --level volume 40".into()),
         },
         ["--announce", rest @ ..] if !rest.is_empty() => announce(rest)?,
+        ["--pin"] => Command::TogglePin,
         ["--settings"] => Command::OpenSettings,
         ["--quit"] => Command::Quit,
         _ => return Err(format!("unknown option\n\n{USAGE}")),
@@ -90,6 +93,7 @@ fn encode(c: &Command) -> String {
         Command::Announce { title, body, icon, colour } => {
             format!("announce\t{}\t{}\t{}\t{}", clean(title), clean(body), clean(icon), clean(colour))
         }
+        Command::TogglePin => "pin".into(),
         Command::OpenSettings => "settings".into(),
         Command::Quit => "quit".into(),
     }
@@ -107,6 +111,7 @@ fn decode(line: &str) -> Option<Command> {
             icon: more.first().unwrap_or(&"").to_string(),
             colour: more.get(1).unwrap_or(&"").to_string(),
         },
+        ["pin"] => Command::TogglePin,
         ["settings"] => Command::OpenSettings,
         ["quit"] => Command::Quit,
         _ => return None,
@@ -178,6 +183,7 @@ mod tests {
             Command::CancelTimer,
             Command::Level { kind: "volume".into(), value: 40.0 },
             Command::Announce { title: "Hi\tthere".into(), body: "x".into(), icon: "wifi".into(), colour: "#30d158".into() },
+            Command::TogglePin,
             Command::Quit,
         ] {
             let back = decode(&encode(&c)).unwrap();
@@ -191,6 +197,7 @@ mod tests {
         }
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(parse(&args(&["--timer", "1.5"])).unwrap(), Some(Command::Timer(90.0)));
+        assert_eq!(parse(&args(&["--pin"])).unwrap(), Some(Command::TogglePin));
         assert!(parse(&args(&["--timer", "x"])).is_err());
         assert_eq!(
             parse(&args(&["--announce", "Wi-Fi connected", "Home", "--icon", "wifi"])).unwrap(),

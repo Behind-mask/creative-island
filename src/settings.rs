@@ -2,17 +2,20 @@
 //!   Linux   ~/.config/creative-island/settings.json
 //!   Windows %APPDATA%\creative-island\settings.json
 //!   macOS   ~/Library/Application Support/creative-island/settings.json
-//! The tray menu changes most of them; "Open settings file" opens this file in a text editor
-//! (the app picks up changes by itself).
+//! The Settings window changes them. The file can also be edited by hand: the app picks up
+//! changes by itself.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// "system", or one of "en", "id", "ms", "ar", "ru", "es" and "pt".
+    pub language: String,
     /// Show what is playing.
     pub show_media: bool,
     /// Show a level bar when the volume changes.
@@ -22,29 +25,100 @@ pub struct Settings {
     /// Calendar links (.ics / webcal://), e.g. the "secret address in iCal format" of a
     /// Google calendar or an Outlook "publish calendar" ICS link.
     pub calendars: Vec<String>,
-    /// Keep a small empty pill on screen when nothing is going on.
-    pub always_show: bool,
-    /// Gap in points between the top of the screen and the pill.
+    /// When nothing is going on: "clock" (a clock, later eyes, then a slim pill) or "hidden".
+    pub idle_style: String,
+    /// How long each of these lasts.
+    pub idle: IdleTimes,
+    /// Over a full-screen program: show the time, battery or timer for a moment now and then.
+    pub glances: bool,
+    /// "dark", "light" or "system" (as the desktop is).
+    pub theme: String,
+    /// Gap in points between the top of the screen and the pill. 0: it hangs from the edge.
     pub top_gap: f32,
     /// Hide the pill while a program is full screen.
     pub hide_in_fullscreen: bool,
     /// Play a sound when the timer ends.
     pub timer_sound: bool,
+    /// What opens the pill: "hover" (resting the pointer on it, or a click) or "click".
+    pub open_on: String,
+    /// Pages in the order to show them ("music", "focus", "calendar"); the rest follow.
+    pub page_order: Vec<String>,
+    /// Pages not to show.
+    pub hidden_pages: Vec<String>,
+    /// Open on the page used last instead of the one that fits what is going on.
+    pub open_last_page: bool,
+    pub last_page: String,
+    /// Shortcuts that work in any program ("" turns one off): "toggle_pin" keeps the notch
+    /// open, "open_notch" opens or closes it.
+    pub shortcuts: BTreeMap<String, String>,
+}
+
+/// Seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IdleTimes {
+    /// Without the pointer on the pill, until the clock makes way for the eyes.
+    pub eyes_after: f64,
+    /// ... until it becomes slim.
+    pub slim_after: f64,
+    /// The slim pill shows the clock and eyes again.
+    pub peek_every: f64,
+    pub peek_for: f64,
+    /// Over a full-screen program.
+    pub glance_every: f64,
+    pub glance_for: f64,
+}
+
+impl Default for IdleTimes {
+    fn default() -> Self {
+        IdleTimes { eyes_after: 60.0, slim_after: 300.0, peek_every: 300.0, peek_for: 4.0, glance_every: 600.0, glance_for: 3.0 }
+    }
+}
+
+impl IdleTimes {
+    pub fn times(&self) -> crate::idle::Times {
+        let s = |v: f64| Duration::from_secs_f64(v.clamp(1.0, 1e7));
+        crate::idle::Times {
+            eyes_after: s(self.eyes_after),
+            slim_after: s(self.slim_after),
+            peek_every: s(self.peek_every),
+            peek_for: s(self.peek_for),
+            glance_every: s(self.glance_every),
+            glance_for: s(self.glance_for),
+        }
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            language: "system".into(),
             show_media: true,
             show_volume: true,
             show_meetings: true,
             calendars: Vec::new(),
-            always_show: false,
-            top_gap: if cfg!(target_os = "macos") { 0.0 } else { 3.0 },
+            idle_style: "clock".into(),
+            idle: IdleTimes::default(),
+            glances: true,
+            theme: "dark".into(),
+            top_gap: 0.0,
             hide_in_fullscreen: true,
             timer_sound: true,
+            open_on: "hover".into(),
+            page_order: Vec::new(),
+            hidden_pages: Vec::new(),
+            open_last_page: false,
+            last_page: String::new(),
+            shortcuts: crate::hotkeys::defaults(),
         }
     }
+}
+
+/// The link of a calendar in what someone typed or copied.
+pub fn calendar_link(text: &str) -> Option<String> {
+    let url = text.trim();
+    let web = ["https://", "http://", "webcal://"].iter().any(|s| url.len() > s.len() && url.starts_with(s));
+    (web && !url.contains(char::is_whitespace)).then(|| url.to_string())
 }
 
 pub fn config_dir() -> PathBuf {
@@ -75,7 +149,7 @@ impl Settings {
     /// left alone and the defaults are used, with the reason.
     pub fn load() -> (Settings, Option<String>) {
         match std::fs::read_to_string(path()) {
-            Ok(text) => match serde_json::from_str(&text) {
+            Ok(text) => match Settings::parse(&text) {
                 Ok(s) => (s, None),
                 Err(e) => (Settings::default(), Some(format!("settings.json: {e}"))),
             },
@@ -83,11 +157,66 @@ impl Settings {
         }
     }
 
+    fn parse(text: &str) -> serde_json::Result<Settings> {
+        let mut v: serde_json::Value = serde_json::from_str(text)?;
+        if let Some(o) = v.as_object_mut() {
+            // older files: whether to "always show the pill"
+            if let (Some(on), false) = (o.remove("always_show").and_then(|a| a.as_bool()), o.contains_key("idle_style")) {
+                o.insert("idle_style".into(), if on { "clock" } else { "hidden" }.into());
+            }
+        }
+        serde_json::from_value(v)
+    }
+
+    /// Something is on screen when nothing is going on.
+    pub fn shows_clock(&self) -> bool {
+        self.idle_style != "hidden"
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
-        std::fs::create_dir_all(config_dir())?;
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path().with_extension("json.tmp");
-        std::fs::write(&tmp, text + "\n")?;
-        std::fs::rename(tmp, path())
+        // private: calendar links are as good as a password
+        crate::store::write_atomic(&path(), (text + "\n").as_bytes(), true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_links() {
+        assert_eq!(calendar_link(" webcal://a.b/c.ics\n").as_deref(), Some("webcal://a.b/c.ics"));
+        for bad in ["", "https://", "a.b/c.ics", "https://a.b/c d", "file:///etc/hosts"] {
+            assert_eq!(calendar_link(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_readme_example_loads_and_saves() {
+        let readme = include_str!("../README.md");
+        let text = readme.split("```json").nth(1).unwrap().split("```").next().unwrap();
+        let s: Settings = serde_json::from_str(text).unwrap();
+        assert_eq!(s.calendars, ["https://calendar.google.com/calendar/ical/…/basic.ics"]);
+        assert_eq!(s.top_gap, 0.0);
+        let saved = serde_json::to_string_pretty(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), s);
+        // the names in the file are part of the format
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        for k in v.as_object().unwrap().keys() {
+            assert!(saved.contains(&format!("\"{k}\"")), "{k}");
+        }
+        // files from before `idle_style`
+        for (text, style) in [
+            (r#"{"always_show": true}"#, "clock"),
+            (r#"{"always_show": false}"#, "hidden"),
+            (r#"{"always_show": false, "idle_style": "clock"}"#, "clock"),
+            ("{}", "clock"),
+        ] {
+            assert_eq!(Settings::parse(text).unwrap().idle_style, style, "{text}");
+        }
+        assert!(!serde_json::to_string(&Settings::parse(r#"{"always_show": true}"#).unwrap()).unwrap().contains("always_show"));
+        // an older or shorter file gets the defaults
+        assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());
     }
 }

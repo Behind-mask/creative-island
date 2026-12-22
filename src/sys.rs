@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// A command that opens no console window on Windows.
-fn quiet(program: &str) -> Command {
+pub fn quiet(program: &str) -> Command {
     let mut c = Command::new(program);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -70,25 +70,14 @@ pub fn chime() {
     }
 }
 
-/// Fetch a web address with the system's `curl` (on Windows 10 and later, macOS and Linux).
-/// At most 10 MB, 20 seconds.
+/// Fetch a web address the user or a player gave. At most 10 MB, 20 seconds.
 pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let url = match url.strip_prefix("webcal://") {
         Some(rest) => format!("https://{rest}"),
         None => url.to_string(),
     };
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("not a web address".into());
-    }
-    let mut c = quiet("curl");
-    c.args(["-fsSL", "--max-time", "20", "--max-filesize", "10000000", "--"]).arg(&url);
-    c.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = c.output().map_err(|e| format!("curl: {e}"))?;
-    if !out.status.success() {
-        let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if msg.is_empty() { format!("curl failed ({})", out.status) } else { msg });
-    }
-    Ok(out.stdout)
+    let r = crate::net::Request::get(&url).allow_http().send()?;
+    if r.ok() { Ok(r.body) } else { Err(crate::i18n::tf("net.status", &[("status", &r.status.to_string())])) }
 }
 
 // -- start at login ---------------------------------------------------------

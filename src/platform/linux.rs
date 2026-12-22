@@ -3,7 +3,7 @@
 //! where the pointer is and whether a full-screen program is in front.
 
 use std::num::NonZeroU32;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tiny_skia::Pixmap;
 use winit::event_loop::EventLoopBuilder;
@@ -11,9 +11,14 @@ use winit::platform::x11::{EventLoopBuilderExtX11, WindowAttributesExtX11, Windo
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode, Window as XWindow};
+use x11rb::protocol::xproto::{
+    AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt, Gravity, InputFocus, PropMode, Window as XWindow,
+};
+use x11rb::properties::WmHints;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+
+use crate::surface::Kind;
 
 struct X {
     conn: RustConnection,
@@ -37,6 +42,46 @@ fn atom(name: &str) -> Option<u32> {
     Some(x.conn.intern_atom(false, name.as_bytes()).ok()?.reply().ok()?.atom)
 }
 
+/// X11's keyboard libraries take a language without a character set, like `en_IN`, for an old
+/// Latin-1 one even where the system uses UTF-8, and then can't read its table of accents.
+/// Give them the full name. Call it first in `main`: it changes the environment.
+pub fn name_the_charset() {
+    let set = |k: &&str| std::env::var(k).is_ok_and(|v| !v.is_empty());
+    let Some(key) = ["LC_ALL", "LC_CTYPE", "LANG"].into_iter().find(set) else { return };
+    let Some(full) = std::env::var(key).ok().and_then(|v| with_utf8(&v)) else { return };
+    let Ok(name) = std::ffi::CString::new(full.as_str()) else { return };
+    // SAFETY: no other thread runs yet, and the strings end in a zero.
+    unsafe {
+        libc::setlocale(libc::LC_CTYPE, c"".as_ptr());
+        let now = std::ffi::CStr::from_ptr(libc::nl_langinfo(libc::CODESET)).to_bytes() == b"UTF-8";
+        if now && !libc::setlocale(libc::LC_CTYPE, name.as_ptr()).is_null() {
+            // (LC_ALL goes before LC_CTYPE; LANG also decides other things, so leave that)
+            std::env::set_var(if key == "LC_ALL" { key } else { "LC_CTYPE" }, &full);
+        }
+        libc::setlocale(libc::LC_CTYPE, c"C".as_ptr());
+    }
+}
+
+/// `en_IN` → `en_IN.UTF-8`. None: it names a character set already, or is no language.
+fn with_utf8(locale: &str) -> Option<String> {
+    if locale.contains(['.', '/']) || !locale.contains('_') {
+        return None;
+    }
+    Some(match locale.split_once('@') {
+        Some((l, variant)) => format!("{l}.UTF-8@{variant}"),
+        None => format!("{locale}.UTF-8"),
+    })
+}
+
+#[test]
+fn completes_the_language_name() {
+    assert_eq!(with_utf8("en_IN").as_deref(), Some("en_IN.UTF-8"));
+    assert_eq!(with_utf8("sd_IN@devanagari").as_deref(), Some("sd_IN.UTF-8@devanagari"));
+    for l in ["en_IN.UTF-8", "de_DE.ISO-8859-1", "C", "POSIX"] {
+        assert_eq!(with_utf8(l), None, "{l}");
+    }
+}
+
 pub fn event_loop_options<T>(b: &mut EventLoopBuilder<T>) {
     // On Wayland, windows can't keep themselves on top or know where the pointer is:
     // use XWayland when it is there.
@@ -45,8 +90,12 @@ pub fn event_loop_options<T>(b: &mut EventLoopBuilder<T>) {
     }
 }
 
-pub fn window_attributes(a: WindowAttributes) -> WindowAttributes {
+pub fn window_attributes(a: WindowAttributes, kind: Kind) -> WindowAttributes {
+    if kind == Kind::Ordinary {
+        return a.with_name("creative-island", "creative-island");
+    }
     a.with_transparent(true)
+        .with_resizable(true) // by us: there is no frame to do it with
         .with_x11_window_type(vec![WindowType::Notification])
         .with_name("creative-island", "creative-island")
 }
@@ -60,7 +109,10 @@ fn xid(window: &Window) -> Option<XWindow> {
 }
 
 /// Before the window first shows: above others, on all desktops, not in task bars.
-pub fn prepare_window(window: &Window) {
+pub fn prepare_window(window: &Window, kind: Kind) {
+    if kind == Kind::Ordinary {
+        return;
+    }
     let (Some(x), Some(id)) = (x(), xid(window)) else { return };
     let names = ["_NET_WM_STATE_ABOVE", "_NET_WM_STATE_STICKY", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER"];
     let states: Vec<u32> = names.iter().filter_map(|n| atom(n)).collect();
@@ -70,7 +122,25 @@ pub fn prepare_window(window: &Window) {
     if let Some(desk) = atom("_NET_WM_DESKTOP") {
         let _ = x.conn.change_property32(PropMode::REPLACE, id, desk, AtomEnum::CARDINAL, &[0xFFFF_FFFF]);
     }
+    // a click on it must not take the keyboard from the program below: the window manager
+    // leaves the focus alone, `take_keyboard` sets it when a field needs it
+    if let Some(mut h) = WmHints::get(&x.conn, id).ok().and_then(|c| c.reply().ok()).map(|h| h.unwrap_or_default()) {
+        h.input = Some(false);
+        let _ = h.set(&x.conn, id);
+    }
+    // a new size leaves the picture where it was: in the middle, at the top
+    let _ = x.conn.change_window_attributes(id, &ChangeWindowAttributesAux::new().bit_gravity(Gravity::NORTH));
     let _ = x.conn.flush();
+}
+
+/// The window can be moved and resized in one step, without a flicker.
+pub const RESIZES: bool = true;
+
+/// Move and resize the window (pixels).
+pub fn set_geometry(window: &Window, x: i32, y: i32, w: u32, h: u32) {
+    let (Some(c), Some(id)) = (self::x(), xid(window)) else { return };
+    let _ = c.conn.configure_window(id, &ConfigureWindowAux::new().x(x).y(y).width(w).height(h));
+    let _ = c.conn.flush();
 }
 
 pub fn set_click_through(window: &Window, on: bool) {
@@ -82,6 +152,88 @@ pub fn cursor_position(_scale: f64) -> Option<(f64, f64)> {
     let x = x()?;
     let r = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
     Some((r.root_x as f64, r.root_y as f64))
+}
+
+/// Who had the keyboard before us.
+static BEFORE: Mutex<Option<XWindow>> = Mutex::new(None);
+
+fn focused() -> Option<XWindow> {
+    Some(x()?.conn.get_input_focus().ok()?.reply().ok()?.focus)
+}
+
+fn give_focus(to: XWindow) {
+    let Some(x) = x() else { return };
+    if let Ok(c) = x.conn.set_input_focus(InputFocus::PARENT, to, x11rb::CURRENT_TIME) {
+        c.ignore_error(); // it may be gone by now
+    }
+    let _ = x.conn.flush();
+}
+
+pub fn take_keyboard(window: &Window) {
+    let Some(id) = xid(window) else { return };
+    if let (Some(now), Ok(mut before)) = (focused().filter(|f| *f != id), BEFORE.lock()) {
+        *before = Some(now);
+    }
+    give_focus(id);
+}
+
+pub fn has_keyboard(window: &Window) -> bool {
+    xid(window).is_some_and(|id| focused() == Some(id))
+}
+
+pub fn release_keyboard(window: &Window) {
+    let before = BEFORE.lock().ok().and_then(|mut b| b.take());
+    if let Some(to) = before.filter(|_| has_keyboard(window)) {
+        give_focus(to);
+    }
+}
+
+/// Tell the app whether the desktop is dark, now and when that changes.
+pub fn watch_theme(tx: crate::model::Tx) {
+    const NAMESPACE: &str = "org.freedesktop.appearance";
+    const KEY: &str = "color-scheme";
+    let watch = move || -> zbus::Result<()> {
+        use zbus::zvariant::{OwnedValue, Value};
+        let conn = zbus::blocking::Connection::session()?;
+        let path = "/org/freedesktop/portal/desktop";
+        let p = zbus::blocking::Proxy::new(&conn, "org.freedesktop.portal.Desktop", path, "org.freedesktop.portal.Settings")?;
+        // 1: dark, 2: light, 0: no preference
+        let tell = |v: &Value| {
+            let mut v = v;
+            while let Value::Value(inner) = v {
+                v = inner;
+            }
+            if let Value::U32(n) = v {
+                let _ = tx.send_event(crate::model::AppEvent::SystemTheme { dark: *n != 2 });
+            }
+        };
+        let changes = p.receive_signal("SettingChanged")?;
+        let now: OwnedValue = p.call("Read", &(NAMESPACE, KEY))?;
+        tell(&now);
+        for m in changes {
+            let body = m.body();
+            if let Ok((n, k, v)) = body.deserialize::<(&str, &str, Value)>() {
+                if (n, k) == (NAMESPACE, KEY) {
+                    tell(&v);
+                }
+            }
+        }
+        Ok(())
+    };
+    let _ = std::thread::Builder::new().name("theme".into()).spawn(move || {
+        if let Err(e) = watch() {
+            eprintln!("creative-island: can't tell whether the desktop is dark or light: {e}");
+        }
+    });
+}
+
+/// After closing a window: hand what it used back to the system.
+pub fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: it may be called at any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 /// A full-screen program (a video, a game, a presentation) is the active window.
@@ -113,7 +265,7 @@ pub struct Presenter {
 }
 
 impl Presenter {
-    pub fn new(window: Arc<Window>) -> Option<Presenter> {
+    pub fn new(window: Arc<Window>, _kind: Kind) -> Option<Presenter> {
         let context = softbuffer::Context::new(window.clone()).ok()?;
         let surface = softbuffer::Surface::new(&context, window).ok()?;
         Some(Presenter { _context: context, surface, size: (0, 0) })

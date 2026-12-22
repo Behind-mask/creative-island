@@ -87,15 +87,26 @@ Right-click (macOS: click) the tray / menu-bar icon:
   - *Apple iCloud*: Calendar → share icon → *Public Calendar* → copy the `webcal://` link
 
   The link stays on your computer (in the settings file) and is read every 15 minutes.
-- **Always show the pill** – keep a small empty pill on screen even when nothing is going on.
+- **Always show the pill** – a clock when nothing is going on, or else nothing at all.
 - **Hide over full-screen programs** – step aside for films, games and presentations
   (Windows and Linux; on macOS full-screen apps have their own Space anyway).
-- **Chime when a timer ends**, **Start at login**, **Open settings file…**, **Quit**.
+- **Chime when a timer ends**, **Start at login**, **Settings…**, **Quit**.
+
+### Settings
+
+**Settings…** opens a window with everything the app can be told: language, theme, how the pill
+opens and what it does when nothing is going on, the order of the pages, shortcuts and
+calendars. Changes apply at once.
+
+The app speaks English, Indonesian, Malay, Arabic, Russian, Spanish and Portuguese, and follows
+your system's language unless you choose one. Arabic is written from right to left; the layout
+stays as it is. *All but the English texts were written by a machine and have not been read by
+someone who speaks the language yet: corrections in `src/lang` are welcome.*
 
 ### Settings file
 
-The menu changes most settings; the rest are in a small text file (**Open settings file…**).
-The app notices when you save it.
+The window keeps the settings in a small text file, which you can also edit by hand
+(**Settings… → About**). The app notices when you save it.
 
 | System | Where |
 |---|---|
@@ -105,19 +116,48 @@ The app notices when you save it.
 
 ```json
 {
+  "language": "system",
   "show_media": true,
   "show_volume": true,
   "show_meetings": true,
   "calendars": ["https://calendar.google.com/calendar/ical/…/basic.ics"],
-  "always_show": false,
-  "top_gap": 3.0,
+  "idle_style": "clock",
+  "idle": {
+    "eyes_after": 60, "slim_after": 300, "peek_every": 300, "peek_for": 4,
+    "glance_every": 600, "glance_for": 3
+  },
+  "glances": true,
+  "theme": "dark",
+  "top_gap": 0.0,
   "hide_in_fullscreen": true,
-  "timer_sound": true
+  "timer_sound": true,
+  "open_on": "hover",
+  "page_order": ["music", "focus", "calendar"],
+  "hidden_pages": [],
+  "open_last_page": false,
+  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "" }
 }
 ```
 
-`top_gap` is the space in points between the top of the screen and the pill (0 on macOS, so
-it sits at the notch).
+`language` is `system`, or one of `en`, `id`, `ms`, `ar`, `ru`, `es` and `pt`.
+
+`top_gap` is the space in points between the top of the screen and the pill. With 0 it hangs
+from the edge, flat at the top; with more it floats as a round pill.
+
+`idle_style` is what you see when nothing is going on: `clock` or `hidden`. The clock makes way
+for a pair of eyes, and later for a slim pill that peeks out now and then; `idle` has the times
+in seconds. Over a full-screen program the pill is hidden, and with `glances` it shows the time,
+the battery or a running timer for a moment every ten minutes (not with `hidden`).
+
+`theme` is `dark`, `light` or `system` (as the desktop is).
+
+`open_on` is `hover` (rest the pointer on the pill, or click it) or `click`. `page_order` and
+`hidden_pages` arrange the pages of the opened notch; with `open_last_page` it opens on the
+page you used last.
+
+`shortcuts` work in any program: `toggle_pin` keeps the notch open until you press it again,
+`open_notch` opens and closes it. Leave one empty (`""`) to turn it off. They need Ctrl, Alt or
+Super (Cmd on macOS), or an F key.
 
 ### From scripts
 
@@ -130,7 +170,7 @@ creative-island --timer 5
 Also `--cancel-timer`, `--level volume 40` (or `brightness`), `--announce "Title" "Text"`
 (add `--icon wifi` and `--color "#30d158"` for a different icon and colour: `battery`,
 `battery-charging`, `bluetooth`, `wifi`, `wifi-off`, `calendar`, `alarm`, `music`),
-`--settings`, `--quit` and `--help`.
+`--pin` (keep the notch open, or no longer), `--settings`, `--quit` and `--help`.
 
 Other programs can skip starting a copy: they connect to `127.0.0.1:48651`, send one line of
 tab-separated fields (for example `announce`, title, text, icon, colour) and get the line
@@ -165,7 +205,10 @@ with the downloads.
 ```
 src/island.rs     the pill: what it shows, its animation, clicks (no system code)
 src/draw.rs       shapes, icons and text (tiny-skia, cosmic-text)
-src/app.rs        the window, the pointer, tray events, settings (winit)
+src/app.rs        the windows' events, the pointer, tray events, settings (winit)
+src/surface.rs    a window and the picture on it
+src/settings_window.rs   the Settings window
+src/i18n.rs, src/lang/   the texts in seven languages
 src/platform/     per system: see-through always-on-top window, click-through, pointer
 src/media/        per system: what's playing
                     Linux   MPRIS over D-Bus (zbus)

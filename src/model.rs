@@ -68,6 +68,37 @@ pub struct Meeting {
     pub link: String,
 }
 
+impl Meeting {
+    /// Its title, or "Busy" when the calendar does not say.
+    pub fn title_shown(&self) -> &str {
+        if self.title.trim().is_empty() { crate::i18n::t("meeting.busy") } else { &self.title }
+    }
+}
+
+/// How reading the calendars went.
+#[derive(Clone, Debug, Default)]
+pub struct CalendarStatus {
+    pub calendars: usize,
+    pub meetings: usize,
+    /// Which calendar (from 0) and why not.
+    pub errors: Vec<(usize, String)>,
+}
+
+impl CalendarStatus {
+    pub fn text(&self) -> String {
+        use crate::i18n::{t, tf, tn};
+        if self.calendars == 0 {
+            t("calendar.no").into()
+        } else if self.errors.is_empty() {
+            let (c, m) = (tn("calendars", self.calendars as u64), tn("meetings_ahead", self.meetings as u64));
+            tf("calendar.status", &[("calendars", &c), ("meetings", &m)])
+        } else {
+            let one = |(i, e): &(usize, String)| tf("calendar.error", &[("n", &(i + 1).to_string()), ("error", e)]);
+            self.errors.iter().map(one).collect::<Vec<_>>().join("; ")
+        }
+    }
+}
+
 /// A command from the tray menu, the command line or a second copy of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
@@ -77,6 +108,8 @@ pub enum Command {
     /// icon: a name for Icon::from_name, colour: "#rrggbb" for the circle behind it (both may be empty)
     Announce { title: String, body: String, icon: String, colour: String },
     OpenSettings,
+    /// Keep the notch open, or no longer.
+    TogglePin,
     Quit,
 }
 
@@ -85,9 +118,14 @@ pub enum AppEvent {
     Media(Option<MediaInfo>),
     Volume { level: f64, muted: bool },
     Meetings(Vec<Meeting>),
-    CalendarStatus(String),
+    CalendarStatus(CalendarStatus),
     Menu(String),
     Command(Command),
+    /// The desktop is dark, or light (now).
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))] // the window hears it there
+    SystemTheme { dark: bool },
+    /// A shortcut was pressed (its id).
+    Hotkey(u32),
 }
 
 /// Sends to the window's event loop from any thread.
