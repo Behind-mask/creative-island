@@ -129,7 +129,7 @@ pub enum AppEvent {
     Menu(String),
     Command(Command),
     /// The desktop is dark, or light (now).
-    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))] // the window hears it there
+    #[cfg_attr(windows, allow(dead_code))] // the window hears it there
     SystemTheme { dark: bool },
     /// A shortcut was pressed (its id).
     Hotkey(u32),

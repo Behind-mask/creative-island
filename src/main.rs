@@ -1,7 +1,7 @@
 //! creative-island: a pill at the top centre of the screen, in the spirit of the "island"
 //! around a phone's camera or a MacBook's notch. It shows what is playing, a timer, the
 //! volume, brightness and battery when they change and your next meeting, and opens when you rest the pointer on it.
-//! Runs on Windows, macOS and Linux (X11).
+//! Runs on Windows and Linux (X11).
 
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window on Windows
 
@@ -37,7 +37,7 @@ use winit::event_loop::EventLoop;
 use model::AppEvent;
 
 fn main() {
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     platform::name_the_charset();
 
     let args: Vec<String> = std::env::args().skip(1).collect();

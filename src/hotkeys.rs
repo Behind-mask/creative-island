@@ -1,7 +1,7 @@
 //! Shortcuts that work in any program, from the settings: an action's name and its keys,
 //! such as "toggle_pin": "Ctrl+Alt+N".
 //!
-//! The `global-hotkey` crate reads them and serves Windows and macOS. On X11 it would look
+//! The `global-hotkey` crate reads them and serves Windows. On X11 it would look
 //! for keys twenty times a second; there a thread of our own sleeps until one is pressed.
 
 use std::collections::BTreeMap;
@@ -115,7 +115,7 @@ impl Hotkeys {
                 Ok(()) => self.set.push(w),
                 Err(No::Taken) => bad.push((w.name, about("key.taken", &w.text))),
                 Err(No::Missing) => bad.push((w.name, about("key.missing", &w.text))),
-                #[cfg(any(windows, target_os = "macos"))]
+                #[cfg(windows)]
                 Err(No::Other(e)) => bad.push((w.name, tf("key.fails", &[("keys", &w.text), ("error", &e)]))),
             }
         }
@@ -130,13 +130,13 @@ impl Hotkeys {
 /// Why the system does not give us a key.
 enum No {
     Taken,
-    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(windows, allow(dead_code))]
     Missing,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     Other(String),
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 mod system {
     use global_hotkey::{hotkey::HotKey, Error, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
@@ -169,7 +169,7 @@ mod system {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 mod system {
     use std::sync::{Arc, Mutex};
 
@@ -347,7 +347,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     #[test]
     fn x11_numbers() {
         use global_hotkey::hotkey::Code;

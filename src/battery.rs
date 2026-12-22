@@ -2,7 +2,6 @@
 //! Computers without a battery send nothing.
 //!   Linux:   /sys/class/power_supply, read every 2 seconds
 //!   Windows: GetSystemPowerStatus, every 2 seconds
-//!   macOS:   `pmset -g batt`, every 5 seconds
 
 use std::time::Duration;
 
@@ -51,7 +50,6 @@ impl Watch {
 }
 
 pub fn start(tx: Tx) {
-    let every = Duration::from_secs(if cfg!(target_os = "macos") { 5 } else { 2 });
     let _ = std::thread::Builder::new().name("battery".into()).spawn(move || {
         let mut last = None;
         loop {
@@ -62,12 +60,12 @@ pub fn start(tx: Tx) {
                 }
                 last = now;
             }
-            std::thread::sleep(every);
+            std::thread::sleep(Duration::from_secs(2));
         }
     });
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 mod imp {
     use std::path::Path;
 
@@ -128,26 +126,6 @@ mod imp {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod imp {
-    use std::process::{Command, Stdio};
-
-    pub fn read() -> Option<super::Reading> {
-        let out = Command::new("/usr/bin/pmset").args(["-g", "batt"]).stdin(Stdio::null()).output().ok()?;
-        super::parse_pmset(&String::from_utf8_lossy(&out.stdout))
-    }
-}
-
-/// "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t85%; charging; 0:40 remaining present: true"
-#[cfg(any(target_os = "macos", test))]
-fn parse_pmset(text: &str) -> Option<Reading> {
-    let line = text.lines().find(|l| l.contains("InternalBattery"))?;
-    let mut parts = line.split(';').map(str::trim);
-    let percent = parts.next()?.rsplit(char::is_whitespace).next()?.strip_suffix('%')?.parse::<u8>().ok()?;
-    let charging = matches!(parts.next(), Some("charging" | "finishing charge"));
-    Some(Reading { percent: percent.min(100), plugged: text.contains("'AC Power'"), charging })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,18 +164,7 @@ mod tests {
         assert_eq!(Watch::default().update(on_battery(3), 0), None); // switched off
     }
 
-    #[test]
-    fn pmset() {
-        let t = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=4522083)\t85%; discharging; 4:11 remaining present: true\n";
-        assert_eq!(parse_pmset(t), Some(on_battery(85)));
-        let t = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=4522083)\t9%; charging; 1:20 remaining present: true\n";
-        assert_eq!(parse_pmset(t), Some(plugged(9)));
-        let t = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=4522083)\t100%; charged; 0:00 remaining present: true\n";
-        assert_eq!(parse_pmset(t), Some(Reading { percent: 100, plugged: true, charging: false }));
-        assert_eq!(parse_pmset("Now drawing from 'AC Power'\n"), None); // a Mac without a battery
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     #[test]
     fn sysfs() {
         let dir = std::env::temp_dir().join(format!("creative-island-battery-{}", std::process::id()));

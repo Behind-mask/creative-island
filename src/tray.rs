@@ -1,4 +1,4 @@
-//! The tray icon (Windows, Linux) or menu-bar icon (macOS) and its menu: timers, what the
+//! The tray icon and its menu: timers, what the
 //! pill shows, calendars, start at login, the Settings window and Quit.
 
 use std::cell::RefCell;
@@ -164,17 +164,13 @@ impl Tray {
 }
 
 fn build_icon(menu: Menu) -> Result<TrayIcon, String> {
-    // macOS draws a template icon in the menu bar's own colour; elsewhere a white pill
-    // reads on the usual dark panels and task bars.
-    let mac = cfg!(target_os = "macos");
-    let size = if mac { 44 } else { 32 };
-    let rgb = if mac { (0.0, 0.0, 0.0) } else { (1.0, 1.0, 1.0) };
-    let icon = Icon::from_rgba(crate::draw::tray_icon_rgba(size, rgb), size, size).map_err(|e| e.to_string())?;
-    let b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("creative-island");
-    #[cfg(target_os = "macos")]
-    let b = b.with_icon_templated(icon);
-    #[cfg(not(target_os = "macos"))]
-    let b = b.with_icon(icon);
-    b.build()
+    // a white pill reads on the usual dark panels and task bars
+    const SIZE: u32 = 32;
+    let icon = Icon::from_rgba(crate::draw::tray_icon_rgba(SIZE, (1.0, 1.0, 1.0)), SIZE, SIZE).map_err(|e| e.to_string())?;
+    TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("creative-island")
+        .with_icon(icon)
+        .build()
         .map_err(|e| e.to_string())
 }

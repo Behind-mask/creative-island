@@ -1,5 +1,5 @@
 //! Keys for online services, in the system's own store: the Credential Manager on Windows,
-//! the Keychain on macOS, the Secret Service (GNOME Keyring, KWallet...) on Linux. Never in
+//! the Secret Service (GNOME Keyring, KWallet...) on Linux. Never in
 //! a file of ours: without a store there is an error, and the key is not kept.
 //!
 //! The system may ask the user to unlock the store and wait for that: call these from a
@@ -15,7 +15,7 @@ fn message(e: Error) -> String {
     // not the error's own text everywhere: some of them carry the value
     match e {
         Error::NoDefaultStore | Error::NoStorageAccess(_) => {
-            if cfg!(any(windows, target_os = "macos")) {
+            if cfg!(windows) {
                 "The system's key store can't be opened".into()
             } else {
                 "No key store: GNOME Keyring or KWallet has to be running and unlocked".into()

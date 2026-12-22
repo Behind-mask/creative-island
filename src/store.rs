@@ -1,7 +1,6 @@
 //! Data the pages keep (tasks, water, starred cities...): one small JSON file each, in
 //!   Linux   ~/.local/share/creative-island
 //!   Windows %LOCALAPPDATA%\creative-island
-//!   macOS   ~/Library/Application Support/creative-island
 //! A file is replaced in one step, so a crash or a power cut leaves the old or the new one.
 
 #![allow(dead_code)] // the pages that keep data come with phase 2
@@ -21,8 +20,6 @@ pub fn data_dir() -> PathBuf {
     let home = || var("HOME").unwrap_or_else(|| PathBuf::from("."));
     if cfg!(target_os = "windows") {
         var("LOCALAPPDATA").unwrap_or_else(home).join("creative-island")
-    } else if cfg!(target_os = "macos") {
-        crate::settings::config_dir()
     } else {
         var("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local/share")).join("creative-island")
     }

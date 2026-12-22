@@ -617,7 +617,6 @@ name = "creative-island"
 version = "0.1.0"
 dependencies = [
  "arboard",
- "block2 0.6.2",
  "chrono",
  "chrono-tz",
  "cosmic-text",
@@ -625,7 +624,6 @@ dependencies = [
  "image",
  "keyring",
  "libc",
- "objc2 0.6.5",
  "rrule",
  "serde",
  "serde_json",

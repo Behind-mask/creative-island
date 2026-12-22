@@ -5,13 +5,13 @@ pub fn battery() -> Option<(f32, bool)> {
     read()
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 fn read() -> Option<(f32, bool)> {
     from_folder(std::path::Path::new("/sys/class/power_supply"))
 }
 
 /// All batteries of the computer as one. Those of mice, keyboards and headsets are left out.
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 fn from_folder(dir: &std::path::Path) -> Option<(f32, bool)> {
     let (mut energy, mut levels, mut charging) = (Vec::new(), Vec::new(), false);
     for e in std::fs::read_dir(dir).ok()?.flatten() {
@@ -54,82 +54,7 @@ fn read() -> Option<(f32, bool)> {
     Some((s.BatteryLifePercent as f32 / 100.0, s.BatteryFlag & 8 != 0))
 }
 
-#[cfg(target_os = "macos")]
-fn read() -> Option<(f32, bool)> {
-    use std::ffi::{c_char, c_void, CStr};
-    type Ref = *const c_void;
-    const UTF8: u32 = 0x0800_0100;
-    const INT: isize = 9; // kCFNumberIntType
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFRelease(v: Ref);
-        fn CFArrayGetCount(a: Ref) -> isize;
-        fn CFArrayGetValueAtIndex(a: Ref, i: isize) -> Ref;
-        fn CFDictionaryGetValue(d: Ref, key: Ref) -> Ref;
-        fn CFStringCreateWithCString(alloc: Ref, s: *const c_char, encoding: u32) -> Ref;
-        fn CFEqual(a: Ref, b: Ref) -> u8;
-        fn CFNumberGetValue(n: Ref, kind: isize, to: *mut c_void) -> u8;
-        fn CFBooleanGetValue(b: Ref) -> u8;
-    }
-    #[link(name = "IOKit", kind = "framework")]
-    unsafe extern "C" {
-        fn IOPSCopyPowerSourcesInfo() -> Ref;
-        fn IOPSCopyPowerSourcesList(info: Ref) -> Ref;
-        fn IOPSGetPowerSourceDescription(info: Ref, source: Ref) -> Ref;
-    }
-
-    // SAFETY: what "Copy" and "Create" functions return is released once, what "Get"
-    // functions return is only used while its owner is alive, and null is checked for.
-    unsafe {
-        let string = |s: &CStr| CFStringCreateWithCString(std::ptr::null(), s.as_ptr(), UTF8);
-        let get = |d: Ref, key: &CStr| {
-            let k = string(key);
-            if k.is_null() {
-                return k;
-            }
-            let v = CFDictionaryGetValue(d, k);
-            CFRelease(k);
-            v
-        };
-        let number = |d: Ref, key: &CStr| {
-            let (v, mut n) = (get(d, key), 0i32);
-            (!v.is_null() && CFNumberGetValue(v, INT, (&raw mut n).cast()) != 0).then_some(n as f32)
-        };
-        let info = IOPSCopyPowerSourcesInfo();
-        if info.is_null() {
-            return None;
-        }
-        let list = IOPSCopyPowerSourcesList(info);
-        let mut found = None;
-        if !list.is_null() {
-            let internal = string(c"InternalBattery");
-            for i in 0..CFArrayGetCount(list) {
-                let d = IOPSGetPowerSourceDescription(info, CFArrayGetValueAtIndex(list, i));
-                if d.is_null() || internal.is_null() {
-                    continue;
-                }
-                let kind = get(d, c"Type");
-                if kind.is_null() || CFEqual(kind, internal) == 0 {
-                    continue;
-                }
-                if let (Some(now), Some(max)) = (number(d, c"Current Capacity"), number(d, c"Max Capacity").filter(|m| *m > 0.0)) {
-                    let charging = get(d, c"Is Charging");
-                    found = Some(((now / max).clamp(0.0, 1.0), !charging.is_null() && CFBooleanGetValue(charging) != 0));
-                    break;
-                }
-            }
-            if !internal.is_null() {
-                CFRelease(internal);
-            }
-            CFRelease(list);
-        }
-        CFRelease(info);
-        found
-    }
-}
-
-#[cfg(all(test, unix, not(target_os = "macos")))]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

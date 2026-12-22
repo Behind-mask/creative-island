@@ -737,8 +737,8 @@ fn keys_text(key: &Key, at: PhysicalKey, m: ModifiersState) -> Option<String> {
     let name = format!("{code:?}");
     let place = name.strip_prefix("Key").or(name.strip_prefix("Digit")).unwrap_or(&name).to_string();
     let last = match key {
-        // the letter on the key (the shortcut looks for that; on macOS for the place)
-        Key::Character(c) if !cfg!(target_os = "macos") && c.len() == 1 && c.chars().all(|c| c.is_ascii_alphanumeric()) => c.to_uppercase(),
+        // the letter on the key (the shortcut looks for that)
+        Key::Character(c) if c.len() == 1 && c.chars().all(|c| c.is_ascii_alphanumeric()) => c.to_uppercase(),
         _ => place,
     };
     let mut out = String::new();

@@ -289,10 +289,8 @@ impl TextField {
 
     pub fn key(&mut self, key: &Key, text: Option<&str>, m: ModifiersState, clip: &mut dyn Clip, e: &mut TextEngine) -> Typed {
         self.ready(e);
-        let mac = cfg!(target_os = "macos");
         let (ctrl, alt, shift, cmd) = (m.control_key(), m.alt_key(), m.shift_key(), m.super_key());
-        let main = if mac { cmd } else { ctrl && !alt }; // Ctrl with Alt is AltGr on some keyboards
-        let word = if mac { alt } else { ctrl };
+        let main = ctrl && !alt; // Ctrl with Alt is AltGr on some keyboards
         self.blink = None;
         let Key::Named(named) = key else {
             if main {
@@ -324,7 +322,7 @@ impl TextField {
                 }
                 return Typed::Yes;
             }
-            if cmd || (ctrl && !alt) {
+            if cmd || main {
                 return Typed::No;
             }
             return match text.filter(|t| !t.is_empty() && !t.contains(char::is_control)) {
@@ -336,10 +334,8 @@ impl TextField {
             };
         };
         let motion = match named {
-            NamedKey::ArrowLeft if mac && cmd => Motion::Home,
-            NamedKey::ArrowRight if mac && cmd => Motion::End,
-            NamedKey::ArrowLeft => if word { Motion::LeftWord } else { Motion::Left },
-            NamedKey::ArrowRight => if word { Motion::RightWord } else { Motion::Right },
+            NamedKey::ArrowLeft => if ctrl { Motion::LeftWord } else { Motion::Left },
+            NamedKey::ArrowRight => if ctrl { Motion::RightWord } else { Motion::Right },
             NamedKey::ArrowUp if self.multi => Motion::Up,
             NamedKey::ArrowDown if self.multi => Motion::Down,
             NamedKey::ArrowUp => Motion::BufferStart,
@@ -347,7 +343,7 @@ impl TextField {
             NamedKey::Home => if main { Motion::BufferStart } else { Motion::Home },
             NamedKey::End => if main { Motion::BufferEnd } else { Motion::End },
             NamedKey::Backspace | NamedKey::Delete => {
-                self.delete(*named == NamedKey::Backspace, word, e);
+                self.delete(*named == NamedKey::Backspace, ctrl, e);
                 return Typed::Yes;
             }
             NamedKey::Space if !main => {
@@ -512,8 +508,8 @@ mod tests {
 
     const NONE: ModifiersState = ModifiersState::empty();
     const SHIFT: ModifiersState = ModifiersState::SHIFT;
-    const MAIN: ModifiersState = if cfg!(target_os = "macos") { ModifiersState::SUPER } else { ModifiersState::CONTROL };
-    const WORD: ModifiersState = if cfg!(target_os = "macos") { ModifiersState::ALT } else { ModifiersState::CONTROL };
+    const MAIN: ModifiersState = ModifiersState::CONTROL;
+    const WORD: ModifiersState = ModifiersState::CONTROL;
 
     impl T {
         fn new(multi: bool) -> T {

@@ -30,18 +30,18 @@ on interfaces that do not exist yet.
 
 ### Operating systems
 
-The site is Windows-only; this app is not. Notch pages work on all three systems. Shell
+The site is Windows-only; this app is not. Notch pages work on Windows and Linux (macOS was dropped on 22 Dec 2026). Shell
 features need window-manager access:
 
-| Area | Windows 10/11 | Linux (X11) | macOS |
-|---|---|---|---|
-| Notch and its pages | yes | yes | yes |
-| Notifications in the notch | yes, see risk R1 | read over D-Bus; the desktop's own popup still shows | no public API: left out |
-| Wi-Fi, Bluetooth, airplane | Radio API | NetworkManager, BlueZ, rfkill | Wi-Fi only |
-| Per-app volume, output choice | WASAPI (output choice uses an undocumented interface) | `pactl` | output choice only |
-| Dock, top bar, Start menu, Stage Manager | yes | yes (EWMH) | left out: macOS has its own |
-| Desktop widgets, Standby, Teleprompter | yes | yes | yes |
-| Voice input | Windows speech | no system service: mic button hidden | Speech framework |
+| Area | Windows 10/11 | Linux (X11) |
+|---|---|---|
+| Notch and its pages | yes | yes |
+| Notifications in the notch | yes, see risk R1 | read over D-Bus; the desktop's own popup still shows |
+| Wi-Fi, Bluetooth, airplane | Radio API | NetworkManager, BlueZ, rfkill |
+| Per-app volume, output choice | WASAPI (output choice uses an undocumented interface) | `pactl` |
+| Dock, top bar, Start menu, Stage Manager | yes | yes (EWMH) |
+| Desktop widgets, Standby, Teleprompter | yes | yes |
+| Voice input | Windows speech | no system service: mic button hidden |
 
 ## 2. Feature checklist
 
@@ -148,8 +148,7 @@ winit, one thread per backend, `AppEvent` channel, sleeping when nothing moves.
 - **Surfaces.** `src/surface.rs` owns a window, pixmap and presenter; `App` holds a map by
   `WindowId`. Dock, widgets and Settings are more surfaces.
 - **Data.** `src/store.rs`: versioned JSON, written to a temporary file and renamed.
-  Windows `%LOCALAPPDATA%\creative-island`, Linux `$XDG_DATA_HOME/creative-island`, macOS
-  Application Support.
+  Windows `%LOCALAPPDATA%\creative-island`, Linux `$XDG_DATA_HOME/creative-island`.
 - **Network.** `src/net.rs` runs the system `curl`. Headers, keys and bodies go in through
   standard input, never the command line, where other programs could read them.
 - **Keys.** The system's own store (`keyring` crate), never `settings.json`.
@@ -179,7 +178,7 @@ Each plan owns its page file and model; 02-08 registers and joins them.
 
 | Plan | Wave | Files | What to do | Verify |
 |---|---|---|---|---|
-| 02-01 Music | 1 | `pages/music.rs`, `media/*.rs`, `model.rs` | `MediaCmd::Seek(f64)`: GSMTC `TryChangePlaybackPositionAsync`, MPRIS `SetPosition`, MediaRemote elapsed time; `can_seek`; wavy bar; vinyl | Tests: seek clamps to length; MPRIS seek against a fake D-Bus player |
+| 02-01 Music | 1 | `pages/music.rs`, `media/*.rs`, `model.rs` | `MediaCmd::Seek(f64)`: GSMTC `TryChangePlaybackPositionAsync`, MPRIS `SetPosition`; `can_seek`; wavy bar; vinyl | Tests: seek clamps to length; MPRIS seek against a fake D-Bus player |
 | 02-02 Focus | 1 | `pages/focus.rs`, `focus.rs` | Pure state machine for three modes, persisted; replaces the timer in `island.rs`; `--timer` still works | Tests: 4 focus rounds give a long break; restart resumes; midnight resets "done today" |
 | 02-03 Water, Reminder | 1 | `pages/water.rs`, `pages/reminder.rs`, `remind.rs` | One scheduler for all reminders with active hours, snooze, repeat; day log | Tests: quiet outside active hours; snooze; suspend causes one reminder, not many |
 | 02-04 Tasks | 1 | `pages/tasks.rs`, `tasks.rs` | Create, edit, complete, delete; start and due; Focus starts Pomodoro named after the task | Tests: due order, persistence |
@@ -195,7 +194,7 @@ Each plan owns its page file and model; 02-08 registers and joins them.
 | 03-02 Cassette | 2 | `pages/cassette.rs` | Reels, colour from cover, lyric lines, block progress | Snapshot at 0, 50, 100 % |
 | 03-03 Ask | 1 | `ask/*.rs`, `pages/ask.rs` | Four providers behind one trait, streamed; date and 6 pairs sent; suggestions as structured output, saved only on click. Read each provider's current docs first | Tests against a local fake server; key absent from process list and logs |
 | 03-04 Commands | 2 | `commands.rs` | Sum parser; open app, volume, timer, media; run before any provider, in 7 languages | Tests: precedence, division by zero, no network use |
-| 03-05 Shelf, Clipboard | 1 | `pages/shelf.rs`, `shelf.rs`, `clipboard.rs`, `platform/drag_*.rs` | Drop through winit; drag out by `drag` crate on Windows and macOS, own XDND source on X11; references, not copies; skip content that password managers mark as concealed; add the clipboard tile to Home "Work" | Tests: classification, missing files; drag to the file manager by hand |
+| 03-05 Shelf, Clipboard | 1 | `pages/shelf.rs`, `shelf.rs`, `clipboard.rs`, `platform/drag_*.rs` | Drop through winit; drag out by `drag` crate on Windows, own XDND source on X11; references, not copies; skip content that password managers mark as concealed; add the clipboard tile to Home "Work" | Tests: classification, missing files; drag to the file manager by hand |
 | 03-06 Phone transfer | 1 | `transfer.rs`, `pages/transfer.rs`, `transfer.html` | Server on the LAN only during a session; 128-bit token in the URL; expiry; size limit; cleaned file names, never overwriting; `qrcode` crate | Tests: wrong token 403, `../` names, expiry, interrupted upload |
 | 03-07 Finance | 1 | `finance.rs`, `pages/finance.rs`, `pages/quicklog.rs`, `speech.rs` | Whole minor units, no floats; currency setting; one-line parser ("coffee 25k"); CSV export; voice where available | Tests: parser, month totals, CSV round trip |
 

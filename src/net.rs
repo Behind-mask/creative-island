@@ -1,4 +1,4 @@
-//! Web requests through the system's `curl` (on Windows 10 and later, macOS and Linux).
+//! Web requests through the system's `curl` (on Windows 10 and later and on Linux).
 //! Everything about a request, address and keys included, goes to curl on its standard
 //! input: other programs can read a command line, but not that.
 
@@ -318,6 +318,11 @@ mod tests {
                 all.push_str(&String::from_utf8(body).unwrap());
                 let _ = tx.send(all.clone());
                 answer(&all, &mut s);
+                // close the way web servers do: say that this was all, then wait for the other
+                // side to hang up. Just dropping it can reach curl as a reset on Windows.
+                let _ = s.shutdown(std::net::Shutdown::Write);
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = std::io::copy(&mut s, &mut std::io::sink());
             }
         });
         (url, rx)

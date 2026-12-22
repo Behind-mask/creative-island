@@ -1,7 +1,6 @@
 //! Settings, kept in a small JSON file:
 //!   Linux   ~/.config/creative-island/settings.json
 //!   Windows %APPDATA%\creative-island\settings.json
-//!   macOS   ~/Library/Application Support/creative-island/settings.json
 //! The Settings window changes them. The file can also be edited by hand: the app picks up
 //! changes by itself.
 
@@ -148,8 +147,6 @@ pub fn config_dir() -> PathBuf {
     let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     let base = if cfg!(target_os = "windows") {
         std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(home)
-    } else if cfg!(target_os = "macos") {
-        home().join("Library/Application Support")
     } else {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)

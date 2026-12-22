@@ -1,5 +1,5 @@
-# Builds creative-island on Linux, Windows and macOS for every push and pull request.
-# Pushing a tag like v0.1.0 also makes a GitHub release with the three downloads.
+# Builds creative-island on Linux and Windows for every push and pull request.
+# Pushing a tag like v0.1.0 also makes a GitHub release with the two downloads.
 name: build
 
 on:
@@ -22,8 +22,6 @@ jobs:
             name: linux-x86_64
           - os: windows-latest
             name: windows-x86_64
-          - os: macos-latest
-            name: macos-universal
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +31,6 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustup default stable
-          if [ "${{ runner.os }}" = macOS ]; then rustup target add x86_64-apple-darwin aarch64-apple-darwin; fi
 
       - uses: actions/cache@v4
         with:
@@ -46,15 +43,8 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Build (Linux, Windows)
-        if: runner.os != 'macOS'
+      - name: Build
         run: cargo build --release --locked
-
-      - name: Build (macOS, Apple silicon + Intel)
-        if: runner.os == 'macOS'
-        run: |
-          cargo build --release --locked --target aarch64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
 
       - name: Package
         shell: bash
@@ -71,18 +61,6 @@ jobs:
               mkdir -p pkg
               cp target/release/creative-island.exe README.md LICENSE pkg/
               (cd pkg && 7z a ../dist/creative-island-$VERSION-${{ matrix.name }}.zip .)
-              ;;
-            macOS)
-              APP=pkg/creative-island.app/Contents
-              mkdir -p "$APP/MacOS"
-              lipo -create -output "$APP/MacOS/creative-island" \
-                target/aarch64-apple-darwin/release/creative-island \
-                target/x86_64-apple-darwin/release/creative-island
-              sed "s/VERSION/$VERSION/g" packaging/macos/Info.plist > "$APP/Info.plist"
-              # ad-hoc signature: enough to run once allowed (see README), not notarised
-              codesign --force --deep --sign - pkg/creative-island.app
-              cp README.md LICENSE pkg/
-              (cd pkg && zip -qry ../dist/creative-island-$VERSION-${{ matrix.name }}.zip .)
               ;;
           esac
           ls -la dist
