@@ -241,6 +241,7 @@ impl App {
         let s = &self.settings;
         self.island.clock = s.shows_clock();
         self.island.glances = s.glances;
+        self.island.cx.work = s.home_layout == "work";
         self.island.cx.vinyl = s.music_look != "cover";
         self.island.set_idle_times(s.idle.times());
         self.island.set_theme(theme::choose(&s.theme, self.system_dark));
@@ -751,6 +752,10 @@ impl App {
             }
             Some(Outcome::Settings(s)) => self.show_section = Some(s),
             Some(Outcome::Pick(what)) => crate::pick::start(what, self.tx.clone()),
+            Some(Outcome::Work(on)) => {
+                let home_layout = if on { "work" } else { "daily" }.into();
+                self.change_settings(Settings { home_layout, ..self.settings.clone() });
+            }
             Some(Outcome::Silence) => self.play(None),
             Some(Outcome::GoTo(_) | Outcome::On(..)) | None => {} // (the island did it)
         }

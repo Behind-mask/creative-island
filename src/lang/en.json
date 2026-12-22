@@ -342,5 +342,15 @@
   "option.prayer_before": "Also some minutes before",
   "sound.failed": "The sound could not be played",
   "sound.gone": "The file is no longer there",
-  "sound.cannot": "No program here plays this kind of file"
+  "sound.cannot": "No program here plays this kind of file",
+  "home.agenda": "Open agenda",
+  "home.no_city": "Choose your city",
+  "home.no_weather": "The weather is not available",
+  "home.daily": "Daily",
+  "home.work": "Work",
+  "home.computer": "Computer",
+  "home.processor": "Processor",
+  "home.memory": "Memory",
+  "home.battery": "Battery",
+  "home_layout": "Home page"
 }

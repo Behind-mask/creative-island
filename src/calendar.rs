@@ -46,7 +46,7 @@ pub fn start(tx: Tx, urls: Vec<String>) -> Sender<Ask> {
                 }
                 if let Some(m) = month {
                     let (lo, hi) = weeks(m);
-                    let _ = tx.send_event(AppEvent::Month(m, all.events(days::at(lo, 0), days::at(hi, 0))));
+                    let _ = tx.send_event(AppEvent::Month(m, all.events(days::at(days::plus(lo, -7), 0), days::at(hi, 0))));
                 }
                 match recv.recv_timeout(next.saturating_duration_since(Instant::now())) {
                     Ok(Ask::Links(urls)) => (all.urls, next) = (urls, Instant::now()),

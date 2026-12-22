@@ -1,5 +1,6 @@
 use super::*;
 use crate::focus::Tab;
+use crate::pages::home::SIZE as HOME;
 use crate::pages::PAGE;
 
 /// The island as the app runs it, on a clock of its own.
@@ -117,7 +118,7 @@ fn opens_flush_and_closes_again() {
     assert_eq!(r.i.window_size(), (480.0, 63.0), "a small window while closed");
     r.open();
     let (x, y, w, h, _) = r.i.pill_rect();
-    assert_eq!((w, h, y), (PAGE.0, PAGE.1, 0.0));
+    assert_eq!((w, h, y), (HOME.0, HOME.1, 0.0));
     assert_eq!(x + w / 2.0, r.i.win.0 / 2.0);
     let pm = r.draw();
     assert_eq!(pm.pixel(x as u32 + 1, 0).unwrap().alpha(), 255, "square corner at the top");
@@ -181,7 +182,7 @@ fn waits_for_the_window() {
     r.i.expanded = true;
     r.i.leave_since = None;
     r.ms(800);
-    assert_eq!(r.i.pill_rect().2, PAGE.0);
+    assert_eq!(r.i.pill_rect().2, HOME.0);
 }
 
 #[test]
@@ -377,7 +378,7 @@ fn a_level_shows_over_an_open_page_and_goes_away_again() {
         r.ms(48);
         r.point(0.0, 100.0);
     }
-    assert_eq!((r.i.mode, r.i.page()), (Some(Mode::Open), PageId::Focus));
+    assert_eq!((r.i.mode, r.i.page()), (Some(Mode::Open), PageId::Music));
 }
 
 #[test]
@@ -401,11 +402,11 @@ fn smaller_on_a_small_screen() {
     r.open();
     let (x, _, w, h, _) = r.i.pill_rect();
     assert_eq!(w, 460.0);
-    assert!((h - PAGE.1 * 460.0 / PAGE.0).abs() < 0.4);
+    assert!((h - HOME.1 * 460.0 / HOME.0).abs() < 0.4);
     for hit in &r.i.hits {
         assert!(hit.rect.x >= x && hit.rect.x + hit.rect.w <= x + w && hit.rect.y + hit.rect.h <= h, "{}", hit.label);
     }
-    r.press("Next page");
+    r.i.go(PageId::Focus);
     r.ms(400);
     r.press("Start");
     assert_eq!(r.i.cx.timer.length, 1500.0);
@@ -655,6 +656,15 @@ fn page_gallery() {
     save(&mut r, "tasks-form");
     r.press("Cancel");
     r.ms(50);
+    r.i.go(PageId::Home);
+    r.ms(500);
+    save(&mut r, "home-daily");
+    r.press("Work");
+    (r.i.cx.load.processor, r.i.cx.load.memory) = (Some(0.37), Some(0.62));
+    r.ms(300);
+    save(&mut r, "home-work");
+    r.press("Daily");
+    r.ms(50);
     r.i.go(PageId::Music);
     r.i.set_theme(crate::ui::theme::Theme::light());
     r.ms(500);
@@ -776,6 +786,9 @@ fn every_language_fits() {
         cities(&mut r);
         r.i.cx.timer.start(r.t, 1500.0);
         look(&mut r, "busy");
+        r.i.cx.work = true;
+        look(&mut r, "work");
+        r.i.cx.work = false;
         r.i.cx.timer.start_pomodoro(r.t, "");
         for _ in 0..8 {
             look(&mut r, "cycle");
@@ -1397,4 +1410,38 @@ fn prayer_times() {
     assert_eq!(r.i.asks().len(), 1);
     r.press("Next zone");
     assert_eq!(r.i.asks().len(), 1);
+}
+
+#[test]
+fn home_shares_what_the_pages_have() {
+    let mut r = Run::new(Island::new());
+    cities(&mut r);
+    r.i.set_media(Some(media(true)));
+    r.i.cx.tasks.save(r.t, r.i.cx.time, None, "Call grandma", None, None);
+    r.open();
+    r.i.go(PageId::Home);
+    r.ms(400);
+    r.press("+200 ml");
+    assert_eq!(r.i.cx.water.today(r.i.cx.time), 200, "the Water page's own number");
+    assert_eq!(r.press("Pause"), Some(Outcome::Media(crate::model::MediaCmd::PlayPause)));
+    assert!(r.i.cx.load.memory.is_none(), "not read for Daily");
+    assert_eq!(r.press("Work"), Some(Outcome::Work(true)));
+    r.i.asks();
+    assert!(r.i.cx.load.memory.is_some());
+    r.i.touch();
+    r.ms(50);
+    r.press("Call grandma");
+    assert!(r.i.cx.tasks.list(r.i.cx.time).iter().all(|t| t.done.is_some()));
+    r.press("Daily");
+    r.ms(50);
+    for p in [PageId::Music, PageId::Calendar, PageId::Weather, PageId::Water] {
+        r.i.go(PageId::Home);
+        r.ms(500);
+        let tile = r.i.hits.iter().find(|h| h.label == p.title() && h.rect.h > 40.0).expect("a tile").rect;
+        let (x, y) = (tile.x + 4.0, tile.y + 4.0);
+        r.i.set_pointer(Some((x, y)), r.t);
+        r.i.click(x, y, false);
+        r.ms(500);
+        assert_eq!(r.i.page(), p);
+    }
 }

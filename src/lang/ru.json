@@ -342,5 +342,15 @@
   "option.prayer_before": "Также за несколько минут",
   "sound.failed": "Не удалось воспроизвести звук",
   "sound.gone": "Файла больше нет",
-  "sound.cannot": "Нет программы, которая играет такие файлы"
+  "sound.cannot": "Нет программы, которая играет такие файлы",
+  "home.agenda": "Открыть календарь",
+  "home.no_city": "Выберите город",
+  "home.no_weather": "Погода недоступна",
+  "home.daily": "День",
+  "home.work": "Работа",
+  "home.computer": "Компьютер",
+  "home.processor": "Процессор",
+  "home.memory": "Память",
+  "home.battery": "Батарея",
+  "home_layout": "Главная страница"
 }

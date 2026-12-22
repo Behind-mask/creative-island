@@ -342,5 +342,15 @@
   "option.prayer_before": "Juga beberapa menit sebelumnya",
   "sound.failed": "Suara tidak dapat diputar",
   "sound.gone": "Berkasnya sudah tidak ada",
-  "sound.cannot": "Tidak ada program yang bisa memutar jenis berkas ini"
+  "sound.cannot": "Tidak ada program yang bisa memutar jenis berkas ini",
+  "home.agenda": "Buka agenda",
+  "home.no_city": "Pilih kota Anda",
+  "home.no_weather": "Cuaca tidak tersedia",
+  "home.daily": "Harian",
+  "home.work": "Kerja",
+  "home.computer": "Komputer",
+  "home.processor": "Prosesor",
+  "home.memory": "Memori",
+  "home.battery": "Baterai",
+  "home_layout": "Beranda"
 }

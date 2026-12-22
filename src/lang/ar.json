@@ -342,5 +342,15 @@
   "option.prayer_before": "وقبلها ببضع دقائق أيضًا",
   "sound.failed": "تعذّر تشغيل الصوت",
   "sound.gone": "الملف لم يعد موجودًا",
-  "sound.cannot": "لا يوجد برنامج يشغّل هذا النوع من الملفات"
+  "sound.cannot": "لا يوجد برنامج يشغّل هذا النوع من الملفات",
+  "home.agenda": "فتح الأجندة",
+  "home.no_city": "اختر مدينتك",
+  "home.no_weather": "الطقس غير متاح",
+  "home.daily": "يومي",
+  "home.work": "عمل",
+  "home.computer": "الحاسوب",
+  "home.processor": "المعالج",
+  "home.memory": "الذاكرة",
+  "home.battery": "البطارية",
+  "home_layout": "الصفحة الرئيسية"
 }

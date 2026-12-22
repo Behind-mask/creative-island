@@ -342,5 +342,15 @@
   "option.prayer_before": "Juga beberapa minit sebelumnya",
   "sound.failed": "Bunyi tidak dapat dimainkan",
   "sound.gone": "Fail itu tiada lagi",
-  "sound.cannot": "Tiada program yang boleh memainkan jenis fail ini"
+  "sound.cannot": "Tiada program yang boleh memainkan jenis fail ini",
+  "home.agenda": "Buka agenda",
+  "home.no_city": "Pilih bandar anda",
+  "home.no_weather": "Cuaca tidak tersedia",
+  "home.daily": "Harian",
+  "home.work": "Kerja",
+  "home.computer": "Komputer",
+  "home.processor": "Pemproses",
+  "home.memory": "Memori",
+  "home.battery": "Bateri",
+  "home_layout": "Laman utama"
 }

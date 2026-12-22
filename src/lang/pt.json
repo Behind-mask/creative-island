@@ -342,5 +342,15 @@
   "option.prayer_before": "Também uns minutos antes",
   "sound.failed": "Não foi possível tocar o som",
   "sound.gone": "O ficheiro já não existe",
-  "sound.cannot": "Nenhum programa toca este tipo de ficheiro"
+  "sound.cannot": "Nenhum programa toca este tipo de ficheiro",
+  "home.agenda": "Abrir agenda",
+  "home.no_city": "Escolha a sua cidade",
+  "home.no_weather": "O tempo não está disponível",
+  "home.daily": "Diário",
+  "home.work": "Trabalho",
+  "home.computer": "Computador",
+  "home.processor": "Processador",
+  "home.memory": "Memória",
+  "home.battery": "Bateria",
+  "home_layout": "Página inicial"
 }

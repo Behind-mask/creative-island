@@ -342,5 +342,15 @@
   "option.prayer_before": "También unos minutos antes",
   "sound.failed": "No se pudo reproducir el sonido",
   "sound.gone": "El archivo ya no está",
-  "sound.cannot": "Ningún programa reproduce este tipo de archivo"
+  "sound.cannot": "Ningún programa reproduce este tipo de archivo",
+  "home.agenda": "Abrir agenda",
+  "home.no_city": "Elige tu ciudad",
+  "home.no_weather": "El tiempo no está disponible",
+  "home.daily": "Diario",
+  "home.work": "Trabajo",
+  "home.computer": "Ordenador",
+  "home.processor": "Procesador",
+  "home.memory": "Memoria",
+  "home.battery": "Batería",
+  "home_layout": "Página de inicio"
 }

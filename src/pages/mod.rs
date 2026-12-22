@@ -5,6 +5,7 @@
 
 pub mod calendar;
 mod focus;
+pub mod home;
 mod music;
 mod place;
 mod prayer;
@@ -151,6 +152,8 @@ pub enum Action {
     TaskDone(u64, bool),
     Place(place::Do),
     Prayer(prayer::Do),
+    /// Home for work, or for every day.
+    Work(bool),
     /// Stop the sound of a reminder.
     Silence,
     // on a reminder in the pill
@@ -172,6 +175,7 @@ pub enum Outcome {
     PomodoroFocus(f64),
     WaterReminders(bool),
     Settings(Section),
+    Work(bool),
     /// Let someone choose a file.
     Pick(What),
     /// Stop the sound of a reminder.
@@ -202,6 +206,9 @@ pub struct Cx {
     pub battery: Option<(f32, bool)>,
     /// From 0 to 1 and whether it is muted; None when the system does not say.
     pub volume: Option<(f32, bool)>,
+    pub load: crate::sysinfo::Load,
+    /// Home shows what is for work.
+    pub work: bool,
     /// Music shows a record, not only the cover.
     pub vinyl: bool,
 }
@@ -210,7 +217,7 @@ impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
-            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, volume: None, vinyl: true,
+            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, volume: None, load: crate::sysinfo::Load::default(), work: false, vinyl: true,
         }
     }
 
@@ -243,6 +250,9 @@ impl Cx {
 
     /// Ask for what the open page needs and is too old.
     pub fn refresh(&mut self, page: PageId) {
+        if page == PageId::Home && self.work {
+            self.load.look(self.now);
+        }
         let city = match page {
             PageId::Weather => self.places.shown(),
             PageId::Home => self.places.home(),
@@ -362,7 +372,7 @@ pub trait Page {
 /// The pages that exist.
 pub fn all() -> Vec<Box<dyn Page>> {
     vec![
-        Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar::default()),
+        Box::new(home::Home), Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar::default()),
         Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()), Box::new(weather::Weather::new()), Box::new(prayer::Prayer::new()),
     ]
 }

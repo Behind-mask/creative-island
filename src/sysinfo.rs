@@ -1,4 +1,81 @@
-//! What the computer says about itself: the battery.
+//! What the computer says about itself: the battery, and how busy it is.
+
+use std::time::{Duration, Instant};
+
+/// How busy the processor and how full the memory is, from 0 to 1.
+#[derive(Default)]
+pub struct Load {
+    pub processor: Option<f32>,
+    pub memory: Option<f32>,
+    /// Busy and all time of the processor since the start, and when that was read.
+    before: Option<((u64, u64), Instant)>,
+}
+
+impl Load {
+    /// Look again, at most once a second. The first look says nothing about the processor yet.
+    pub fn look(&mut self, now: Instant) {
+        let ago = self.before.map(|b| now.saturating_duration_since(b.1));
+        if ago.is_some_and(|a| a < Duration::from_millis(950)) {
+            return;
+        }
+        self.memory = memory();
+        let new = processor();
+        // (a value from long ago would be the average since then)
+        let recent = self.before.filter(|_| ago.is_some_and(|a| a < Duration::from_secs(5)));
+        self.processor = match (recent, new) {
+            (Some(((busy, all), _)), Some((b, a))) if a > all => Some((b.saturating_sub(busy) as f64 / (a - all) as f64).clamp(0.0, 1.0) as f32),
+            _ => self.processor.filter(|_| recent.is_some()),
+        };
+        self.before = new.map(|n| (n, now));
+    }
+}
+
+#[cfg(unix)]
+fn processor() -> Option<(u64, u64)> {
+    parse_stat(&std::fs::read_to_string("/proc/stat").ok()?)
+}
+
+/// The first line: user nice system idle iowait irq softirq steal ...
+#[cfg(unix)]
+fn parse_stat(s: &str) -> Option<(u64, u64)> {
+    let n: Vec<u64> = s.lines().next()?.strip_prefix("cpu ")?.split_whitespace().take(8).map_while(|v| v.parse().ok()).collect();
+    let all: u64 = n.iter().sum();
+    Some((all - n.get(3)? - n.get(4).unwrap_or(&0), all))
+}
+
+#[cfg(unix)]
+fn memory() -> Option<f32> {
+    parse_memory(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+#[cfg(unix)]
+fn parse_memory(s: &str) -> Option<f32> {
+    let get = |name: &str| s.lines().find_map(|l| l.strip_prefix(name)?.split_whitespace().next()?.parse::<f32>().ok());
+    let all = get("MemTotal:").filter(|a| *a > 0.0)?;
+    Some((1.0 - get("MemAvailable:")? / all).clamp(0.0, 1.0))
+}
+
+#[cfg(windows)]
+fn processor() -> Option<(u64, u64)> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetSystemTimes;
+    let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: it only fills in the three.
+    unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
+    let n = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+    // (the kernel's time has the idle time in it)
+    let all = n(kernel) + n(user);
+    Some((all.saturating_sub(n(idle)), all))
+}
+
+#[cfg(windows)]
+fn memory() -> Option<f32> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: it only fills in the structure, whose length it is told.
+    unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
+    Some(m.dwMemoryLoad as f32 / 100.0)
+}
 
 /// Charge from 0 to 1 and whether it is charging. None: this computer has no battery.
 pub fn battery() -> Option<(f32, bool)> {
@@ -57,6 +134,23 @@ fn read() -> Option<(f32, bool)> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_busy() {
+        assert_eq!(parse_stat("cpu  10 0 20 60 10 0 0 0 5 5\ncpu0 1 2"), Some((30, 100)));
+        assert_eq!(parse_stat("nonsense"), None);
+        assert_eq!(parse_memory("MemTotal:  1000 kB\nMemFree: 1 kB\nMemAvailable:  250 kB\n"), Some(0.75));
+        let (mut l, now) = (Load::default(), Instant::now());
+        l.look(now);
+        assert!(l.processor.is_none() && l.memory.is_some_and(|m| m > 0.0 && m < 1.0));
+        l.before = Some(((0, 1), now));
+        l.look(now + Duration::from_millis(500));
+        assert!(l.processor.is_none(), "too soon");
+        l.look(now + Duration::from_secs(1));
+        assert!(l.processor.is_some_and(|p| (0.0..=1.0).contains(&p)));
+        l.look(now + Duration::from_secs(60));
+        assert!(l.processor.is_none(), "too long ago");
+    }
 
     /// A folder like /sys/class/power_supply: "name: file=value file=value".
     fn read(name: &str, supplies: &[&str]) -> Option<(f32, bool)> {
