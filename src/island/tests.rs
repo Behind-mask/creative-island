@@ -83,6 +83,13 @@ fn drag(r: &mut Run, label: &str, v: f32) -> Option<Outcome> {
     what
 }
 
+/// The meetings are in the calendar, as an all-day event from the day before on.
+fn events(r: &mut Run, t: f64) {
+    let e = |what: &Meeting, all_day| crate::model::Event { what: what.clone(), all_day };
+    let whole = Meeting { title: "Book fair".into(), start: t - 100_000.0, end: t + 50_000.0, link: String::new() };
+    r.i.cx.calendar.events = r.i.cx.meetings.iter().map(|m| e(m, false)).chain([e(&whole, true)]).collect();
+}
+
 fn media(playing: bool) -> MediaInfo {
     MediaInfo {
         title: "Sunset".into(), artist: "Band".into(), app: "x".into(), playing, length: 220.0, position: 70.0,
@@ -248,6 +255,7 @@ fn pages_still_do_their_job() {
     let mut r = Run::new(Island::new());
     r.i.set_media(Some(media(true)));
     r.i.cx.meetings = vec![Meeting { title: "Team".into(), start: 1.0, end: 9e9, link: "https://a.b/c".into() }];
+    events(&mut r, 1.0);
     r.open();
     r.i.go(PageId::Music);
     r.ms(400);
@@ -551,9 +559,10 @@ fn page_gallery() {
     let mut art = Pixmap::new(128, 128).unwrap();
     Painter::new(art.as_mut(), 1.0, &mut r.text).gradient_rect(0.0, 0.0, 128.0, 128.0, 0.0, (0.4, 0.2, 0.6), (1.0, 0.6, 0.3), 1.0);
     r.i.set_media(Some(MediaInfo { art: Some(std::sync::Arc::new(art)), ..media(true) }));
-    let t = unix_now();
+    let t = r.i.cx.time;
     let m = |title: &str, start: f64, link: &str| Meeting { title: title.into(), start: t + start, end: t + start + 1800.0, link: link.into() };
     r.i.cx.meetings = vec![m("Team meeting", -300.0, "https://a.b"), m("Review of the December report with everyone from the office", 600.0, "https://a.b"), m("Evening workout", 9000.0, "")];
+    events(&mut r, t);
     r.i.cx.timer.start(r.t, 300.0);
     r.i.cx.battery = Some((0.84, false));
     r.i.volume(60.0, false, false);
@@ -578,6 +587,14 @@ fn page_gallery() {
     save(&mut r, "reminder-edit");
     r.i.cx.note.set(r.t, r.i.cx.time, |n| n.on = false);
     r.i.stop_typing();
+    r.i.go(PageId::Calendar);
+    r.ms(500);
+    save(&mut r, "calendar-day");
+    r.press("Next month");
+    r.ms(50);
+    r.press(&crate::days::key(crate::days::date(t + 20.0 * 86400.0)));
+    r.ms(50);
+    save(&mut r, "calendar-other");
     r.i.go(PageId::Tasks);
     let (now, t) = (r.t, r.i.cx.time);
     let list = [("Reply to client", None, Some(t + 7200.0)), ("Finish the report about the last quarter for everyone", None, Some(t - 4000.0)),
@@ -697,9 +714,10 @@ fn every_language_fits() {
         r.i.cx.act(&Action::Drink);
         r.i.cx.note.set(r.t, r.i.cx.time, |n| (n.on, n.minutes) = (true, 240));
         r.i.set_media(Some(media(true)));
-        let t = unix_now();
+        let t = r.i.cx.time;
         let m = |start: f64| Meeting { title: String::new(), start: t + start, end: t + start + 1800.0, link: "https://a.b".into() };
         r.i.cx.meetings = vec![m(-300.0), m(600.0), m(40_000.0)];
+        events(&mut r, t);
         r.i.cx.timer.start(r.t, 1500.0);
         look(&mut r, "busy");
         r.i.cx.timer.start_pomodoro(r.t, "");
@@ -1226,4 +1244,31 @@ fn a_task_from_writing_to_deleting() {
     press(&mut r, "Change tasks");
     press(&mut r, "Delete");
     assert!(r.i.cx.tasks.list(r.i.cx.time).is_empty());
+}
+
+#[test]
+fn a_task_for_a_day_of_the_calendar() {
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::Calendar);
+    r.ms(400);
+    assert_eq!(r.i.wants_month(), crate::days::from_key("2026-09-01"));
+    r.press("Next month");
+    r.ms(50);
+    assert_eq!(r.i.wants_month(), crate::days::from_key("2026-10-01"));
+    r.press("2026-10-14");
+    r.ms(50);
+    r.press("Task");
+    r.ms(400);
+    assert_eq!(r.i.page(), PageId::Tasks);
+    r.type_in("Dentist");
+    r.press("Save");
+    let due = r.i.cx.tasks.list(r.i.cx.time)[0].due.unwrap();
+    assert_eq!((crate::days::key(crate::days::date(due)), crate::days::minute(due)), ("2026-10-14".into(), 540));
+    r.i.go(PageId::Calendar);
+    r.ms(400);
+    assert_eq!(r.i.wants_month(), crate::days::from_key("2026-09-01"), "today again");
+    r.i.arrange_pages(&[], &["tasks".into()], "");
+    r.ms(50);
+    assert!(r.i.hits.iter().all(|h| h.label != "Task"), "no place to write it");
 }

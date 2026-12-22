@@ -8,18 +8,21 @@ use crate::model::{AppEvent, Tx};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum What {
     Picture,
+    Calendar,
 }
 
 impl What {
     fn title(self) -> &'static str {
         t(match self {
             What::Picture => "pick.picture",
+            What::Calendar => "calendar.import",
         })
     }
 
     fn endings(self) -> &'static [&'static str] {
         match self {
             What::Picture => &["*.png", "*.jpg", "*.jpeg", "*.webp"],
+            What::Calendar => &["*.ics", "*.ical"],
         }
     }
 }
@@ -33,6 +36,7 @@ pub fn start(what: What, tx: Tx) {
                 let read = |p: PathBuf| std::fs::read(p).map_err(|e| e.to_string());
                 AppEvent::Picture(file.and_then(read).and_then(|b| crate::note::keep_picture(&b)))
             }
+            What::Calendar => AppEvent::CalendarFile(file.and_then(|p| crate::calendar::take_file(&p))),
         });
     });
 }

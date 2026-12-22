@@ -194,6 +194,8 @@ impl Island {
         let now = Instant::now();
         let have: Vec<PageId> = pages.iter().map(|p| p.id()).collect();
         let shown = pages::arrange(&have, &[], &[]);
+        let mut cx = Cx::new(now, unix_now());
+        cx.pages = shown.clone();
         let start = [IDLE.0, IDLE.1, IDLE.1 / 2.0, 3.0];
         Island {
             cur: start,
@@ -228,7 +230,7 @@ impl Island {
             wheel: 0.0,
             wheel_rest: None,
             theme: Theme::dark(),
-            cx: Cx::new(now, unix_now()),
+            cx,
             idle: Idle::new(now),
             was_done: false,
             clock: true,
@@ -268,6 +270,7 @@ impl Island {
     pub fn arrange_pages(&mut self, order: &[String], hidden: &[String], last: &str) {
         let have: Vec<PageId> = self.pages.iter().map(|p| p.id()).collect();
         self.shown = pages::arrange(&have, order, hidden);
+        self.cx.pages = self.shown.clone();
         if let (false, Some(p)) = (self.expanded, PageId::from_key(last)) {
             self.page = p;
         }
@@ -321,6 +324,12 @@ impl Island {
         }
         self.slide = 0.0;
         self.dirty = true;
+    }
+
+    /// The month the Calendar page (or Home) shows, while one of them is open.
+    pub fn wants_month(&self) -> Option<chrono::NaiveDate> {
+        let shows = self.expanded && matches!(self.page, PageId::Calendar | PageId::Home);
+        shows.then(|| self.cx.calendar.month(self.cx.time))
     }
 
     /// Keep it open whatever the pointer does, or no longer. Not kept for the next start.
@@ -1053,6 +1062,10 @@ impl Island {
                 if let Some(Outcome::GoTo(p)) = out {
                     self.go(p);
                     return None;
+                }
+                if let Some(Outcome::On(p, then)) = out {
+                    self.go(p);
+                    return if self.page == p { self.act(*then) } else { None };
                 }
                 return out;
             }

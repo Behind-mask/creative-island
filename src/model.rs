@@ -80,6 +80,14 @@ impl Meeting {
     }
 }
 
+/// Something in a calendar, for the Calendar page.
+#[derive(Clone, Debug)]
+pub struct Event {
+    /// All day: from midnight to midnight, here.
+    pub what: Meeting,
+    pub all_day: bool,
+}
+
 /// How reading the calendars went.
 #[derive(Clone, Debug, Default)]
 pub struct CalendarStatus {
@@ -131,6 +139,10 @@ pub enum AppEvent {
     Brightness(f64),
     Battery(crate::battery::Reading),
     Meetings(Vec<Meeting>),
+    /// What is in the calendars in the weeks around this month.
+    Month(chrono::NaiveDate, Vec<Event>),
+    /// A calendar file was taken over; its entry for the settings.
+    CalendarFile(Result<String, String>),
     CalendarStatus(CalendarStatus),
     Menu(String),
     Command(Command),

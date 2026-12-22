@@ -1,33 +1,56 @@
-//! Meetings from calendar links (.ics / webcal://): read every 15 minutes on a thread of its
-//! own. Only timed events of the next two days matter here (no all-day events). Repeating
-//! events (RRULE, EXDATE, moved or cancelled occurrences) are expanded with the `rrule` crate.
+//! Events from calendar links (.ics / webcal://) and files: read every 15 minutes on a thread
+//! of its own, which says what the next two days bring and, for the Calendar page, what is in
+//! a month. Repeating events (RRULE, EXDATE, moved or cancelled occurrences) are expanded with the `rrule` crate.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use chrono::{NaiveDateTime, TimeZone, Utc};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 
-use crate::model::{AppEvent, CalendarStatus, Meeting, Tx};
+use crate::days;
+use crate::i18n::t;
+use crate::model::{AppEvent, CalendarStatus, Event, Meeting, Tx};
+use crate::store::{data_dir, write_atomic};
 
 const EVERY: Duration = Duration::from_secs(15 * 60);
+const DAY: f64 = 86400.0;
 
-/// Start reading the calendars. Send a new list of links (or the same one) to read again now.
-pub fn start(tx: Tx, urls: Vec<String>) -> Sender<Vec<String>> {
-    let (send, recv) = channel::<Vec<String>>();
+/// What to do for the window.
+pub enum Ask {
+    /// These are the calendars; read them now.
+    Links(Vec<String>),
+    /// Say what is in this month (its first day), also after each time they are read.
+    Month(NaiveDate),
+}
+
+/// Start reading the calendars.
+pub fn start(tx: Tx, urls: Vec<String>) -> Sender<Ask> {
+    let (send, recv) = channel::<Ask>();
     std::thread::Builder::new()
         .name("calendar".into())
         .spawn(move || {
-            let mut urls = urls;
+            let mut all = Calendars { urls, texts: HashMap::new() };
+            let (mut month, mut next) = (None, Instant::now());
             loop {
-                let (meetings, errors) = read_all(&urls);
-                let status = CalendarStatus { calendars: urls.len(), meetings: meetings.len(), errors };
-                if tx.send_event(AppEvent::Meetings(meetings)).is_err() {
-                    return;
+                if next <= Instant::now() {
+                    let errors = all.read();
+                    let meetings = all.meetings(Utc::now().timestamp() as f64);
+                    let status = CalendarStatus { calendars: all.urls.len(), meetings: meetings.len(), errors };
+                    if tx.send_event(AppEvent::Meetings(meetings)).is_err() {
+                        return;
+                    }
+                    let _ = tx.send_event(AppEvent::CalendarStatus(status));
+                    next = Instant::now() + EVERY;
                 }
-                let _ = tx.send_event(AppEvent::CalendarStatus(status));
-                match recv.recv_timeout(EVERY) {
-                    Ok(new) => urls = new,
+                if let Some(m) = month {
+                    let (lo, hi) = weeks(m);
+                    let _ = tx.send_event(AppEvent::Month(m, all.events(days::at(lo, 0), days::at(hi, 0))));
+                }
+                match recv.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                    Ok(Ask::Links(urls)) => (all.urls, next) = (urls, Instant::now()),
+                    Ok(Ask::Month(m)) => month = Some(m),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -37,19 +60,101 @@ pub fn start(tx: Tx, urls: Vec<String>) -> Sender<Vec<String>> {
     send
 }
 
-fn read_all(urls: &[String]) -> (Vec<Meeting>, Vec<(usize, String)>) {
-    let now = Utc::now().timestamp() as f64;
-    let (lo, hi) = (now - 86400.0, now + 2.0 * 86400.0);
-    let mut out = Vec::new();
-    let mut errors = Vec::new();
-    for (i, url) in urls.iter().enumerate() {
-        match crate::sys::fetch(url) {
-            Ok(bytes) => out.extend(meetings_from_ics(&String::from_utf8_lossy(&bytes), lo, hi)),
-            Err(e) => errors.push((i, e)),
+/// The days a page of a month shows, six weeks from a Monday: the first one and the one
+/// after the last.
+pub fn weeks(month: NaiveDate) -> (NaiveDate, NaiveDate) {
+    let first = days::month(month, 0);
+    let from = days::plus(first, -(first.weekday().num_days_from_monday() as i64));
+    (from, days::plus(from, 42))
+}
+
+struct Calendars {
+    urls: Vec<String>,
+    /// As they were read last: without a connection the old ones stay.
+    texts: HashMap<String, String>,
+}
+
+impl Calendars {
+    fn read(&mut self) -> Vec<(usize, String)> {
+        let mut errors = Vec::new();
+        self.texts.retain(|u, _| self.urls.contains(u));
+        for (i, url) in self.urls.iter().enumerate() {
+            let read = match url.strip_prefix(FILE) {
+                Some(name) => file_path(name).and_then(|p| std::fs::read(p).map_err(|e| e.to_string())),
+                None => crate::sys::fetch(url),
+            };
+            match read {
+                Ok(bytes) => _ = self.texts.insert(url.clone(), String::from_utf8_lossy(&bytes).into_owned()),
+                Err(e) => errors.push((i, e)),
+            }
+        }
+        errors
+    }
+
+    fn events(&self, lo: f64, hi: f64) -> Vec<Event> {
+        let mut out: Vec<Event> = self.urls.iter().filter_map(|u| self.texts.get(u)).flat_map(|t| events_from_ics(t, lo, hi)).collect();
+        sort(&mut out);
+        out
+    }
+
+    /// The ones with a time, from yesterday to the day after tomorrow.
+    fn meetings(&self, now: f64) -> Vec<Meeting> {
+        self.events(now - 86400.0, now + 2.0 * 86400.0).into_iter().filter(|e| !e.all_day).map(|e| e.what).collect()
+    }
+}
+
+/// Those of a whole day first.
+fn sort(all: &mut [Event]) {
+    all.sort_by(|a, b| a.what.start.total_cmp(&b.what.start).then(b.all_day.cmp(&a.all_day)));
+}
+
+// -- calendar files, copied into the data folder ------------------------------
+
+const FILE: &str = "file:";
+const MOST: u64 = 20 << 20;
+
+/// The name of a calendar that came from a file, as it stands in the settings.
+pub fn file_name(entry: &str) -> Option<&str> {
+    entry.strip_prefix(FILE)
+}
+
+fn file_path(name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') {
+        return Err(t("calendar.bad_file").into());
+    }
+    Ok(data_dir().join("calendars").join(name))
+}
+
+/// Copy a calendar file into the data folder. Returns its entry for the settings.
+pub fn take_file(from: &Path) -> Result<String, String> {
+    let text = |e: std::io::Error| e.to_string();
+    if std::fs::metadata(from).map_err(text)?.len() > MOST {
+        return Err(t("calendar.bad_file").into());
+    }
+    let bytes = std::fs::read(from).map_err(text)?;
+    if !String::from_utf8_lossy(&bytes).contains("BEGIN:VCALENDAR") {
+        return Err(t("calendar.bad_file").into());
+    }
+    let stem = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem: String = stem.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '-' }).take(60).collect();
+    let stem = if stem.trim().is_empty() { "calendar" } else { stem.trim() };
+    for i in 1..1000 {
+        let name = if i == 1 { format!("{stem}.ics") } else { format!("{stem} {i}.ics") };
+        let to = file_path(&name)?;
+        // the same file once more is the same calendar
+        if !to.exists() || std::fs::read(&to).is_ok_and(|b| b == bytes) {
+            write_atomic(&to, &bytes, true).map_err(text)?;
+            return Ok(format!("{FILE}{name}"));
         }
     }
-    out.sort_by(|a, b| a.start.total_cmp(&b.start));
-    (out, errors)
+    Err(t("calendar.bad_file").into())
+}
+
+/// It is no longer in the settings: our copy goes.
+pub fn drop_file(entry: &str) {
+    if let Some(p) = file_name(entry).and_then(|n| file_path(n).ok()) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 type Params = HashMap<String, String>;
@@ -166,6 +271,18 @@ fn zone(tzid: Option<&String>) -> Option<chrono_tz::Tz> {
     WIN_TZ.iter().find(|(w, _)| *w == name).and_then(|(_, i)| i.parse().ok())
 }
 
+/// The day of a DATE value (an event of a whole day).
+fn to_day(value: &str, params: &Params) -> Option<NaiveDate> {
+    let v = value.trim();
+    let date = params.get("VALUE").is_some_and(|x| x.eq_ignore_ascii_case("DATE")) || v.len() == 8;
+    date.then(|| NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d").ok()).flatten()
+}
+
+/// Whole days are counted in UTC, where each has 24 hours.
+fn day_unix(d: NaiveDate) -> f64 {
+    d.and_time(NaiveTime::MIN).and_utc().timestamp() as f64
+}
+
 /// A DATE-TIME value as Unix seconds. None for a plain date (all-day) or nonsense.
 fn to_unix(value: &str, params: &Params) -> Option<f64> {
     let v = value.trim();
@@ -247,9 +364,10 @@ pub fn meeting_link(text: &str) -> Option<String> {
 /// The DTSTART / EXDATE line again, with a time zone name the `rrule` crate understands.
 fn rrule_line(name: &str, value: &str, params: &Params) -> Option<String> {
     let v = value.trim();
-    if v.len() < 15 || params.get("VALUE").is_some_and(|x| x.eq_ignore_ascii_case("DATE")) {
-        return None;
+    if let Some(d) = to_day(v, params) {
+        return Some(format!("{name}:{}T000000Z", d.format("%Y%m%d")));
     }
+    v.get(..15)?;
     if v.ends_with('Z') || v.ends_with('z') {
         return Some(format!("{name}:{}Z", &v[..15]));
     }
@@ -259,13 +377,13 @@ fn rrule_line(name: &str, value: &str, params: &Params) -> Option<String> {
     }
 }
 
-pub fn meetings_from_ics(text: &str, lo: f64, hi: f64) -> Vec<Meeting> {
+pub fn events_from_ics(text: &str, lo: f64, hi: f64) -> Vec<Event> {
     let events = vevents(text);
     // occurrences moved or cancelled on their own: (UID, original start)
     let mut overridden: HashSet<(String, i64)> = HashSet::new();
     for ev in &events {
         if let (Some((_, _, uid)), Some((_, p, v))) = (get(ev, "UID"), get(ev, "RECURRENCE-ID")) {
-            if let Some(t) = to_unix(v, p) {
+            if let Some(t) = to_unix(v, p).or_else(|| to_day(v, p).map(day_unix)) {
                 overridden.insert((uid.clone(), t as i64));
             }
         }
@@ -276,12 +394,13 @@ pub fn meetings_from_ics(text: &str, lo: f64, hi: f64) -> Vec<Meeting> {
             continue;
         }
         let Some((_, sp, sv)) = get(ev, "DTSTART") else { continue };
-        let Some(start) = to_unix(sv, sp) else { continue }; // all-day: not a meeting
+        let day = to_day(sv, sp);
+        let Some(start) = day.map(day_unix).or_else(|| to_unix(sv, sp)) else { continue };
         let end = get(ev, "DTEND")
-            .and_then(|(_, p, v)| to_unix(v, p))
+            .and_then(|(_, p, v)| if day.is_some() { to_day(v, p).map(day_unix) } else { to_unix(v, p) })
             .or_else(|| get(ev, "DURATION").and_then(|(_, _, d)| duration(d)).map(|d| start + d))
             .unwrap_or(start);
-        let len = (end - start).max(0.0);
+        let len = (end - start).max(if day.is_some() { DAY } else { 0.0 });
         let title = get(ev, "SUMMARY").map(|(_, _, s)| unescape(s)).unwrap_or_default();
         let link = ["X-GOOGLE-CONFERENCE", "X-MICROSOFT-SKYPETEAMSMEETINGURL", "URL", "LOCATION", "DESCRIPTION"]
             .iter()
@@ -291,23 +410,41 @@ pub fn meetings_from_ics(text: &str, lo: f64, hi: f64) -> Vec<Meeting> {
         let mut starts = vec![start];
         if let Some((_, _, rule)) = get(ev, "RRULE") {
             if get(ev, "RECURRENCE-ID").is_none() {
-                starts = expand(ev, sv, sp, rule, lo - len, hi).unwrap_or(starts);
+                starts = expand(ev, sv, sp, rule, lo - len - DAY, hi + DAY).unwrap_or(starts);
                 starts.retain(|s| !overridden.contains(&(uid.clone(), *s as i64)));
             }
         }
         for s in starts {
-            if s + len > lo && s < hi {
-                out.push(Meeting { title: title.clone(), start: s, end: s + len, link: link.clone() });
+            let (from, to) = if day.is_some() { (midnight(s), midnight(s + len)) } else { (s, s + len) };
+            if to.max(from + 1.0) > lo && from < hi {
+                let what = Meeting { title: title.clone(), start: from, end: to, link: link.clone() };
+                out.push(Event { what, all_day: day.is_some() });
             }
         }
     }
-    out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    sort(&mut out);
     out
+}
+
+/// The midnight here of a day counted in UTC.
+fn midnight(utc: f64) -> f64 {
+    let day = chrono::DateTime::from_timestamp(utc as i64, 0).map(|d| d.date_naive()).unwrap_or_default();
+    days::at(day, 0)
 }
 
 fn expand(ev: &Props, sv: &str, sp: &Params, rule: &str, lo: f64, hi: f64) -> Option<Vec<f64>> {
     let mut text = rrule_line("DTSTART", sv, sp)?;
-    text.push_str(&format!("\nRRULE:{}", rule.trim()));
+    let mut rule = rule.trim().to_string();
+    if to_day(sv, sp).is_some() {
+        // the last day alone: the library wants a time with it
+        if let Some(i) = rule.find("UNTIL=").map(|i| i + 6) {
+            let end = rule[i..].find(';').map_or(rule.len(), |n| i + n);
+            if end - i == 8 {
+                rule.insert_str(end, "T000000Z");
+            }
+        }
+    }
+    text.push_str(&format!("\nRRULE:{rule}"));
     for (name, p, v) in ev {
         if name == "EXDATE" {
             for one in v.split(',') {
@@ -342,7 +479,7 @@ mod tests {
             SUMMARY:Stand-up (moved)\r\nDTSTART:20260119T100000Z\r\nDURATION:PT30M\r\nEND:VEVENT\r\n\
             END:VCALENDAR\r\n";
         // 2026-01-04 .. 2026-01-27 UTC
-        let m = meetings_from_ics(ics, 1767484800.0, 1769472000.0);
+        let m: Vec<Meeting> = events_from_ics(ics, 1767484800.0, 1769472000.0).into_iter().map(|e| e.what).collect();
         let titles: Vec<_> = m.iter().map(|e| (e.title.as_str(), e.start as i64)).collect();
         assert_eq!(titles, vec![
             ("Stand-up", 1767600000),         // 5 Jan 08:00 UTC
@@ -355,10 +492,40 @@ mod tests {
     }
 
     #[test]
-    fn all_day_and_cancelled_are_skipped() {
+    fn whole_days() {
+        let ics = "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260105\nDTEND;VALUE=DATE:20260107\nSUMMARY:Fair\nEND:VEVENT\n\
+            BEGIN:VEVENT\nUID:b\nDTSTART;VALUE=DATE:20250106\nSUMMARY:Bins\nRRULE:FREQ=WEEKLY;UNTIL=20260119\n\
+            EXDATE;VALUE=DATE:20260112\nEND:VEVENT\n\
+            BEGIN:VEVENT\nDTSTART:20260105T100000Z\nSUMMARY:Talk\nEND:VEVENT\n";
+        let d = |s: &str| days::from_key(s).unwrap();
+        let (lo, hi) = weeks(d("2026-01-15"));
+        assert_eq!((lo, hi), (d("2025-12-29"), d("2026-02-09")));
+        let all = events_from_ics(ics, days::at(lo, 0), days::at(hi, 0));
+        let short: Vec<_> = all.iter().map(|e| {
+            (e.what.title.as_str(), days::key(days::date(e.what.start)), ((e.what.end - e.what.start) / 86400.0).round(), e.all_day)
+        }).collect();
+        assert_eq!(short, [
+            ("Bins", "2025-12-29".into(), 1.0, true), ("Fair", "2026-01-05".into(), 2.0, true), ("Bins", "2026-01-05".into(), 1.0, true),
+            ("Talk", "2026-01-05".into(), 0.0, false), ("Bins", "2026-01-19".into(), 1.0, true),
+        ]);
+        assert!(all.iter().filter(|e| e.all_day).all(|e| days::minute(e.what.start) == 0), "from midnight here");
+    }
+
+    #[test]
+    fn names_of_files() {
+        assert!(file_path("Team 2.ics").is_ok());
+        for bad in ["", "../x.ics", "a/b.ics", "C:x.ics", ".x"] {
+            assert!(file_path(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn all_day_and_cancelled_are_no_meetings() {
         let ics = "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20260105\nSUMMARY:Holiday\nEND:VEVENT\n\
             BEGIN:VEVENT\nDTSTART:20260105T100000Z\nSTATUS:CANCELLED\nEND:VEVENT\n";
-        assert!(meetings_from_ics(ics, 0.0, 2e9).is_empty());
+        let all = Calendars { urls: vec!["a".into()], texts: HashMap::from([("a".into(), ics.into())]) };
+        assert!(all.meetings(1767600000.0).is_empty());
+        assert_eq!(all.events(0.0, 2e9).len(), 1);
     }
 
     #[test]

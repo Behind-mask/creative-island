@@ -3,7 +3,7 @@
 //!
 //! A new page is one file here and one line in `all`.
 
-mod calendar;
+pub mod calendar;
 mod focus;
 mod music;
 mod reminder;
@@ -16,6 +16,8 @@ mod water;
 pub use typing::Typing;
 
 use std::time::{Duration, Instant};
+
+use chrono::NaiveDate;
 
 use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::t;
@@ -112,6 +114,14 @@ pub enum Action {
     Volume(f32),
     Mute(bool),
     Join(String),
+    /// Another month: this many on.
+    Month(i32),
+    Day(NaiveDate),
+    Today,
+    /// More lines of the day's list.
+    Lines(i32),
+    /// Write a task for this day.
+    TaskOn(NaiveDate),
     StartTimer(f64),
     PauseTimer,
     FocusTab(Tab),
@@ -143,6 +153,8 @@ pub enum Action {
 pub enum Outcome {
     /// For the shell: this page now.
     GoTo(PageId),
+    /// ... and do this there.
+    On(PageId, Box<Action>),
     Media(MediaCmd),
     Volume(crate::volume::Set),
     OpenUrl(String),
@@ -161,6 +173,9 @@ pub struct Cx {
     pub time: f64,
     pub media: Option<MediaInfo>,
     pub meetings: Vec<Meeting>,
+    pub calendar: calendar::View,
+    /// The pages that are shown.
+    pub pages: Vec<PageId>,
     pub timer: Countdown,
     pub water: Water,
     pub note: Note,
@@ -177,7 +192,7 @@ pub struct Cx {
 impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
-            now, time, media: None, meetings: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
+            now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
             remind: Reminders::default(), battery: None, volume: None, vinyl: true,
         }
     }
@@ -281,7 +296,7 @@ pub trait Page {
 /// The pages that exist.
 pub fn all() -> Vec<Box<dyn Page>> {
     vec![
-        Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar),
+        Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar::default()),
         Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()),
     ]
 }

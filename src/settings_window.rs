@@ -91,6 +91,7 @@ pub enum Ask {
     Autostart(bool),
     TogglePin,
     AddCalendar(String),
+    ImportCalendar,
     ReadCalendars,
     OpenFile,
     OpenUrl(String),
@@ -502,7 +503,8 @@ impl SettingsWindow {
         rows.switch("option.show_meetings", None, s.show_meetings, Act::Flip(|s| &mut s.show_meetings));
         for (i, url) in s.calendars.iter().enumerate() {
             // only where it is: the whole link is as good as a password
-            let host = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest).split(['/', '?']).next().unwrap_or("");
+            let host = crate::calendar::file_name(url)
+                .unwrap_or_else(|| url.split_once("://").map_or(url.as_str(), |(_, rest)| rest).split(['/', '?']).next().unwrap_or(""));
             let label = t("calendar.remove");
             let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
             let (right, cy) = rows.row(&format!("{}. {host}", i + 1), None, None, w);
@@ -516,6 +518,10 @@ impl SettingsWindow {
         rows.ui.pill_button(rows.x + rows.w - w, rows.y + 4.0, 34.0, None, add, accent, Act::AddLink);
         rows.y += 34.0 + 12.0;
         rows.note(t("calendar.link_hint"));
+        let label = t("calendar.choose");
+        let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
+        let (right, cy) = rows.row(t("calendar.import"), Some(t("calendar.import_hint")), None, w);
+        rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(Ask::ImportCalendar));
         rows.note(&shown.calendars);
         if !s.calendars.is_empty() {
             let label = t("calendar.refresh");

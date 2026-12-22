@@ -23,6 +23,8 @@ pub enum Which {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Do {
     New,
+    /// A new one that is due then.
+    NewOn(f64),
     /// Change tasks, or tick them off again.
     Pen,
     Edit(u64),
@@ -208,9 +210,10 @@ impl Page for Tasks {
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {
         let Action::Tasks(what) = a else { return None };
         match what {
-            Do::New => {
+            Do::New | Do::NewOn(_) => {
                 let field = TextField::new(t("tasks.what"), false);
-                self.form = Some(Form { id: None, field, fresh: true, start: None, due: None });
+                let due = if let Do::NewOn(at) = what { Some(at) } else { None };
+                self.form = Some(Form { id: None, field, fresh: true, start: None, due });
             }
             Do::Edit(id) => {
                 let task = cx.tasks.get(id)?;
