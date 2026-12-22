@@ -141,6 +141,7 @@ pub enum AppEvent {
     Meetings(Vec<Meeting>),
     /// What is in the calendars in the weeks around this month.
     Month(chrono::NaiveDate, Vec<Event>),
+    Online(crate::online::Answer),
     /// A calendar file was taken over; its entry for the settings.
     CalendarFile(Result<String, String>),
     CalendarStatus(CalendarStatus),

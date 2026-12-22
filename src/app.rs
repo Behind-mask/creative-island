@@ -43,6 +43,7 @@ pub struct App {
     media_tx: Option<Sender<MediaCmd>>,
     volume_tx: Option<Sender<volume::Set>>,
     cal_tx: Option<Sender<calendar::Ask>>,
+    online_tx: Option<Sender<crate::online::Ask>>,
     tray: Option<Tray>,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
@@ -132,6 +133,7 @@ impl App {
             media_tx: None,
             volume_tx: None,
             cal_tx: None,
+            online_tx: None,
             tray: None,
             media: None,
             meetings: Vec::new(),
@@ -897,6 +899,10 @@ impl ApplicationHandler<AppEvent> for App {
                     self.island.touch();
                 }
             }
+            AppEvent::Online(a) => {
+                self.island.cx.answer(a);
+                self.island.touch();
+            }
             AppEvent::CalendarFile(Ok(entry)) => self.new_calendar(entry),
             AppEvent::CalendarFile(Err(e)) => self.announce(t("pick.failed"), &e, "calendar", ""),
             AppEvent::CalendarStatus(s) => {
@@ -976,6 +982,10 @@ impl ApplicationHandler<AppEvent> for App {
         let news = step.notice.is_some() || !bells.is_empty();
         for b in bells {
             self.island.ring(b, &mut self.text);
+        }
+        for ask in self.island.asks() {
+            let tx = self.online_tx.get_or_insert_with(|| crate::online::start(self.tx.clone()));
+            let _ = tx.send(ask);
         }
         if let Some(m) = self.island.wants_month().filter(|m| self.month != Some(*m)) {
             if let Some(c) = &self.cal_tx {

@@ -326,6 +326,14 @@ impl Island {
         self.dirty = true;
     }
 
+    /// Questions for web services, as many as there are now.
+    pub fn asks(&mut self) -> Vec<crate::online::Ask> {
+        if self.expanded {
+            self.cx.refresh(self.page);
+        }
+        std::mem::take(&mut self.cx.asks)
+    }
+
     /// The month the Calendar page (or Home) shows, while one of them is open.
     pub fn wants_month(&self) -> Option<chrono::NaiveDate> {
         let shows = self.expanded && matches!(self.page, PageId::Calendar | PageId::Home);
@@ -356,7 +364,7 @@ impl Island {
 
     fn fields(&mut self) -> Vec<&mut TextField> {
         let page = self.page;
-        self.pages.iter_mut().find(|p| p.id() == page).map(|p| p.fields()).unwrap_or_default()
+        self.pages.iter_mut().find(|p| p.id() == page).map(|p| p.fields(&self.cx)).unwrap_or_default()
     }
 
     fn typing_in(&mut self) -> Option<&mut TextField> {
@@ -380,7 +388,7 @@ impl Island {
 
     fn stop_typing(&mut self) {
         for p in &mut self.pages {
-            for f in p.fields() {
+            for f in p.fields(&self.cx) {
                 if f.focused {
                     f.focus(false);
                     self.dirty = true;

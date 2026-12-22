@@ -244,7 +244,7 @@ impl Page for Tasks {
         None
     }
 
-    fn fields(&mut self) -> Vec<&mut TextField> {
+    fn fields(&mut self, _cx: &Cx) -> Vec<&mut TextField> {
         self.form.iter_mut().map(|f| &mut f.field).collect()
     }
 

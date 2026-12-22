@@ -39,7 +39,7 @@ impl Page for Typing {
         self.line.frame_every().or(self.block.frame_every())
     }
 
-    fn fields(&mut self) -> Vec<&mut TextField> {
+    fn fields(&mut self, _cx: &Cx) -> Vec<&mut TextField> {
         vec![&mut self.line, &mut self.block]
     }
 

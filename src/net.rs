@@ -276,7 +276,6 @@ fn quoted(s: &str) -> String {
 }
 
 /// "name=value&..." for the end of an address.
-#[allow(dead_code)] // first used by weather, phase 2
 pub fn encode_query(pairs: &[(&str, &str)]) -> String {
     let enc = |s: &str| -> String {
         s.bytes().map(|b| match b {

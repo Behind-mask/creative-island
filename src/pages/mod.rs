@@ -6,11 +6,13 @@
 pub mod calendar;
 mod focus;
 mod music;
+mod place;
 mod reminder;
 mod tasks;
 #[cfg(test)]
 mod typing;
 mod water;
+mod weather;
 
 #[cfg(test)]
 pub use typing::Typing;
@@ -25,7 +27,9 @@ use crate::model::{MediaCmd, MediaInfo, Meeting};
 use crate::days;
 use crate::focus::{Countdown, Tab};
 use crate::note::Note;
+use crate::online::{Answer, Ask};
 use crate::pick::What;
+use crate::place::{Places, Search};
 use crate::remind::{self, Reminders};
 use crate::settings_window::Section;
 use crate::store::Store;
@@ -33,6 +37,7 @@ use crate::tasks::Tasks;
 use crate::ui::textfield::TextField;
 use crate::ui::{Rect, Ui};
 use crate::water::Water;
+use crate::weather::Weather;
 
 pub const PAGE: (f32, f32) = (690.0, 247.0);
 const MEETING_AHEAD: f64 = 12.0 * 3600.0; // meetings this far ahead are shown
@@ -143,6 +148,7 @@ pub enum Action {
     /// Begin a Pomodoro for this task.
     FocusOn(u64),
     TaskDone(u64, bool),
+    Place(place::Do),
     // on a reminder in the pill
     Snooze(remind::Kind),
     Dismiss,
@@ -181,6 +187,10 @@ pub struct Cx {
     pub note: Note,
     pub tasks: Tasks,
     pub remind: Reminders,
+    pub places: Places,
+    pub weather: Weather,
+    /// Questions for web services; the app takes them on.
+    pub asks: Vec<Ask>,
     /// Charge from 0 to 1 and whether it is charging; None without a battery.
     pub battery: Option<(f32, bool)>,
     /// From 0 to 1 and whether it is muted; None when the system does not say.
@@ -193,7 +203,7 @@ impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
-            remind: Reminders::default(), battery: None, volume: None, vinyl: true,
+            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), asks: Vec::new(), battery: None, volume: None, vinyl: true,
         }
     }
 
@@ -207,14 +217,50 @@ impl Cx {
         self.note.load(note);
         let (tasks, d) = Store::load("tasks", 1);
         self.tasks.load(tasks);
-        [a, b, c, d].into_iter().flatten().collect()
+        let (places, e) = Store::load("places", 1);
+        self.places.load(places);
+        let (weather, f) = Store::load("weather", 1);
+        self.weather.load(weather);
+        [a, b, c, d, e, f].into_iter().flatten().collect()
     }
 
     /// Bring the files up to date (each at most once a second). Returns what went wrong.
     pub fn keep(&mut self) -> Vec<String> {
         self.timer.remember(self.now, self.time);
         let now = self.now;
-        [self.timer.file().flush(now), self.water.file().flush(now), self.note.file().flush(now), self.tasks.file().flush(now)].into_iter().filter_map(Result::err).collect()
+        [self.timer.file().flush(now), self.water.file().flush(now), self.note.file().flush(now), self.tasks.file().flush(now),
+         self.places.file().flush(now), self.weather.file().flush(now)].into_iter().filter_map(Result::err).collect()
+    }
+
+    /// Ask for what the open page needs and is too old.
+    pub fn refresh(&mut self, page: PageId) {
+        let city = match page {
+            PageId::Weather => self.places.shown(),
+            PageId::Home => self.places.home(),
+            _ => None,
+        };
+        if let Some(p) = city.cloned() {
+            if self.weather.due(&p, self.time) {
+                self.asks.push(Ask::Weather(p));
+            }
+        }
+    }
+
+    /// A web service has answered.
+    pub fn answer(&mut self, a: Answer) {
+        match a {
+            Answer::Found(name, found) => {
+                if self.places.search == Search::Busy && self.places.text == name {
+                    self.places.search = found.map_or_else(Search::Failed, Search::Found);
+                }
+            }
+            Answer::Here(p) => {
+                if self.places.search == Search::Busy && self.places.text.is_empty() {
+                    self.places.search = p.map_or_else(Search::Failed, |p| Search::Found(vec![p]));
+                }
+            }
+            Answer::Weather(p, f) => self.weather.answer(self.now, self.time, &p, f),
+        }
     }
 
     /// What means the same on every page and on reminders. False: something else.
@@ -273,7 +319,7 @@ pub trait Page {
     fn left(&mut self, _cx: &mut Cx) {}
 
     /// Fields to type in. The one that is `focused` gets the keyboard.
-    fn fields(&mut self) -> Vec<&mut TextField> {
+    fn fields(&mut self, _cx: &Cx) -> Vec<&mut TextField> {
         Vec::new()
     }
 
@@ -297,7 +343,7 @@ pub trait Page {
 pub fn all() -> Vec<Box<dyn Page>> {
     vec![
         Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar::default()),
-        Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()),
+        Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()), Box::new(weather::Weather::new()),
     ]
 }
 

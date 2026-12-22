@@ -83,6 +83,19 @@ fn drag(r: &mut Run, label: &str, v: f32) -> Option<Outcome> {
     what
 }
 
+/// Two cities, and the weather in the first.
+fn cities(r: &mut Run) {
+    let (now, t) = (r.t, r.i.cx.time);
+    let place = |name: &str, lat: f64| crate::place::Place {
+        name: name.into(), district: "Kabupaten Gianyar".into(), region: "Bali".into(), country: "Indonesia".into(), code: "ID".into(),
+        lat, lon: 115.26, zone: "Asia/Makassar".into(), id: 7,
+    };
+    let home = place("Ubud", -8.51);
+    r.i.cx.places.set_home(now, home.clone());
+    r.i.cx.places.star(now, &place("Denpasar Selatan", -8.65));
+    r.i.cx.weather.answer(now, t, &home, Ok(crate::weather::tests::sample(home.day(t))));
+}
+
 /// The meetings are in the calendar, as an all-day event from the day before on.
 fn events(r: &mut Run, t: f64) {
     let e = |what: &Meeting, all_day| crate::model::Event { what: what.clone(), all_day };
@@ -563,6 +576,7 @@ fn page_gallery() {
     let m = |title: &str, start: f64, link: &str| Meeting { title: title.into(), start: t + start, end: t + start + 1800.0, link: link.into() };
     r.i.cx.meetings = vec![m("Team meeting", -300.0, "https://a.b"), m("Review of the December report with everyone from the office", 600.0, "https://a.b"), m("Evening workout", 9000.0, "")];
     events(&mut r, t);
+    cities(&mut r);
     r.i.cx.timer.start(r.t, 300.0);
     r.i.cx.battery = Some((0.84, false));
     r.i.volume(60.0, false, false);
@@ -595,6 +609,14 @@ fn page_gallery() {
     r.press(&crate::days::key(crate::days::date(t + 20.0 * 86400.0)));
     r.ms(50);
     save(&mut r, "calendar-other");
+    r.i.go(PageId::Weather);
+    r.ms(400);
+    r.press("Another city");
+    r.ms(100);
+    save(&mut r, "weather-cities");
+    r.press("Denpasar Selatan");
+    r.ms(100);
+    save(&mut r, "weather-loading");
     r.i.go(PageId::Tasks);
     let (now, t) = (r.t, r.i.cx.time);
     let list = [("Reply to client", None, Some(t + 7200.0)), ("Finish the report about the last quarter for everyone", None, Some(t - 4000.0)),
@@ -718,6 +740,7 @@ fn every_language_fits() {
         let m = |start: f64| Meeting { title: String::new(), start: t + start, end: t + start + 1800.0, link: "https://a.b".into() };
         r.i.cx.meetings = vec![m(-300.0), m(600.0), m(40_000.0)];
         events(&mut r, t);
+        cities(&mut r);
         r.i.cx.timer.start(r.t, 1500.0);
         look(&mut r, "busy");
         r.i.cx.timer.start_pomodoro(r.t, "");
@@ -1271,4 +1294,37 @@ fn a_task_for_a_day_of_the_calendar() {
     r.i.arrange_pages(&[], &["tasks".into()], "");
     r.ms(50);
     assert!(r.i.hits.iter().all(|h| h.label != "Task"), "no place to write it");
+}
+
+#[test]
+fn choosing_a_city() {
+    use crate::online::{Answer, Ask};
+    use crate::place::Place;
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::Weather);
+    r.ms(400);
+    assert!(r.i.asks().is_empty(), "nothing is asked before there is a city");
+    let caret = r.i.pages.iter_mut().find(|p| p.id() == PageId::Weather).unwrap();
+    caret.fields(&r.i.cx)[0].focus(true);
+    r.type_in("Ubud");
+    r.i.key(&Key::Named(winit::keyboard::NamedKey::Enter), None, ModifiersState::empty(), &mut NoClip, &mut r.text);
+    assert_eq!(r.i.asks(), [Ask::Find("Ubud".into())]);
+    let ubud = Place { name: "Ubud".into(), lat: -8.5, lon: 115.0, zone: "Asia/Makassar".into(), ..Place::default() };
+    r.i.cx.answer(Answer::Found("Ubu".into(), Ok(Vec::new())));
+    r.i.cx.answer(Answer::Found("Ubud".into(), Ok(vec![ubud.clone()])));
+    r.i.touch();
+    r.ms(50);
+    r.press("Keep with a star");
+    r.ms(50);
+    r.press("Ubud");
+    r.ms(50);
+    assert_eq!((r.i.cx.places.home(), r.i.cx.places.starred(&ubud)), (Some(&ubud), true));
+    assert_eq!(r.i.asks(), [Ask::Weather(ubud.clone())]);
+    assert!(r.i.asks().is_empty(), "once");
+    r.i.cx.answer(Answer::Weather(ubud, Err("no connection".into())));
+    r.i.touch();
+    r.ms(50);
+    r.press("Try again");
+    assert_eq!(r.i.asks().len(), 1);
 }

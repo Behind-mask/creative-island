@@ -107,7 +107,7 @@ impl Page for Reminder {
         None
     }
 
-    fn fields(&mut self) -> Vec<&mut TextField> {
+    fn fields(&mut self, _cx: &Cx) -> Vec<&mut TextField> {
         self.field.iter_mut().collect()
     }
 

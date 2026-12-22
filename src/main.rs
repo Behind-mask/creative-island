@@ -13,7 +13,9 @@ mod days;
 mod draw;
 mod focus;
 mod note;
+mod online;
 mod pick;
+mod place;
 mod remind;
 mod water;
 mod hotkeys;
@@ -38,6 +40,7 @@ mod timer;
 mod tray;
 mod ui;
 mod volume;
+mod weather;
 
 use winit::event_loop::EventLoop;
 
