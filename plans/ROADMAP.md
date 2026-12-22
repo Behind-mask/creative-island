@@ -187,6 +187,11 @@ Each plan owns its page file and model; 02-08 registers and joins them.
 | 02-07 Prayer | 1 | `pages/prayer.rs`, `prayer.rs` | myQuran v3 (v2 and v3 both answered; the v3 city id is a hash), JAKIM zones, month cache, manual mode, Open-Meteo for villages, BigDataCloud for detected location after consent, sounds | Tests on saved responses; after Isha comes tomorrow's Fajr |
 | 02-08 Home, joining | 2 | `pages/home.rs`, `pages/mod.rs`, `sysinfo.rs` | Daily, Work and wide layouts from shared models; CPU, RAM, battery. The clipboard tile joins in 03-05 | Snapshot test of every page; tap +200 ml on Home, Water agrees |
 
+Phase 2, 22 Dec 2026: built and tried on a private screen. Release build at rest 0.5 % CPU and 21.7 MB
+(over the 20 MB goal: for 08-02), Home and Calendar open 1.3 to 2 %, Music with the record more than the
+goal of 3 % (08-02). No adhan comes with the app: people choose a file of their own. Not tried on a
+Windows computer yet, only compiled for it.
+
 ### Phase 3: Connected features (after 2)
 | Plan | Wave | Files | What to do | Verify |
 |---|---|---|---|---|
