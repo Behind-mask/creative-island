@@ -242,6 +242,71 @@ fn closes_when_the_pointer_leaves_after_a_page_change() {
     assert_ne!(r.i.mode, Some(Mode::Open));
 }
 
+impl Run {
+    /// A finger down at `from`, up at `to` after `ms`. The pointer stays away, as on Windows.
+    fn finger(&mut self, from: (f32, f32), to: (f32, f32), ms: u64) -> Option<Outcome> {
+        assert!(self.i.finger_down(7, from, &mut self.text).is_none());
+        self.ms(ms);
+        self.i.finger_moves(7, to, &mut self.text);
+        self.i.finger_up(7, to)
+    }
+}
+
+#[test]
+fn a_finger_opens_turns_and_closes() {
+    let mut r = Run::new(Island::new());
+    r.ms(500);
+    let pill = (r.i.win.0 / 2.0, 12.0);
+    let (areas, beside) = r.i.click_areas();
+    assert!(!beside && areas.iter().any(|a| a.contains(pill.0, pill.1)), "ready before anything is near");
+    assert!(!areas.iter().any(|a| a.contains(pill.0 + 100.0, 12.0)), "beside it clicks go through");
+    r.finger(pill, pill, 60);
+    r.ms(2000);
+    assert_eq!((r.i.mode, r.i.page), (Some(Mode::Open), PageId::Home), "a tap opens it, and it stays");
+    // swipes
+    let mid = (r.i.win.0 / 2.0, 100.0);
+    r.finger(mid, (mid.0 - 120.0, 105.0), 100);
+    r.ms(1000);
+    assert_eq!((r.i.mode, r.i.page), (Some(Mode::Open), r.i.shown[1]));
+    r.finger(mid, (mid.0 + 120.0, 95.0), 100);
+    r.ms(1000);
+    assert_eq!((r.i.mode, r.i.page), (Some(Mode::Open), PageId::Home));
+    // a control, and an empty spot
+    let work = r.i.hits.iter().find(|h| h.label == "Work").unwrap().rect;
+    let at = (work.x + work.w / 2.0, work.y + work.h / 2.0);
+    assert!(matches!(r.finger(at, at, 60), Some(Outcome::Work(true))));
+    r.finger((mid.0, 30.0), (mid.0, 30.0), 60);
+    r.ms(1000);
+    assert_eq!(r.i.mode, Some(Mode::Open), "a tap beside a button does no harm");
+    // a second finger, and one the system took back
+    assert!(r.i.finger_down(1, at, &mut r.text).is_none());
+    assert!(r.i.finger_down(2, mid, &mut r.text).is_none() && r.i.finger_up(2, mid).is_none());
+    r.i.finger_off(1);
+    assert!(r.i.finger_up(1, at).is_none());
+    // up: closed
+    r.finger(mid, (mid.0, 20.0), 100);
+    r.ms(1000);
+    assert_ne!(r.i.mode, Some(Mode::Open));
+}
+
+#[test]
+fn a_finger_may_rest_on_the_pill() {
+    let mut r = Run::new(Island::new());
+    r.ms(500);
+    let pill = (r.i.win.0 / 2.0, 12.0);
+    assert!(r.i.finger_down(7, pill, &mut r.text).is_none());
+    r.i.set_pointer(Some(pill), r.t); // on Linux the pointer comes along
+    r.ms(800);
+    assert_eq!(r.i.mode, Some(Mode::Open), "opened under the finger");
+    let at = (r.i.win.0 / 2.0, 12.0);
+    r.i.finger_up(7, at);
+    rest(&mut r, at, 1500);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+    r.i.set_pointer(None, r.t); // a tap elsewhere
+    r.ms(1000);
+    assert_ne!(r.i.mode, Some(Mode::Open));
+}
+
 #[test]
 fn a_click_only_when_asked_so() {
     let mut r = Run::new(Island::new());

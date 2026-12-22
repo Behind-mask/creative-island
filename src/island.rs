@@ -49,12 +49,20 @@ const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
 const SAME_SPOT: f32 = 12.0; // a hand at rest moves the pointer less than this
+const SWIPE: f32 = 40.0; // a finger that goes this far turns the page
 const DONE_SHOWN: Duration = Duration::from_secs(60);
 const MEETING_SOON: f64 = 10.0 * 60.0;
 const WHEEL_REST: Duration = Duration::from_millis(250); // one page per turn of the wheel
 
 pub fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// A finger on the notch.
+struct Finger {
+    id: u64,
+    at: (f32, f32), // where it came down
+    opens: bool,    // it came down on the closed pill
 }
 
 /// The page changed under the pointer. Pages differ in size, so the pointer may be beside the new
@@ -149,6 +157,7 @@ pub struct Island {
     hover_since: Option<Instant>,
     leave_since: Option<Instant>,
     stay: Option<Stay>,
+    finger: Option<Finger>,
     hits: Vec<Hit<Action>>,
     held: Option<Hit<Action>>, // a slider that follows the pointer
     selecting: bool,           // the pointer selects text in a field
@@ -232,6 +241,7 @@ impl Island {
             hover_since: None,
             leave_since: None,
             stay: None,
+            finger: None,
             hits: Vec::new(),
             held: None,
             selecting: false,
@@ -751,7 +761,7 @@ impl Island {
             self.dirty = true;
         }
         self.summoned &= self.expanded && !self.inside;
-        let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.wants_keyboard();
+        let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.wants_keyboard();
         if self.expanded && (stays || self.mode != Some(Mode::Open)) {
             self.leave_since = None; // or a level or message is in its place: wait for it to end
         } else if self.expanded && !self.inside {
@@ -938,6 +948,30 @@ impl Island {
         self.hit_pill(x, y) || self.stay.as_ref().is_some_and(|s| s.same_spot(x, y))
     }
 
+    /// Where clicks and touches are for this (the rest is for the window below), and whether the
+    /// pointer is over the window but beside that.
+    pub fn click_areas(&self) -> (Vec<Rect>, bool) {
+        if self.mode.is_none() || self.alpha < 0.05 || self.content == Some(Mode::Glance) {
+            return (Vec::new(), false);
+        }
+        let (x, y, w, h, _) = self.pill_rect();
+        let on = self.pointer.is_some_and(|(x, y)| self.takes(x, y));
+        let mut all = vec![Rect::new(x, 0.0, w, y + h)];
+        if h < IDLE.1 - 2.0 {
+            // the slim pill is small for a finger. Not for the mouse: there it is as big as it looks
+            let big = Rect::new((self.win.0 - IDLE.0) / 2.0, 0.0, IDLE.0, self.top + IDLE.1);
+            if on || !self.pointer.is_some_and(|(x, y)| big.contains(x, y)) {
+                all[0] = big;
+            }
+        } else if y > 0.0 {
+            all[0] = Rect::new(x, y, w, h);
+        }
+        if let Some(s) = &self.stay {
+            all.push(Rect::new(s.at.0 - SAME_SPOT, s.at.1 - SAME_SPOT, SAME_SPOT * 2.0, SAME_SPOT * 2.0));
+        }
+        (all, self.pointer.is_some() && !on && !self.holding() && self.finger.is_none())
+    }
+
     fn on_old_page(&self, x: f32, y: f32) -> bool {
         self.stay.as_ref().is_some_and(|s| (x - self.win.0 / 2.0).abs() <= s.size.0 / 2.0 && (0.0..=s.size.1).contains(&y))
     }
@@ -1033,6 +1067,54 @@ impl Island {
         (std::mem::take(&mut self.selecting) | held, what)
     }
 
+    pub fn finger_down(&mut self, id: u64, at: (f32, f32), e: &mut TextEngine) -> Option<Outcome> {
+        if self.finger.is_some() {
+            return None; // one at a time
+        }
+        self.finger = Some(Finger { id, at, opens: self.content != Some(Mode::Open) });
+        self.press(at.0, at.1, false, e)
+    }
+
+    pub fn finger_moves(&mut self, id: u64, at: (f32, f32), e: &mut TextEngine) -> Option<Outcome> {
+        self.finger.as_ref().filter(|f| f.id == id)?;
+        self.pull(at.0, at.1, e)
+    }
+
+    /// Called off: the system took the touch for something else.
+    pub fn finger_off(&mut self, id: u64) {
+        if self.finger.take_if(|f| f.id == id).is_some() {
+            self.release(false);
+        }
+    }
+
+    /// The finger is up again: it moved a slider, swiped to another page or closed the notch
+    /// (upwards), or tapped.
+    pub fn finger_up(&mut self, id: u64, at: (f32, f32)) -> Option<Outcome> {
+        let f = self.finger.take_if(|f| f.id == id)?;
+        let (held, what) = self.release(true);
+        if held {
+            return what;
+        }
+        if f.opens && self.content == Some(Mode::Open) {
+            return None; // it opened while the finger rested on it
+        }
+        let (dx, dy) = (at.0 - f.at.0, at.1 - f.at.1);
+        if !f.opens && dx.hypot(dy) > SWIPE / 2.0 {
+            if dx.abs() >= SWIPE && dx.abs() > dy.abs() * 1.5 {
+                self.dirty = true;
+                self.turn(if dx < 0.0 { 1 } else { -1 });
+            } else if -dy >= SWIPE && !self.pinned {
+                self.expanded = false;
+                self.dirty = true;
+            }
+            return None; // it slid: no tap
+        }
+        let what = self.click(at.0, at.1, true);
+        // where touches don't move the pointer it isn't here: that must not close it at once
+        self.summoned |= f.opens && self.expanded && !self.inside;
+        what
+    }
+
     pub fn holding(&self) -> bool {
         self.held.is_some() || self.selecting
     }
@@ -1078,8 +1160,8 @@ impl Island {
                     }
                     return None;
                 }
-                if !self.pinned && (!self.hit_pill(x, y) || touch) {
-                    self.expanded = false; // a tap on an empty spot closes it again
+                if !self.pinned && !touch && !self.hit_pill(x, y) {
+                    self.expanded = false;
                 }
                 None
             }

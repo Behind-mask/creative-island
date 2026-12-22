@@ -685,7 +685,7 @@ impl App {
         }
     }
 
-    /// Where the pointer is; clicks go to the pill only while the pointer is on it.
+    /// Where the pointer is.
     /// Returns whether the pointer is near the window (then look again soon).
     fn poll_pointer(&mut self, now: Instant) -> bool {
         let Some((pos, scale)) = self.notch().map(|n| (n.pos, n.scale)) else { return false };
@@ -695,11 +695,6 @@ impl App {
         let inside_window = local.filter(|(x, y)| (0.0..win.0).contains(x) && (0.0..win.1).contains(y));
         self.island.set_pointer(inside_window, now);
         self.island.look_toward(local);
-        let on_pill = inside_window.is_some_and(|(x, y)| self.island.takes(x, y))
-            || self.island.holding();
-        if let Some(n) = self.notch_mut() {
-            n.click_through(!on_pill);
-        }
         local.is_some_and(|(x, y)| self.island.near(x, y))
     }
 
@@ -818,30 +813,20 @@ impl App {
             }
             WindowEvent::Touch(t) => {
                 let (x, y) = ((t.location.x / self.scale()) as f32, (t.location.y / self.scale()) as f32);
-                match t.phase {
-                    TouchPhase::Started => {
-                        let what = self.island.press(x, y, self.mods.shift_key(), &mut self.text);
-                        self.outcome(what);
-                    }
-                    TouchPhase::Moved => {
-                        let what = self.island.pull(x, y, &mut self.text);
-                        self.outcome(what);
-                    }
-                    TouchPhase::Ended => {
-                        let (held, what) = self.island.release(true);
-                        self.outcome(what);
-                        if !held {
-                            self.click(x, y, true);
-                        }
-                    }
+                let what = match t.phase {
+                    TouchPhase::Started => self.island.finger_down(t.id, (x, y), &mut self.text),
+                    TouchPhase::Moved => self.island.finger_moves(t.id, (x, y), &mut self.text),
+                    TouchPhase::Ended => self.island.finger_up(t.id, (x, y)),
                     TouchPhase::Cancelled => {
-                        self.island.release(false);
+                        self.island.finger_off(t.id);
+                        None
                     }
-                }
+                };
+                self.outcome(what);
             }
             WindowEvent::Resized(_) => {
                 if let Some(n) = self.notch() {
-                    n.click_through_again();
+                    n.click_areas_again();
                     if n.shown {
                         self.render(true);
                     }
@@ -1007,6 +992,10 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
         let mut step = self.island.step(now);
+        let (areas, beside) = self.island.click_areas();
+        if let Some(n) = self.notch_mut() {
+            n.click_areas(&areas, beside);
+        }
         let bells = std::mem::take(&mut step.bells);
         let prayer = bells.iter().any(|b| matches!(b.kind, crate::remind::Kind::Prayer(_)));
         let others = bells.iter().any(|b| !matches!(b.kind, crate::remind::Kind::Prayer(_)));
@@ -1067,7 +1056,7 @@ impl ApplicationHandler<AppEvent> for App {
                 n.window.set_visible(step.visible);
                 if step.visible {
                     platform::prepare_window(&n.window, Kind::Overlay); // some systems reset these when showing
-                    n.click_through_again();
+                    n.click_areas_again();
                 }
             }
         } else if step.redraw && shown {

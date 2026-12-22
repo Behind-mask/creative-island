@@ -15,7 +15,7 @@ is going on:
 | **Reminders** | to drink water, of a note of your own, of tasks and of prayer times, with buttons to answer them |
 
 Rest the pointer on the pill (or tap it) and it opens on one of its pages. Turn them with the
-arrows, the dots or the wheel:
+arrows, the dots or the wheel. On a touch screen, swipe left or right to turn them and up to close:
 
 | | |
 |---|---|

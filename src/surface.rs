@@ -46,7 +46,8 @@ pub struct Surface {
     /// How much was reserved at the top when `go_back` last looked.
     tried: Option<i32>,
     pub shown: bool,
-    click_through: bool,
+    areas: Vec<(i32, i32, u32, u32)>, // pixels
+    pointer_beside: bool,
 }
 
 impl Surface {
@@ -107,7 +108,8 @@ impl Surface {
             placed: None,
             tried: None,
             shown: false,
-            click_through: true,
+            areas: Vec::new(),
+            pointer_beside: false,
         }
     }
 
@@ -139,16 +141,22 @@ impl Surface {
         self.tried = Some(top);
     }
 
-    pub fn click_through(&mut self, on: bool) {
-        if on != self.click_through {
-            self.click_through = on;
-            platform::set_click_through(&self.window, on);
+    /// Where it takes clicks and touches (points: x, y, width, height); elsewhere they go to the
+    /// window below. `pointer_beside`: the pointer is over the window, but not on those.
+    pub fn click_areas(&mut self, areas: &[crate::ui::Rect], pointer_beside: bool) {
+        let px = |v: f32| (v as f64 * self.scale).round() as i32;
+        let areas: Vec<_> = areas.iter()
+            .map(|r| (px(r.x), px(r.y), px(r.w).max(0) as u32, px(r.h).max(0) as u32))
+            .collect();
+        if self.areas != areas || self.pointer_beside != pointer_beside {
+            (self.areas, self.pointer_beside) = (areas, pointer_beside);
+            self.click_areas_again();
         }
     }
 
-    /// The system forgot it: it goes by the size, and some reset it when the window shows.
-    pub fn click_through_again(&self) {
-        platform::set_click_through(&self.window, self.click_through);
+    /// The system forgot them: some reset them when the window shows.
+    pub fn click_areas_again(&self) {
+        platform::set_click_areas(&self.window, &self.areas, self.pointer_beside);
     }
 
     /// Paint and show it. `full`: send the whole window (it was just shown or exposed).
