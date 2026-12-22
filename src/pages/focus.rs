@@ -44,7 +44,7 @@ fn running(ui: &mut Ui<Action>, cx: &Cx, area: Rect, left: f64) {
         ui.round_button(Icon::Next, x, cy, 54.0, None, t("timer.skip"), Action::SkipPhase);
         x += 66.0;
     }
-    ui.round_button(Icon::Close, x, cy, 54.0, None, t("timer.cancel"), Action::CancelTimer);
+    ui.round_button(Icon::Stop, x, cy, 54.0, None, t("timer.cancel"), Action::CancelTimer);
     let w = ui.label(&mmss(left + 0.99), r, cy, BIG, true, rgb, None, Align::Right);
     let what = timer.pomodoro().map_or(t("timer").to_string(), |p| timer.phase_name(p));
     let room = r - w - 16.0 - x - 40.0;

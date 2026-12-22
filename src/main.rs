@@ -33,6 +33,7 @@ mod store;
 mod surface;
 mod sys;
 mod sysinfo;
+mod tasks;
 mod timer;
 mod tray;
 mod ui;

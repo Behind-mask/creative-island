@@ -7,6 +7,8 @@ mod calendar;
 mod focus;
 mod music;
 mod reminder;
+mod tasks;
+#[cfg(test)]
 mod typing;
 mod water;
 
@@ -25,6 +27,7 @@ use crate::pick::What;
 use crate::remind::{self, Reminders};
 use crate::settings_window::Section;
 use crate::store::Store;
+use crate::tasks::Tasks;
 use crate::ui::textfield::TextField;
 use crate::ui::{Rect, Ui};
 use crate::water::Water;
@@ -126,6 +129,10 @@ pub enum Action {
     Reminder(reminder::Do),
     Pick(What),
     Settings(Section),
+    Tasks(tasks::Do),
+    /// Begin a Pomodoro for this task.
+    FocusOn(u64),
+    TaskDone(u64, bool),
     // on a reminder in the pill
     Snooze(remind::Kind),
     Dismiss,
@@ -134,6 +141,8 @@ pub enum Action {
 /// What a click asks of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
+    /// For the shell: this page now.
+    GoTo(PageId),
     Media(MediaCmd),
     Volume(crate::volume::Set),
     OpenUrl(String),
@@ -155,6 +164,7 @@ pub struct Cx {
     pub timer: Countdown,
     pub water: Water,
     pub note: Note,
+    pub tasks: Tasks,
     pub remind: Reminders,
     /// Charge from 0 to 1 and whether it is charging; None without a battery.
     pub battery: Option<(f32, bool)>,
@@ -167,7 +177,7 @@ pub struct Cx {
 impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
-            now, time, media: None, meetings: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(),
+            now, time, media: None, meetings: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
             remind: Reminders::default(), battery: None, volume: None, vinyl: true,
         }
     }
@@ -180,14 +190,16 @@ impl Cx {
         self.water.load(water);
         let (note, c) = Store::load("reminder", 1);
         self.note.load(note);
-        [a, b, c].into_iter().flatten().collect()
+        let (tasks, d) = Store::load("tasks", 1);
+        self.tasks.load(tasks);
+        [a, b, c, d].into_iter().flatten().collect()
     }
 
     /// Bring the files up to date (each at most once a second). Returns what went wrong.
     pub fn keep(&mut self) -> Vec<String> {
         self.timer.remember(self.now, self.time);
         let now = self.now;
-        [self.timer.file().flush(now), self.water.file().flush(now), self.note.file().flush(now)].into_iter().filter_map(Result::err).collect()
+        [self.timer.file().flush(now), self.water.file().flush(now), self.note.file().flush(now), self.tasks.file().flush(now)].into_iter().filter_map(Result::err).collect()
     }
 
     /// What means the same on every page and on reminders. False: something else.
@@ -197,6 +209,11 @@ impl Cx {
                 self.water.drink(self.now, self.time);
                 self.remind.forget(remind::Kind::Water);
             }
+            Action::FocusOn(id) => {
+                let name = self.tasks.get(*id).map(|t| t.text.clone()).unwrap_or_default();
+                self.timer.start_pomodoro(self.now, &name);
+            }
+            Action::TaskDone(id, on) => self.tasks.set_done(self.now, self.time, *id, *on),
             Action::Snooze(k) => self.remind.snooze(*k, self.time),
             Action::Dismiss => {}
             _ => return false,
@@ -263,14 +280,10 @@ pub trait Page {
 
 /// The pages that exist.
 pub fn all() -> Vec<Box<dyn Page>> {
-    let mut all: Vec<Box<dyn Page>> = vec![
+    vec![
         Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar),
-        Box::new(reminder::Reminder::new()),
-    ];
-    if std::env::var_os("CREATIVE_ISLAND_TRY_TYPING").is_some() {
-        all.push(Box::new(typing::Typing::new()));
-    }
-    all
+        Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()),
+    ]
 }
 
 /// The pages to show: `order` first, then the ones it does not name, without `hidden`.

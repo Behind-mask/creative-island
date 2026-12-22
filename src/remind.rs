@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use crate::days;
 use crate::draw::{Icon, Rgb};
-use crate::i18n::{t, tf};
-use crate::pages::{Action, Cx};
+use crate::i18n::{t, tf, tn};
+use crate::pages::{clock_time, Action, Cx, PageId};
 use crate::ui::theme::rgb;
 
 pub const SNOOZE: f64 = 600.0;
@@ -16,6 +16,11 @@ pub const SNOOZE: f64 = 600.0;
 pub enum Kind {
     Water,
     Note,
+    /// A task begins, or is due.
+    Start(u64),
+    Due(u64),
+    /// Several of them at once.
+    Tasks,
 }
 
 /// The hours in which repeating reminders may come, in minutes after midnight. They may go
@@ -76,9 +81,12 @@ impl Reminders {
     }
 }
 
-fn bell(cx: &Cx, kind: Kind) -> Bell {
+/// None: that is over by now.
+fn bell(cx: &Cx, kind: Kind) -> Option<Bell> {
     let snooze = (t("remind.snooze"), Action::Snooze(kind));
-    match kind {
+    let task = |id: u64| cx.tasks.get(id).filter(|t| t.done.is_none());
+    let green = rgb(0x1F9D55);
+    Some(match kind {
         Kind::Water => Bell {
             kind,
             icon: Icon::Drop,
@@ -95,13 +103,50 @@ fn bell(cx: &Cx, kind: Kind) -> Bell {
             body: tf("reminder.repeats", &[("time", &crate::i18n::duration(cx.note.minutes() as f64 * 60.0))]),
             buttons: vec![snooze, (t("done"), Action::Dismiss)],
         },
-    }
+        Kind::Start(id) => Bell {
+            kind,
+            icon: Icon::Check,
+            colour: green,
+            title: task(id)?.text.clone(),
+            body: t("tasks.begins").into(),
+            buttons: vec![snooze, (t("page.focus"), Action::FocusOn(id))],
+        },
+        Kind::Due(id) => {
+            let task = task(id)?;
+            let at = task.due.unwrap_or(cx.time);
+            let late = cx.time - at > 60.0;
+            Bell {
+                kind,
+                icon: Icon::Check,
+                colour: green,
+                title: task.text.clone(),
+                body: if late { tf("tasks.was_due", &[("time", &clock_time(at))]) } else { t("tasks.is_due").into() },
+                buttons: vec![snooze, (t("done"), Action::TaskDone(id, true))],
+            }
+        }
+        Kind::Tasks => {
+            let late: Vec<&str> = cx.tasks.list(cx.time).into_iter()
+                .filter(|t| t.done.is_none() && t.due.is_some_and(|d| d <= cx.time)).map(|t| t.text.as_str()).collect();
+            if late.is_empty() {
+                return None;
+            }
+            Bell {
+                kind,
+                icon: Icon::Check,
+                colour: green,
+                title: tn("tasks.are_due", late.len() as u64),
+                body: late.join(", "),
+                buttons: vec![snooze, (t("tasks.show"), Action::GoTo(PageId::Tasks))],
+            }
+        }
+    })
 }
 
 /// When each kind is due, by its own plan.
 fn planned(cx: &Cx) -> Vec<(Kind, f64)> {
     let h = &cx.remind.hours;
-    cx.water.next(h).map(|at| (Kind::Water, at)).into_iter().chain(cx.note.next().map(|at| (Kind::Note, at))).collect()
+    cx.water.next(h).map(|at| (Kind::Water, at)).into_iter().chain(cx.note.next().map(|at| (Kind::Note, at)))
+        .chain(cx.tasks.untold().map(|(id, due, at)| (if due { Kind::Due(id) } else { Kind::Start(id) }, at))).collect()
 }
 
 /// The reminders whose time has come. Asking again gives nothing until they are due again.
@@ -116,10 +161,20 @@ pub fn due(cx: &mut Cx) -> Vec<Bell> {
         match k {
             Kind::Water => cx.water.rung(time),
             Kind::Note => cx.note.rung(cx.now, time, &cx.remind.hours),
+            Kind::Start(id) => cx.tasks.told(cx.now, id, false),
+            Kind::Due(id) => cx.tasks.told(cx.now, id, true),
+            Kind::Tasks => {}
         }
-        if !quiet {
+        if !quiet || !matches!(k, Kind::Water | Kind::Note) {
             kinds.push(k);
         }
+    }
+    // a task that is due by now need not begin first; several due ones make one reminder
+    let over = |k: &Kind| matches!(k, Kind::Start(id) if kinds.contains(&Kind::Due(*id)));
+    let mut kinds: Vec<Kind> = kinds.iter().copied().filter(|k| !over(k)).collect();
+    if kinds.iter().filter(|k| matches!(k, Kind::Due(_))).count() > 1 {
+        kinds.retain(|k| !matches!(k, Kind::Due(_)));
+        kinds.push(Kind::Tasks);
     }
     let back: Vec<Kind> = cx.remind.snoozed.iter().filter(|(_, at)| **at <= time).map(|(k, _)| *k).collect();
     for k in back {
@@ -128,7 +183,7 @@ pub fn due(cx: &mut Cx) -> Vec<Bell> {
             kinds.push(k);
         }
     }
-    kinds.into_iter().map(|k| bell(cx, k)).collect()
+    kinds.into_iter().filter_map(|k| bell(cx, k)).collect()
 }
 
 /// When to ask again (Unix time).
@@ -214,6 +269,26 @@ mod tests {
         c.remind.snooze(Kind::Water, c.time);
         c.act(&Action::Drink);
         assert_eq!(at(&mut c, noon + 3600.0 + 2.0 * SNOOZE), []);
+    }
+
+    #[test]
+    fn tasks_say_when() {
+        let (mut c, noon) = cx();
+        c.water.remind = false;
+        let add = |c: &mut Cx, start: Option<f64>, due: f64| c.tasks.save(c.now, noon, None, "x", start.map(|h| noon + h * 3600.0), Some(noon + due * 3600.0));
+        let a = add(&mut c, Some(1.0), 11.0);
+        assert_eq!(wake(&c), Some(noon + 3600.0));
+        assert_eq!(at(&mut c, noon + 3600.0), [Kind::Start(a)]);
+        assert_eq!(at(&mut c, noon + 11.0 * 3600.0), [Kind::Due(a)], "at night, too: someone chose the time");
+        c.remind.snooze(Kind::Due(a), c.time);
+        c.act(&Action::TaskDone(a, true));
+        assert_eq!(at(&mut c, noon + 12.0 * 3600.0), [], "done meanwhile");
+        let (b, _) = (add(&mut c, Some(20.0), 21.0), add(&mut c, None, 22.0));
+        assert_eq!(at(&mut c, noon + 20.0 * 3600.0), [Kind::Start(b)]);
+        c.time = noon + 30.0 * 3600.0;
+        let all = due(&mut c);
+        assert_eq!((all.len(), all[0].title.as_str(), all[0].body.as_str()), (1, "2 tasks are due", "x, x"));
+        assert_eq!(at(&mut c, noon + 31.0 * 3600.0), []);
     }
 
     #[test]

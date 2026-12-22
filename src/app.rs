@@ -706,7 +706,7 @@ impl App {
             }
             Some(Outcome::Settings(s)) => self.show_section = Some(s),
             Some(Outcome::Pick(what)) => crate::pick::start(what, self.tx.clone()),
-            None => {}
+            Some(Outcome::GoTo(_)) | None => {} // (the island did it)
         }
     }
 

@@ -92,6 +92,9 @@ pub enum Icon {
     Snow,
     Storm,
     Fog,
+    Pen,
+    Star(bool), // filled
+    Stop,
 }
 
 impl Icon {
@@ -300,7 +303,7 @@ impl TextEngine {
 
 /// cosmic-text 0.19 loses what stands before the first letter of a line from right to left
 /// ("5 دقائق"): with a mark that has no width such a line begins with a letter of its own.
-fn marked(s: &str) -> Cow<'_, str> {
+pub fn marked(s: &str) -> Cow<'_, str> {
     const MARK: char = '\u{200f}';
     let rtl = |c: char| matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}');
     let other_first = s.chars().next().is_some_and(|c| !c.is_alphabetic() && c != MARK);
@@ -855,6 +858,19 @@ impl<'a> Painter<'a> {
                 self.stroke(rounded(x + 4.0 * k, y + 1.4 * k, 8.0 * k, 13.2 * k, 1.8 * k), 1.5 * k, rgb, a);
                 self.stroke(lines(&[&[(7.2, 12.2), (8.8, 12.2)]]), 1.2 * k, rgb, a);
             }
+            Icon::Pen => {
+                self.fill(poly(&[(10.6, 2.4), (13.6, 5.4), (5.4, 13.6), (1.8, 14.2), (2.4, 10.6)]), rgb, a);
+                self.stroke(lines(&[&[(12.4, 1.9), (14.1, 3.6)]]), 1.8 * k, rgb, a);
+            }
+            Icon::Star(full) => {
+                let pts: Vec<(f32, f32)> = (0..10).map(|i| {
+                    let (s, c) = (i as f32 * 36.0 - 90.0).to_radians().sin_cos();
+                    let r = if i % 2 == 0 { 7.0 } else { 3.1 };
+                    (8.0 + r * c, 8.5 + r * s)
+                }).collect();
+                if full { self.fill(poly(&pts), rgb, a) } else { self.stroke(poly(&pts), 1.3 * k, rgb, a) }
+            }
+            Icon::Stop => self.round_rect(x + 2.6 * k, y + 2.6 * k, 10.8 * k, 10.8 * k, 2.2 * k, rgb, a),
             Icon::Heart => self.fill(curve((8.0, 14.2), &[
                 [(2.0, 9.6), (1.2, 7.0), (1.2, 5.2)], [(1.2, 3.0), (2.8, 1.8), (4.5, 1.8)],
                 [(6.0, 1.8), (7.3, 2.6), (8.0, 4.0)], [(8.7, 2.6), (10.0, 1.8), (11.5, 1.8)],

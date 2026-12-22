@@ -10,7 +10,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::widgets::line_height;
 use super::{Rect, Ui};
-use crate::draw::{pt, Align, TextEngine};
+use crate::draw::{marked, pt, Align, TextEngine};
 
 const SIZE: f32 = 10.5;
 const PAD: (f32, f32) = (12.0, 7.0);
@@ -372,6 +372,46 @@ impl TextField {
         if self.multi { self.rect.y + PAD.1 } else { self.rect.y + (self.rect.h - line_height(SIZE)) / 2.0 }
     }
 
+    /// Do something with the picture of the text while the lines that need it begin with
+    /// the mark of `draw::marked`. The text itself never has it.
+    fn with_marks(&mut self, f: impl FnOnce(&mut Self)) {
+        let lines: Vec<(usize, usize)> = self.ed.with_buffer(|b| {
+            b.lines.iter().enumerate().map(|(i, l)| (i, marked(l.text()).len() - l.text().len())).filter(|(_, n)| *n > 0).collect()
+        });
+        if lines.is_empty() {
+            return f(self);
+        }
+        let shift = |f: &mut Self, on: bool| {
+            let to = |mut c: Cursor| {
+                if let Some((_, n)) = lines.iter().find(|(i, _)| *i == c.line) {
+                    c.index = if on { c.index + n } else { c.index.saturating_sub(*n) };
+                }
+                c
+            };
+            f.ed.set_cursor(to(f.ed.cursor()));
+            f.ed.set_selection(match f.ed.selection() {
+                Selection::None => Selection::None,
+                Selection::Normal(c) => Selection::Normal(to(c)),
+                Selection::Line(c) => Selection::Line(to(c)),
+                Selection::Word(c) => Selection::Word(to(c)),
+            });
+        };
+        let (cursor, selection) = (self.ed.cursor(), self.ed.selection());
+        for (i, _) in &lines {
+            let text = self.line(*i);
+            let mark = &marked(&text)[..marked(&text).len() - text.len()];
+            self.ed.insert_at(Cursor::new(*i, 0), mark, None);
+        }
+        self.ed.set_cursor(cursor);
+        self.ed.set_selection(selection);
+        shift(self, true);
+        f(self);
+        shift(self, false);
+        for (i, n) in &lines {
+            self.ed.delete_range(Cursor::new(*i, 0), Cursor::new(*i, *n));
+        }
+    }
+
     /// The button goes down on it: twice for a word, three times for a line.
     pub fn press(&mut self, x: f32, y: f32, shift: bool, now: Instant, e: &mut TextEngine) {
         self.ready(e);
@@ -383,12 +423,15 @@ impl TextField {
         };
         self.click = Some((now, x, y, count));
         let (x, y) = self.inside(x, y);
-        let fonts = e.for_editing().0;
-        self.ed.action(fonts, match count {
+        let act = match count {
             2 => Action::DoubleClick { x, y },
             3 => Action::TripleClick { x, y },
             _ if shift => Action::Drag { x, y },
             _ => Action::Click { x, y },
+        };
+        self.with_marks(|f| {
+            f.ed.shape_as_needed(e.for_editing().0, false);
+            f.ed.action(e.for_editing().0, act);
         });
         self.whole_letter(Motion::Left);
     }
@@ -396,7 +439,10 @@ impl TextField {
     /// The pointer moves with the button down.
     pub fn drag(&mut self, x: f32, y: f32, e: &mut TextEngine) {
         let (x, y) = self.inside(x, y);
-        self.ed.action(e.for_editing().0, Action::Drag { x, y });
+        self.with_marks(|f| {
+            f.ed.shape_as_needed(e.for_editing().0, false);
+            f.ed.action(e.for_editing().0, Action::Drag { x, y });
+        });
         self.whole_letter(Motion::Left);
         self.blink = None;
     }
@@ -425,6 +471,17 @@ impl TextField {
             self.ed.set_cursor(end);
             end
         });
+        self.with_marks(|f| f.picture(ui, (x, y, w, h), now, composing.map(|_| real.0)));
+        if let Some(end) = composing {
+            self.ed.delete_range(real.0, end);
+            self.ed.set_cursor(real.0);
+            self.ed.set_selection(real.1);
+        }
+    }
+
+    /// `composing`: where the text from an input method begins.
+    fn picture<A>(&mut self, ui: &mut Ui<A>, (x, y, w, h): (f32, f32, f32, f32), now: Instant, composing: Option<Cursor>) {
+        let (s, t) = (self.scale, *ui.theme);
         self.ed.shape_as_needed(ui.p.text.for_editing().0, false);
 
         // on one line the caret is always in view
@@ -441,9 +498,9 @@ impl TextField {
             ui.p.text(&self.placeholder, x, y, SIZE, false, t.dim, ui.a, Some(w), Align::Left);
         }
         ui.p.editor(&mut self.ed, (x, y, w, h), self.scroll, t.text, t.accents.control, ui.a);
-        if composing.is_some() {
+        if let Some(from) = composing {
             // a line under it
-            let from = self.at(real.0);
+            let from = self.at(from);
             if from.1 == caret.1 {
                 let (a, b) = (from.0.min(caret.0) as f32, from.0.max(caret.0) as f32);
                 let left = (x + (a - self.scroll) / s).max(x);
@@ -457,11 +514,6 @@ impl TextField {
             if on && c.y + c.h <= y + h + 1.0 {
                 ui.p.round_rect(c.x, c.y + 2.0, c.w, c.h - 4.0, 0.0, t.text, ui.a);
             }
-        }
-        if let Some(end) = composing {
-            self.ed.delete_range(real.0, end);
-            self.ed.set_cursor(real.0);
-            self.ed.set_selection(real.1);
         }
     }
 
@@ -564,6 +616,31 @@ mod tests {
         assert_eq!(t.index(), word.len() - 2);
         t.key(Left, NONE).key(Backspace, NONE);
         assert_eq!(t.f.text(), "سلا");
+    }
+
+    /// cosmic-text 0.19 loses the number at the beginning of such a line.
+    #[test]
+    fn a_number_before_arabic_is_drawn() {
+        use tiny_skia::Pixmap;
+        let ink = |s: &str, press: Option<f32>| {
+            let mut t = T::new(false);
+            t.typed(s);
+            t.f.focus(false);
+            let (mut pm, th) = (Pixmap::new(300, 40).unwrap(), crate::ui::theme::Theme::dark());
+            let r = Rect::new(0.0, 0.0, 300.0, 40.0);
+            let mut p = crate::draw::Painter::new(pm.as_mut(), 1.0, &mut t.e);
+            t.f.draw(&mut Ui::<()>::new(&mut p, &th, 1.0, None), r, Instant::now());
+            assert_eq!((t.f.text().as_str(), t.index()), (s, s.len()), "unchanged");
+            if let Some(x) = press {
+                t.f.press(x, 20.0, false, Instant::now(), &mut t.e);
+            }
+            let wide = (0..300).rev().find(|x| (12..28).any(|y| pm.pixel(*x, y).unwrap().red() > 150)).unwrap_or(0);
+            (wide, t.index())
+        };
+        let (short, _) = ink("دقائق", None);
+        let (long, at) = ink("57 دقائق", Some(290.0));
+        assert!(long > short + 12, "{short} {long}");
+        assert_eq!(at, 0, "the line begins at the right");
     }
 
     #[test]

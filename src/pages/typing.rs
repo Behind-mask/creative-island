@@ -1,5 +1,4 @@
-//! Only to try typing until the first page that needs it is there (Tasks, whose place it
-//! takes): shown when CREATIVE_ISLAND_TRY_TYPING is set.
+//! For the tests of the keyboard: a page with a field of one line and one of several.
 
 use std::time::Duration;
 

@@ -227,6 +227,20 @@ pub fn decimal(v: f64) -> String {
     if matches!(current(), Lang::Id | Lang::Ru | Lang::Es | Lang::Pt) { s.replace('.', ",") } else { s }
 }
 
+/// A day close by: "Today", "Tomorrow", else "Thu 24 Dec".
+pub fn near_day(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    match (d - today).num_days() {
+        0 => t("today").into(),
+        1 => t("tomorrow").into(),
+        _ => {
+            let weekday = t(&format!("weekday.{}", d.weekday().num_days_from_monday()));
+            let month = t(&format!("month.{}", d.month()));
+            tf("date.short", &[("weekday", weekday), ("day", &d.day().to_string()), ("month", month)])
+        }
+    }
+}
+
 /// A day, the way it stands in the notch's header: "Tue 22 Dec 2026".
 pub fn date(d: &impl chrono::Datelike) -> String {
     let weekday = t(&format!("weekday.{}", d.weekday().num_days_from_monday()));

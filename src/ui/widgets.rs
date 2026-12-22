@@ -20,6 +20,13 @@ impl<A> Ui<'_, '_, A> {
         self.p.round_rect(r.x, r.y, r.w, r.h, radius, c, self.a);
     }
 
+    /// The same in the middle of `cx`, smaller where it would not fit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn small(&mut self, s: &str, cx: f32, cy: f32, size: f32, rgb: Rgb, w: f32) -> f32 {
+        let size = (size * (w - 1.0) / self.p.text_width(s, size, false).max(1.0)).clamp(6.0, size);
+        self.label(s, cx, cy, size, false, rgb, Some(w), Align::Center)
+    }
+
     /// A plain button.
     pub fn button(&mut self, r: Rect, label: &str, act: A) {
         self.surface(r, (r.h / 2.0).min(10.0));

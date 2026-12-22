@@ -55,8 +55,18 @@ impl Run {
         assert_eq!(self.i.mode, Some(Mode::Open));
     }
 
+    fn type_in(&mut self, s: &str) {
+        for c in s.split_inclusive(|_| true) {
+            self.i.key(&Key::Character(c.into()), Some(c), ModifiersState::empty(), &mut NoClip, &mut self.text);
+        }
+    }
+
     fn press(&mut self, label: &str) -> Option<Outcome> {
-        let r = self.i.hits.iter().find(|h| h.label == label).unwrap_or_else(|| panic!("no {label}")).rect;
+        self.press_nth(label, 0)
+    }
+
+    fn press_nth(&mut self, label: &str, n: usize) -> Option<Outcome> {
+        let r = self.i.hits.iter().filter(|h| h.label == label).nth(n).unwrap_or_else(|| panic!("no {label}")).rect;
         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         assert!(self.i.press(x, y, false, &mut self.text).is_none());
         assert!(!self.i.release(true).0);
@@ -568,6 +578,26 @@ fn page_gallery() {
     save(&mut r, "reminder-edit");
     r.i.cx.note.set(r.t, r.i.cx.time, |n| n.on = false);
     r.i.stop_typing();
+    r.i.go(PageId::Tasks);
+    let (now, t) = (r.t, r.i.cx.time);
+    let list = [("Reply to client", None, Some(t + 7200.0)), ("Finish the report about the last quarter for everyone", None, Some(t - 4000.0)),
+                ("Buy milk", None, None), ("Call grandma", Some(t + 90_000.0), None), ("Water the plants", None, Some(t + 2.0 * 86400.0))];
+    for (text, start, due) in list {
+        r.i.cx.tasks.save(now, t, None, text, start, due);
+    }
+    r.i.cx.act(&Action::TaskDone(3, true));
+    r.i.cx.act(&Action::TaskDone(1, true));
+    r.ms(500);
+    save(&mut r, "tasks-list");
+    r.press("More tasks");
+    r.press("Change tasks");
+    r.ms(100);
+    save(&mut r, "tasks-pen");
+    r.press("Edit");
+    r.ms(100);
+    save(&mut r, "tasks-form");
+    r.press("Cancel");
+    r.ms(50);
     r.i.go(PageId::Music);
     r.i.set_theme(crate::ui::theme::Theme::light());
     r.ms(500);
@@ -637,6 +667,27 @@ fn every_language_fits() {
             }
         };
         look(&mut r, "empty");
+        r.i.go(PageId::Tasks);
+        r.ms(50);
+        r.press(i18n::t("tasks.new"));
+        r.ms(50);
+        r.type_in("abc");
+        for _ in 0..2 {
+            // (the second time the first one has a day already)
+            r.press_nth(i18n::t("more"), 0);
+            r.ms(50);
+            r.press_nth(i18n::t("more"), 3);
+            r.ms(50);
+        }
+        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+        r.press(i18n::t("tasks.save"));
+        r.ms(50);
+        r.press(i18n::t("tasks.change"));
+        r.ms(50);
+        r.press(i18n::t("tasks.edit"));
+        r.ms(50);
+        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+        r.press(i18n::t("tasks.cancel"));
         r.i.go(PageId::Reminder);
         r.ms(50);
         r.press(i18n::t("reminder.change"));
@@ -1114,9 +1165,7 @@ fn a_reminder_waits_while_someone_types() {
     r.press("Change the note");
     r.ms(50);
     r.i.cx.remind.snooze(remind::Kind::Water, r.i.cx.time - remind::SNOOZE);
-    for c in ["S", "i", "t"] {
-        r.i.key(&Key::Character(c.into()), Some(c), ModifiersState::empty(), &mut NoClip, &mut r.text);
-    }
+    r.type_in("Sit");
     r.ms(500);
     assert_eq!(r.i.mode, Some(Mode::Open));
     r.press("Done");
@@ -1135,4 +1184,46 @@ impl Clip for NoClip {
         None
     }
     fn set(&mut self, _: String) {}
+}
+
+#[test]
+fn a_task_from_writing_to_deleting() {
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::Tasks);
+    let press = |r: &mut Run, label: &str| {
+        r.ms(50);
+        let out = r.press(label);
+        r.ms(50);
+        out
+    };
+    r.ms(400);
+    press(&mut r, "New task");
+    press(&mut r, "Save"); // nothing is written yet
+    r.type_in("Write the report");
+    r.press_nth("More", 1); // due: the next full hour
+    press(&mut r, "Save");
+    let task = |r: &Run| r.i.cx.tasks.list(r.i.cx.time).first().map(|t| (*t).clone()).unwrap();
+    let due = task(&r).due.unwrap();
+    assert!(due > r.i.cx.time && due <= r.i.cx.time + 3600.0 && due % 3600.0 == 0.0);
+    press(&mut r, "Change tasks");
+    press(&mut r, "Edit");
+    assert_eq!(r.i.typing_in().unwrap().text(), "Write the report");
+    r.type_in(" now");
+    r.press_nth("More", 1); // a day later
+    r.i.key(&Key::Named(winit::keyboard::NamedKey::Enter), None, ModifiersState::empty(), &mut NoClip, &mut r.text);
+    assert_eq!((task(&r).text.as_str(), task(&r).due), ("Write the report now", Some(due + 86400.0)));
+    press(&mut r, "Change tasks");
+    press(&mut r, "Write the report now");
+    assert!(task(&r).done.is_some());
+    press(&mut r, "Write the report now");
+    assert!(task(&r).done.is_none());
+    press(&mut r, "Focus"); // (the page's dot has that name, too: it comes last)
+    r.ms(400);
+    assert_eq!((r.i.page(), r.i.cx.timer.name.as_str()), (PageId::Focus, "Write the report now"));
+    r.i.go(PageId::Tasks);
+    r.ms(400);
+    press(&mut r, "Change tasks");
+    press(&mut r, "Delete");
+    assert!(r.i.cx.tasks.list(r.i.cx.time).is_empty());
 }

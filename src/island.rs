@@ -734,12 +734,14 @@ impl Island {
         }
         self.dirty |= self.idle.step(now);
         let (battery, timer) = (self.cx.battery.is_some(), self.cx.timer.timer.is_some());
+        let tasks = self.fullscreen && self.cx.tasks.count(self.cx.time).1 > 0;
         let water = self.fullscreen && self.cx.water.used(self.cx.time);
         self.dirty |= self.idle.step_glance(now, self.fullscreen && self.clock && self.glances, |g| match g {
             Glance::Time => true,
             Glance::Battery => battery,
             Glance::Focus => timer,
             Glance::Water => water,
+            Glance::Tasks => tasks,
         });
 
         let (mode, size) = self.decide(now);
@@ -1015,6 +1017,10 @@ impl Island {
             Some(Mode::Event) => {
                 let what = hit_at(&self.hits, x, y).map(|h| h.action(x, y));
                 self.event = None;
+                if let Some(Action::GoTo(p)) = what {
+                    self.open();
+                    self.page = p;
+                }
                 self.act(what?)
             }
             _ if self.cx.timer.done.is_some() => {
@@ -1043,6 +1049,10 @@ impl Island {
                 let out = self.pages[i].act(a, &mut self.cx);
                 if matches!(out, Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Pick(_))) {
                     self.expanded = false;
+                }
+                if let Some(Outcome::GoTo(p)) = out {
+                    self.go(p);
+                    return None;
                 }
                 return out;
             }
@@ -1246,6 +1256,10 @@ impl Island {
             (Some(Glance::Focus), _, Some(left)) => {
                 let (icon, rgb) = self.timer_look();
                 with_icon(p, icon, &mmss(left + 0.99), rgb)
+            }
+            (Some(Glance::Tasks), _, _) => {
+                let (done, all) = self.cx.tasks.count(self.cx.time);
+                with_icon(p, Icon::Check, &format!("{done}/{all}"), th.good)
             }
             (Some(Glance::Water), _, _) => {
                 with_icon(p, Icon::Drop, &self.cx.water.litres(self.cx.water.today(self.cx.time)), th.text)
