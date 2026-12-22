@@ -382,7 +382,7 @@ impl SettingsWindow {
             }
             let ((name, icon), cy) = (s.look(), r.y + r.h / 2.0);
             ui.p.icon(icon, r.x + 11.0, cy - 8.0, 16.0, if on { th.accents.control } else { th.dim }, 1.0);
-            ui.label(t(name), r.x + 38.0, cy, 10.0, on, th.text, Some(r.w - 46.0), Align::Left);
+            name_in(&mut ui, t(name), r.x + 38.0, cy, 10.0, on, r.w - 46.0);
             ui.click(r, t(name), Act::Go(s));
         }
         self.hits = std::mem::take(&mut ui.hits);
@@ -581,6 +581,13 @@ impl Rows<'_, '_, '_> {
     }
 }
 
+/// A name in a place of fixed width: a little smaller where the system's font is a wide one.
+/// It is measured in bold, so that choosing it does not change its size.
+fn name_in(ui: &mut Ui<Act>, name: &str, x: f32, cy: f32, size: f32, bold: bool, w: f32) {
+    let fits = size * (w - 1.0) / ui.p.text_width(name, size, true).max(1.0);
+    ui.label(name, x, cy, fits.clamp(8.0, size), bold, ui.theme.text, Some(w), Align::Left);
+}
+
 fn general(rows: &mut Rows, shown: &Shown) {
     let s = shown.settings;
     rows.heading(t("language"));
@@ -600,7 +607,7 @@ fn general(rows: &mut Rows, shown: &Shown) {
             Some(l) => flag(rows.ui.p, l, r.x + 12.0, cy - 8.0),
             None => rows.ui.p.icon(Icon::Translate, r.x + 16.0, cy - 8.0, 16.0, th.dim, 1.0),
         }
-        rows.ui.label(name, r.x + 46.0, cy, 9.5, on, th.text, Some(r.w - 76.0), Align::Left);
+        name_in(rows.ui, name, r.x + 46.0, cy, 9.5, on, r.w - 76.0);
         if on {
             rows.ui.p.icon(Icon::Check, r.x + r.w - 26.0, cy - 7.0, 14.0, th.accents.control, 1.0);
         }
@@ -860,6 +867,7 @@ mod tests {
 
     #[test]
     fn nothing_is_cut_off_in_any_language() {
+        let mut wrong = Vec::new();
         for size in [MIN_SIZE, SIZE] {
             let mut t = T::new();
             t.size = (size.0 as f32, 1100.0);
@@ -872,13 +880,16 @@ mod tests {
                     t.go(section);
                     // (the field's hint may be cut: it scrolls away with the first letter)
                     t.e.cut.retain(|c| c != i18n::t("calendar.link"));
-                    assert!(t.e.cut.is_empty(), "{} {section:?} {}: {:?}", l.code(), size.0, t.e.cut);
+                    if !t.e.cut.is_empty() {
+                        wrong.push(format!("{} {section:?} {}: {:?}", l.code(), size.0, t.e.cut));
+                    }
                     for h in &t.w.hits {
                         assert!(h.rect.x >= 0.0 && h.rect.x + h.rect.w <= t.size.0, "{} {section:?}: {}", l.code(), h.label);
                     }
                 }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
