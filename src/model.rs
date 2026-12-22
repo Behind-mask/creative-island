@@ -104,6 +104,11 @@ impl CalendarStatus {
 pub enum Command {
     Timer(f64),
     CancelTimer,
+    /// Pause the timer, or let it go on.
+    PauseTimer,
+    Pomodoro,
+    /// On to the next step of the Pomodoro cycle.
+    PomodoroSkip,
     Level { kind: String, value: f64 },
     /// icon: a name for Icon::from_name, colour: "#rrggbb" for the circle behind it (both may be empty)
     Announce { title: String, body: String, icon: String, colour: String },
@@ -117,6 +122,8 @@ pub enum Command {
 pub enum AppEvent {
     Media(Option<MediaInfo>),
     Volume { level: f64, muted: bool },
+    Brightness(f64),
+    Battery(crate::battery::Reading),
     Meetings(Vec<Meeting>),
     CalendarStatus(CalendarStatus),
     Menu(String),

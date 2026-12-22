@@ -9,7 +9,7 @@ use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::hotkeys;
 use crate::i18n::{self, duration, t, tf, tn, Lang};
-use crate::pages::{arrange, PageId};
+use crate::pages::{arrange, minutes, PageId};
 use crate::settings::Settings;
 use crate::ui::textfield::{Clip, TextField, Typed};
 use crate::ui::theme::Theme;
@@ -28,6 +28,9 @@ const WEBSITE: &str = env!("CARGO_PKG_REPOSITORY");
 
 const LONG: [f64; 10] = [15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0];
 const SHORT: [f64; 8] = [2.0, 3.0, 4.0, 5.0, 8.0, 10.0, 15.0, 30.0];
+const MINUTES: [f64; 12] = [1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 45.0, 60.0, 90.0];
+const ROUNDS: [f64; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
+const PERCENT: [f64; 9] = [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0];
 const GAPS: [f64; 13] = [0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 60.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,13 +40,15 @@ pub enum Section {
     Pages,
     Shortcuts,
     Music,
+    Timer,
     Calendar,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 7] = [
-        Section::General, Section::Appearance, Section::Pages, Section::Shortcuts, Section::Music, Section::Calendar, Section::About,
+    const ALL: [Section; 8] = [
+        Section::General, Section::Appearance, Section::Pages, Section::Shortcuts, Section::Music, Section::Timer,
+        Section::Calendar, Section::About,
     ];
 
     fn look(self) -> (&'static str, Icon) {
@@ -53,6 +58,7 @@ impl Section {
             Section::Pages => ("settings.pages", Icon::Folder),
             Section::Shortcuts => ("settings.shortcuts", Icon::Sliders),
             Section::Music => ("settings.music", Icon::Note),
+            Section::Timer => ("timer", Icon::Alarm),
             Section::Calendar => ("settings.calendar", Icon::Calendar),
             Section::About => ("settings.about", Icon::Info),
         }
@@ -97,6 +103,10 @@ enum Act {
     Flip(Flag),
     Set(Number, f64),
     TopGap(f32),
+    /// Offer a timer length (minutes), or no longer.
+    Length(f64),
+    Rounds(u32),
+    BatteryLow(u8),
     Language(&'static str),
     HidePage(PageId, bool),
     Grab(PageId),
@@ -246,6 +256,16 @@ impl SettingsWindow {
             Act::Flip(f) => save(shown, |s| *f(s) = !*f(s)),
             Act::Set(f, v) => save(shown, |s| *f(s) = v),
             Act::TopGap(v) => save(shown, |s| s.top_gap = v),
+            Act::Length(m) => save(shown, |s| {
+                if s.timer_minutes.contains(&m) {
+                    s.timer_minutes.retain(|x| *x != m);
+                } else {
+                    s.timer_minutes.push(m);
+                    s.timer_minutes.sort_by(f64::total_cmp);
+                }
+            }),
+            Act::Rounds(n) => save(shown, |s| s.pomodoro_rounds = n),
+            Act::BatteryLow(n) => save(shown, |s| s.battery_low = n),
             Act::Language(code) => save(shown, |s| s.language = code.into()),
             Act::HidePage(p, hide) => save(shown, |s| {
                 s.hidden_pages.retain(|k| k != p.key());
@@ -361,8 +381,13 @@ impl SettingsWindow {
             Section::Music => {
                 rows.switch("option.show_media", None, shown.settings.show_media, Act::Flip(|s| &mut s.show_media));
                 rows.switch("option.show_volume", None, shown.settings.show_volume, Act::Flip(|s| &mut s.show_volume));
-                rows.switch("option.timer_sound", None, shown.settings.timer_sound, Act::Flip(|s| &mut s.timer_sound));
+                rows.switch("option.show_brightness", None, shown.settings.show_brightness, Act::Flip(|s| &mut s.show_brightness));
+                rows.switch("option.show_battery", None, shown.settings.show_battery, Act::Flip(|s| &mut s.show_battery));
+                let low = shown.settings.battery_low;
+                let text = if low == 0 { t("never").into() } else { tf("percent", &[("n", &low.to_string())]) };
+                rows.number("option.battery_low", low as f64, text, &PERCENT, |v| Act::BatteryLow(v as u8));
             }
+            Section::Timer => timer(&mut rows, shown),
             Section::Calendar => self.calendar(&mut rows, shown, now),
             Section::About => about(&mut rows, shown),
         }
@@ -575,6 +600,11 @@ impl Rows<'_, '_, '_> {
         self.ui.label(&text, right - 28.0 - VALUE / 2.0, cy, 9.5, false, c, Some(VALUE), Align::Center);
     }
 
+    fn minutes(&mut self, title: &str, s: &Settings, get: Number) {
+        let v = *get(&mut s.clone());
+        self.number(title, v, minutes(v), &MINUTES, |v| Act::Set(get, v));
+    }
+
     fn time(&mut self, title: &str, s: &Settings, get: Number, steps: &[f64]) {
         let v = *get(&mut s.clone());
         self.number(title, v, duration(v), steps, |v| Act::Set(get, v));
@@ -647,6 +677,35 @@ fn appearance(rows: &mut Rows, shown: &Shown) {
     rows.time("idle.peek_for", s, |s| &mut s.idle.peek_for, &SHORT);
     rows.time("idle.glance_every", s, |s| &mut s.idle.glance_every, &LONG);
     rows.time("idle.glance_for", s, |s| &mut s.idle.glance_for, &SHORT);
+}
+
+fn timer(rows: &mut Rows, shown: &Shown) {
+    let s = shown.settings;
+    rows.switch("option.timer_sound", None, s.timer_sound, Act::Flip(|s| &mut s.timer_sound));
+    rows.heading(t("timer.lengths"));
+    // the usual ones, and those from the settings file
+    let mut all = MINUTES.to_vec();
+    all.extend(s.timer_minutes.iter().filter(|m| !MINUTES.contains(m)));
+    all.sort_by(f64::total_cmp);
+    let columns = 4;
+    let w = (rows.w - GAP * (columns - 1) as f32) / columns as f32;
+    let (x0, y0, th) = (rows.x, rows.y, *rows.ui.theme);
+    for (i, m) in all.iter().enumerate() {
+        let r = Rect::new(x0 + (w + GAP) * (i % columns) as f32, y0 + (32.0 + GAP) * (i / columns) as f32, w, 32.0);
+        let on = s.timer_minutes.contains(m);
+        let over = rows.ui.pointer.is_some_and(|(x, y)| r.contains(x, y));
+        rows.ui.p.round_rect(r.x, r.y, r.w, r.h, 10.0, if on { th.accents.control } else { th.control }, if on { 1.0 } else if over { 0.9 } else { 0.55 });
+        let name = minutes(*m);
+        rows.ui.label(&name, r.x + w / 2.0, r.y + 16.0, 9.5, on, if on { th.on_accent } else { th.dim }, Some(w - 12.0), Align::Center);
+        rows.ui.click(r, &name, Act::Length(*m));
+    }
+    rows.y += (32.0 + GAP) * all.len().div_ceil(columns) as f32;
+    rows.heading(t("pomodoro"));
+    rows.minutes("phase.focus", s, |s| &mut s.pomodoro_focus);
+    rows.minutes("phase.break", s, |s| &mut s.pomodoro_break);
+    rows.minutes("phase.long_break", s, |s| &mut s.pomodoro_long_break);
+    let n = s.pomodoro_rounds;
+    rows.number("pomodoro.rounds", n as f64, n.to_string(), &ROUNDS, |v| Act::Rounds(v as u32));
 }
 
 fn about(rows: &mut Rows, shown: &Shown) {

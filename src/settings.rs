@@ -11,6 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::timer;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -20,6 +22,12 @@ pub struct Settings {
     pub show_media: bool,
     /// Show a level bar when the volume changes.
     pub show_volume: bool,
+    /// Show a level bar when the screen's brightness changes.
+    pub show_brightness: bool,
+    /// Show the battery when the charger goes in or out, and when it runs low.
+    pub show_battery: bool,
+    /// Warn at this many percent, and again at half of it (0: never).
+    pub battery_low: u8,
     /// Show meetings from the calendars below.
     pub show_meetings: bool,
     /// Calendar links (.ics / webcal://), e.g. the "secret address in iCal format" of a
@@ -51,6 +59,13 @@ pub struct Settings {
     /// Shortcuts that work in any program ("" turns one off): "toggle_pin" keeps the notch
     /// open, "open_notch" opens or closes it.
     pub shortcuts: BTreeMap<String, String>,
+    /// The timer lengths offered, in minutes.
+    pub timer_minutes: Vec<f64>,
+    /// The Pomodoro cycle, in minutes, and the focus rounds before the long break.
+    pub pomodoro_focus: f64,
+    pub pomodoro_break: f64,
+    pub pomodoro_long_break: f64,
+    pub pomodoro_rounds: u32,
 }
 
 /// Seconds.
@@ -95,6 +110,9 @@ impl Default for Settings {
             language: "system".into(),
             show_media: true,
             show_volume: true,
+            show_brightness: true,
+            show_battery: true,
+            battery_low: 20,
             show_meetings: true,
             calendars: Vec::new(),
             idle_style: "clock".into(),
@@ -110,6 +128,11 @@ impl Default for Settings {
             open_last_page: false,
             last_page: String::new(),
             shortcuts: crate::hotkeys::defaults(),
+            timer_minutes: vec![1.0, 5.0, 10.0, 25.0],
+            pomodoro_focus: 25.0,
+            pomodoro_break: 5.0,
+            pomodoro_long_break: 15.0,
+            pomodoro_rounds: 4,
         }
     }
 }
@@ -145,6 +168,21 @@ pub fn modified() -> Option<SystemTime> {
 }
 
 impl Settings {
+    /// The timer lengths that make sense, in minutes.
+    pub fn timers(&self) -> Vec<f64> {
+        self.timer_minutes.iter().copied().filter(|m| *m > 0.0 && m * 60.0 <= timer::MAX).collect()
+    }
+
+    pub fn plan(&self) -> timer::Plan {
+        let secs = |m: f64| (m * 60.0).clamp(1.0, timer::MAX);
+        timer::Plan {
+            focus: secs(self.pomodoro_focus),
+            short: secs(self.pomodoro_break),
+            long: secs(self.pomodoro_long_break),
+            rounds: self.pomodoro_rounds.max(1),
+        }
+    }
+
     /// The saved settings (defaults for anything missing). A file that can't be read is
     /// left alone and the defaults are used, with the reason.
     pub fn load() -> (Settings, Option<String>) {

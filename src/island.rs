@@ -5,9 +5,10 @@
 //! At rest it shows a clock, and the rest of `idle` (or nothing at all, a setting). It grows when
 //! something is going on:
 //!   - music or a video playing: the cover on the left, moving bars on the right
-//!   - a timer you started (counts down; chimes when it is done)
+//!   - a timer you started (counts down; chimes when it is done), or the Pomodoro cycle
 //!   - a meeting from your calendar starting within 10 minutes (Join when it has a link)
-//!   - the volume changing (a level bar in the pill)
+//!   - the volume or the brightness changing (a level bar in the pill)
+//!   - the charger going in or out, and the battery running low
 //! Rest the pointer on the pill (or tap it) and it opens, flush with the top of the screen:
 //! one page at a time (`pages`), changed with the arrows, the dots or the wheel.
 
@@ -16,11 +17,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tiny_skia::Pixmap;
 use winit::keyboard::{Key, ModifiersState};
 
+use crate::battery::{Alert, Reading};
 use crate::draw::{hex_rgb, mmss, Align, Icon, NotchLook, NotchPart, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
-use crate::i18n::{t, tf};
+use crate::i18n::{duration, t, tf};
 use crate::idle::{Face, Glance, Idle, Times};
 use crate::model::{MediaInfo, Meeting};
-use crate::pages::{self, clock_time, day, Action, Cx, Outcome, Page, PageId, Timer};
+use crate::pages::{self, clock_time, day, phase_word, Action, Countdown, Cx, Outcome, Page, PageId};
+use crate::timer::{Phase, Plan};
 use crate::ui::textfield::{Clip, TextField, Typed};
 use crate::ui::{hit_at, theme::Theme, Hit, Rect, Ui};
 
@@ -34,6 +37,8 @@ const SIDE: f32 = 44.0; // left and right of a page: the arrows
 const HEADER: f32 = 44.0;
 const FOOTER: f32 = 26.0; // the dots
 const HUD: Duration = Duration::from_millis(1600);
+const BATTERY: Duration = Duration::from_millis(3000);
+const BATTERY_LOW: Duration = Duration::from_secs(8);
 const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
@@ -55,8 +60,18 @@ enum Mode {
     Open,
 }
 
+/// Whether a level is good or bad news.
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Plain,
+    Good,
+    Bad,
+}
+
 struct Hud {
     icon: Icon,
+    tone: Tone,
+    label: &'static str, // before the bar; may be empty
     level: f64,
     until: Instant,
 }
@@ -80,6 +95,8 @@ pub struct Step {
     pub wake: Instant,
     /// The timer has just rung.
     pub chime: bool,
+    /// Announce this (title, text, colour): the next step of the Pomodoro cycle has begun.
+    pub notice: Option<(String, String, &'static str)>,
     /// The pill has just opened: a good moment to ask the player where it is.
     pub opened: bool,
     /// It has just closed.
@@ -199,7 +216,7 @@ impl Island {
             wheel: 0.0,
             wheel_rest: None,
             theme: Theme::dark(),
-            cx: Cx { now, time: unix_now(), media: None, meetings: Vec::new(), timer: Timer::default(), battery: None },
+            cx: Cx { now, time: unix_now(), media: None, meetings: Vec::new(), timer: Countdown::default(), battery: None },
             idle: Idle::new(now),
             was_done: false,
             clock: true,
@@ -279,7 +296,7 @@ impl Island {
         self.expanded = true;
         self.leave_since = None;
         if !self.open_last_page {
-            let fits = if self.cx.timer.end.is_some() || self.cx.timer.done.is_some() {
+            let fits = if self.cx.timer.timer.is_some() || self.cx.timer.done.is_some() {
                 Some(PageId::Focus)
             } else if self.meeting().1 {
                 Some(PageId::Calendar)
@@ -481,7 +498,20 @@ impl Island {
             Icon::Speaker(1)
         };
         let level = if muted { 0.0 } else { value };
-        self.hud = Some(Hud { icon, level, until: Instant::now() + HUD });
+        self.hud = Some(Hud { icon, tone: Tone::Plain, label: "", level, until: Instant::now() + HUD });
+        self.dirty = true;
+    }
+
+    /// The charger went in or out, or the battery is running low.
+    pub fn battery(&mut self, alert: Alert, r: Reading) {
+        let (tone, label, shown) = match alert {
+            Alert::Low => (Tone::Bad, "battery.low", BATTERY_LOW),
+            Alert::Unplugged => (Tone::Plain, "battery.unplugged", BATTERY),
+            Alert::Plugged if r.charging => (Tone::Good, "battery.charging", BATTERY),
+            Alert::Plugged => (Tone::Good, "battery.plugged", BATTERY),
+        };
+        let icon = Icon::Battery(alert == Alert::Plugged);
+        self.hud = Some(Hud { icon, tone, label: t(label), level: r.percent as f64, until: Instant::now() + shown });
         self.dirty = true;
     }
 
@@ -504,6 +534,30 @@ impl Island {
         self.dirty = true;
     }
 
+    /// Pause the timer, or let it go on.
+    pub fn pause_timer(&mut self) {
+        self.cx.timer.pause(Instant::now());
+        self.dirty = true;
+    }
+
+    pub fn start_pomodoro(&mut self) {
+        self.cx.timer.start_pomodoro(Instant::now());
+        self.dirty = true;
+    }
+
+    /// The next step of the Pomodoro cycle, now.
+    pub fn skip_phase(&mut self) {
+        self.cx.timer.skip(Instant::now());
+        self.dirty = true;
+    }
+
+    /// The lengths offered (minutes), and the Pomodoro cycle from its next step on.
+    pub fn set_timer_options(&mut self, minutes: Vec<f64>, plan: Plan) {
+        self.cx.timer.minutes = minutes;
+        self.cx.timer.plan = plan;
+        self.dirty = true;
+    }
+
     pub fn cancel_timer(&mut self) {
         self.cx.timer.cancel();
         self.dirty = true;
@@ -523,7 +577,7 @@ impl Island {
             return (Some(Mode::Open), (w, h));
         }
         let timer = &self.cx.timer;
-        let live = timer.end.is_some() || timer.done.is_some() || self.meeting().1 || self.cx.playing();
+        let live = timer.timer.is_some() || timer.done.is_some() || self.meeting().1 || self.cx.playing();
         if live && !self.fullscreen {
             return (Some(Mode::Live), COMPACT);
         }
@@ -545,7 +599,7 @@ impl Island {
             Some(Mode::Open) => self.current().frame_every(&self.cx),
             Some(Mode::Hud) => Some(Duration::from_millis(250)),
             Some(Mode::Idle) => self.idle.frame_every(),
-            _ if self.cx.timer.end.is_some() => Some(Duration::from_millis(500)),
+            _ if self.cx.timer.end().is_some() => Some(Duration::from_millis(500)),
             Some(Mode::Live) if self.cx.playing() => Some(Duration::from_millis(100)),
             _ => None,
         }
@@ -565,9 +619,22 @@ impl Island {
         let mut chime = false;
         self.cx.now = now;
         self.cx.time = self.time_of_day(now);
-        if self.cx.timer.end.is_some_and(|e| now >= e) {
-            self.cx.timer.end = None;
-            self.cx.timer.done = Some(now);
+        let mut notice = None;
+        if self.cx.timer.end().is_some_and(|e| now >= e) {
+            let next = self.cx.timer.next(now);
+            self.cx.timer.set(next);
+            match next.and_then(|n| n.pomodoro.map(|p| (p, n.len))) {
+                Some((p, len)) => {
+                    let (title, colour) = match p.phase {
+                        Phase::Focus => ("pomodoro.focus_begins", "#ff9e0a"),
+                        Phase::Break => ("pomodoro.break_begins", "#30d158"),
+                        Phase::LongBreak => ("pomodoro.long_break_begins", "#30d158"),
+                    };
+                    let text = format!("{} · {}", self.cx.timer.phase_name(p), duration(len));
+                    notice = Some((t(title).to_string(), text, colour));
+                }
+                None => self.cx.timer.done = Some(now),
+            }
             chime = true;
             self.dirty = true;
         }
@@ -611,14 +678,14 @@ impl Island {
 
         // at rest: from when it last did something else or had the pointer on it
         let done = self.cx.timer.done.is_some();
-        if std::mem::replace(&mut self.was_done, done) && !done && self.cx.timer.end.is_none() {
+        if std::mem::replace(&mut self.was_done, done) && !done && self.cx.timer.timer.is_none() {
             self.idle.cheer(now);
         }
         if self.mode != Some(Mode::Idle) || self.inside {
             self.idle.touch(now);
         }
         self.dirty |= self.idle.step(now);
-        let (battery, timer) = (self.cx.battery.is_some(), self.cx.timer.end.is_some());
+        let (battery, timer) = (self.cx.battery.is_some(), self.cx.timer.timer.is_some());
         self.dirty |= self.idle.step_glance(now, self.fullscreen && self.clock && self.glances, |g| match g {
             Glance::Time => true,
             Glance::Battery => battery,
@@ -723,7 +790,7 @@ impl Island {
         if let Some(e) = &self.event {
             soonest(e.until);
         }
-        if let Some(e) = self.cx.timer.end {
+        if let Some(e) = self.cx.timer.end() {
             soonest(e);
         }
         if self.mode == Some(Mode::Idle) {
@@ -741,7 +808,7 @@ impl Island {
         if !self.cx.meetings.is_empty() {
             soonest(now + Duration::from_secs(20)); // meetings come and go
         }
-        Step { visible, redraw, wake, chime, opened, closed, moving }
+        Step { visible, redraw, wake, chime, notice, opened, closed, moving }
     }
 
     /// For CREATIVE_ISLAND_DEBUG: the animation's state.
@@ -1103,11 +1170,26 @@ impl Island {
             (Some(Glance::Battery), Some((level, charging)), _) => {
                 with_icon(p, Icon::Battery(charging), &tf("percent", &[("n", &(level * 100.0).round().to_string())]), th.text)
             }
-            (Some(Glance::Focus), _, Some(left)) => with_icon(p, Icon::Alarm, &mmss(left + 0.99), th.alarm),
+            (Some(Glance::Focus), _, Some(left)) => {
+                let (icon, rgb) = self.timer_look();
+                with_icon(p, icon, &mmss(left + 0.99), rgb)
+            }
             (Some(Glance::Time), _, _) => {
                 p.text(&clock_time(self.cx.time), cx, cy - 8.75, 10.5, true, th.text, a, None, Align::Center);
             }
             _ => {}
+        }
+    }
+
+    /// Orange while the timer runs, green for a break, grey while paused.
+    fn timer_look(&self) -> (Icon, Rgb) {
+        let (timer, th) = (&self.cx.timer, &self.theme);
+        if timer.paused() {
+            (Icon::Pause, th.pill_dim)
+        } else if timer.pomodoro().is_some_and(|p| p.phase != Phase::Focus) {
+            (Icon::Alarm, th.good)
+        } else {
+            (Icon::Alarm, th.alarm)
         }
     }
 
@@ -1128,8 +1210,15 @@ impl Island {
                 p.text(&tf("meeting.in_min", &[("m", &mins.to_string())]), r, cy - 8.0, 10.0, true, th.text, a, None, Align::Right);
             }
         } else if let Some(left) = self.cx.timer.left(self.cx.now) {
-            p.icon(Icon::Alarm, l, cy - 8.0, 16.0, th.alarm, a);
-            p.text(&mmss(left + 0.99), r, cy - 8.0, 10.5, true, th.alarm, a, None, Align::Right);
+            let (icon, rgb) = self.timer_look();
+            p.icon(icon, l, cy - 8.0, 16.0, rgb, a);
+            let time = p.text(&mmss(left + 0.99), r, cy - 8.0, 10.5, true, rgb, a, None, Align::Right);
+            if let Some(step) = self.cx.timer.pomodoro() {
+                // (a little smaller where the system's font is a wide one)
+                let (word, room) = (phase_word(step.phase), r - l - 31.0 - time);
+                let size = (10.0 * (room - 1.0) / p.text_width(word, 10.0, true).max(1.0)).clamp(8.0, 10.0);
+                p.text(word, l + 23.0, cy - 5.0 - 0.3 * size, size, true, rgb, a, Some(room), Align::Left);
+            }
         } else {
             self.art(p, l - 2.0, cy - 9.0, 18.0, 5.0, a);
             self.bars(p, r - 15.0, cy - 7.0, 14.0, a, th.good);
@@ -1140,12 +1229,21 @@ impl Island {
         let Some(hud) = &self.hud else { return };
         let th = &self.theme;
         let cy = y + h / 2.0;
-        p.icon(hud.icon, x + 14.0, cy - 8.0, 16.0, th.text, a);
-        let (bx, bw) = (x + 42.0, w - 42.0 - 52.0);
+        let rgb = match hud.tone {
+            Tone::Plain => th.text,
+            Tone::Good => th.good,
+            Tone::Bad => th.accents.calendar,
+        };
+        p.icon(hud.icon, x + 14.0, cy - 8.0, 16.0, rgb, a);
+        let mut bx = x + 42.0;
+        if !hud.label.is_empty() {
+            bx += p.text(hud.label, bx, cy - 8.0, 10.0, true, rgb, a, Some(w - 134.0), Align::Left) + 10.0;
+        }
+        let bw = x + w - 52.0 - bx;
         p.round_rect(bx, cy - 3.0, bw, 6.0, 3.0, th.text, 0.22 * a);
         let lvl = (hud.level.clamp(0.0, 100.0) / 100.0) as f32;
         if lvl > 0.0 {
-            p.round_rect(bx, cy - 3.0, (bw * lvl).max(6.0), 6.0, 3.0, th.text, a);
+            p.round_rect(bx, cy - 3.0, (bw * lvl).max(6.0), 6.0, 3.0, rgb, a);
         }
         p.text(&format!("{}", hud.level.round() as i64), x + w - 16.0, cy - 8.0, 10.0, true, th.pill_dim, a, None, Align::Right);
     }

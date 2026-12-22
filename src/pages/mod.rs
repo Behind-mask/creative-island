@@ -14,8 +14,9 @@ pub use typing::Typing;
 use std::time::{Duration, Instant};
 
 use crate::draw::{Align, Icon, Rgb};
-use crate::i18n::t;
+use crate::i18n::{duration, t, tf};
 use crate::model::{MediaCmd, MediaInfo, Meeting};
+use crate::timer::{Phase, Plan, Pomodoro, Timer};
 use crate::ui::textfield::TextField;
 use crate::ui::{Rect, Ui};
 
@@ -96,6 +97,11 @@ pub enum Action {
     Media(MediaCmd),
     Join(String),
     StartTimer(f64),
+    PauseTimer,
+    /// Another length on the - and + buttons: longer, or shorter.
+    StepTimer(bool),
+    StartPomodoro,
+    SkipPhase,
     CancelTimer,
     DismissDone,
 }
@@ -107,31 +113,106 @@ pub enum Outcome {
     OpenUrl(String),
 }
 
-/// The countdown started from the notch, the tray or the command line.
-#[derive(Default)]
-pub struct Timer {
-    pub end: Option<Instant>,
+/// The timer or Pomodoro cycle started from the notch, the tray or the command line, and
+/// what can be started.
+pub struct Countdown {
+    /// Running or paused.
+    pub timer: Option<Timer>,
+    /// How long the last one was, in seconds.
     pub length: f64,
     /// When it rang, until that is dismissed.
     pub done: Option<Instant>,
+    /// The lengths offered, in minutes.
+    pub minutes: Vec<f64>,
+    pub plan: Plan,
+    /// Minutes on the - and + buttons.
+    pub custom: u32,
 }
 
-impl Timer {
-    pub fn start(&mut self, now: Instant, seconds: f64) {
-        self.length = seconds.max(1.0);
-        self.end = Some(now + Duration::from_secs_f64(self.length));
+impl Default for Countdown {
+    fn default() -> Countdown {
+        Countdown { timer: None, length: 0.0, done: None, minutes: vec![1.0, 5.0, 10.0, 25.0], plan: Plan::default(), custom: 15 }
+    }
+}
+
+impl Countdown {
+    pub fn set(&mut self, t: Option<Timer>) {
+        self.length = t.map_or(self.length, |t| t.len);
+        self.timer = t;
         self.done = None;
+    }
+
+    pub fn start(&mut self, now: Instant, seconds: f64) {
+        self.set(Some(Timer::new(seconds, now)));
+    }
+
+    pub fn start_pomodoro(&mut self, now: Instant) {
+        self.set(Some(Timer::pomodoro(&self.plan, now)));
     }
 
     pub fn cancel(&mut self) {
-        self.end = None;
-        self.done = None;
+        self.set(None);
     }
 
-    /// Seconds left while it runs.
-    pub fn left(&self, now: Instant) -> Option<f64> {
-        self.end.map(|e| e.saturating_duration_since(now).as_secs_f64())
+    /// Pause it, or let it go on.
+    pub fn pause(&mut self, now: Instant) {
+        if let Some(t) = &mut self.timer {
+            t.toggle_pause(now);
+        }
     }
+
+    /// The next step of the Pomodoro cycle, now.
+    pub fn skip(&mut self, now: Instant) {
+        if let Some(t) = self.next(now) {
+            self.set(Some(t));
+        }
+    }
+
+    pub fn next(&self, now: Instant) -> Option<Timer> {
+        self.timer.and_then(|t| t.next(&self.plan, now))
+    }
+
+    /// Seconds left, also while paused.
+    pub fn left(&self, now: Instant) -> Option<f64> {
+        self.timer.map(|t| t.left(now))
+    }
+
+    /// When it rings; None while paused.
+    pub fn end(&self) -> Option<Instant> {
+        self.timer.and_then(|t| t.end())
+    }
+
+    pub fn paused(&self) -> bool {
+        self.timer.is_some_and(|t| t.paused())
+    }
+
+    pub fn pomodoro(&self) -> Option<Pomodoro> {
+        self.timer.and_then(|t| t.pomodoro)
+    }
+
+    /// "Focus 2 of 4", "Break", "Long break"
+    pub fn phase_name(&self, p: Pomodoro) -> String {
+        match p.phase {
+            Phase::Focus => {
+                let all = self.plan.rounds.max(p.round);
+                tf("pomodoro.round", &[("n", &p.round.to_string()), ("all", &all.to_string())])
+            }
+            _ => phase_word(p.phase).into(),
+        }
+    }
+}
+
+pub fn phase_word(p: Phase) -> &'static str {
+    t(match p {
+        Phase::Focus => "phase.focus",
+        Phase::Break => "phase.break",
+        Phase::LongBreak => "phase.long_break",
+    })
+}
+
+/// "25 min", "1.5 min"; shorter than a minute: "10 seconds"
+pub fn minutes(m: f64) -> String {
+    if m < 1.0 { duration((m * 60.0).round()) } else { tf("timer.min", &[("n", &((m * 100.0).round() / 100.0).to_string())]) }
 }
 
 /// What the pages show: shared, so that two pages never disagree.
@@ -141,7 +222,7 @@ pub struct Cx {
     pub time: f64,
     pub media: Option<MediaInfo>,
     pub meetings: Vec<Meeting>,
-    pub timer: Timer,
+    pub timer: Countdown,
     /// Charge from 0 to 1 and whether it is charging; None without a battery.
     pub battery: Option<(f32, bool)>,
 }

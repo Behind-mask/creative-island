@@ -24,7 +24,7 @@ use crate::settings_window::{self, Ask, SettingsWindow, Shown};
 use crate::surface::{Kind, Place, Surface};
 use crate::tray::Tray;
 use crate::ui::{textfield::Clip, theme};
-use crate::{calendar, media, platform, sys, sysinfo, volume};
+use crate::{battery, brightness, calendar, media, platform, sys, sysinfo, volume};
 
 const POLL: Duration = Duration::from_millis(33);
 const POLL_FAR: Duration = Duration::from_millis(150); // the pointer is well away from the pill
@@ -45,6 +45,7 @@ pub struct App {
     tray: Option<Tray>,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
+    battery: battery::Watch,
     cursor: Option<(f32, f32)>, // last pointer position inside the notch's window (points)
     next_poll: Instant,
     next_slow: Instant,
@@ -130,6 +131,7 @@ impl App {
             tray: None,
             media: None,
             meetings: Vec::new(),
+            battery: battery::Watch::default(),
             cursor: None,
             next_poll: now,
             next_slow: now,
@@ -185,6 +187,8 @@ impl App {
 
         self.media_tx = media::start(self.tx.clone());
         volume::start(self.tx.clone());
+        brightness::start(self.tx.clone());
+        battery::start(self.tx.clone());
         self.cal_tx = Some(calendar::start(self.tx.clone(), self.settings.calendars.clone()));
         self.autostart = sys::autostart_enabled();
         match Tray::new(self.tx.clone(), &self.settings, self.autostart) {
@@ -230,6 +234,7 @@ impl App {
             self.watching_theme = true;
             platform::watch_theme(self.tx.clone());
         }
+        self.island.set_timer_options(s.timers(), s.plan());
         self.island.top = s.top_gap.clamp(0.0, 60.0);
         self.island.set_media(if s.show_media { self.media.clone() } else { None });
         self.island.cx.meetings = if s.show_meetings { self.meetings.clone() } else { Vec::new() };
@@ -514,6 +519,9 @@ impl App {
         match c {
             Command::Timer(s) => self.island.start_timer(s),
             Command::CancelTimer => self.island.cancel_timer(),
+            Command::PauseTimer => self.island.pause_timer(),
+            Command::Pomodoro => self.island.start_pomodoro(),
+            Command::PomodoroSkip => self.island.skip_phase(),
             Command::Level { kind, value } => self.island.level(&kind, value, false),
             Command::Announce { title, body, icon, colour } => self.announce(&title, &body, &icon, &colour),
             Command::OpenSettings => self.open_settings(el),
@@ -529,6 +537,7 @@ impl App {
         if let Some(secs) = id.strip_prefix("timer:") {
             match secs.parse::<f64>() {
                 Ok(s) => self.island.start_timer(s),
+                Err(_) if secs == "pause" => self.island.pause_timer(),
                 Err(_) => self.island.cancel_timer(),
             }
             return;
@@ -545,6 +554,8 @@ impl App {
             let flag = match name {
                 "show_media" => &mut s.show_media,
                 "show_volume" => &mut s.show_volume,
+                "show_brightness" => &mut s.show_brightness,
+                "show_battery" => &mut s.show_battery,
                 "show_meetings" => &mut s.show_meetings,
                 "hide_in_fullscreen" => &mut s.hide_in_fullscreen,
                 "timer_sound" => &mut s.timer_sound,
@@ -556,6 +567,8 @@ impl App {
             return;
         }
         match id {
+            "pomodoro:start" => self.island.start_pomodoro(),
+            "pomodoro:skip" => self.island.skip_phase(),
             "cal:add" => {
                 let text = self.clipboard.get().unwrap_or_default();
                 self.add_calendar(&text);
@@ -797,6 +810,18 @@ impl ApplicationHandler<AppEvent> for App {
                     self.island.level("volume", level, muted);
                 }
             }
+            AppEvent::Brightness(level) => {
+                if self.settings.show_brightness {
+                    self.island.level("brightness", level, false);
+                }
+            }
+            AppEvent::Battery(r) => {
+                self.island.set_battery(sysinfo::battery()); // the ring in the header, too
+                let alert = self.battery.update(r, self.settings.battery_low);
+                if let Some(a) = alert.filter(|_| self.settings.show_battery) {
+                    self.island.battery(a, r);
+                }
+            }
             AppEvent::Meetings(m) => {
                 self.meetings = m;
                 if self.settings.show_meetings {
@@ -857,7 +882,16 @@ impl ApplicationHandler<AppEvent> for App {
                 st.polls += 1;
             }
         }
-        let step = self.island.step(now);
+        let mut step = self.island.step(now);
+        if let Some((title, body, colour)) = step.notice.take() {
+            self.announce(&title, &body, "alarm", colour);
+            // look again before drawing, so the message is the first thing to show
+            let (chime, opened, closed) = (step.chime, step.opened, step.closed);
+            step = self.island.step(now);
+            step.chime |= chime;
+            step.opened |= opened;
+            step.closed |= closed;
+        }
         if let Some(st) = &mut self.stats {
             st.moving += (step.moving && step.redraw) as u32;
         }

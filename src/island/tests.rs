@@ -233,11 +233,52 @@ fn pages_still_do_their_job() {
     assert_eq!(r.i.cx.timer.left(r.t).map(f64::round), Some(300.0));
     r.ms(100);
     r.press("Cancel");
-    assert!(r.i.cx.timer.end.is_none());
+    assert!(r.i.cx.timer.timer.is_none());
     r.i.go(PageId::Calendar);
     r.ms(400);
     assert_eq!(r.press("Join"), Some(Outcome::OpenUrl("https://a.b/c".into())));
     assert!(!r.i.expanded, "closes for the call");
+}
+
+#[test]
+fn any_length_pause_and_pomodoro() {
+    let mut r = Run::new(Island::new());
+    let plan = Plan { focus: 60.0, short: 10.0, long: 30.0, rounds: 1 };
+    r.i.set_timer_options(vec![2.0, 0.5], plan);
+    r.open();
+    r.i.go(PageId::Focus);
+    r.ms(400);
+    for b in ["+", "+", "−"] {
+        r.press(b);
+        r.ms(50);
+    }
+    r.press("Start");
+    assert_eq!(r.i.cx.timer.length, 1200.0);
+    r.ms(100);
+    r.press("Pause");
+    let left = r.i.cx.timer.left(r.t);
+    r.ms(5000);
+    assert_eq!(r.i.cx.timer.left(r.t), left);
+    assert_eq!(r.i.frame_every(), None, "nothing moves while it is paused");
+    r.press("Continue");
+    r.ms(1000);
+    assert!(r.i.cx.timer.left(r.t) < left);
+    r.press("Cancel");
+    r.ms(100);
+    r.press("Pomodoro");
+    r.ms(100);
+    r.press("Skip");
+    assert_eq!(r.i.cx.timer.pomodoro().map(|p| p.phase), Some(Phase::LongBreak));
+    // the next step begins by itself, and says so
+    let (mut rang, end) = (None, r.t + Duration::from_secs(31));
+    while r.t < end {
+        r.t += Duration::from_millis(100);
+        let s = r.step();
+        assert_eq!(s.chime, s.notice.is_some());
+        rang = rang.or(s.notice);
+    }
+    assert_eq!(rang.map(|n| (n.0, n.1)), Some(("Time to focus".into(), "Focus 1 of 1 · 1 minute".into())));
+    assert_eq!(r.i.cx.timer.pomodoro().map(|p| p.phase), Some(Phase::Focus));
 }
 
 #[test]
@@ -462,6 +503,29 @@ fn page_gallery() {
         r.ms(500);
         save(&mut r, p.key());
     }
+    r.i.go(PageId::Focus);
+    r.i.cx.timer.start_pomodoro(r.t);
+    for name in ["focus-round", "focus-break"] {
+        r.ms(500);
+        save(&mut r, name);
+        r.i.cx.timer.skip(r.t);
+    }
+    r.i.cx.timer.pause(r.t);
+    r.ms(500);
+    save(&mut r, "focus-paused");
+    r.i.cx.meetings.clear();
+    r.i.set_pointer(None, r.t);
+    r.i.expanded = false;
+    r.i.cx.timer.pause(r.t);
+    r.i.cx.timer.skip(r.t);
+    r.ms(900);
+    save(&mut r, "small-pomodoro");
+    for (name, alert, percent) in [("small-low", Alert::Low, 20), ("small-charging", Alert::Plugged, 64)] {
+        r.i.battery(alert, Reading { percent, plugged: alert == Alert::Plugged, charging: alert == Alert::Plugged });
+        r.i.hud.as_mut().unwrap().until = r.t + Duration::from_secs(9);
+        r.ms(900);
+        save(&mut r, name);
+    }
 }
 
 #[test]
@@ -486,8 +550,15 @@ fn every_language_fits() {
         r.i.cx.meetings = vec![m(-300.0), m(600.0), m(40_000.0)];
         r.i.cx.timer.start(r.t, 1500.0);
         look(&mut r, "busy");
+        r.i.cx.timer.start_pomodoro(r.t);
+        for _ in 0..8 {
+            look(&mut r, "cycle");
+            r.i.cx.timer.pause(r.t);
+            look(&mut r, "paused");
+            r.i.cx.timer.skip(r.t);
+        }
+        r.i.cx.timer.cancel();
         r.i.cx.timer.done = Some(r.t);
-        r.i.cx.timer.end = None;
         look(&mut r, "done");
         // a page's name ends before the battery's ring, on the longest day
         let longest = (0..366).map(|d| pages::day(t + d as f64 * 86400.0)).map(|d| r.text.width(&d, 10.5, false)).fold(0.0, f32::max);
@@ -498,6 +569,12 @@ fn every_language_fits() {
         // what the small pill says
         for s in [i18n::t("timer.done").to_string(), i18n::tf("meeting.in_min", &[("m", "10")])] {
             assert!(r.text.width(&s, 10.0, true) < COMPACT.0 - 48.0, "{}: {s}", l.code());
+        }
+        for p in [Phase::Focus, Phase::Break, Phase::LongBreak] {
+            assert!(r.text.width(phase_word(p), 8.0, true) < COMPACT.0 - 51.0 - r.text.width("45:00", 10.5, true), "{}: {p:?}", l.code());
+        }
+        for k in ["battery.low", "battery.unplugged", "battery.charging", "battery.plugged"] {
+            assert!(r.text.width(i18n::t(k), 10.0, true) < 290.0 - 134.0, "{}: {k}", l.code());
         }
     }
 }

@@ -1,0 +1,251 @@
+//! Watching the brightness of the built-in screen, per operating system: each change is sent
+//! as `AppEvent::Brightness` (0..100). Monitors on a cable don't report theirs.
+//!   Linux:   /sys/class/backlight, read 4 times a second
+//!   Windows: WMI's WmiMonitorBrightnessEvent (it tells us; nothing is polled)
+//!   macOS:   DisplayServices (loaded at run time), read 4 times a second
+
+use std::time::{Duration, Instant};
+
+use crate::model::{AppEvent, Tx};
+
+/// Tells a change made by hand from the slow drift of a light sensor.
+#[derive(Default)]
+struct Changes {
+    last: Option<f64>,
+    shown: Option<Instant>,
+}
+
+impl Changes {
+    /// The first reading only sets the baseline; then steps of 1.5 or more count, and
+    /// smaller ones too right after one that did (a slider being moved).
+    fn show(&mut self, level: f64, now: Instant) -> bool {
+        let Some(last) = self.last.replace(level) else { return false };
+        let d = (level - last).abs();
+        let following = self.shown.is_some_and(|t| now < t + Duration::from_millis(1000));
+        let show = d >= 1.5 || (d > 0.1 && following);
+        if show {
+            self.shown = Some(now);
+        }
+        show
+    }
+
+    /// False once the window is gone.
+    fn report(&mut self, tx: &Tx, level: f64) -> bool {
+        !self.show(level, Instant::now()) || tx.send_event(AppEvent::Brightness(level)).is_ok()
+    }
+}
+
+pub fn start(tx: Tx) {
+    let _ = std::thread::Builder::new().name("brightness".into()).spawn(move || imp::run(tx));
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod imp {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use super::{Changes, Tx};
+
+    fn number(p: &Path) -> Option<f64> {
+        std::fs::read_to_string(p).ok()?.trim().parse().ok()
+    }
+
+    /// The backlight to watch: the kernel's advice is firmware before platform before raw.
+    pub fn find(dir: &Path) -> Option<PathBuf> {
+        let rank = |p: &PathBuf| match std::fs::read_to_string(p.join("type")).unwrap_or_default().trim() {
+            "firmware" => 0,
+            "platform" => 1,
+            _ => 2,
+        };
+        std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).min_by_key(|p| (rank(p), p.clone()))
+    }
+
+    pub fn read(dev: &Path) -> Option<f64> {
+        let max = number(&dev.join("max_brightness")).filter(|m| *m > 0.0)?;
+        Some((number(&dev.join("brightness"))? / max * 100.0).clamp(0.0, 100.0))
+    }
+
+    pub fn run(tx: Tx) {
+        let mut changes = Changes::default();
+        let mut dev = None;
+        loop {
+            match dev.as_deref().and_then(read) {
+                Some(level) => {
+                    if !changes.report(&tx, level) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                None => {
+                    // none (yet): a desktop computer, or the graphics driver is still loading
+                    dev = find(Path::new("/sys/class/backlight"));
+                    if dev.as_deref().and_then(read).is_none() {
+                        std::thread::sleep(Duration::from_secs(30));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use windows::core::{w, BSTR, PCWSTR};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, EOAC_NONE,
+        RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+    };
+    use windows::Win32::System::Variant::{VariantClear, VariantToInt32, VARIANT};
+    use windows::Win32::System::Wmi::{
+        IEnumWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
+        WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+    };
+
+    use super::{Changes, Tx};
+
+    const RPC_C_AUTHN_WINNT: u32 = 10;
+    const RPC_C_AUTHZ_NONE: u32 = 0;
+
+    fn connect() -> windows::core::Result<IWbemServices> {
+        unsafe {
+            let loc: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
+            let none = BSTR::new();
+            let svc = loc.ConnectServer(&BSTR::from("ROOT\\WMI"), &none, &none, &none, 0, &none, None)?;
+            CoSetProxyBlanket(
+                &svc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, PCWSTR::null(), RPC_C_AUTHN_LEVEL_CALL,
+                RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE,
+            )?;
+            Ok(svc)
+        }
+    }
+
+    /// Wait for the next object and read a number from it.
+    fn next(en: &IEnumWbemClassObject, property: PCWSTR, wait: i32) -> Option<f64> {
+        unsafe {
+            let mut found = [None];
+            let mut n = 0u32;
+            if en.Next(wait, &mut found, &mut n).is_err() || n == 0 {
+                return None;
+            }
+            let mut v = VARIANT::default();
+            found[0].take()?.Get(property, 0, &mut v, None, None).ok()?;
+            let level = VariantToInt32(&v).ok();
+            let _ = VariantClear(&mut v);
+            level.map(|l| (l as f64).clamp(0.0, 100.0))
+        }
+    }
+
+    pub fn run(tx: Tx) {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let Ok(svc) = connect() else { return };
+        let wql = BSTR::from("WQL");
+        let flags = WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY;
+        let mut changes = Changes::default();
+        // where it stands now; fails on computers without a built-in screen
+        let now = BSTR::from("SELECT * FROM WmiMonitorBrightness WHERE Active = TRUE");
+        let level = unsafe { svc.ExecQuery(&wql, &now, flags, None) }
+            .ok()
+            .and_then(|en| next(&en, w!("CurrentBrightness"), 5000));
+        if let Some(l) = level {
+            changes.report(&tx, l);
+        }
+        let events = BSTR::from("SELECT * FROM WmiMonitorBrightnessEvent");
+        let Ok(en) = (unsafe { svc.ExecNotificationQuery(&wql, &events, flags, None) }) else { return };
+        while let Some(l) = next(&en, w!("Brightness"), WBEM_INFINITE) {
+            if !changes.report(&tx, l) {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::ffi::{c_char, c_void};
+    use std::time::Duration;
+
+    use super::{Changes, Tx};
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+    }
+
+    unsafe extern "C" {
+        fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    type GetBrightness = unsafe extern "C" fn(u32, *mut f32) -> i32;
+
+    fn load() -> Option<GetBrightness> {
+        unsafe {
+            let path = c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices";
+            let h = dlopen(path.as_ptr(), 1);
+            if h.is_null() {
+                return None;
+            }
+            let f = dlsym(h, c"DisplayServicesGetBrightness".as_ptr());
+            (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, GetBrightness>(f))
+        }
+    }
+
+    pub fn run(tx: Tx) {
+        let Some(get) = load() else { return };
+        let mut changes = Changes::default();
+        let mut display = 0;
+        loop {
+            let mut level = 0f32;
+            let main = unsafe { CGMainDisplayID() };
+            if main != display {
+                display = main; // another screen: start from its level
+                changes = Changes::default();
+            }
+            // fails for screens that don't report their brightness
+            if unsafe { get(main, &mut level) } == 0 && !changes.report(&tx, level.clamp(0.0, 1.0) as f64 * 100.0) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_show_and_drift_does_not() {
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        let mut c = Changes::default();
+        assert!(!c.show(50.0, ms(0))); // the baseline
+        assert!(!c.show(50.0, ms(250)));
+        for i in 1..40 {
+            assert!(!c.show(50.0 + i as f64 * 0.8, ms(250 + i * 250))); // a light sensor
+        }
+        assert!(c.show(90.0, ms(20_000))); // a key
+        assert!(c.show(90.5, ms(20_250))); // still moving
+        assert!(!c.show(90.5, ms(20_500)));
+        assert!(!c.show(91.0, ms(30_000)));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn sysfs() {
+        let dir = std::env::temp_dir().join(format!("creative-island-backlight-{}", std::process::id()));
+        for (dev, kind, now, max) in [("a_raw", "raw", "10", "100"), ("b_fw", "firmware", "600", "800")] {
+            let d = dir.join(dev);
+            std::fs::create_dir_all(&d).unwrap();
+            for (n, v) in [("type", kind), ("brightness", now), ("max_brightness", max)] {
+                std::fs::write(d.join(n), format!("{v}\n")).unwrap();
+            }
+        }
+        let dev = imp::find(&dir).unwrap();
+        assert!(dev.ends_with("b_fw"));
+        assert_eq!(imp::read(&dev), Some(75.0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
