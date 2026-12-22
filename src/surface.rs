@@ -43,6 +43,8 @@ pub struct Surface {
     /// Top-left corner, in pixels.
     pub pos: (f64, f64),
     placed: Option<Place>, // where we last asked it to be
+    /// How much was reserved at the top when `go_back` last looked.
+    tried: Option<i32>,
     pub shown: bool,
     click_through: bool,
 }
@@ -103,6 +105,7 @@ impl Surface {
             pixmap: None,
             pos: (0.0, 0.0),
             placed: None,
+            tried: None,
             shown: false,
             click_through: true,
         }
@@ -112,14 +115,28 @@ impl Surface {
         self.window.id()
     }
 
-    /// Move and resize it, but only when something changed: if the window manager keeps the
-    /// window somewhere else (below a top panel, say), that is where it stays.
+    /// Move and resize it, but only when something changed. The window manager may put it
+    /// somewhere else (below a top panel, say); `go_back` ends that.
     pub fn place(&mut self, at: Place) {
         if Some(at) != self.placed {
             platform::set_geometry(&self.window, at.x, at.y, at.w, at.h);
+            // with only a new size, no event would correct a wrong guess
+            if self.placed.is_none_or(|p| (p.x, p.y) != (at.x, at.y)) {
+                self.pos = (at.x as f64, at.y as f64);
+            }
             self.placed = Some(at);
-            self.pos = (at.x as f64, at.y as f64);
+            self.tried = None;
         }
+    }
+
+    /// A panel that was showing pushed the window down: back to its place once that is free.
+    pub fn go_back(&mut self) {
+        let Some(at) = self.placed.filter(|p| (p.x as f64, p.y as f64) != self.pos) else { return };
+        let Some(top) = platform::reserved_top() else { return };
+        if ask_again(at.y, top, self.tried) {
+            platform::set_geometry(&self.window, at.x, at.y, at.w, at.h);
+        }
+        self.tried = Some(top);
     }
 
     pub fn click_through(&mut self, on: bool) {
@@ -165,5 +182,26 @@ impl Surface {
         let drawing = ms(t);
         presenter.present(pm, damage);
         Some(Took { drawing, all: ms(t) })
+    }
+}
+
+/// Whether asking for the place at `y` can help: nothing is reserved there, or (another
+/// screen's panel may be what is counted) the reserved height is not what it was.
+fn ask_again(y: i32, reserved: i32, tried: Option<i32>) -> bool {
+    reserved <= y || tried != Some(reserved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ask_again;
+
+    #[test]
+    fn goes_back_when_the_panel_is_gone() {
+        assert!(ask_again(0, 0, Some(30)));
+        assert!(ask_again(0, 0, Some(0)));
+        assert!(ask_again(0, 30, None));
+        assert!(!ask_again(0, 30, Some(30)));
+        assert!(ask_again(0, 24, Some(30)));
+        assert!(ask_again(40, 30, Some(30)));
     }
 }

@@ -143,6 +143,15 @@ pub fn set_geometry(window: &Window, x: i32, y: i32, w: u32, h: u32) {
     let _ = c.conn.flush();
 }
 
+/// How many pixels panels keep free at the top of the desktop.
+pub fn reserved_top() -> Option<i32> {
+    static AREA: OnceLock<Option<u32>> = OnceLock::new();
+    let x = x()?;
+    let area = (*AREA.get_or_init(|| atom("_NET_WORKAREA")))?;
+    let r = x.conn.get_property(false, x.root, area, AtomEnum::CARDINAL, 0, 4).ok()?.reply().ok()?;
+    r.value32()?.nth(1).map(|y| y as i32)
+}
+
 pub fn set_click_through(window: &Window, on: bool) {
     let _ = window.set_cursor_hittest(!on);
 }

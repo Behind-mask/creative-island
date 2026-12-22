@@ -78,6 +78,11 @@ pub fn set_click_through(window: &Window, on: bool) {
     set_ex_style(window, Some(on));
 }
 
+/// Here nothing pushes the window away from its place.
+pub fn reserved_top() -> Option<i32> {
+    None
+}
+
 /// Where the pointer is on the whole screen, in pixels (the app is per-monitor DPI aware).
 pub fn cursor_position(_scale: f64) -> Option<(f64, f64)> {
     let mut p = POINT::default();

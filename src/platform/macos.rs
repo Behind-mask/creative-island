@@ -110,6 +110,11 @@ pub fn set_click_through(window: &Window, on: bool) {
     let _ = window.set_cursor_hittest(!on);
 }
 
+/// Here nothing pushes the window away from its place.
+pub fn reserved_top() -> Option<i32> {
+    None
+}
+
 /// Where the pointer is, in the window system's pixels (top-left origin).
 pub fn cursor_position(scale: f64) -> Option<(f64, f64)> {
     unsafe {

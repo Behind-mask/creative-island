@@ -876,6 +876,9 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
         if self.notch().is_some_and(|n| n.shown) && now >= self.next_poll {
+            if let Some(n) = self.notch_mut() {
+                n.go_back();
+            }
             let near = self.poll_pointer(now);
             self.next_poll = now + if near { POLL } else { POLL_FAR };
             if let Some(st) = &mut self.stats {
