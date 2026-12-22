@@ -23,8 +23,6 @@ pub fn open_url(url: &str) {
     }
     let r = if cfg!(target_os = "windows") {
         quiet("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn()
-    } else if cfg!(target_os = "macos") {
-        quiet("open").arg(url).spawn()
     } else {
         quiet("xdg-open").arg(url).spawn()
     };
@@ -37,8 +35,6 @@ pub fn open_url(url: &str) {
 pub fn open_text_file(path: &Path) {
     let r = if cfg!(target_os = "windows") {
         quiet("notepad").arg(path).spawn()
-    } else if cfg!(target_os = "macos") {
-        quiet("open").arg("-t").arg(path).spawn()
     } else {
         quiet("xdg-open").arg(path).spawn()
     };
@@ -57,11 +53,7 @@ pub fn chime() {
             let _ = PlaySoundW(w!("SystemNotification"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = quiet("afplay").arg("/System/Library/Sounds/Glass.aiff").spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     {
         let oga = "/usr/share/sounds/freedesktop/stereo/complete.oga";
         if quiet("paplay").arg(oga).spawn().is_err() {
@@ -86,16 +78,10 @@ fn exe() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 fn autostart_file() -> PathBuf {
     crate::settings::config_dir().parent().map(Path::to_path_buf).unwrap_or_default()
         .join("autostart/creative-island.desktop")
-}
-
-#[cfg(target_os = "macos")]
-fn autostart_file() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/LaunchAgents/io.github.creative-island.plist")
 }
 
 #[cfg(windows)]
@@ -141,18 +127,6 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
         if let Some(d) = f.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        #[cfg(target_os = "macos")]
-        let text = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-             <plist version=\"1.0\"><dict>\n\
-             <key>Label</key><string>io.github.creative-island</string>\n\
-             <key>ProgramArguments</key><array><string>{}</string></array>\n\
-             <key>RunAtLoad</key><true/>\n\
-             </dict></plist>\n",
-            xml_escape(&exe.display().to_string())
-        );
-        #[cfg(not(target_os = "macos"))]
         let text = format!(
             "[Desktop Entry]\nType=Application\nName=creative-island\n\
              Comment=A pill at the top of the screen for music, timers and meetings\n\
@@ -161,9 +135,4 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
         );
         std::fs::write(&f, text).map_err(|e| e.to_string())
     }
-}
-
-#[cfg(target_os = "macos")]
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }

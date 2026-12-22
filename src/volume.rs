@@ -2,7 +2,6 @@
 //! `AppEvent::Volume` (0..100 and muted). The first reading only sets the baseline.
 //!   Linux:   `pactl subscribe` (PulseAudio, or PipeWire's pulse server)
 //!   Windows: the default output device's endpoint volume, read 4 times a second
-//!   macOS:   Core Audio's main volume of the default output device, read 4 times a second
 
 use crate::model::{AppEvent, Tx};
 
@@ -22,7 +21,7 @@ pub fn start(tx: Tx) {
     let _ = std::thread::Builder::new().name("volume".into()).spawn(move || imp::run(tx));
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 mod imp {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
@@ -115,89 +114,6 @@ mod imp {
                         }
                     }
                     _ => ep = None,
-                }
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod imp {
-    use std::ffi::c_void;
-    use std::time::Duration;
-
-    use super::{Last, Tx};
-
-    #[repr(C)]
-    struct Address {
-        selector: u32,
-        scope: u32,
-        element: u32,
-    }
-
-    #[link(name = "CoreAudio", kind = "framework")]
-    unsafe extern "C" {
-        fn AudioObjectGetPropertyData(
-            id: u32, addr: *const Address, qsize: u32, q: *const c_void, size: *mut u32, out: *mut c_void,
-        ) -> i32;
-        fn AudioObjectHasProperty(id: u32, addr: *const Address) -> u8;
-    }
-
-    // The "virtual main volume" (what the volume keys move) lives in AudioToolbox.
-    #[link(name = "AudioToolbox", kind = "framework")]
-    unsafe extern "C" {
-        fn AudioHardwareServiceGetPropertyData(
-            id: u32, addr: *const Address, qsize: u32, q: *const c_void, size: *mut u32, out: *mut c_void,
-        ) -> i32;
-        fn AudioHardwareServiceHasProperty(id: u32, addr: *const Address) -> u8;
-    }
-
-    const fn fourcc(s: &[u8; 4]) -> u32 {
-        ((s[0] as u32) << 24) | ((s[1] as u32) << 16) | ((s[2] as u32) << 8) | s[3] as u32
-    }
-
-    const SYSTEM: u32 = 1;
-    const GLOBAL: u32 = fourcc(b"glob");
-    const OUTPUT: u32 = fourcc(b"outp");
-
-    fn get<T: Default>(id: u32, selector: u32, scope: u32, element: u32) -> Option<T> {
-        let addr = Address { selector, scope, element };
-        let mut out = T::default();
-        let mut size = std::mem::size_of::<T>() as u32;
-        let ptr = &mut out as *mut T as *mut c_void;
-        unsafe {
-            let r = if selector == fourcc(b"vmvc") {
-                if AudioHardwareServiceHasProperty(id, &addr) == 0 {
-                    return None;
-                }
-                AudioHardwareServiceGetPropertyData(id, &addr, 0, std::ptr::null(), &mut size, ptr)
-            } else {
-                if AudioObjectHasProperty(id, &addr) == 0 {
-                    return None;
-                }
-                AudioObjectGetPropertyData(id, &addr, 0, std::ptr::null(), &mut size, ptr)
-            };
-            (r == 0).then_some(out)
-        }
-    }
-
-    fn read() -> Option<(f64, bool)> {
-        let dev: u32 = get(SYSTEM, fourcc(b"dOut"), GLOBAL, 0)?;
-        // the main volume: the virtual main volume, or channel 1 when there is none
-        let vol: f32 = get(dev, fourcc(b"vmvc"), OUTPUT, 0)
-            .or_else(|| get(dev, fourcc(b"volm"), OUTPUT, 0))
-            .or_else(|| get(dev, fourcc(b"volm"), OUTPUT, 1))?;
-        let muted: u32 = get(dev, fourcc(b"mute"), OUTPUT, 0).unwrap_or(0);
-        Some((vol as f64 * 100.0, muted != 0))
-    }
-
-    pub fn run(tx: Tx) {
-        let mut last = Last(None);
-        loop {
-            if let Some((l, m)) = read() {
-                if !last.report(&tx, l, m) {
-                    return;
                 }
             }
             std::thread::sleep(Duration::from_millis(250));

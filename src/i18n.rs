@@ -140,7 +140,7 @@ pub fn system() -> Lang {
     *SYSTEM.get_or_init(|| system_tag().and_then(|t| Lang::from_tag(&t)).unwrap_or(Lang::En))
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 fn system_tag() -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
 }
@@ -150,26 +150,6 @@ fn system_tag() -> Option<String> {
     let mut name = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
     let n = unsafe { windows::Win32::Globalization::GetUserDefaultLocaleName(&mut name) };
     (n > 1).then(|| String::from_utf16_lossy(&name[..n as usize - 1]))
-}
-
-#[cfg(target_os = "macos")]
-fn system_tag() -> Option<String> {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    // SAFETY: plain Foundation calls; the texts live as long as the list, which outlives us
-    // here because nothing releases it before we return.
-    unsafe {
-        let all: *mut AnyObject = msg_send![class!(NSLocale), preferredLanguages];
-        if all.is_null() {
-            return None;
-        }
-        let first: *mut AnyObject = msg_send![all, firstObject];
-        if first.is_null() {
-            return None;
-        }
-        let s: *const std::ffi::c_char = msg_send![first, UTF8String];
-        (!s.is_null()).then(|| std::ffi::CStr::from_ptr(s).to_string_lossy().into_owned())
-    }
 }
 
 fn find(key: &str) -> Option<(Lang, &'static Text)> {

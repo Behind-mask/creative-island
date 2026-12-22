@@ -24,7 +24,7 @@ it closes again. Everywhere else, clicks go straight through to the windows unde
 ![Volume](docs/volume.png)
 ![Timer](docs/timer.png)
 
-It runs on **Windows 10/11**, **macOS 11 or later** and **Linux** (X11 desktops such as Xfce,
+It runs on **Windows 10/11** and **Linux** (X11 desktops such as Xfce,
 Cinnamon, MATE, KDE on X11; see [Limits](#limits) for Wayland). It's a single small program
 (written in Rust), uses about 10–20 MB of memory and next to no processor time while idle.
 
@@ -41,18 +41,6 @@ Download the file for your system from the
    the program isn't signed by a paid certificate: click **More info → Run anyway**.
 3. The pill icon appears in the tray (bottom right; it may be behind the **^** arrow).
    Right-click it for the menu and tick **Start at login** to have it start with Windows.
-
-### macOS
-
-1. Download `creative-island-…-macos-universal.zip` and double-click it to unzip. Move
-   **creative-island.app** to your **Applications** folder.
-2. The app isn't notarised by Apple, so the first time: **right-click the app → Open → Open**.
-   (If macOS still refuses, open **System Settings → Privacy & Security** and click
-   **Open Anyway**.)
-3. A pill icon appears in the menu bar. Tick **Start at login** in its menu if you like.
-4. On **macOS 15.4 and later**, Apple only lets its own apps read "Now Playing". There the app
-   asks **Music** and **Spotify** directly instead; macOS asks you once to allow that. Media
-   playing in a browser can't be shown on those macOS versions.
 
 ### Linux
 
@@ -77,7 +65,7 @@ for calendars; all are there on usual desktops.
 
 ## Using it
 
-Right-click (macOS: click) the tray / menu-bar icon:
+Right-click the tray icon:
 
 - **Timer** – start a 1, 5, 10 or 25-minute timer (or your own lengths, see
   [Settings file](#settings-file)), pause it or cancel it.
@@ -95,8 +83,7 @@ Right-click (macOS: click) the tray / menu-bar icon:
 
   The link stays on your computer (in the settings file) and is read every 15 minutes.
 - **Always show the pill** – a clock when nothing is going on, or else nothing at all.
-- **Hide over full-screen programs** – step aside for films, games and presentations
-  (Windows and Linux; on macOS full-screen apps have their own Space anyway).
+- **Hide over full-screen programs** – step aside for films, games and presentations.
 - **Chime when a timer ends**, **Start at login**, **Settings…**, **Quit**.
 
 ### Settings
@@ -118,7 +105,6 @@ The window keeps the settings in a small text file, which you can also edit by h
 | System | Where |
 |---|---|
 | Windows | `%APPDATA%\creative-island\settings.json` |
-| macOS | `~/Library/Application Support/creative-island/settings.json` |
 | Linux | `~/.config/creative-island/settings.json` |
 
 ```json
@@ -172,7 +158,7 @@ page you used last.
 
 `shortcuts` work in any program: `toggle_pin` keeps the notch open until you press it again,
 `open_notch` opens and closes it. Leave one empty (`""`) to turn it off. They need Ctrl, Alt or
-Super (Cmd on macOS), or an F key.
+Super, or an F key.
 
 `battery_low` is the percentage for the low-battery warning, which comes
 once more at half of it (0 turns it off). `timer_minutes` are the timer lengths offered in the
@@ -210,16 +196,13 @@ The program is `target/release/creative-island` (`creative-island.exe` on Window
 
 - **Windows**: install Rust with the default (MSVC) choice; rustup offers to install the
   Visual Studio C++ build tools it needs. Nothing else.
-- **macOS**: the Xcode command line tools (`xcode-select --install`). For one app that runs on
-  both Apple silicon and Intel Macs, build both targets and join them as
-  [the build workflow](.github/workflows/build.yml) does.
 - **Linux**: nothing besides Rust and a C linker (`build-essential` on Debian/Ubuntu,
   `base-devel` on Arch). No GTK or other development packages.
 
 `cargo test` runs the tests (calendar reading, repeating meetings, timers and Pomodoro, battery
 and brightness, command line).
 
-Every push to GitHub builds all three systems; pushing a tag such as `v0.1.0` makes a release
+Every push to GitHub builds both systems; pushing a tag such as `v0.1.0` makes a release
 with the downloads.
 
 ## How it works
@@ -235,13 +218,12 @@ src/platform/     per system: see-through always-on-top window, click-through, p
 src/media/        per system: what's playing
                     Linux   MPRIS over D-Bus (zbus)
                     Windows Global System Media Transport Controls (WinRT)
-                    macOS   MediaRemote; Music/Spotify by AppleScript on 15.4+
-src/volume.rs     per system: pactl / Core Audio / Windows endpoint volume
+src/volume.rs     per system: pactl / Windows endpoint volume
 src/calendar.rs   iCal links: events, repeats (rrule), Windows time zone names
-src/brightness.rs per system: backlight files / DisplayServices / WMI
-src/battery.rs    per system: power supply files / pmset / GetSystemPowerStatus
+src/brightness.rs per system: backlight files / WMI
+src/battery.rs    per system: power supply files / GetSystemPowerStatus
 src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)
-src/tray.rs       the tray / menu-bar menu (tray-icon)
+src/tray.rs       the tray menu (tray-icon)
 src/ipc.rs        one copy at a time, commands from the command line (local port 48651)
 ```
 
@@ -250,7 +232,6 @@ src/ipc.rs        one copy at a time, commands from the command line (local port
 - **Wayland** (GNOME and KDE on Wayland): Wayland doesn't let programs keep a window on top or
   see the pointer, so the app uses XWayland where it's available, which works on most desktops.
   On a pure Wayland session without XWayland it can't stay on top.
-- **macOS 15.4 and later**: media from browsers isn't shown (see Install).
 - **Brightness** is watched on built-in screens only: monitors on a cable don't report theirs.
   Scripts can show a level with `--level brightness 60`.
 - Calendar time zones: IANA names (`Europe/Berlin`) and the common Windows names Outlook uses

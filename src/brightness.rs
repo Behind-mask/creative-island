@@ -2,7 +2,6 @@
 //! as `AppEvent::Brightness` (0..100). Monitors on a cable don't report theirs.
 //!   Linux:   /sys/class/backlight, read 4 times a second
 //!   Windows: WMI's WmiMonitorBrightnessEvent (it tells us; nothing is polled)
-//!   macOS:   DisplayServices (loaded at run time), read 4 times a second
 
 use std::time::{Duration, Instant};
 
@@ -39,7 +38,7 @@ pub fn start(tx: Tx) {
     let _ = std::thread::Builder::new().name("brightness".into()).spawn(move || imp::run(tx));
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 mod imp {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
@@ -161,57 +160,6 @@ mod imp {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod imp {
-    use std::ffi::{c_char, c_void};
-    use std::time::Duration;
-
-    use super::{Changes, Tx};
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGMainDisplayID() -> u32;
-    }
-
-    unsafe extern "C" {
-        fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
-    }
-
-    type GetBrightness = unsafe extern "C" fn(u32, *mut f32) -> i32;
-
-    fn load() -> Option<GetBrightness> {
-        unsafe {
-            let path = c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices";
-            let h = dlopen(path.as_ptr(), 1);
-            if h.is_null() {
-                return None;
-            }
-            let f = dlsym(h, c"DisplayServicesGetBrightness".as_ptr());
-            (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, GetBrightness>(f))
-        }
-    }
-
-    pub fn run(tx: Tx) {
-        let Some(get) = load() else { return };
-        let mut changes = Changes::default();
-        let mut display = 0;
-        loop {
-            let mut level = 0f32;
-            let main = unsafe { CGMainDisplayID() };
-            if main != display {
-                display = main; // another screen: start from its level
-                changes = Changes::default();
-            }
-            // fails for screens that don't report their brightness
-            if unsafe { get(main, &mut level) } == 0 && !changes.report(&tx, level.clamp(0.0, 1.0) as f64 * 100.0) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,7 +180,7 @@ mod tests {
         assert!(!c.show(91.0, ms(30_000)));
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     #[test]
     fn sysfs() {
         let dir = std::env::temp_dir().join(format!("creative-island-backlight-{}", std::process::id()));

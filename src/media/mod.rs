@@ -6,18 +6,14 @@ use std::sync::mpsc::Sender;
 
 use crate::model::{MediaCmd, Tx};
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(unix)]
 mod mpris;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(windows)]
 mod gsmtc;
 
 pub fn start(tx: Tx) -> Option<Sender<MediaCmd>> {
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     return mpris::start(tx);
-    #[cfg(target_os = "macos")]
-    return macos::start(tx);
     #[cfg(windows)]
     return gsmtc::start(tx);
     #[allow(unreachable_code)]

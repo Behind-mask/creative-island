@@ -1107,7 +1107,7 @@ impl Painter<'_> {
     }
 }
 
-/// The tray / menu-bar icon: a small pill with two dots, drawn at `size` pixels.
+/// The tray icon: a small pill with two dots, drawn at `size` pixels.
 pub fn tray_icon_rgba(size: u32, rgb: Rgb) -> Vec<u8> {
     let mut pm = Pixmap::new(size, size).expect("icon size");
     let s = size as f32;

@@ -1,4 +1,4 @@
-//! Web requests through the system's `curl` (on Windows 10 and later, macOS and Linux).
+//! Web requests through the system's `curl` (on Windows 10 and later and on Linux).
 //! Everything about a request, address and keys included, goes to curl on its standard
 //! input: other programs can read a command line, but not that.
 
