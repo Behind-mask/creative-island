@@ -28,6 +28,34 @@ impl<A> Ui<'_, '_, A> {
         self.click(r, label, act);
     }
 
+    /// A button in a pale tone of `accent`.
+    pub fn tint_button(&mut self, r: Rect, label: &str, accent: Rgb, act: A) {
+        let strength = if self.hovered(r) { 0.36 } else { 0.24 };
+        self.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, accent, self.a * strength);
+        let size = if r.h > 32.0 { 10.5 } else { 9.5 };
+        self.label(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, true, accent, Some(r.w - 12.0), Align::Center);
+        self.click(r, label, act);
+    }
+
+    /// A round button with an icon, in a pale tone of `accent` or grey.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_button(&mut self, icon: Icon, cx: f32, cy: f32, d: f32, accent: Option<Rgb>, label: &str, act: A) {
+        let r = Rect::new(cx - d / 2.0, cy - d / 2.0, d, d);
+        let fg = match accent {
+            Some(c) => {
+                self.p.circle(cx, cy, d / 2.0, c, self.a * if self.hovered(r) { 0.36 } else { 0.24 });
+                c
+            }
+            None => {
+                self.surface(r, d / 2.0);
+                self.theme.text
+            }
+        };
+        let s = d * 0.42;
+        self.p.icon(icon, cx - s / 2.0, cy - s / 2.0, s, fg, self.a);
+        self.click(r, label, act);
+    }
+
     /// On or off, its right end at `right`. None as action: it can't be changed now.
     pub fn switch(&mut self, right: f32, cy: f32, on: bool, label: &str, act: Option<A>) {
         const W: f32 = 38.0;

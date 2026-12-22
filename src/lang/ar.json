@@ -43,7 +43,7 @@
   "timer": "المؤقت",
   "timer.done": "انتهى المؤقت",
   "timer.length": "المدة: {time}",
-  "timer.choose": "اختر المدة",
+  "timer.choose": "اضغط على المسطرة أو اسحبها لضبط الدقائق",
   "timer.cancel": "إلغاء",
   "timer.min": "{n} د",
   "timer.start": "ابدأ",
@@ -51,7 +51,7 @@
   "timer.continue": "متابعة",
   "timer.paused": "متوقف مؤقتًا",
   "timer.skip": "تخطٍّ",
-  "timer.lengths": "مدد المؤقت المعروضة",
+  "timer.lengths": "مدد المؤقت في قائمة شريط النظام",
   "pomodoro": "بومودورو",
   "pomodoro.round": "تركيز {n} من {all}",
   "pomodoro.then": "التالي: {phase}، {time}",
@@ -188,5 +188,12 @@
   "about.version": "الإصدار {version}",
   "about.file": "ملف الإعدادات",
   "about.open": "فتح",
-  "about.website": "الموقع"
+  "about.website": "الموقع",
+  "stopwatch": "ساعة الإيقاف",
+  "stopwatch.stop": "إيقاف",
+  "stopwatch.reset": "تصفير",
+  "pomodoro.short": "استراحة قصيرة",
+  "pomodoro.long": "استراحة طويلة",
+  "pomodoro.per_long": "لكل استراحة طويلة",
+  "pomodoro.today": "أُنجز اليوم"
 }

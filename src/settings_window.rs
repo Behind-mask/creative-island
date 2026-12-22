@@ -8,8 +8,8 @@ use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::hotkeys;
-use crate::i18n::{self, duration, t, tf, tn, Lang};
-use crate::pages::{arrange, minutes, PageId};
+use crate::i18n::{self, duration, minutes, t, tf, tn, Lang};
+use crate::pages::{arrange, PageId};
 use crate::settings::Settings;
 use crate::ui::textfield::{Clip, TextField, Typed};
 use crate::ui::theme::Theme;

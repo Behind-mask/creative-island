@@ -22,7 +22,8 @@ use crate::draw::{hex_rgb, mmss, Align, Icon, NotchLook, NotchPart, Painter, Rgb
 use crate::i18n::{duration, t, tf};
 use crate::idle::{Face, Glance, Idle, Times};
 use crate::model::{MediaInfo, Meeting};
-use crate::pages::{self, clock_time, day, phase_word, Action, Countdown, Cx, Outcome, Page, PageId};
+use crate::focus::{self, phase_word};
+use crate::pages::{self, clock_time, day, Action, Cx, Outcome, Page, PageId};
 use crate::timer::{Phase, Plan};
 use crate::ui::textfield::{Clip, TextField, Typed};
 use crate::ui::{hit_at, theme::Theme, Hit, Rect, Ui};
@@ -216,7 +217,7 @@ impl Island {
             wheel: 0.0,
             wheel_rest: None,
             theme: Theme::dark(),
-            cx: Cx { now, time: unix_now(), media: None, meetings: Vec::new(), timer: Countdown::default(), battery: None, volume: None, vinyl: true },
+            cx: Cx::new(now, unix_now()),
             idle: Idle::new(now),
             was_done: false,
             clock: true,
@@ -296,7 +297,7 @@ impl Island {
         self.expanded = true;
         self.leave_since = None;
         if !self.open_last_page {
-            let fits = if self.cx.timer.timer.is_some() || self.cx.timer.done.is_some() {
+            let fits = if self.cx.timer.busy() {
                 Some(PageId::Focus)
             } else if self.meeting().1 {
                 Some(PageId::Calendar)
@@ -545,7 +546,7 @@ impl Island {
     }
 
     pub fn start_pomodoro(&mut self) {
-        self.cx.timer.start_pomodoro(Instant::now());
+        self.cx.timer.start_pomodoro(Instant::now(), "");
         self.dirty = true;
     }
 
@@ -555,9 +556,8 @@ impl Island {
         self.dirty = true;
     }
 
-    /// The lengths offered (minutes), and the Pomodoro cycle from its next step on.
-    pub fn set_timer_options(&mut self, minutes: Vec<f64>, plan: Plan) {
-        self.cx.timer.minutes = minutes;
+    /// The Pomodoro cycle from its next step on.
+    pub fn set_plan(&mut self, plan: Plan) {
         self.cx.timer.plan = plan;
         self.dirty = true;
     }
@@ -581,7 +581,7 @@ impl Island {
             return (Some(Mode::Open), (w, h));
         }
         let timer = &self.cx.timer;
-        let live = timer.timer.is_some() || timer.done.is_some() || self.meeting().1 || self.cx.playing();
+        let live = timer.busy() || self.meeting().1 || self.cx.playing();
         if live && !self.fullscreen {
             return (Some(Mode::Live), COMPACT);
         }
@@ -603,7 +603,7 @@ impl Island {
             Some(Mode::Open) => self.current().frame_every(&self.cx),
             Some(Mode::Hud) => Some(Duration::from_millis(250)),
             Some(Mode::Idle) => self.idle.frame_every(),
-            _ if self.cx.timer.end().is_some() => Some(Duration::from_millis(500)),
+            _ if self.cx.timer.end().is_some() || self.cx.timer.stopwatch.running() => Some(focus::TICK),
             Some(Mode::Live) if self.cx.playing() => Some(Duration::from_millis(100)),
             _ => None,
         }
@@ -625,6 +625,9 @@ impl Island {
         self.cx.time = self.time_of_day(now);
         let mut notice = None;
         if self.cx.timer.end().is_some_and(|e| now >= e) {
+            if self.cx.timer.pomodoro().is_some_and(|p| p.phase == Phase::Focus) {
+                self.cx.timer.round_done(now, self.cx.time);
+            }
             let next = self.cx.timer.next(now);
             self.cx.timer.set(next);
             match next.and_then(|n| n.pomodoro.map(|p| (p, n.len))) {
@@ -1238,6 +1241,10 @@ impl Island {
                 let size = (10.0 * (room - 1.0) / p.text_width(word, 10.0, true).max(1.0)).clamp(8.0, 10.0);
                 p.text(word, l + 23.0, cy - 5.0 - 0.3 * size, size, true, rgb, a, Some(room), Align::Left);
             }
+        } else if self.cx.timer.stopwatch.running() {
+            p.icon(Icon::Alarm, l, cy - 8.0, 16.0, th.alarm, a);
+            let time = mmss(self.cx.timer.stopwatch.read(self.cx.now));
+            p.text(&time, r, cy - 8.0, 10.5, true, th.alarm, a, None, Align::Right);
         } else {
             self.art(p, l - 2.0, cy - 9.0, 18.0, 5.0, a);
             self.bars(p, r - 15.0, cy - 7.0, 14.0, a, th.good);

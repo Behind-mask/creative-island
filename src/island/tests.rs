@@ -1,4 +1,5 @@
 use super::*;
+use crate::focus::Tab;
 use crate::pages::PAGE;
 
 /// The island as the app runs it, on a clock of its own.
@@ -58,6 +59,15 @@ impl Run {
         assert!(!self.i.release(true).0);
         self.i.click(x, y, false)
     }
+}
+
+/// Hold the slider `label` at `v` (0 to 1) and let go.
+fn drag(r: &mut Run, label: &str, v: f32) -> Option<Outcome> {
+    let h = r.i.hits.iter().find(|h| h.label == label).unwrap_or_else(|| panic!("no {label}")).rect;
+    assert!(r.i.press(h.x + h.w * v, h.y + h.h / 2.0, false, &mut r.text).is_none());
+    let (held, what) = r.i.release(true);
+    assert!(held);
+    what
 }
 
 fn media(playing: bool) -> MediaInfo {
@@ -229,8 +239,8 @@ fn pages_still_do_their_job() {
     assert!(r.i.hits.iter().all(|h| h.label != "Previous"), "the player can't go back");
     r.i.go(PageId::Focus);
     r.ms(400);
-    r.press("5 min");
-    assert_eq!(r.i.cx.timer.left(r.t).map(f64::round), Some(300.0));
+    r.press("Start");
+    assert_eq!(r.i.cx.timer.left(r.t).map(f64::round), Some(1500.0));
     r.ms(100);
     r.press("Cancel");
     assert!(r.i.cx.timer.timer.is_none());
@@ -244,14 +254,12 @@ fn pages_still_do_their_job() {
 fn any_length_pause_and_pomodoro() {
     let mut r = Run::new(Island::new());
     let plan = Plan { focus: 60.0, short: 10.0, long: 30.0, rounds: 1 };
-    r.i.set_timer_options(vec![2.0, 0.5], plan);
+    r.i.set_plan(plan);
     r.open();
     r.i.go(PageId::Focus);
     r.ms(400);
-    for b in ["+", "+", "−"] {
-        r.press(b);
-        r.ms(50);
-    }
+    assert_eq!(drag(&mut r, "Tap or drag the ruler to set the minutes", 0.31), None);
+    r.ms(50);
     r.press("Start");
     assert_eq!(r.i.cx.timer.length, 1200.0);
     r.ms(100);
@@ -267,6 +275,12 @@ fn any_length_pause_and_pomodoro() {
     r.ms(100);
     r.press("Pomodoro");
     r.ms(100);
+    // its length is a setting: said once, when let go
+    assert_eq!(drag(&mut r, "Tap or drag the ruler to set the minutes", 0.99), Some(Outcome::PomodoroFocus(60.0)));
+    r.i.set_plan(plan);
+    r.ms(100);
+    r.press("Start");
+    r.ms(100);
     r.press("Skip");
     assert_eq!(r.i.cx.timer.pomodoro().map(|p| p.phase), Some(Phase::LongBreak));
     // the next step begins by itself, and says so
@@ -279,6 +293,34 @@ fn any_length_pause_and_pomodoro() {
     }
     assert_eq!(rang.map(|n| (n.0, n.1)), Some(("Time to focus".into(), "Focus 1 of 1 · 1 minute".into())));
     assert_eq!(r.i.cx.timer.pomodoro().map(|p| p.phase), Some(Phase::Focus));
+    assert_eq!(r.i.cx.timer.done_today(r.i.cx.time), 0, "skipped, not done");
+    r.ms(61_000);
+    assert_eq!(r.i.cx.timer.done_today(r.i.cx.time), 1);
+}
+
+#[test]
+fn the_stopwatch_runs_in_the_pill_too() {
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::Focus);
+    r.ms(400);
+    r.press("Stopwatch");
+    r.ms(50);
+    r.press("Start");
+    r.ms(2000);
+    r.i.set_pointer(None, r.t);
+    r.ms(2000);
+    assert_eq!(r.i.mode, Some(Mode::Live));
+    r.open();
+    assert_eq!(r.i.page(), PageId::Focus);
+    r.press("Stop");
+    let s = r.i.cx.timer.stopwatch.read(r.t);
+    assert!((4.0..6.5).contains(&s), "{s}");
+    r.ms(1000);
+    assert_eq!(r.i.cx.timer.stopwatch.read(r.t), s);
+    r.press("Reset");
+    r.ms(50);
+    assert_eq!((r.i.cx.timer.stopwatch.read(r.t), r.i.frame_every()), (0.0, None));
 }
 
 #[test]
@@ -327,7 +369,7 @@ fn smaller_on_a_small_screen() {
     }
     r.press("Next page");
     r.ms(400);
-    r.press("25 min");
+    r.press("Start");
     assert_eq!(r.i.cx.timer.length, 1500.0);
 }
 
@@ -514,7 +556,7 @@ fn page_gallery() {
     save(&mut r, "music-cover");
     r.i.cx.vinyl = true;
     r.i.go(PageId::Focus);
-    r.i.cx.timer.start_pomodoro(r.t);
+    r.i.cx.timer.start_pomodoro(r.t, "");
     for name in ["focus-round", "focus-break"] {
         r.ms(500);
         save(&mut r, name);
@@ -523,6 +565,16 @@ fn page_gallery() {
     r.i.cx.timer.pause(r.t);
     r.ms(500);
     save(&mut r, "focus-paused");
+    let paused = r.i.cx.timer.timer.take();
+    for (tab, name) in [(Tab::Timer, "focus-timer"), (Tab::Pomodoro, "focus-pomodoro"), (Tab::Stopwatch, "focus-stopwatch")] {
+        r.i.cx.timer.tab = tab;
+        r.i.cx.timer.stopwatch.toggle(r.t - Duration::from_millis(83_400));
+        r.i.cx.timer.stopwatch.toggle(r.t);
+        r.ms(500);
+        save(&mut r, name);
+    }
+    r.i.cx.timer.stopwatch.clear();
+    r.i.cx.timer.timer = paused;
     r.i.cx.meetings.clear();
     r.i.set_pointer(None, r.t);
     r.i.expanded = false;
@@ -560,7 +612,7 @@ fn every_language_fits() {
         r.i.cx.meetings = vec![m(-300.0), m(600.0), m(40_000.0)];
         r.i.cx.timer.start(r.t, 1500.0);
         look(&mut r, "busy");
-        r.i.cx.timer.start_pomodoro(r.t);
+        r.i.cx.timer.start_pomodoro(r.t, "");
         for _ in 0..8 {
             look(&mut r, "cycle");
             r.i.cx.timer.pause(r.t);
@@ -568,6 +620,13 @@ fn every_language_fits() {
             r.i.cx.timer.skip(r.t);
         }
         r.i.cx.timer.cancel();
+        r.i.cx.timer.stopwatch.toggle(r.t);
+        r.i.cx.timer.stopwatch.toggle(r.t + Duration::from_secs(70));
+        for tab in Tab::ALL {
+            r.i.cx.timer.tab = tab;
+            look(&mut r, "tabs");
+        }
+        r.i.cx.timer.tab = Tab::Timer;
         r.i.cx.timer.done = Some(r.t);
         look(&mut r, "done");
         // a page's name ends before the battery's ring, on the longest day

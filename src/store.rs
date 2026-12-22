@@ -3,8 +3,6 @@
 //!   Windows %LOCALAPPDATA%\creative-island
 //! A file is replaced in one step, so a crash or a power cut leaves the old or the new one.
 
-#![allow(dead_code)] // the pages that keep data come with phase 2
-
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -84,6 +82,13 @@ pub struct Store<T: Serialize> {
     written: Option<Instant>,
     /// Why the file must not be touched.
     locked: Option<String>,
+}
+
+/// Kept nowhere: for tests, and until the file is loaded.
+impl<T: Serialize + Default> Default for Store<T> {
+    fn default() -> Self {
+        Store { path: PathBuf::new(), version: 0, data: T::default(), due: None, written: None, locked: Some(String::new()) }
+    }
 }
 
 impl<T: Serialize + DeserializeOwned + Default> Store<T> {

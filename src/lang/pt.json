@@ -43,7 +43,7 @@
   "timer": "Temporizador",
   "timer.done": "Tempo esgotado",
   "timer.length": "Toca após {time}",
-  "timer.choose": "Escolha a duração",
+  "timer.choose": "Toque ou arraste a régua para definir os minutos",
   "timer.cancel": "Cancelar",
   "timer.min": "{n} min",
   "timer.start": "Iniciar",
@@ -51,7 +51,7 @@
   "timer.continue": "Continuar",
   "timer.paused": "Em pausa",
   "timer.skip": "Saltar",
-  "timer.lengths": "Durações do temporizador",
+  "timer.lengths": "Durações do temporizador no menu da bandeja",
   "pomodoro": "Pomodoro",
   "pomodoro.round": "Foco {n} de {all}",
   "pomodoro.then": "A seguir: {phase}, {time}",
@@ -188,5 +188,12 @@
   "about.version": "Versão {version}",
   "about.file": "Ficheiro de definições",
   "about.open": "Abrir",
-  "about.website": "Site"
+  "about.website": "Site",
+  "stopwatch": "Cronómetro",
+  "stopwatch.stop": "Parar",
+  "stopwatch.reset": "Repor",
+  "pomodoro.short": "Pausa curta",
+  "pomodoro.long": "Pausa longa",
+  "pomodoro.per_long": "Por pausa longa",
+  "pomodoro.today": "Feitos hoje"
 }

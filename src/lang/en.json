@@ -43,7 +43,7 @@
   "timer": "Timer",
   "timer.done": "Timer done",
   "timer.length": "Rings after {time}",
-  "timer.choose": "Choose how long",
+  "timer.choose": "Tap or drag the ruler to set the minutes",
   "timer.cancel": "Cancel",
   "timer.min": "{n} min",
   "timer.start": "Start",
@@ -51,7 +51,7 @@
   "timer.continue": "Continue",
   "timer.paused": "Paused",
   "timer.skip": "Skip",
-  "timer.lengths": "Timer lengths to choose from",
+  "timer.lengths": "Timer lengths in the tray menu",
   "pomodoro": "Pomodoro",
   "pomodoro.round": "Focus {n} of {all}",
   "pomodoro.then": "Next: {phase}, {time}",
@@ -188,5 +188,12 @@
   "about.version": "Version {version}",
   "about.file": "Settings file",
   "about.open": "Open",
-  "about.website": "Website"
+  "about.website": "Website",
+  "stopwatch": "Stopwatch",
+  "stopwatch.stop": "Stop",
+  "stopwatch.reset": "Reset",
+  "pomodoro.short": "Short break",
+  "pomodoro.long": "Long break",
+  "pomodoro.per_long": "Per long break",
+  "pomodoro.today": "Done today"
 }

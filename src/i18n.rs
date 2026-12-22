@@ -216,6 +216,11 @@ pub fn duration(seconds: f64) -> String {
     }
 }
 
+/// "25 min", "1.5 min"; shorter than a minute: "10 seconds"
+pub fn minutes(m: f64) -> String {
+    if m < 1.0 { duration((m * 60.0).round()) } else { tf("timer.min", &[("n", &((m * 100.0).round() / 100.0).to_string())]) }
+}
+
 /// A day, the way it stands in the notch's header: "Tue 22 Dec 2026".
 pub fn date(d: &impl chrono::Datelike) -> String {
     let weekday = t(&format!("weekday.{}", d.weekday().num_days_from_monday()));

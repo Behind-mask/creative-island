@@ -199,6 +199,9 @@ impl App {
         }
         self.hotkeys = Some(Hotkeys::new(self.tx.clone()));
         self.apply_settings(None);
+        for w in self.island.cx.load() {
+            eprintln!("creative-island: {w}");
+        }
         self.island.warm_up(self.scale() as f32, &mut self.text);
         for c in std::mem::take(&mut self.pending) {
             self.command(c, el);
@@ -237,7 +240,7 @@ impl App {
             self.watching_theme = true;
             platform::watch_theme(self.tx.clone());
         }
-        self.island.set_timer_options(s.timers(), s.plan());
+        self.island.set_plan(s.plan());
         self.island.top = s.top_gap.clamp(0.0, 60.0);
         self.island.set_media(if s.show_media { self.media.clone() } else { None });
         self.island.cx.meetings = if s.show_meetings { self.meetings.clone() } else { Vec::new() };
@@ -602,6 +605,9 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        for w in self.island.cx.keep() {
+            eprintln!("creative-island: {w}");
+        }
         let m = settings::modified();
         if m != self.settings_mtime {
             self.settings_mtime = m;
@@ -683,6 +689,10 @@ impl App {
                 }
             }
             Some(Outcome::OpenUrl(u)) => sys::open_url(&u),
+            Some(Outcome::PomodoroFocus(m)) => {
+                let new = Settings { pomodoro_focus: m, ..self.settings.clone() };
+                self.change_settings(new);
+            }
             None => {}
         }
     }
@@ -862,6 +872,7 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if self.quit {
+            self.island.cx.keep();
             el.exit();
             return;
         }

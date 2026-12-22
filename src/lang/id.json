@@ -43,7 +43,7 @@
   "timer": "Timer",
   "timer.done": "Timer selesai",
   "timer.length": "Berbunyi setelah {time}",
-  "timer.choose": "Pilih durasinya",
+  "timer.choose": "Ketuk atau geser penggaris untuk mengatur menit",
   "timer.cancel": "Batal",
   "timer.min": "{n} mnt",
   "timer.start": "Mulai",
@@ -51,7 +51,7 @@
   "timer.continue": "Lanjut",
   "timer.paused": "Dijeda",
   "timer.skip": "Lewati",
-  "timer.lengths": "Pilihan durasi timer",
+  "timer.lengths": "Durasi timer di menu baki",
   "pomodoro": "Pomodoro",
   "pomodoro.round": "Fokus {n} dari {all}",
   "pomodoro.then": "Berikutnya: {phase}, {time}",
@@ -188,5 +188,12 @@
   "about.version": "Versi {version}",
   "about.file": "Berkas pengaturan",
   "about.open": "Buka",
-  "about.website": "Situs web"
+  "about.website": "Situs web",
+  "stopwatch": "Stopwatch",
+  "stopwatch.stop": "Berhenti",
+  "stopwatch.reset": "Atur ulang",
+  "pomodoro.short": "Jeda pendek",
+  "pomodoro.long": "Jeda panjang",
+  "pomodoro.per_long": "Per jeda panjang",
+  "pomodoro.today": "Selesai hari ini"
 }

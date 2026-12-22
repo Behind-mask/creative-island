@@ -4,10 +4,12 @@
 
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 /// The longest timer: a day.
 pub const MAX: f64 = 24.0 * 3600.0;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Phase {
     Focus,
     Break,
@@ -76,6 +78,13 @@ impl Timer {
         Timer { len, run: Run::Until(now + Duration::from_secs_f64(len)), pomodoro: None }
     }
 
+    /// One from before a restart, with `left` seconds to go.
+    pub fn again(seconds: f64, left: f64, paused: bool, pomodoro: Option<Pomodoro>, now: Instant) -> Timer {
+        let t = Timer::new(seconds, now);
+        let left = if left.is_finite() { left.clamp(0.0, t.len) } else { 0.0 };
+        Timer { run: if paused { Run::Paused(left) } else { Run::Until(now + Duration::from_secs_f64(left)) }, pomodoro, ..t }
+    }
+
     /// The first focus round.
     pub fn pomodoro(plan: &Plan, now: Instant) -> Timer {
         Timer::at(plan, Pomodoro { phase: Phase::Focus, round: 1 }, now)
@@ -115,13 +124,6 @@ impl Timer {
             Run::Paused(left) => Run::Until(now + Duration::from_secs_f64(left)),
         };
     }
-}
-
-/// The next longer (or shorter) length the - and + buttons offer, in minutes: single minutes
-/// up to 10, then fives up to an hour, then quarters of an hour up to 3 hours.
-pub fn step_minutes(m: u32, up: bool) -> u32 {
-    let size = |m: u32| if m < 10 { 1 } else if m < 60 { 5 } else { 15 };
-    if up { (m + size(m)).min(180) } else { m.saturating_sub(size(m.saturating_sub(1))).max(1) }
 }
 
 #[cfg(test)]
@@ -170,21 +172,5 @@ mod tests {
             (Phase::Focus, 1, 100.0),
         ]);
         assert!(Timer::new(60.0, now).next(&plan, now).is_none());
-    }
-
-    #[test]
-    fn stepping_up_and_down_visits_the_same_lengths() {
-        let mut up = vec![1];
-        while *up.last().unwrap() < 180 {
-            up.push(step_minutes(*up.last().unwrap(), true));
-        }
-        let mut down = vec![180];
-        while *down.last().unwrap() > 1 {
-            down.push(step_minutes(*down.last().unwrap(), false));
-        }
-        down.reverse();
-        assert_eq!(up, down);
-        assert_eq!(step_minutes(1, false), 1);
-        assert_eq!(step_minutes(180, true), 180);
     }
 }

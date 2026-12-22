@@ -14,9 +14,11 @@ pub use typing::Typing;
 use std::time::{Duration, Instant};
 
 use crate::draw::{Align, Icon, Rgb};
-use crate::i18n::{duration, t, tf};
+use crate::i18n::t;
 use crate::model::{MediaCmd, MediaInfo, Meeting};
-use crate::timer::{Phase, Plan, Pomodoro, Timer};
+use crate::days;
+use crate::focus::{Countdown, Tab};
+use crate::store::Store;
 use crate::ui::textfield::TextField;
 use crate::ui::{Rect, Ui};
 
@@ -102,8 +104,11 @@ pub enum Action {
     Join(String),
     StartTimer(f64),
     PauseTimer,
-    /// Another length on the - and + buttons: longer, or shorter.
-    StepTimer(bool),
+    FocusTab(Tab),
+    /// How long, as a place on the twelve blocks from 0 to 1.
+    FocusLength(f32),
+    Stopwatch,
+    ClearStopwatch,
     StartPomodoro,
     SkipPhase,
     CancelTimer,
@@ -116,108 +121,8 @@ pub enum Outcome {
     Media(MediaCmd),
     Volume(crate::volume::Set),
     OpenUrl(String),
-}
-
-/// The timer or Pomodoro cycle started from the notch, the tray or the command line, and
-/// what can be started.
-pub struct Countdown {
-    /// Running or paused.
-    pub timer: Option<Timer>,
-    /// How long the last one was, in seconds.
-    pub length: f64,
-    /// When it rang, until that is dismissed.
-    pub done: Option<Instant>,
-    /// The lengths offered, in minutes.
-    pub minutes: Vec<f64>,
-    pub plan: Plan,
-    /// Minutes on the - and + buttons.
-    pub custom: u32,
-}
-
-impl Default for Countdown {
-    fn default() -> Countdown {
-        Countdown { timer: None, length: 0.0, done: None, minutes: vec![1.0, 5.0, 10.0, 25.0], plan: Plan::default(), custom: 15 }
-    }
-}
-
-impl Countdown {
-    pub fn set(&mut self, t: Option<Timer>) {
-        self.length = t.map_or(self.length, |t| t.len);
-        self.timer = t;
-        self.done = None;
-    }
-
-    pub fn start(&mut self, now: Instant, seconds: f64) {
-        self.set(Some(Timer::new(seconds, now)));
-    }
-
-    pub fn start_pomodoro(&mut self, now: Instant) {
-        self.set(Some(Timer::pomodoro(&self.plan, now)));
-    }
-
-    pub fn cancel(&mut self) {
-        self.set(None);
-    }
-
-    /// Pause it, or let it go on.
-    pub fn pause(&mut self, now: Instant) {
-        if let Some(t) = &mut self.timer {
-            t.toggle_pause(now);
-        }
-    }
-
-    /// The next step of the Pomodoro cycle, now.
-    pub fn skip(&mut self, now: Instant) {
-        if let Some(t) = self.next(now) {
-            self.set(Some(t));
-        }
-    }
-
-    pub fn next(&self, now: Instant) -> Option<Timer> {
-        self.timer.and_then(|t| t.next(&self.plan, now))
-    }
-
-    /// Seconds left, also while paused.
-    pub fn left(&self, now: Instant) -> Option<f64> {
-        self.timer.map(|t| t.left(now))
-    }
-
-    /// When it rings; None while paused.
-    pub fn end(&self) -> Option<Instant> {
-        self.timer.and_then(|t| t.end())
-    }
-
-    pub fn paused(&self) -> bool {
-        self.timer.is_some_and(|t| t.paused())
-    }
-
-    pub fn pomodoro(&self) -> Option<Pomodoro> {
-        self.timer.and_then(|t| t.pomodoro)
-    }
-
-    /// "Focus 2 of 4", "Break", "Long break"
-    pub fn phase_name(&self, p: Pomodoro) -> String {
-        match p.phase {
-            Phase::Focus => {
-                let all = self.plan.rounds.max(p.round);
-                tf("pomodoro.round", &[("n", &p.round.to_string()), ("all", &all.to_string())])
-            }
-            _ => phase_word(p.phase).into(),
-        }
-    }
-}
-
-pub fn phase_word(p: Phase) -> &'static str {
-    t(match p {
-        Phase::Focus => "phase.focus",
-        Phase::Break => "phase.break",
-        Phase::LongBreak => "phase.long_break",
-    })
-}
-
-/// "25 min", "1.5 min"; shorter than a minute: "10 seconds"
-pub fn minutes(m: f64) -> String {
-    if m < 1.0 { duration((m * 60.0).round()) } else { tf("timer.min", &[("n", &((m * 100.0).round() / 100.0).to_string())]) }
+    /// A new length for the Pomodoro cycle's focus rounds, in minutes.
+    PomodoroFocus(f64),
 }
 
 /// What the pages show: shared, so that two pages never disagree.
@@ -237,6 +142,25 @@ pub struct Cx {
 }
 
 impl Cx {
+    pub fn new(now: Instant, time: f64) -> Cx {
+        Cx { now, time, media: None, meetings: Vec::new(), timer: Countdown::default(), battery: None, volume: None, vinyl: true }
+    }
+
+    /// Take up what the files in the data folder hold. Returns what is wrong with them.
+    pub fn load(&mut self) -> Vec<String> {
+        let mut wrong = Vec::new();
+        let (file, w) = Store::load("focus", 1);
+        wrong.extend(w);
+        self.timer.load(file, self.now, self.time);
+        wrong
+    }
+
+    /// Bring the files up to date (each at most once a second). Returns what went wrong.
+    pub fn keep(&mut self) -> Vec<String> {
+        self.timer.remember(self.now, self.time);
+        [self.timer.file().flush(self.now)].into_iter().filter_map(Result::err).collect()
+    }
+
     pub fn playing(&self) -> bool {
         self.media.as_ref().is_some_and(|m| m.playing)
     }
@@ -293,7 +217,7 @@ pub trait Page {
 
 /// The pages that exist.
 pub fn all() -> Vec<Box<dyn Page>> {
-    let mut all: Vec<Box<dyn Page>> = vec![Box::new(music::Music::default()), Box::new(focus::Focus), Box::new(calendar::Calendar)];
+    let mut all: Vec<Box<dyn Page>> = vec![Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(calendar::Calendar)];
     if std::env::var_os("CREATIVE_ISLAND_TRY_TYPING").is_some() {
         all.push(Box::new(typing::Typing::new()));
     }
@@ -327,19 +251,14 @@ fn empty(ui: &mut Ui<Action>, area: Rect, icon: Icon, rgb: Rgb, title: &str, tex
     ui.label(text, cx, cy + 28.0, 9.5, false, dim, Some(area.w), Align::Center);
 }
 
-fn local(t: f64) -> Option<chrono::DateTime<chrono::Local>> {
-    use chrono::TimeZone;
-    chrono::Local.timestamp_opt(t.floor() as i64, 0).earliest()
-}
-
 /// The time of day of a Unix time, here: "14:05".
 pub fn clock_time(t: f64) -> String {
-    local(t).map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
+    days::local(t).map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
 }
 
 /// The day of a Unix time, here: "Tue 22 Dec 2026".
 pub fn day(t: f64) -> String {
-    local(t).map(|d| crate::i18n::date(&d)).unwrap_or_default()
+    days::local(t).map(|d| crate::i18n::date(&d)).unwrap_or_default()
 }
 
 #[cfg(test)]

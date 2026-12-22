@@ -1,16 +1,78 @@
-//! The timer: set lengths, any other length, and the Pomodoro cycle.
+//! Timer, Pomodoro and stopwatch.
 
 use std::time::Duration;
 
-use super::{minutes, phase_word, Action, Cx, Outcome, Page, PageId};
-use crate::draw::{mmss, Align, Icon};
-use crate::i18n::{duration, t, tf};
-use crate::timer::{step_minutes, Phase};
-use crate::ui::{Rect, Ui};
+use super::{Action, Cx, Outcome, Page, PageId};
+use crate::draw::{mmss, Align, Icon, Rgb};
+use crate::focus::{phase_word, Tab};
+use crate::i18n::{duration, minutes, t, tf};
+use crate::timer::Phase;
+use crate::ui::{Axis, Rect, Ui};
 
-const GAP: f32 = 10.0;
+const BLOCKS: usize = 12; // of five minutes, or five seconds
+const BIG: f32 = 38.0;
 
-pub struct Focus;
+/// The length being dragged on the Pomodoro tab, until it is let go.
+#[derive(Default)]
+pub struct Focus {
+    changed: bool,
+}
+
+/// "05:03.4"
+fn precise(s: f64) -> String {
+    let tenths = (s * 10.0) as u64;
+    let (h, m, s) = (tenths / 36000, tenths / 600 % 60, tenths / 10 % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}.{}", tenths % 10) } else { format!("{m:02}:{s:02}.{}", tenths % 10) }
+}
+
+fn colour(ui: &Ui<Action>, cx: &Cx) -> Rgb {
+    match cx.timer.pomodoro() {
+        _ if cx.timer.paused() => ui.theme.dim,
+        Some(p) if p.phase != Phase::Focus => ui.theme.accents.tasks,
+        _ => ui.theme.accents.focus,
+    }
+}
+
+fn running(ui: &mut Ui<Action>, cx: &Cx, area: Rect, left: f64) {
+    let (timer, th) = (&cx.timer, *ui.theme);
+    let (rgb, cy, r) = (colour(ui, cx), area.y + 78.0, area.x + area.w - 6.0);
+    let paused = timer.paused();
+    ui.round_button(if paused { Icon::Play } else { Icon::Pause }, area.x + 34.0, cy, 54.0, Some(th.accents.focus),
+                    t(if paused { "timer.continue" } else { "timer.pause" }), Action::PauseTimer);
+    let mut x = area.x + 34.0 + 66.0;
+    if timer.pomodoro().is_some() {
+        ui.round_button(Icon::Next, x, cy, 54.0, None, t("timer.skip"), Action::SkipPhase);
+        x += 66.0;
+    }
+    ui.round_button(Icon::Close, x, cy, 54.0, None, t("timer.cancel"), Action::CancelTimer);
+    let w = ui.label(&mmss(left + 0.99), r, cy, BIG, true, rgb, None, Align::Right);
+    let what = timer.pomodoro().map_or(t("timer").to_string(), |p| timer.phase_name(p));
+    let room = r - w - 16.0 - x - 40.0;
+    ui.label(&what, r - w - 16.0, cy + 8.0, 12.0, true, rgb, Some(room), Align::Right);
+    let sub = match timer.next(cx.now).and_then(|n| n.pomodoro.map(|p| (p, n.len))) {
+        _ if paused => t("timer.paused").into(),
+        Some((p, len)) => tf("pomodoro.then", &[("phase", phase_word(p.phase)), ("time", &duration(len))]),
+        None => tf("timer.length", &[("time", &duration(timer.length))]),
+    };
+    ui.label(&sub, r, area.y + 134.0, 9.5, false, th.dim, Some(300.0), Align::Right);
+    if !timer.name.is_empty() {
+        ui.label(&timer.name, area.x + 8.0, area.y + 134.0, 11.0, true, th.text, Some(280.0), Align::Left);
+    }
+}
+
+/// Twelve blocks, `lit` of them bright.
+fn blocks(ui: &mut Ui<Action>, r: Rect, gap: f32, radius: f32, lit: f32) {
+    let (accent, a) = (ui.theme.accents.focus, ui.a);
+    let w = (r.w + gap) / BLOCKS as f32;
+    for i in 0..BLOCKS {
+        let on = (i as f32) < lit;
+        ui.p.round_rect(r.x + w * i as f32, r.y, w - gap, r.h, radius, accent, if on { a } else { 0.25 * a });
+    }
+}
+
+fn digits(area: Rect) -> Rect {
+    Rect::new(area.x + area.w / 2.0 - 160.0, area.y + 56.0, 320.0, 100.0)
+}
 
 impl Page for Focus {
     fn id(&self) -> PageId {
@@ -18,82 +80,85 @@ impl Page for Focus {
     }
 
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
-        let (accent, text, dim) = (ui.theme.accents.focus, ui.theme.text, ui.theme.dim);
-        let (rx, ry) = (area.x + 72.0, area.y + area.h / 2.0);
-        let (timer, left) = (&cx.timer, cx.timer.left(cx.now));
-        let (done, paused, step) = (timer.done.is_some(), timer.paused(), timer.pomodoro());
-        // green for a break, grey while paused
-        let rgb = match step {
-            _ if paused => dim,
-            Some(p) if p.phase != Phase::Focus => ui.theme.accents.tasks,
-            _ => accent,
-        };
-        let part = match left {
-            Some(l) => (l / timer.length.max(1.0)) as f32,
-            None => if done { 1.0 } else { 0.0 },
-        };
-        ui.ring(rx, ry, 62.0, 8.0, part, rgb);
-        match left {
-            Some(l) => {
-                ui.label(&mmss(l + 0.99), rx, ry, 20.0, true, rgb, None, Align::Center);
+        let (accent, th, timer) = (ui.theme.accents.focus, *ui.theme, &cx.timer);
+        let tab = timer.tab;
+        if tab != Tab::Stopwatch {
+            if let Some(left) = timer.left(cx.now) {
+                running(ui, cx, area, left);
+                return;
             }
-            None => ui.p.icon(if done { Icon::Check } else { Icon::Alarm }, rx - 22.0, ry - 22.0, 44.0, rgb, ui.a),
+            if timer.done.is_some() {
+                let (mx, cy) = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+                ui.p.icon(Icon::Check, mx - 20.0, cy - 74.0, 40.0, accent, ui.a);
+                ui.label(t("timer.done"), mx, cy - 14.0, 14.0, true, th.text, Some(area.w), Align::Center);
+                ui.label(&duration(timer.length), mx, cy + 10.0, 10.0, false, th.dim, Some(area.w), Align::Center);
+                let w = ui.p.text_width(t("ok"), 9.5, true).max(40.0) + 28.0;
+                ui.tint_button(Rect::new(mx - w / 2.0, cy + 34.0, w, 32.0), t("ok"), accent, Action::DismissDone);
+                return;
+            }
         }
-        let (l, r) = (area.x + 172.0, area.x + area.w);
-        let title = match step {
-            Some(p) => timer.phase_name(p),
-            None => t(if done { "timer.done" } else { "timer" }).into(),
-        };
-        let sub = match timer.next(cx.now).and_then(|n| n.pomodoro.map(|p| (p, n.len))) {
-            _ if paused => t("timer.paused").into(),
-            Some((p, len)) => tf("pomodoro.then", &[("phase", phase_word(p.phase)), ("time", &duration(len))]),
-            None if left.is_some() => tf("timer.length", &[("time", &duration(timer.length))]),
-            None if done => duration(timer.length),
-            None => t("timer.choose").into(),
-        };
-        let (ty, y) = if left.is_some() || done { (ry - 44.0, ry + 12.0) } else { (ry - 66.0, ry - 24.0) };
-        ui.label(&title, l, ty, 14.0, true, text, Some(r - l), Align::Left);
-        ui.label(&sub, l, ty + 26.0, 10.0, false, dim, Some(r - l), Align::Left);
-        if left.is_some() {
-            let mut x = l;
-            let mut button = |label: &str, act: Action| {
-                let w = (ui.p.text_width(label, 9.5, true) + 28.0).max(96.0);
-                ui.button(Rect::new(x, y, w, 36.0), label, act);
-                x += w + GAP;
-            };
-            button(t(if paused { "timer.continue" } else { "timer.pause" }), Action::PauseTimer);
-            if step.is_some() {
-                button(t("timer.skip"), Action::SkipPhase);
+        let names = [t("timer"), t("pomodoro"), t("stopwatch")];
+        let mut x = area.x + 8.0;
+        for (tab_, name) in Tab::ALL.into_iter().zip(names) {
+            let on = tab_ == tab;
+            let w = ui.p.text_width(name, 10.5, true);
+            ui.label(name, x, area.y + 18.0, 10.5, on, if on { th.text } else { th.dim }, None, Align::Left);
+            if on {
+                ui.p.round_rect(x, area.y + 31.0, w, 3.0, 1.5, accent, ui.a);
             }
-            button(t("timer.cancel"), Action::CancelTimer);
+            ui.click(Rect::new(x - 8.0, area.y + 4.0, w + 16.0, 30.0), name, Action::FocusTab(tab_));
+            x += w + 30.0;
+        }
+        let watch = &timer.stopwatch;
+        let (label, act) = match tab {
+            Tab::Timer => ("timer.start", Action::StartTimer(timer.minutes as f64 * 60.0)),
+            Tab::Pomodoro => ("timer.start", Action::StartPomodoro),
+            Tab::Stopwatch if watch.running() => ("stopwatch.stop", Action::Stopwatch),
+            Tab::Stopwatch if watch.read(cx.now) > 0.0 => ("timer.continue", Action::Stopwatch),
+            Tab::Stopwatch => ("timer.start", Action::Stopwatch),
+        };
+        let w = (ui.p.text_width(t(label), 10.5, true) + 32.0).max(104.0);
+        let start = Rect::new(area.x + area.w - w, area.y + 2.0, w, 34.0);
+        ui.tint_button(start, t(label), accent, act);
+
+        if tab == Tab::Stopwatch {
+            let s = watch.read(cx.now);
+            let (mx, cy) = (area.x + area.w / 2.0, area.y + 92.0);
+            ui.label(&precise(s), mx, cy, BIG, true, accent, None, Align::Center);
+            blocks(ui, Rect::new(mx - 132.0, area.y + 134.0, 264.0, 14.0), 5.0, 5.0, (s % 60.0 / 5.0) as f32);
+            if s > 0.0 && !watch.running() {
+                let w = ui.p.text_width(t("stopwatch.reset"), 9.5, true) + 28.0;
+                ui.button(Rect::new(area.x + area.w - w, area.y + 46.0, w, 30.0), t("stopwatch.reset"), Action::ClearStopwatch);
+            }
             return;
         }
-        if done {
-            ui.pill_button(l, y, 36.0, None, t("ok"), accent, Action::DismissDone);
+        let length = if tab == Tab::Timer { timer.minutes as f64 } else { timer.plan.focus / 60.0 };
+        let r = Rect::new(area.x + 8.0, area.y + 72.0, 412.0, 46.0);
+        blocks(ui, r, 6.0, 8.0, (length / 5.0) as f32);
+        for i in [3, 6, 9, 12] {
+            let x = r.x + 418.0 / 12.0 * (i as f32 - 0.5) - 3.0;
+            let rgb = if i as f64 <= length / 5.0 { accent } else { th.dim };
+            ui.label(&(i * 5).to_string(), x, area.y + 60.0, 9.0, true, rgb, None, Align::Center);
+        }
+        ui.drag(r, Axis::Horizontal, t("timer.choose"), Action::FocusLength);
+        let mx = area.x + 512.0;
+        ui.label(&mmss(length * 60.0), mx, area.y + 88.0, 25.0, true, accent, None, Align::Center);
+        ui.label(if tab == Tab::Timer { t("timer") } else { t("phase.focus") }, mx, area.y + 116.0, 9.5, false, th.dim, Some(160.0), Align::Center);
+        if tab == Tab::Timer {
+            ui.label(t("timer.choose"), area.x + 8.0, area.y + 140.0, 9.5, false, th.dim, Some(560.0), Align::Left);
             return;
         }
-        // the set lengths, as many as there is room for
-        let names: Vec<String> = timer.minutes.iter().map(|m| minutes(*m)).collect();
-        let (mut widest, mut n, mut w) = (0.0f32, 0, r - l);
-        for name in &names {
-            widest = widest.max(ui.p.text_width(name, 9.5, true) + 16.0);
-            let each = (r - l - GAP * n as f32) / (n + 1) as f32;
-            if each < widest {
-                break;
-            }
-            (n, w) = (n + 1, each);
+        let facts = [
+            ("pomodoro.short", minutes(timer.plan.short / 60.0)),
+            ("pomodoro.long", minutes(timer.plan.long / 60.0)),
+            ("pomodoro.per_long", timer.plan.rounds.to_string()),
+            ("pomodoro.today", timer.done_today(cx.time).to_string()),
+        ];
+        for (i, (name, value)) in facts.into_iter().enumerate() {
+            let x = area.x + 8.0 + 150.0 * i as f32;
+            ui.label(t(name), x, area.y + 140.0, 8.5, false, th.dim, Some(142.0), Align::Left);
+            ui.label(&value, x, area.y + 160.0, 11.0, true, accent, Some(142.0), Align::Left);
         }
-        for (i, (name, m)) in names.iter().zip(&timer.minutes).take(n).enumerate() {
-            ui.button(Rect::new(l + (w + GAP) * i as f32, y, w, 34.0), name, Action::StartTimer(m * 60.0));
-        }
-        // any other length, and Pomodoro
-        let y = y + 34.0 + GAP;
-        ui.button(Rect::new(l, y, 34.0, 34.0), "−", Action::StepTimer(false));
-        ui.label(&minutes(timer.custom as f64), l + 34.0 + 42.0, y + 17.0, 10.0, true, text, Some(80.0), Align::Center);
-        ui.button(Rect::new(l + 118.0, y, 34.0, 34.0), "+", Action::StepTimer(true));
-        ui.pill_button(l + 162.0, y, 34.0, None, t("timer.start"), accent, Action::StartTimer(timer.custom as f64 * 60.0));
-        let w = ui.p.text_width(t("pomodoro"), 9.5, true) + 28.0;
-        ui.button(Rect::new(r - w, y, w, 34.0), t("pomodoro"), Action::StartPomodoro);
     }
 
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {
@@ -101,8 +166,19 @@ impl Page for Focus {
         match a {
             Action::StartTimer(s) => timer.start(now, s),
             Action::PauseTimer => timer.pause(now),
-            Action::StepTimer(up) => timer.custom = step_minutes(timer.custom, up),
-            Action::StartPomodoro => timer.start_pomodoro(now),
+            Action::FocusTab(t) => timer.tab = t,
+            Action::FocusLength(v) => {
+                let m = ((v * BLOCKS as f32).ceil() as u32).clamp(1, BLOCKS as u32) * 5;
+                if timer.tab == Tab::Pomodoro {
+                    self.changed |= timer.plan.focus != m as f64 * 60.0;
+                    timer.plan.focus = m as f64 * 60.0;
+                } else {
+                    timer.minutes = m;
+                }
+            }
+            Action::Stopwatch => timer.stopwatch.toggle(now),
+            Action::ClearStopwatch => timer.stopwatch.clear(),
+            Action::StartPomodoro => timer.start_pomodoro(now, ""),
             Action::SkipPhase => timer.skip(now),
             Action::CancelTimer => timer.cancel(),
             Action::DismissDone => timer.done = None,
@@ -111,12 +187,30 @@ impl Page for Focus {
         None
     }
 
-    fn moving_parts(&self, _cx: &Cx, area: Rect) -> Vec<Rect> {
-        // the ring with the time in it
-        vec![Rect::new(area.x, area.y + area.h / 2.0 - 72.0, 144.0, 144.0)]
+    fn let_go(&mut self, _done: bool, cx: &mut Cx) -> Option<Outcome> {
+        std::mem::take(&mut self.changed).then_some(Outcome::PomodoroFocus(cx.timer.plan.focus / 60.0))
+    }
+
+    fn moving_parts(&self, cx: &Cx, area: Rect) -> Vec<Rect> {
+        if cx.timer.tab == Tab::Stopwatch {
+            return vec![digits(area)];
+        }
+        // the time, and what stands left of it
+        vec![Rect::new(area.x + 200.0, area.y + 44.0, area.w - 200.0, 68.0)]
     }
 
     fn frame_every(&self, cx: &Cx) -> Option<Duration> {
+        if cx.timer.tab == Tab::Stopwatch {
+            return cx.timer.stopwatch.running().then_some(Duration::from_millis(100));
+        }
         cx.timer.end().map(|_| Duration::from_millis(250))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stopwatch_digits() {
+        assert_eq!([0.0, 63.49, 3599.96, 7384.3].map(super::precise), ["00:00.0", "01:03.4", "59:59.9", "2:03:04.3"]);
     }
 }

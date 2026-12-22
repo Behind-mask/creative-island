@@ -43,7 +43,7 @@
   "timer": "Pemasa",
   "timer.done": "Pemasa tamat",
   "timer.length": "Berbunyi selepas {time}",
-  "timer.choose": "Pilih tempohnya",
+  "timer.choose": "Ketik atau seret pembaris untuk menetapkan minit",
   "timer.cancel": "Batal",
   "timer.min": "{n} min",
   "timer.start": "Mula",
@@ -51,7 +51,7 @@
   "timer.continue": "Sambung",
   "timer.paused": "Dijeda",
   "timer.skip": "Langkau",
-  "timer.lengths": "Pilihan tempoh pemasa",
+  "timer.lengths": "Tempoh pemasa dalam menu dulang",
   "pomodoro": "Pomodoro",
   "pomodoro.round": "Fokus {n} daripada {all}",
   "pomodoro.then": "Seterusnya: {phase}, {time}",
@@ -188,5 +188,12 @@
   "about.version": "Versi {version}",
   "about.file": "Fail tetapan",
   "about.open": "Buka",
-  "about.website": "Laman web"
+  "about.website": "Laman web",
+  "stopwatch": "Jam randik",
+  "stopwatch.stop": "Henti",
+  "stopwatch.reset": "Set semula",
+  "pomodoro.short": "Rehat pendek",
+  "pomodoro.long": "Rehat panjang",
+  "pomodoro.per_long": "Setiap rehat panjang",
+  "pomodoro.today": "Selesai hari ini"
 }

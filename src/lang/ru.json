@@ -43,7 +43,7 @@
   "timer": "Таймер",
   "timer.done": "Время вышло",
   "timer.length": "Длительность: {time}",
-  "timer.choose": "Выберите длительность",
+  "timer.choose": "Нажмите или потяните линейку, чтобы задать минуты",
   "timer.cancel": "Отмена",
   "timer.min": "{n} мин",
   "timer.start": "Старт",
@@ -51,7 +51,7 @@
   "timer.continue": "Дальше",
   "timer.paused": "На паузе",
   "timer.skip": "Пропустить",
-  "timer.lengths": "Длительности таймера на выбор",
+  "timer.lengths": "Длительности таймера в меню трея",
   "pomodoro": "Помодоро",
   "pomodoro.round": "Фокус {n} из {all}",
   "pomodoro.then": "Далее: {phase}, {time}",
@@ -188,5 +188,12 @@
   "about.version": "Версия {version}",
   "about.file": "Файл настроек",
   "about.open": "Открыть",
-  "about.website": "Сайт"
+  "about.website": "Сайт",
+  "stopwatch": "Секундомер",
+  "stopwatch.stop": "Стоп",
+  "stopwatch.reset": "Сброс",
+  "pomodoro.short": "Перерыв",
+  "pomodoro.long": "Длинный перерыв",
+  "pomodoro.per_long": "До длинного",
+  "pomodoro.today": "Готово сегодня"
 }
