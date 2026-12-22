@@ -77,6 +77,8 @@ struct Hud {
 }
 
 struct Announcement {
+    icon: Icon,
+    colour: Rgb,
     title: String,
     body: String,
     width: f32,
@@ -93,8 +95,8 @@ pub struct Step {
     pub wake: Instant,
     /// The timer has just rung.
     pub chime: bool,
-    /// Announce this (title, text): the next step of the Pomodoro cycle has begun.
-    pub notice: Option<(String, String)>,
+    /// Announce this (title, text, colour): the next step of the Pomodoro cycle has begun.
+    pub notice: Option<(String, String, &'static str)>,
     /// The pill has just opened: a good moment to ask the player where it is.
     pub opened: bool,
     /// Still growing, shrinking or fading.
@@ -236,9 +238,11 @@ impl Island {
     }
 
     /// A short message in the pill.
-    pub fn announce(&mut self, title: &str, body: &str, text: &mut TextEngine) {
+    pub fn announce(&mut self, title: &str, body: &str, icon: &str, colour: &str, text: &mut TextEngine) {
         let width = 58.0 + text.width(title, 10.0, true).max(text.width(body, 9.0, false)) + 22.0;
         self.event = Some(Announcement {
+            icon: Icon::from_name(icon),
+            colour: if colour.trim().is_empty() { BLUE } else { hex_rgb(colour) },
             title: title.into(),
             body: body.into(),
             width: width.max(COMPACT.0 + 40.0).min(OPEN_W),
@@ -347,7 +351,9 @@ impl Island {
                         Phase::Break => "Time for a break",
                         Phase::LongBreak => "Time for a long break",
                     };
-                    notice = Some((title.to_string(), format!("{} · {}", self.phase_name(p), minutes(len / 60.0))));
+                    let colour = if p.phase == Phase::Focus { "#ff9e0a" } else { "#30d158" };
+                    let text = format!("{} · {}", self.phase_name(p), minutes(len / 60.0));
+                    notice = Some((title.to_string(), text, colour));
                 }
                 None => self.timer_done = Some(now),
             }
@@ -689,8 +695,8 @@ impl Island {
     fn draw_event(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
         let Some(ev) = &self.event else { return };
         let cy = y + h / 2.0;
-        p.circle(x + 25.0, cy, 14.0, BLUE, a);
-        p.icon(Icon::Info, x + 17.0, cy - 8.0, 16.0, WHITE, a);
+        p.circle(x + 25.0, cy, 14.0, ev.colour, a);
+        p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
         p.text(&ev.title, x + 48.0, cy - 15.0, 10.0, true, WHITE, a, Some(w - 48.0 - 18.0), Align::Left);
         p.text(&ev.body, x + 48.0, cy + 1.0, 9.0, false, DIM, a, Some(w - 48.0 - 18.0), Align::Left);
     }

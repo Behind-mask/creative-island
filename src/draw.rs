@@ -60,6 +60,33 @@ pub enum Icon {
     Sun,
     Info,
     Battery(bool), // charging
+    Bluetooth,
+    Wifi(bool), // connected
+}
+
+impl Icon {
+    /// An icon for a name another program passes in: plain words ("battery", "wifi-off") or
+    /// freedesktop icon names ("battery-full-charging-symbolic").
+    pub fn from_name(name: &str) -> Icon {
+        let n = name.to_lowercase();
+        if n.contains("battery") {
+            Icon::Battery(n.contains("charging"))
+        } else if n.contains("bluetooth") {
+            Icon::Bluetooth
+        } else if n.contains("wifi") || n.contains("wireless") || n.contains("network") {
+            Icon::Wifi(!(n.contains("off") || n.contains("disconnected")))
+        } else if n.contains("bright") || n.contains("sun") {
+            Icon::Sun
+        } else if n.contains("calendar") {
+            Icon::Calendar
+        } else if n.contains("alarm") || n.contains("timer") {
+            Icon::Alarm
+        } else if n.contains("music") || n.contains("audio-x") || n.contains("note") {
+            Icon::Note
+        } else {
+            Icon::Info
+        }
+    }
 }
 
 /// Fonts and the glyph cache, kept for the life of the app.
@@ -375,12 +402,44 @@ impl Painter<'_> {
                 )), rgb, a);
             }
             Icon::Battery(charging) => {
-                self.stroke(rounded(x + 1.0 * k, y + 4.0 * k, 12.0 * k, 8.0 * k, 2.0 * k), 1.3 * k, rgb, a);
-                self.fill(rounded(x + 14.0 * k, y + 6.4 * k, 1.4 * k, 3.2 * k, 0.6 * k), rgb, a);
+                self.stroke(rounded(x + 1.2 * k, y + 4.2 * k, 12.0 * k, 7.6 * k, 1.8 * k), 1.3 * k, rgb, a);
+                self.fill(rounded(x + 13.8 * k, y + 6.4 * k, 1.6 * k, 3.2 * k, 0.6 * k), rgb, a);
                 if charging {
-                    self.fill(poly(&[(7.8, 4.6), (4.4, 8.5), (6.7, 8.5), (6.2, 11.4), (9.6, 7.5), (7.3, 7.5)]), rgb, a);
+                    self.fill(poly(&[(8.4, 4.9), (4.6, 8.6), (7.2, 8.6), (6.2, 11.1), (10.0, 7.4), (7.4, 7.4)]), rgb, a);
                 } else {
-                    self.fill(rounded(x + 2.8 * k, y + 5.8 * k, 3.6 * k, 4.4 * k, 0.8 * k), rgb, a);
+                    self.fill(rounded(x + 3.0 * k, y + 6.0 * k, 8.4 * k, 4.0 * k, 0.8 * k), rgb, a);
+                }
+            }
+            Icon::Bluetooth => {
+                let mut pb = PathBuilder::new();
+                for (i, &(px, py)) in [(4.4, 4.8), (11.4, 10.8), (8.0, 14.0), (8.0, 2.0), (11.4, 5.2), (4.4, 11.2)]
+                    .iter().enumerate()
+                {
+                    let (qx, qy) = p(px, py);
+                    if i == 0 { pb.move_to(qx, qy) } else { pb.line_to(qx, qy) }
+                }
+                self.stroke(pb.finish(), 1.5 * k, rgb, a);
+            }
+            Icon::Wifi(on) => {
+                let (cx, cy) = p(8.0, 13.0);
+                self.fill(PathBuilder::from_circle(cx, cy, 1.4 * k), rgb, a);
+                for r in [4.4, 7.8, 11.2] {
+                    let mut pb = PathBuilder::new();
+                    let steps = 10;
+                    for s in 0..=steps {
+                        let ang = (-135.0 + 90.0 * s as f32 / steps as f32).to_radians();
+                        let (qx, qy) = (cx + r * k * ang.cos(), cy + r * k * ang.sin());
+                        if s == 0 { pb.move_to(qx, qy) } else { pb.line_to(qx, qy) }
+                    }
+                    self.stroke(pb.finish(), 1.5 * k, rgb, if on { a } else { a * 0.45 });
+                }
+                if !on {
+                    let mut pb = PathBuilder::new();
+                    let (a1, b1) = p(2.5, 2.5);
+                    let (a2, b2) = p(13.5, 13.5);
+                    pb.move_to(a1, b1);
+                    pb.line_to(a2, b2);
+                    self.stroke(pb.finish(), 1.6 * k, rgb, a);
                 }
             }
         }

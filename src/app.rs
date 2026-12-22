@@ -203,8 +203,8 @@ impl App {
         self.settings_mtime = settings::modified();
     }
 
-    fn announce(&mut self, title: &str, body: &str) {
-        self.island.announce(title, body, &mut self.text);
+    fn announce(&mut self, title: &str, body: &str, icon: &str, colour: &str) {
+        self.island.announce(title, body, icon, colour, &mut self.text);
     }
 
     fn command(&mut self, c: Command, _el: &ActiveEventLoop) {
@@ -215,7 +215,7 @@ impl App {
             Command::Pomodoro => self.island.start_pomodoro(),
             Command::PomodoroSkip => self.island.skip_phase(),
             Command::Level { kind, value } => self.island.level(&kind, value, false),
-            Command::Announce { title, body } => self.announce(&title, &body),
+            Command::Announce { title, body, icon, colour } => self.announce(&title, &body, &icon, &colour),
             Command::OpenSettings => {
                 if !settings::path().exists() {
                     self.save();
@@ -263,9 +263,9 @@ impl App {
                 let ok = (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("webcal://"))
                     && !url.contains(char::is_whitespace);
                 if !ok {
-                    self.announce("No calendar link on the clipboard", "Copy your calendar's .ics link first");
+                    self.announce("No calendar link on the clipboard", "Copy your calendar's .ics link first", "calendar", "");
                 } else if self.settings.calendars.contains(&url) {
-                    self.announce("Calendar already added", "Reading it again now");
+                    self.announce("Calendar already added", "Reading it again now", "calendar", "");
                     self.refresh_calendars();
                 } else {
                     let old = self.settings.clone();
@@ -273,7 +273,7 @@ impl App {
                     self.settings.show_meetings = true;
                     self.save();
                     self.apply_settings(Some(&old));
-                    self.announce("Calendar added", "Your meetings will show here");
+                    self.announce("Calendar added", "Your meetings will show here", "calendar", "");
                 }
             }
             "cal:refresh" => self.refresh_calendars(),
@@ -286,7 +286,7 @@ impl App {
             "autostart" => {
                 let on = !sys::autostart_enabled();
                 if let Err(e) = sys::set_autostart(on) {
-                    self.announce("Could not change Start at login", &e);
+                    self.announce("Could not change Start at login", &e, "", "");
                 }
                 if let Some(t) = &self.tray {
                     t.sync(&self.settings, sys::autostart_enabled());
@@ -312,7 +312,7 @@ impl App {
             self.settings_mtime = m;
             let (s, err) = Settings::load();
             match err {
-                Some(e) => self.announce("Settings file has a mistake", &e),
+                Some(e) => self.announce("Settings file has a mistake", &e, "", ""),
                 None => {
                     let old = std::mem::replace(&mut self.settings, s);
                     self.apply_settings(Some(&old));
@@ -507,8 +507,8 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
         let mut step = self.island.step(now);
-        if let Some((title, body)) = step.notice.take() {
-            self.announce(&title, &body);
+        if let Some((title, body, colour)) = step.notice.take() {
+            self.announce(&title, &body, "alarm", colour);
             // look again before drawing, so the message is the first thing to show
             let (chime, opened) = (step.chime, step.opened);
             step = self.island.step(now);

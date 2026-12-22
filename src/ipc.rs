@@ -4,11 +4,18 @@
 //!   creative-island --cancel-timer
 //!   creative-island --pomodoro       start the Pomodoro cycle (--skip: its next step)
 //!   creative-island --level volume 40   show a level bar (for scripts and other programs)
-//!   creative-island --announce "Title" "Text"
+//!   creative-island --announce "Title" "Text" [--icon wifi] [--color "#0a84ff"]
 //!   creative-island --settings       open the settings file
 //!   creative-island --quit
 //! The first copy listens on a local-only TCP port (127.0.0.1); a second copy hands its
 //! command over and exits.
+//!
+//! Other programs can skip starting a copy and talk to the port themselves: connect to
+//! 127.0.0.1:48651, send one line of tab-separated fields, and read the reply line
+//! "creative-island 1" (anything else: it is not running). The lines:
+//!   timer SECONDS | pause-timer | cancel-timer | pomodoro | pomodoro-skip
+//!   | level KIND VALUE | announce TITLE BODY [ICON [COLOUR]]
+//!   | settings | quit
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -29,7 +36,9 @@ Usage: creative-island [OPTION]
   --pomodoro               start focus rounds with breaks in between
   --skip                   go on to the next break or focus round
   --level KIND VALUE       show a level bar (KIND: volume or brightness, VALUE 0-100)
-  --announce TITLE TEXT    show a short message
+  --announce TITLE TEXT [--icon NAME] [--color #RRGGBB]
+                           show a short message (NAME: battery, battery-charging,
+                           bluetooth, wifi, wifi-off, calendar, alarm, music, info)
   --settings               open the settings file
   --quit                   quit the running copy
   --help, --version
@@ -54,12 +63,31 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
             Ok(value) if value.is_finite() => Command::Level { kind: kind.to_string(), value: value.clamp(0.0, 100.0) },
             _ => return Err("--level needs a kind and a number, e.g. --level volume 40".into()),
         },
-        ["--announce", title, body] => Command::Announce { title: title.to_string(), body: body.to_string() },
-        ["--announce", title] => Command::Announce { title: title.to_string(), body: String::new() },
+        ["--announce", rest @ ..] if !rest.is_empty() => announce(rest)?,
         ["--settings"] => Command::OpenSettings,
         ["--quit"] => Command::Quit,
         _ => return Err(format!("unknown option\n\n{USAGE}")),
     }))
+}
+
+/// --announce TITLE [TEXT] [--icon NAME] [--color HEX], options in any order after the title.
+fn announce(rest: &[&str]) -> Result<Command, String> {
+    let (mut words, mut icon, mut colour) = (Vec::new(), String::new(), String::new());
+    let mut it = rest.iter();
+    while let Some(&w) = it.next() {
+        match w {
+            "--icon" => icon = it.next().ok_or("--icon needs a name, e.g. --icon wifi")?.to_string(),
+            "--color" | "--colour" => {
+                colour = it.next().ok_or("--color needs a colour, e.g. --color \"#0a84ff\"")?.to_string()
+            }
+            _ => words.push(w),
+        }
+    }
+    match words.as_slice() {
+        [title] => Ok(Command::Announce { title: title.to_string(), body: String::new(), icon, colour }),
+        [title, body] => Ok(Command::Announce { title: title.to_string(), body: body.to_string(), icon, colour }),
+        _ => Err("--announce needs a title and an optional text, e.g. --announce \"Done\" \"All saved\"".into()),
+    }
 }
 
 fn encode(c: &Command) -> String {
@@ -71,7 +99,9 @@ fn encode(c: &Command) -> String {
         Command::Pomodoro => "pomodoro".into(),
         Command::PomodoroSkip => "pomodoro-skip".into(),
         Command::Level { kind, value } => format!("level\t{}\t{value}", clean(kind)),
-        Command::Announce { title, body } => format!("announce\t{}\t{}", clean(title), clean(body)),
+        Command::Announce { title, body, icon, colour } => {
+            format!("announce\t{}\t{}\t{}\t{}", clean(title), clean(body), clean(icon), clean(colour))
+        }
         Command::OpenSettings => "settings".into(),
         Command::Quit => "quit".into(),
     }
@@ -86,7 +116,12 @@ fn decode(line: &str) -> Option<Command> {
         ["pomodoro"] => Command::Pomodoro,
         ["pomodoro-skip"] => Command::PomodoroSkip,
         ["level", k, v] => Command::Level { kind: k.to_string(), value: v.parse::<f64>().ok()?.clamp(0.0, 100.0) },
-        ["announce", t, b] => Command::Announce { title: t.to_string(), body: b.to_string() },
+        ["announce", t, b, more @ ..] if more.len() <= 2 => Command::Announce {
+            title: t.to_string(),
+            body: b.to_string(),
+            icon: more.first().unwrap_or(&"").to_string(),
+            colour: more.get(1).unwrap_or(&"").to_string(),
+        },
         ["settings"] => Command::OpenSettings,
         ["quit"] => Command::Quit,
         _ => return None,
@@ -160,14 +195,14 @@ mod tests {
             Command::Pomodoro,
             Command::PomodoroSkip,
             Command::Level { kind: "volume".into(), value: 40.0 },
-            Command::Announce { title: "Hi\tthere".into(), body: "x".into() },
+            Command::Announce { title: "Hi\tthere".into(), body: "x".into(), icon: "wifi".into(), colour: "#30d158".into() },
             Command::Quit,
         ] {
             let back = decode(&encode(&c)).unwrap();
             match (&c, &back) {
-                (Command::Announce { body, .. }, Command::Announce { title: t2, body: b2 }) => {
+                (Command::Announce { body, icon, colour, .. }, Command::Announce { title: t2, body: b2, icon: i2, colour: c2 }) => {
                     assert_eq!(t2, "Hi there");
-                    assert_eq!(b2, body);
+                    assert_eq!((b2, i2, c2), (body, icon, colour));
                 }
                 _ => assert_eq!(c, back),
             }
@@ -175,5 +210,11 @@ mod tests {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(parse(&args(&["--timer", "1.5"])).unwrap(), Some(Command::Timer(90.0)));
         assert!(parse(&args(&["--timer", "x"])).is_err());
+        assert_eq!(
+            parse(&args(&["--announce", "Wi-Fi connected", "Home", "--icon", "wifi"])).unwrap(),
+            Some(Command::Announce { title: "Wi-Fi connected".into(), body: "Home".into(), icon: "wifi".into(), colour: String::new() })
+        );
+        // the older three-field line still works
+        assert!(matches!(decode("announce\tA\tB"), Some(Command::Announce { ref icon, .. }) if icon.is_empty()));
     }
 }
