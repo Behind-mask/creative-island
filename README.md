@@ -6,7 +6,7 @@ is going on:
 
 | | |
 |---|---|
-| **Music and videos** | the cover and little bouncing bars while something plays (Spotify, browsers, VLC, Music…) |
+| **Music and videos** | the cover and little bouncing bars while something plays (Spotify, browsers, VLC…); opened, a turning record, a progress bar you can drag, and the volume |
 | **Timer** | a countdown in the pill, a chime when it's done; any length, and you can pause it |
 | **Pomodoro** | focus rounds with breaks in between, going on by themselves |
 | **Volume and brightness** | a level bar in the pill when you change them |
@@ -111,6 +111,7 @@ The window keeps the settings in a small text file, which you can also edit by h
 {
   "language": "system",
   "show_media": true,
+  "music_look": "vinyl",
   "show_volume": true,
   "show_brightness": true,
   "show_battery": true,
@@ -150,7 +151,8 @@ for a pair of eyes, and later for a slim pill that peeks out now and then; `idle
 in seconds. Over a full-screen program the pill is hidden, and with `glances` it shows the time,
 the battery or a running timer for a moment every ten minutes (not with `hidden`).
 
-`theme` is `dark`, `light` or `system` (as the desktop is).
+`theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
+a turning record) or `cover`.
 
 `open_on` is `hover` (rest the pointer on the pill, or click it) or `click`. `page_order` and
 `hidden_pages` arrange the pages of the opened notch; with `open_last_page` it opens on the

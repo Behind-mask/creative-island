@@ -95,6 +95,10 @@ pub enum Action {
     Unpin,
     // the pages'
     Media(MediaCmd),
+    /// The song's place under the pointer, from 0 to 1.
+    Seek(f32),
+    Volume(f32),
+    Mute(bool),
     Join(String),
     StartTimer(f64),
     PauseTimer,
@@ -110,6 +114,7 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     Media(MediaCmd),
+    Volume(crate::volume::Set),
     OpenUrl(String),
 }
 
@@ -225,6 +230,10 @@ pub struct Cx {
     pub timer: Countdown,
     /// Charge from 0 to 1 and whether it is charging; None without a battery.
     pub battery: Option<(f32, bool)>,
+    /// From 0 to 1 and whether it is muted; None when the system does not say.
+    pub volume: Option<(f32, bool)>,
+    /// Music shows a record, not only the cover.
+    pub vinyl: bool,
 }
 
 impl Cx {
@@ -250,6 +259,17 @@ pub trait Page {
 
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome>;
 
+    /// The slider that was held is let go (`done`), or the touch was called off.
+    fn let_go(&mut self, _done: bool, _cx: &mut Cx) -> Option<Outcome> {
+        None
+    }
+
+    /// The page draws where the header begins: battery, date and time start this far from
+    /// the notch's left edge, and its name is left out.
+    fn header_from(&self, _cx: &Cx) -> Option<f32> {
+        None
+    }
+
     /// Fields to type in. The one that is `focused` gets the keyboard.
     fn fields(&mut self) -> Vec<&mut TextField> {
         Vec::new()
@@ -260,9 +280,9 @@ pub trait Page {
         None
     }
 
-    /// What changes in the frames it draws on its own, when that is only a part of `area`.
-    fn moving_part(&self, _cx: &Cx, _area: Rect) -> Option<Rect> {
-        None
+    /// What changes in the frames it draws on its own. Empty: everything.
+    fn moving_parts(&self, _cx: &Cx, _area: Rect) -> Vec<Rect> {
+        Vec::new()
     }
 
     /// How often it needs drawing on its own. None: nothing moves.
@@ -273,7 +293,7 @@ pub trait Page {
 
 /// The pages that exist.
 pub fn all() -> Vec<Box<dyn Page>> {
-    let mut all: Vec<Box<dyn Page>> = vec![Box::new(music::Music), Box::new(focus::Focus), Box::new(calendar::Calendar)];
+    let mut all: Vec<Box<dyn Page>> = vec![Box::new(music::Music::default()), Box::new(focus::Focus), Box::new(calendar::Calendar)];
     if std::env::var_os("CREATIVE_ISLAND_TRY_TYPING").is_some() {
         all.push(Box::new(typing::Typing::new()));
     }

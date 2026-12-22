@@ -95,6 +95,19 @@ pub enum Icon {
 }
 
 impl Icon {
+    /// The speaker for a volume from 0 to 100.
+    pub fn speaker(level: f64, muted: bool) -> Icon {
+        Icon::Speaker(if muted || level <= 0.0 {
+            0
+        } else if level > 66.0 {
+            3
+        } else if level > 33.0 {
+            2
+        } else {
+            1
+        })
+    }
+
     /// An icon for a name another program passes in: plain words ("battery", "wifi-off") or
     /// freedesktop icon names ("battery-full-charging-symbolic").
     pub fn from_name(name: &str) -> Icon {
@@ -329,6 +342,14 @@ pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
+/// Between two pixels, all four channels at once: `w` of 256 parts of `b`.
+fn mix(a: u32, b: u32, w: u32) -> u32 {
+    const HALF: u32 = 0x00FF_00FF;
+    let low = ((a & HALF) * (256 - w) + (b & HALF) * w) >> 8 & HALF;
+    let high = ((a >> 8 & HALF) * (256 - w) + (b >> 8 & HALF) * w) & !HALF;
+    low | high
+}
+
 fn paint(rgb: Rgb, a: f32) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color_rgba8(
@@ -368,8 +389,17 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Whether any of it is on the picture; most is not when only a part is painted.
+    fn reaches(&self, path: &Path, beyond: f32) -> bool {
+        let (b, s, o) = (path.bounds(), self.scale, self.origin);
+        let on = |from: f32, to: f32, start: i32, size: u32| {
+            (to + beyond) * s >= start as f32 - 1.0 && (from - beyond) * s <= (start + size as i32) as f32 + 1.0
+        };
+        on(b.left(), b.right(), o.0, self.pm.width()) && on(b.top(), b.bottom(), o.1, self.pm.height())
+    }
+
     pub fn fill(&mut self, path: Option<Path>, rgb: Rgb, a: f32) {
-        if let Some(p) = path {
+        if let Some(p) = path.filter(|p| self.reaches(p, 0.0)) {
             let t = self.ts();
             self.pm.fill_path(&p, &paint(rgb, a), FillRule::Winding, t, self.clips.last());
         }
@@ -384,7 +414,7 @@ impl<'a> Painter<'a> {
     }
 
     fn stroke(&mut self, path: Option<Path>, width: f32, rgb: Rgb, a: f32) {
-        if let Some(p) = path {
+        if let Some(p) = path.filter(|p| self.reaches(p, width)) {
             let st = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
             let t = self.ts();
             self.pm.stroke_path(&p, &paint(rgb, a), &st, t, self.clips.last());
@@ -406,6 +436,66 @@ impl<'a> Painter<'a> {
         let p = Paint { shader, anti_alias: true, ..Paint::default() };
         let t = self.ts();
         self.pm.fill_path(&path, &p, FillRule::Winding, t, self.clips.last());
+    }
+
+    /// A square picture whose corners are clear, `size` across, turned clockwise around its
+    /// middle. In whole numbers and pixel by pixel: a turning record is most of a frame.
+    pub fn turned(&mut self, img: &Pixmap, cx: f32, cy: f32, size: f32, degrees: f32, a: f32) {
+        const ONE: f32 = 65536.0;
+        let (iw, ih) = (img.width() as i32, img.height() as i32);
+        let a = (a.clamp(0.0, 1.0) * 256.0) as u32;
+        let (cx, cy, half) = (cx * self.scale, cy * self.scale, size * self.scale / 2.0);
+        if a == 0 || half <= 0.0 {
+            return;
+        }
+        // one pixel to the right in the window, in the picture; and one down
+        let k = iw as f32 / (2.0 * half);
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (ux, uy) = ((cos * k * ONE) as i32, (-sin * k * ONE) as i32);
+        let (vx, vy) = (-uy, ux);
+        // whole pixels of the window, wherever the part being painted begins
+        let (mx, my) = (cx.floor() as i32, cy.floor() as i32);
+        let (fx, fy) = (mx as f32 + 0.5 - cx, my as f32 + 0.5 - cy);
+        let mid = |n: i32| (n as f32 / 2.0 - 0.5) * ONE;
+        let sx0 = (mid(iw) + fx * ux as f32 + fy * vx as f32) as i32;
+        let sy0 = (mid(ih) + fx * uy as f32 + fy * vy as f32) as i32;
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let clip = self.clips.last().map(|m| m.data());
+        let from = |i: usize| u32::from_ne_bytes(img.data()[i * 4..i * 4 + 4].try_into().expect("four bytes"));
+        let to = self.pm.data_mut();
+        let r = half.ceil() as i32;
+        for y in (my - r).max(self.origin.1)..(my + r + 1).min(self.origin.1 + ph) {
+            let dy = y - my;
+            let wide = (half * half - (dy * dy) as f32).max(0.0).sqrt().ceil() as i32;
+            for x in (mx - wide).max(self.origin.0)..(mx + wide + 1).min(self.origin.0 + pw) {
+                let dx = x - mx;
+                let (sx, sy) = (sx0 + dx * ux + dy * vx, sy0 + dx * uy + dy * vy);
+                let (px, py) = (sx >> 16, sy >> 16);
+                if px < 0 || py < 0 || px + 1 >= iw || py + 1 >= ih {
+                    continue;
+                }
+                let i = (py * iw + px) as usize;
+                let (wx, wy) = ((sx as u32 >> 8) & 255, (sy as u32 >> 8) & 255);
+                let above = mix(from(i), from(i + 1), wx);
+                let below = mix(from(i + iw as usize), from(i + iw as usize + 1), wx);
+                let mut c = mix(above, below, wy);
+                let at = ((y - self.origin.1) * pw + x - self.origin.0) as usize;
+                let a = clip.map_or(a, |m| a * m[at] as u32 / 255);
+                if a < 256 {
+                    c = mix(0, c, a);
+                }
+                let alpha = c.to_ne_bytes()[3] as u32;
+                if alpha == 0 {
+                    continue;
+                }
+                let to = &mut to[at * 4..at * 4 + 4];
+                if alpha < 255 {
+                    // (never more than 255 in all, so nothing runs over)
+                    c += mix(0, u32::from_ne_bytes((&*to).try_into().expect("four bytes")), 255 - alpha);
+                }
+                to.copy_from_slice(&c.to_ne_bytes());
+            }
+        }
     }
 
     /// One line of text with its top at y; `size` in points. Returns its width.

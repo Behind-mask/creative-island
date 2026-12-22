@@ -21,6 +21,8 @@ pub struct MediaInfo {
     pub position_at: Instant,
     pub can_next: bool,
     pub can_prev: bool,
+    /// The place in the track can be changed.
+    pub can_seek: bool,
     /// The cover, square, premultiplied.
     pub art: Option<Arc<Pixmap>>,
 }
@@ -44,16 +46,19 @@ impl MediaInfo {
             && (self.length - o.length).abs() < 0.5
             && self.can_next == o.can_next
             && self.can_prev == o.can_prev
+            && self.can_seek == o.can_seek
             && self.art.as_ref().map(Arc::as_ptr) == o.art.as_ref().map(Arc::as_ptr)
             && (self.position_now(Instant::now()) - o.position_now(Instant::now())).abs() < 1.5
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MediaCmd {
     PlayPause,
     Next,
     Previous,
+    /// To this place in the track, in seconds.
+    Seek(f64),
     /// Ask the player again where it is in the track (the pill has just opened).
     Refresh,
 }
@@ -121,7 +126,8 @@ pub enum Command {
 #[derive(Debug)]
 pub enum AppEvent {
     Media(Option<MediaInfo>),
-    Volume { level: f64, muted: bool },
+    /// `changed`: false for the first reading.
+    Volume { level: f64, muted: bool, changed: bool },
     Brightness(f64),
     Battery(crate::battery::Reading),
     Meetings(Vec<Meeting>),
@@ -137,6 +143,14 @@ pub enum AppEvent {
 
 /// Sends to the window's event loop from any thread.
 pub type Tx = winit::event_loop::EventLoopProxy<AppEvent>;
+
+/// After a seek: look where the track really is. Players take a moment, and some don't do it.
+pub const SEEK_CHECK: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// A place to seek to that exists in a track of `length` seconds.
+pub fn seek_target(to: f64, length: f64) -> f64 {
+    if to.is_finite() { to.clamp(0.0, length.max(0.0)) } else { 0.0 }
+}
 
 /// Decode a cover picture (PNG, JPEG, WebP) into a small square pixmap.
 pub fn decode_art(bytes: &[u8]) -> Option<Arc<Pixmap>> {

@@ -177,18 +177,18 @@ impl<A> Ui<'_, '_, A> {
         self.click(r, title, act);
     }
 
-    /// Playback progress: a wave up to the position, a straight line after it, a round
-    /// handle between. `phase` (radians) moves the wave; no action: it can't be moved.
+    /// Playback progress: a wave up to the position, a straight line after it. `phase`
+    /// (radians) moves the wave. With an action there is a round handle to drag.
     pub fn progress_wave(&mut self, r: Rect, fraction: f32, phase: f32, rgb: Rgb, label: &str, act: Option<Box<dyn Fn(f32) -> A>>)
     where
         A: 'static,
     {
-        const LENGTH: f32 = 14.0; // of one wave
+        const LENGTH: f32 = 27.0; // of one wave
         let f = fraction.clamp(0.0, 1.0);
         let (cy, at) = (r.y + r.h / 2.0, r.x + r.w * f);
         let faint = self.theme.faint;
         if at < r.x + r.w {
-            self.p.polyline(&[(at, cy), (r.x + r.w, cy)], 2.5, faint, self.a);
+            self.p.polyline(&[(at, cy), (r.x + r.w, cy)], 4.0, faint, self.a);
         }
         let height = (r.h / 2.0 - 2.0).clamp(0.0, 3.5);
         let n = ((at - r.x) / 1.5).ceil() as usize;
@@ -196,13 +196,13 @@ impl<A> Ui<'_, '_, A> {
             let pts: Vec<(f32, f32)> = (0..=n).map(|i| {
                 let x = r.x + (at - r.x) * i as f32 / n as f32;
                 // calm near both ends, so it meets the handle
-                let calm = ((x - r.x).min(at - x) / 6.0).clamp(0.0, 1.0);
+                let calm = ((x - r.x).min(at - x) / 10.0).clamp(0.0, 1.0);
                 (x, cy + height * calm * ((x - r.x) / LENGTH * std::f32::consts::TAU + phase).sin())
             }).collect();
-            self.p.polyline(&pts, 2.5, rgb, self.a);
+            self.p.polyline(&pts, 4.0, rgb, self.a);
         }
-        self.p.circle(at, cy, 5.0, rgb, self.a);
         if let Some(act) = act {
+            self.p.circle(at, cy, 7.0, rgb, self.a);
             self.drag(r, Axis::Horizontal, label, act);
         }
     }

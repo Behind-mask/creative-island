@@ -2,7 +2,7 @@
 
 use crate::draw::Rgb;
 
-const fn rgb(hex: u32) -> Rgb {
+pub const fn rgb(hex: u32) -> Rgb {
     ((hex >> 16 & 255) as f32 / 255.0, (hex >> 8 & 255) as f32 / 255.0, (hex & 255) as f32 / 255.0)
 }
 

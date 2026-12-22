@@ -160,7 +160,7 @@ pub struct Island {
     pub fixed_window: bool,
     drawn: Option<(f32, f32, f32, f32)>, // the area painted last time
     only_moving: bool, // the frame to draw now is only due to what moves by itself on a page
-    part: Option<Pixmap>, // where that is painted
+    parts: Vec<Pixmap>, // where that is painted
 }
 
 /// Where a page draws, in a notch of (w, h) at (x, y).
@@ -216,7 +216,7 @@ impl Island {
             wheel: 0.0,
             wheel_rest: None,
             theme: Theme::dark(),
-            cx: Cx { now, time: unix_now(), media: None, meetings: Vec::new(), timer: Countdown::default(), battery: None },
+            cx: Cx { now, time: unix_now(), media: None, meetings: Vec::new(), timer: Countdown::default(), battery: None, volume: None, vinyl: true },
             idle: Idle::new(now),
             was_done: false,
             clock: true,
@@ -232,7 +232,7 @@ impl Island {
             fixed_window: false,
             drawn: None,
             only_moving: false,
-            part: None,
+            parts: Vec::new(),
         }
     }
 
@@ -486,20 +486,24 @@ impl Island {
 
     /// The volume (or brightness) changed: a level bar in the pill for a moment.
     pub fn level(&mut self, kind: &str, value: f64, muted: bool) {
-        let icon = if kind == "brightness" {
-            Icon::Sun
-        } else if muted || value <= 0.0 {
-            Icon::Speaker(0)
-        } else if value > 66.0 {
-            Icon::Speaker(3)
-        } else if value > 33.0 {
-            Icon::Speaker(2)
-        } else {
-            Icon::Speaker(1)
-        };
+        let icon = if kind == "brightness" { Icon::Sun } else { Icon::speaker(value, muted) };
         let level = if muted { 0.0 } else { value };
         self.hud = Some(Hud { icon, tone: Tone::Plain, label: "", level, until: Instant::now() + HUD });
         self.dirty = true;
+    }
+
+    /// The volume is now this (0..100). `news`: say so with a level bar, unless the page
+    /// that is open shows it anyway.
+    pub fn volume(&mut self, level: f64, muted: bool, news: bool) {
+        if !self.held.as_ref().is_some_and(|h| matches!(h.action(0.0, 0.0), Action::Volume(_))) {
+            // (while the slider is held it is ahead of the system)
+            self.cx.volume = Some(((level / 100.0) as f32, muted));
+        }
+        if self.expanded && self.page == PageId::Music {
+            self.dirty = true;
+        } else if news {
+            self.level("volume", level, muted);
+        }
     }
 
     /// The charger went in or out, or the battery is running low.
@@ -908,10 +912,19 @@ impl Island {
         self.act(a)
     }
 
-    /// The button is up again. True when it held a slider or selected text: then it is no
-    /// click.
-    pub fn release(&mut self) -> bool {
-        std::mem::take(&mut self.selecting) | self.held.take().is_some()
+    /// The button is up again (`done`), or the touch was called off. True when it held a
+    /// slider or selected text: then it is no click.
+    pub fn release(&mut self, done: bool) -> (bool, Option<Outcome>) {
+        let mut what = None;
+        let held = self.held.take().is_some();
+        if held {
+            self.dirty = true;
+            // (all of them: the page may have changed meanwhile)
+            for p in &mut self.pages {
+                what = p.let_go(done, &mut self.cx).or(what);
+            }
+        }
+        (std::mem::take(&mut self.selecting) | held, what)
     }
 
     pub fn holding(&self) -> bool {
@@ -1016,7 +1029,16 @@ impl Island {
         let (_, _, f) = self.fitted(self.current());
         let (pw, ph) = self.current().size(&self.cx);
         let area = page_area((x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
-        let r = self.current().moving_part(&self.cx, area)?;
+        let rects = self.current().moving_parts(&self.cx, area);
+        let mut all = std::mem::take(&mut self.parts);
+        all.resize_with(rects.len(), || Pixmap::new(1, 1).expect("not empty"));
+        let done = rects.into_iter().zip(&mut all).map(|(r, to)| self.draw_rect(p, f, r, to)).collect::<Option<Vec<_>>>();
+        self.parts = all;
+        done?.into_iter().reduce(union)
+    }
+
+    /// Paint what is inside `r`, in the page's own measures (`f` to a window point).
+    fn draw_rect(&mut self, p: &mut Painter, f: f32, r: Rect, part: &mut Pixmap) -> Option<(f32, f32, f32, f32)> {
         // whole pixels, inside the window
         let s = p.scale * f;
         let (x0, y0) = ((r.x * s).floor().max(0.0) as usize, (r.y * s).floor().max(0.0) as usize);
@@ -1026,20 +1048,17 @@ impl Island {
             return None;
         }
         let (w, h) = (x1 - x0, y1 - y0);
-        let mut part = match self.part.take().filter(|q| (q.width() as usize, q.height() as usize) == (w, h)) {
-            Some(mut q) => {
-                q.data_mut().fill(0);
-                q
-            }
-            None => Pixmap::new(w as u32, h as u32)?,
-        };
+        if (part.width() as usize, part.height() as usize) == (w, h) {
+            part.data_mut().fill(0);
+        } else {
+            *part = Pixmap::new(w as u32, h as u32)?;
+        }
         self.paint(&mut Painter::part(part.as_mut(), (x0 as i32, y0 as i32), p.scale, p.text));
         let to = p.pm.data_mut();
         for (i, row) in part.data().chunks_exact(w * 4).enumerate() {
             let at = ((y0 + i) * full + x0) * 4;
             to[at..at + w * 4].copy_from_slice(row);
         }
-        self.part = Some(part);
         let s = p.scale;
         Some((x0 as f32 / s, y0 as f32 / s, w as f32 / s, h as f32 / s))
     }
@@ -1272,13 +1291,20 @@ impl Island {
 
         let cy = y + 24.0;
         let mid = x + pw / 2.0;
-        ui.label(self.page.title(), x + 30.0, cy, 10.5, true, theme.text, None, Align::Left);
         let date = day(self.cx.time);
-        let dw = ui.label(&date, mid - 20.0, cy, 10.5, false, theme.text, None, Align::Center);
-        ui.label(&clock_time(self.cx.time), mid - 20.0 + dw / 2.0 + 28.0, cy, 11.0, true, theme.text, None, Align::Left);
+        // the date's left end
+        let left = match self.current().header_from(&self.cx) {
+            Some(from) => x + from + if self.cx.battery.is_some() { 28.0 } else { 0.0 },
+            None => {
+                ui.label(self.page.title(), x + 30.0, cy, 10.5, true, theme.text, None, Align::Left);
+                mid - 20.0 - ui.p.text_width(&date, 10.5, false) / 2.0
+            }
+        };
+        let dw = ui.label(&date, left, cy, 10.5, false, theme.text, None, Align::Left);
+        ui.label(&clock_time(self.cx.time), left + dw + 28.0, cy, 11.0, true, theme.text, None, Align::Left);
         if let Some((level, charging)) = self.cx.battery {
             let rgb = if level > 0.2 || charging { theme.accents.tasks } else { theme.accents.calendar };
-            ui.ring(mid - 20.0 - dw / 2.0 - 20.0, cy, 8.0, 2.5, level, rgb);
+            ui.ring(left - 20.0, cy, 8.0, 2.5, level, rgb);
         }
 
         if self.pinned {
@@ -1286,6 +1312,12 @@ impl Island {
         }
 
         let page = page_area(x, y, pw, ph);
+        ui.a = a * (1.0 - self.slide.abs());
+        let area = Rect { x: page.x + 24.0 * self.slide, ..page };
+        let i = self.pages.iter().position(|p| p.id() == self.page).unwrap_or(0);
+        self.pages[i].draw(&mut ui, &self.cx, area);
+
+        ui.a = a;
         if self.shown.len() > 1 {
             let cy = page.y + page.h / 2.0;
             ui.icon_button(Icon::ChevronLeft, x + 22.0, cy, 24.0, None, t("shell.previous_page"), Some(Action::Turn(-1)));
@@ -1294,11 +1326,6 @@ impl Island {
             let at = self.shown.iter().position(|p| *p == self.page).unwrap_or(0);
             ui.dots(mid, y + ph - 14.0, &names, at, |i| Action::GoTo(self.shown[i]));
         }
-
-        ui.a = a * (1.0 - self.slide.abs());
-        let area = Rect { x: page.x + 24.0 * self.slide, ..page };
-        let i = self.pages.iter().position(|p| p.id() == self.page).unwrap_or(0);
-        self.pages[i].draw(&mut ui, &self.cx, area);
 
         self.hits = std::mem::take(&mut ui.hits);
         for h in &mut self.hits {

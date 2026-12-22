@@ -41,6 +41,7 @@ pub struct App {
     island: Island,
     text: TextEngine,
     media_tx: Option<Sender<MediaCmd>>,
+    volume_tx: Option<Sender<volume::Set>>,
     cal_tx: Option<Sender<Vec<String>>>,
     tray: Option<Tray>,
     media: Option<MediaInfo>,
@@ -127,6 +128,7 @@ impl App {
             island: Island::new(),
             text: TextEngine::new(),
             media_tx: None,
+            volume_tx: None,
             cal_tx: None,
             tray: None,
             media: None,
@@ -186,7 +188,7 @@ impl App {
         self.place(el);
 
         self.media_tx = media::start(self.tx.clone());
-        volume::start(self.tx.clone());
+        self.volume_tx = Some(volume::start(self.tx.clone()));
         brightness::start(self.tx.clone());
         battery::start(self.tx.clone());
         self.cal_tx = Some(calendar::start(self.tx.clone(), self.settings.calendars.clone()));
@@ -228,6 +230,7 @@ impl App {
         let s = &self.settings;
         self.island.clock = s.shows_clock();
         self.island.glances = s.glances;
+        self.island.cx.vinyl = s.music_look != "cover";
         self.island.set_idle_times(s.idle.times());
         self.island.set_theme(theme::choose(&s.theme, self.system_dark));
         if s.theme == "system" && !self.watching_theme {
@@ -674,6 +677,11 @@ impl App {
                     let _ = m.send(c);
                 }
             }
+            Some(Outcome::Volume(v)) => {
+                if let Some(tx) = &self.volume_tx {
+                    let _ = tx.send(v);
+                }
+            }
             Some(Outcome::OpenUrl(u)) => sys::open_url(&u),
             None => {}
         }
@@ -695,7 +703,9 @@ impl App {
             }
             WindowEvent::CursorLeft { .. } => self.cursor = None,
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
-                if self.island.release() {
+                let (held, what) = self.island.release(true);
+                self.outcome(what);
+                if held {
                     return; // it held a slider
                 }
                 if let Some((x, y)) = self.cursor {
@@ -743,10 +753,15 @@ impl App {
                         let what = self.island.pull(x, y, &mut self.text);
                         self.outcome(what);
                     }
-                    TouchPhase::Ended if !self.island.release() => self.click(x, y, true),
-                    TouchPhase::Ended => {}
+                    TouchPhase::Ended => {
+                        let (held, what) = self.island.release(true);
+                        self.outcome(what);
+                        if !held {
+                            self.click(x, y, true);
+                        }
+                    }
                     TouchPhase::Cancelled => {
-                        self.island.release();
+                        self.island.release(false);
                     }
                 }
             }
@@ -805,10 +820,8 @@ impl ApplicationHandler<AppEvent> for App {
                     self.island.set_media(self.media.clone());
                 }
             }
-            AppEvent::Volume { level, muted } => {
-                if self.settings.show_volume {
-                    self.island.level("volume", level, muted);
-                }
+            AppEvent::Volume { level, muted, changed } => {
+                self.island.volume(level, muted, changed && self.settings.show_volume);
             }
             AppEvent::Brightness(level) => {
                 if self.settings.show_brightness {
