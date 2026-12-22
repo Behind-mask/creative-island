@@ -7,14 +7,16 @@ is going on:
 | | |
 |---|---|
 | **Music and videos** | the cover and little bouncing bars while something plays (Spotify, browsers, VLC, Music…) |
-| **Timer** | a countdown in the pill, a chime when it's done |
-| **Volume** | a level bar in the pill when you change the volume |
+| **Timer** | a countdown in the pill, a chime when it's done; any length, and you can pause it |
+| **Pomodoro** | focus rounds with breaks in between, going on by themselves |
+| **Volume and brightness** | a level bar in the pill when you change them |
+| **Battery** | the level when you plug in or unplug the charger, and a warning when it runs low |
 | **Meetings** | your next meeting from a calendar link, with a **Join** button for Zoom, Teams, Meet… |
 
 Rest the pointer on the pill (or tap it) and it opens: what's playing with
-previous / play-pause / next and the progress, your next meeting, and timer buttons
-(1, 5, 10, 25 minutes). Move away and it closes again. Everywhere else, clicks go straight
-through to the windows underneath.
+previous / play-pause / next and the progress, your next meeting, and the timer: buttons for
+the usual lengths, **−** / **+** and **Start** for any other, and **Pomodoro**. Move away and
+it closes again. Everywhere else, clicks go straight through to the windows underneath.
 
 ![The pill, opened](docs/open.png)
 
@@ -77,8 +79,13 @@ for calendars; all are there on usual desktops.
 
 Right-click (macOS: click) the tray / menu-bar icon:
 
-- **Timer** – start a 1, 5, 10 or 25-minute timer, or cancel it.
-- **Show music and videos**, **Show volume changes**, **Show meetings** – turn each on or off.
+- **Timer** – start a 1, 5, 10 or 25-minute timer (or your own lengths, see
+  [Settings file](#settings-file)), pause it or cancel it.
+- **Pomodoro** – 25 minutes of focus, a 5-minute break, and so on, with a 15-minute break after
+  every fourth round. It chimes and goes on to the next step until you stop it; *Skip* goes on
+  right away.
+- **Show music and videos**, **Show volume changes**, **Show brightness changes**,
+  **Show battery alerts**, **Show meetings** – turn each on or off.
 - **Calendar → Add calendar link from clipboard** – copy your calendar's private iCal link
   first:
   - *Google Calendar*: Settings → your calendar → *Secret address in iCal format*
@@ -107,17 +114,28 @@ The app notices when you save it.
 {
   "show_media": true,
   "show_volume": true,
+  "show_brightness": true,
+  "show_battery": true,
+  "battery_low": 20,
   "show_meetings": true,
   "calendars": ["https://calendar.google.com/calendar/ical/…/basic.ics"],
   "always_show": false,
   "top_gap": 3.0,
   "hide_in_fullscreen": true,
-  "timer_sound": true
+  "timer_sound": true,
+  "timer_minutes": [1, 5, 10, 25],
+  "pomodoro_focus": 25,
+  "pomodoro_break": 5,
+  "pomodoro_long_break": 15,
+  "pomodoro_rounds": 4
 }
 ```
 
 `top_gap` is the space in points between the top of the screen and the pill (0 on macOS, so
-it sits at the notch).
+it sits at the notch). `battery_low` is the percentage for the low-battery warning, which comes
+once more at half of it (0 turns it off). `timer_minutes` are the timer lengths offered in the
+pill (as many as fit) and the menu; the `pomodoro_` settings are in minutes, and
+`pomodoro_rounds` is how many focus rounds come before the long break.
 
 ### From scripts
 
@@ -127,7 +145,8 @@ A second copy of the program hands its command to the running one:
 creative-island --timer 5
 ```
 
-Also `--cancel-timer`, `--level volume 40` (or `brightness`), `--announce "Title" "Text"`
+Also `--pause-timer` (again to go on), `--cancel-timer`, `--pomodoro`, `--skip` (to the next
+Pomodoro step), `--level volume 40` (or `brightness`), `--announce "Title" "Text"`
 (add `--icon wifi` and `--color "#30d158"` for a different icon and colour: `battery`,
 `battery-charging`, `bluetooth`, `wifi`, `wifi-off`, `calendar`, `alarm`, `music`),
 `--settings`, `--quit` and `--help`.
@@ -155,7 +174,8 @@ The program is `target/release/creative-island` (`creative-island.exe` on Window
 - **Linux**: nothing besides Rust and a C linker (`build-essential` on Debian/Ubuntu,
   `base-devel` on Arch). No GTK or other development packages.
 
-`cargo test` runs the tests (calendar reading, repeating meetings, command line).
+`cargo test` runs the tests (calendar reading, repeating meetings, timers and Pomodoro, battery
+and brightness, command line).
 
 Every push to GitHub builds all three systems; pushing a tag such as `v0.1.0` makes a release
 with the downloads.
@@ -173,6 +193,9 @@ src/media/        per system: what's playing
                     macOS   MediaRemote; Music/Spotify by AppleScript on 15.4+
 src/volume.rs     per system: pactl / Core Audio / Windows endpoint volume
 src/calendar.rs   iCal links: events, repeats (rrule), Windows time zone names
+src/brightness.rs per system: backlight files / DisplayServices / WMI
+src/battery.rs    per system: power supply files / pmset / GetSystemPowerStatus
+src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)
 src/tray.rs       the tray / menu-bar menu (tray-icon)
 src/ipc.rs        one copy at a time, commands from the command line (local port 48651)
 ```
@@ -183,7 +206,8 @@ src/ipc.rs        one copy at a time, commands from the command line (local port
   see the pointer, so the app uses XWayland where it's available, which works on most desktops.
   On a pure Wayland session without XWayland it can't stay on top.
 - **macOS 15.4 and later**: media from browsers isn't shown (see Install).
-- **Brightness** keys aren't watched yet; scripts can show a level with `--level brightness 60`.
+- **Brightness** is watched on built-in screens only: monitors on a cable don't report theirs.
+  Scripts can show a level with `--level brightness 60`.
 - Calendar time zones: IANA names (`Europe/Berlin`) and the common Windows names Outlook uses
   are understood; anything else is taken as your own time zone.
 

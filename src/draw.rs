@@ -18,6 +18,7 @@ pub const ORANGE: Rgb = (1.0, 0.62, 0.04);
 pub const GREEN: Rgb = (0.19, 0.82, 0.35);
 pub const BLUE: Rgb = (0.04, 0.52, 1.0);
 pub const GREY: Rgb = (0.25, 0.25, 0.27);
+pub const RED: Rgb = (1.0, 0.27, 0.23);
 pub const BLACK: Rgb = (0.0, 0.0, 0.0);
 
 /// "#rrggbb" as 0..1 values (blue when it can't be read).
