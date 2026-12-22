@@ -1,24 +1,48 @@
 //! Watching the output volume, per operating system: each change is sent as
-//! `AppEvent::Volume` (0..100 and muted). The first reading only sets the baseline.
+//! `AppEvent::Volume` (0..100 and muted), and so is the first reading. Also sets it.
 //!   Linux:   `pactl subscribe` (PulseAudio, or PipeWire's pulse server)
 //!   Windows: the default output device's endpoint volume, read 4 times a second
 
+use std::sync::mpsc::{channel, Sender};
+
 use crate::model::{AppEvent, Tx};
+
+/// A new volume (0..100), or mute on or off, or both.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Set {
+    pub level: Option<f64>,
+    pub muted: Option<bool>,
+}
+
+impl Set {
+    /// This one, then `later`, in one go.
+    fn then(self, later: Set) -> Set {
+        Set { level: later.level.or(self.level), muted: later.muted.or(self.muted) }
+    }
+}
 
 struct Last(Option<(i64, bool)>);
 
 impl Last {
-    /// Send a change (not the first reading). False once the window is gone.
+    /// Send it if it is news. False once the window is gone.
     fn report(&mut self, tx: &Tx, level: f64, muted: bool) -> bool {
         let now = ((level * 10.0).round() as i64, muted);
-        let changed = self.0.is_some_and(|l| l != now);
-        self.0 = Some(now);
-        !changed || tx.send_event(AppEvent::Volume { level, muted }).is_ok()
+        let before = self.0.replace(now);
+        before == Some(now) || tx.send_event(AppEvent::Volume { level, muted, changed: before.is_some() }).is_ok()
     }
 }
 
-pub fn start(tx: Tx) {
+/// Watch it, and set what comes in on the returned channel.
+pub fn start(tx: Tx) -> Sender<Set> {
     let _ = std::thread::Builder::new().name("volume".into()).spawn(move || imp::run(tx));
+    let (stx, srx) = channel::<Set>();
+    let _ = std::thread::Builder::new().name("volume-set".into()).spawn(move || {
+        while let Ok(first) = srx.recv() {
+            // a slider sends more than the system takes: only the latest counts
+            imp::set(srx.try_iter().fold(first, Set::then));
+        }
+    });
+    stx
 }
 
 #[cfg(unix)]
@@ -26,10 +50,22 @@ mod imp {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
 
-    use super::{Last, Tx};
+    use super::{Last, Set, Tx};
+
+    pub fn set(s: Set) {
+        let pactl = |what: &str, value: &str| {
+            let _ = crate::sys::quiet("pactl").args([what, "@DEFAULT_SINK@", value]).status();
+        };
+        if let Some(l) = s.level {
+            pactl("set-sink-volume", &format!("{}%", l.clamp(0.0, 100.0).round()));
+        }
+        if let Some(m) = s.muted {
+            pactl("set-sink-mute", if m { "1" } else { "0" });
+        }
+    }
 
     fn read() -> Option<(f64, bool)> {
-        let vol = Command::new("pactl").args(["get-sink-volume", "@DEFAULT_SINK@"]).output().ok()?;
+        let vol = Command::new("pactl").env("LC_ALL", "C").args(["get-sink-volume", "@DEFAULT_SINK@"]).output().ok()?;
         let text = String::from_utf8_lossy(&vol.stdout);
         // "Volume: front-left: 26214 /  40% / -23.88 dB,   front-right: ..."
         let pcts: Vec<f64> = text
@@ -40,7 +76,7 @@ mod imp {
             return None;
         }
         let level = pcts.iter().sum::<f64>() / pcts.len() as f64;
-        let mute = Command::new("pactl").args(["get-sink-mute", "@DEFAULT_SINK@"]).output().ok()?;
+        let mute = Command::new("pactl").env("LC_ALL", "C").args(["get-sink-mute", "@DEFAULT_SINK@"]).output().ok()?;
         let muted = String::from_utf8_lossy(&mute.stdout).contains("yes");
         Some((level, muted))
     }
@@ -82,7 +118,20 @@ mod imp {
     use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 
-    use super::{Last, Tx};
+    use super::{Last, Set, Tx};
+
+    pub fn set(s: Set) {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED); // (once is enough; again does no harm)
+            let Some(e) = endpoint() else { return };
+            if let Some(l) = s.level {
+                let _ = e.SetMasterVolumeLevelScalar((l / 100.0).clamp(0.0, 1.0) as f32, std::ptr::null());
+            }
+            if let Some(m) = s.muted {
+                let _ = e.SetMute(m, std::ptr::null());
+            }
+        }
+    }
 
     fn endpoint() -> Option<IAudioEndpointVolume> {
         unsafe {
@@ -118,5 +167,18 @@ mod imp {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_latest_of_each_counts() {
+        let level = |l: f64| Set { level: Some(l), ..Set::default() };
+        let mute = |m: bool| Set { muted: Some(m), ..Set::default() };
+        let all = [level(10.0), mute(true), level(20.0), mute(false), level(30.0)];
+        assert_eq!(all.into_iter().fold(Set::default(), Set::then), Set { level: Some(30.0), muted: Some(false) });
     }
 }

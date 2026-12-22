@@ -111,9 +111,9 @@ impl Page for Focus {
         None
     }
 
-    fn moving_part(&self, _cx: &Cx, area: Rect) -> Option<Rect> {
+    fn moving_parts(&self, _cx: &Cx, area: Rect) -> Vec<Rect> {
         // the ring with the time in it
-        Some(Rect::new(area.x, area.y + area.h / 2.0 - 72.0, 144.0, 144.0))
+        vec![Rect::new(area.x, area.y + area.h / 2.0 - 72.0, 144.0, 144.0)]
     }
 
     fn frame_every(&self, cx: &Cx) -> Option<Duration> {

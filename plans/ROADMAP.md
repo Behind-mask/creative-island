@@ -157,7 +157,7 @@ winit, one thread per backend, `AppEvent` channel, sleeping when nothing moves.
 ## 5. Phases and plans
 
 Plans in one phase with the same wave can run in parallel. After each phase: `cargo test
---locked`, CI green on three systems, and a look at the running app.
+--locked`, CI green on both systems, and a look at the running app.
 
 ### Phase 1: Foundation (detailed plans in `01-foundation/`)
 | Plan | Wave | Result |
@@ -204,7 +204,7 @@ Each plan owns its page file and model; 02-08 registers and joins them.
 | 04-01 Radios, brightness | 1 | `control/radio.rs`, `control/brightness.rs`, `control/power.rs` | Laptop panel and DDC/CI brightness; radios; lock, sleep; hide what a system can't do | Read, set, read back, restore; confirm before turning off the network in use |
 | 04-02 Sound | 1 | `volume.rs`, `control/audio.rs`, `pages/control.rs` | Set volume, per-app sessions, outputs, microphone mute; Control page | Parser tests for `pactl`; round trip |
 | 04-03 Notifications | 1 | `notify/*.rs`, `island.rs` | Windows listener, Linux D-Bus monitor; one or two lines, queue, buttons, quiet, hidden content | Tests: queue and wrapping; `notify-send` shows in the pill |
-| 04-04 Capture | 1 | `capture/*.rs` | Screen, window, area; banner; text by Windows OCR, Vision, or `tesseract` if installed; only text goes to the browser | Capture size and scale; own windows excluded |
+| 04-04 Capture | 1 | `capture/*.rs` | Screen, window, area; banner; text by Windows OCR, or `tesseract` if installed; only text goes to the browser | Capture size and scale; own windows excluded |
 | 04-05 Mirror | 1 | `mirror.rs`, `pages/mirror.rs` | Camera on only while the page is open (`nokhwa` or native) | Camera light goes off on close |
 | 04-06 Tray | 2 | `tray.rs`, `app.rs` | Menu exactly as on the site; existing settings move to the Settings window | Every item does its job |
 

@@ -14,7 +14,7 @@ use windows::Media::Control::{
 use windows::Storage::Streams::DataReader;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-use crate::model::{decode_art, AppEvent, MediaCmd, MediaInfo, Tx};
+use crate::model::{decode_art, seek_target, AppEvent, MediaCmd, MediaInfo, Tx, SEEK_CHECK};
 
 pub fn start(tx: Tx) -> Option<Sender<MediaCmd>> {
     let (ctx, crx) = channel::<MediaCmd>();
@@ -33,6 +33,7 @@ pub fn start(tx: Tx) -> Option<Sender<MediaCmd>> {
             };
             let mut last: Option<MediaInfo> = None;
             let mut art: (String, Option<Arc<Pixmap>>) = (String::new(), None);
+            let mut check: Option<Instant> = None; // when to look where a seek has led
             loop {
                 match crx.recv_timeout(Duration::from_millis(500)) {
                     Ok(cmd) => {
@@ -41,12 +42,20 @@ pub fn start(tx: Tx) -> Option<Sender<MediaCmd>> {
                                 MediaCmd::PlayPause => s.TryTogglePlayPauseAsync().map(|_| ()),
                                 MediaCmd::Next => s.TrySkipNextAsync().map(|_| ()),
                                 MediaCmd::Previous => s.TrySkipPreviousAsync().map(|_| ()),
+                                MediaCmd::Seek(to) => {
+                                    check = Some(Instant::now() + SEEK_CHECK);
+                                    seek(&s, to)
+                                }
                                 MediaCmd::Refresh => Ok(()),
                             };
                         }
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
+                }
+                if check.is_some_and(|t| t <= Instant::now()) {
+                    check = None;
+                    last = None; // the window shows where it asked to go: tell it in any case
                 }
                 let info = manager.GetCurrentSession().ok().and_then(|s| read(&s, &mut art).ok().flatten());
                 let same = match (&info, &last) {
@@ -66,6 +75,13 @@ pub fn start(tx: Tx) -> Option<Sender<MediaCmd>> {
     Some(ctx)
 }
 
+fn seek(s: &Session, to: f64) -> windows::core::Result<()> {
+    let tl = s.GetTimelineProperties()?;
+    let (start, end) = (tl.StartTime()?.duration, tl.EndTime()?.duration);
+    let to = seek_target(to, (end - start) as f64 / 1e7);
+    s.TryChangePlaybackPositionAsync(start + (to * 1e7) as i64).map(|_| ())
+}
+
 /// 100-nanosecond ticks since 1601 (Windows FILETIME) for now.
 fn filetime_now() -> i64 {
     let unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -82,9 +98,13 @@ fn read(s: &Session, art: &mut (String, Option<Arc<Pixmap>>)) -> windows::core::
     let album = props.AlbumTitle().map(|a| a.to_string_lossy()).unwrap_or_default();
     let playback = s.GetPlaybackInfo()?;
     let playing = playback.PlaybackStatus()? == Status::Playing;
-    let (can_next, can_prev) = match playback.Controls() {
-        Ok(c) => (c.IsNextEnabled().unwrap_or(false), c.IsPreviousEnabled().unwrap_or(false)),
-        Err(_) => (false, false),
+    let (can_next, can_prev, can_seek) = match playback.Controls() {
+        Ok(c) => (
+            c.IsNextEnabled().unwrap_or(false),
+            c.IsPreviousEnabled().unwrap_or(false),
+            c.IsPlaybackPositionEnabled().unwrap_or(false),
+        ),
+        Err(_) => (false, false, false),
     };
     let (mut length, mut position, mut position_at) = (0.0f64, 0.0f64, Instant::now());
     if let Ok(tl) = s.GetTimelineProperties() {
@@ -118,6 +138,7 @@ fn read(s: &Session, art: &mut (String, Option<Arc<Pixmap>>)) -> windows::core::
         position_at,
         can_next,
         can_prev,
+        can_seek: can_seek && length > 0.0,
         art: art.1.clone(),
     }))
 }

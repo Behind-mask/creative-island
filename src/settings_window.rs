@@ -380,6 +380,10 @@ impl SettingsWindow {
             Section::Shortcuts => self.shortcuts(&mut rows, shown),
             Section::Music => {
                 rows.switch("option.show_media", None, shown.settings.show_media, Act::Flip(|s| &mut s.show_media));
+                rows.choice("music_look", &[
+                    ("music_look.vinyl", Act::Change(|s| s.music_look = "vinyl".into())),
+                    ("music_look.cover", Act::Change(|s| s.music_look = "cover".into())),
+                ], (shown.settings.music_look == "cover") as usize);
                 rows.switch("option.show_volume", None, shown.settings.show_volume, Act::Flip(|s| &mut s.show_volume));
                 rows.switch("option.show_brightness", None, shown.settings.show_brightness, Act::Flip(|s| &mut s.show_brightness));
                 rows.switch("option.show_battery", None, shown.settings.show_battery, Act::Flip(|s| &mut s.show_battery));

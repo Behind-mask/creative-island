@@ -19,6 +19,8 @@ pub struct Settings {
     pub language: String,
     /// Show what is playing.
     pub show_media: bool,
+    /// The Music page: "vinyl" (the cover on a turning record) or "cover".
+    pub music_look: String,
     /// Show a level bar when the volume changes.
     pub show_volume: bool,
     /// Show a level bar when the screen's brightness changes.
@@ -108,6 +110,7 @@ impl Default for Settings {
         Settings {
             language: "system".into(),
             show_media: true,
+            music_look: "vinyl".into(),
             show_volume: true,
             show_brightness: true,
             show_battery: true,
