@@ -83,7 +83,7 @@ fn form(ui: &mut Ui<Action>, cx: &Cx, area: Rect, f: &mut Form) {
     let today = days::date(cx.time);
     for (i, (which, name, at)) in [(Which::Start, "tasks.start", f.start), (Which::Due, "tasks.due", f.due)].into_iter().enumerate() {
         let cy = area.y + 66.0 + 36.0 * i as f32;
-        ui.label(t(name), area.x + 10.0, cy, 10.0, true, th.text, Some(104.0), Align::Left);
+        ui.name(t(name), area.x + 10.0, cy, 10.0, th.text, 104.0);
         let set = |v: Option<f64>| Some(Action::Tasks(Do::When(which, v)));
         let x = area.x + 120.0;
         let Some(at) = at else {

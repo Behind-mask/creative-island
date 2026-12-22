@@ -20,7 +20,14 @@ impl<A> Ui<'_, '_, A> {
         self.p.round_rect(r.x, r.y, r.w, r.h, radius, c, self.a);
     }
 
-    /// The same in the middle of `cx`, smaller where it would not fit.
+    /// Bold text from `x` on, a little smaller where it would not fit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn name(&mut self, s: &str, x: f32, cy: f32, size: f32, rgb: Rgb, w: f32) -> f32 {
+        let size = (size * (w - 1.0) / self.p.text_width(s, size, true).max(1.0)).clamp(7.0, size);
+        self.label(s, x, cy, size, true, rgb, Some(w), Align::Left)
+    }
+
+    /// Text in the middle of `cx`, smaller where it would not fit.
     #[allow(clippy::too_many_arguments)]
     pub fn small(&mut self, s: &str, cx: f32, cy: f32, size: f32, rgb: Rgb, w: f32) -> f32 {
         let size = (size * (w - 1.0) / self.p.text_width(s, size, false).max(1.0)).clamp(6.0, size);

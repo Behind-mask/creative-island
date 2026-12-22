@@ -98,7 +98,7 @@ impl Prayer {
         ui.icon_button(Icon::Bell, end - 14.0, area.y + 13.0, 26.0, None, t("prayer.settings"), Some(Action::Settings(Section::Prayer)));
         ui.icon_button(Icon::Pen, end - 44.0, area.y + 13.0, 26.0, None, t("prayer.by_hand"), Some(Action::Prayer(Do::Hand)));
         ui.p.icon(Icon::Location, x, area.y + 31.0, 14.0, th.accents.prayer, ui.a);
-        ui.label(&city.name, x + 19.0, area.y + 38.0, 11.0, true, th.text, Some(w - 19.0), Align::Left);
+        ui.name(&city.name, x + 19.0, area.y + 38.0, 11.0, th.text, w - 19.0);
         let zone = cx.prayer.zone(city);
         if cx.prayer.hand().is_some() {
             ui.label(t("prayer.by_hand"), x, area.y + 60.0, 9.0, false, th.dim, Some(w), Align::Left);
@@ -165,7 +165,7 @@ impl Page for Prayer {
                 Some(e) => e,
                 None => t("prayer.busy"),
             };
-            ui.p.text_block(text, x, area.y + 16.0, 236.0, 4, 10.0, false, th.dim, ui.a);
+            ui.p.text_block(text, x, area.y + 10.0, 240.0, 5, 9.5, false, th.dim, ui.a);
             let label = if hand { t("prayer.write") } else { t("weather.again") };
             if hand || cx.prayer.wrong.is_some() {
                 let w = ui.p.text_width(label, 9.5, true) + 28.0;
@@ -192,7 +192,7 @@ impl Page for Prayer {
         let wide = 236.0;
         ui.p.round_rect(x, area.y + 79.0, wide, 6.0, 3.0, th.faint, 0.8 * ui.a);
         ui.p.round_rect(x, area.y + 79.0, (wide * part).max(6.0), 6.0, 3.0, blue, ui.a);
-        ui.p.circle(x + wide * part, area.y + 82.0, 6.0, (1.0, 1.0, 1.0), ui.a);
+        ui.p.circle(x + wide * part, area.y + 82.0, 6.0, th.text, ui.a);
         if cx.prayer.sounding {
             ui.icon_button(Icon::Stop, x + 222.0, area.y + 22.0, 30.0, Some(blue), t("prayer.stop"), Some(Action::Silence));
         }

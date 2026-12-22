@@ -1387,7 +1387,9 @@ impl Island {
         let room = right - x - 48.0 - if ev.buttons.is_empty() { 10.0 } else { 6.0 };
         p.circle(x + 25.0, cy, 14.0, ev.colour, a);
         p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
-        p.text(&ev.title, x + 48.0, cy - 15.0, 10.0, true, th.text, a, Some(room), Align::Left);
+        // a long title is a little smaller
+        let size = (10.0 * (room - 1.0) / p.text_width(&ev.title, 10.0, true).max(1.0)).clamp(8.5, 10.0);
+        p.text(&ev.title, x + 48.0, cy - 15.0, size, true, th.text, a, Some(room), Align::Left);
         p.text(&ev.body, x + 48.0, cy + 1.0, 9.0, false, th.pill_dim, a, Some(room), Align::Left);
     }
 

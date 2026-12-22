@@ -196,7 +196,7 @@
   "pomodoro.long": "Rehat panjang",
   "pomodoro.per_long": "Setiap rehat panjang",
   "pomodoro.today": "Selesai hari ini",
-  "settings.reminders": "Air dan peringatan",
+  "settings.reminders": "Peringatan",
   "water.time": "Masa untuk minum air",
   "water.so_far": "{have} daripada {goal} hari ini",
   "water.drink": "Minum",
@@ -352,5 +352,6 @@
   "home.processor": "Pemproses",
   "home.memory": "Memori",
   "home.battery": "Bateri",
-  "home_layout": "Laman utama"
+  "home_layout": "Laman utama",
+  "settings.reminders_when": "Bila boleh muncul"
 }

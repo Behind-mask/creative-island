@@ -49,7 +49,7 @@ fn music(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
         }
     }
     let Some(m) = &cx.media else {
-        ui.p.text_block(t("music.none"), x, y + 32.0, w, 2, 10.5, true, th.dim, ui.a);
+        ui.p.text_block(t("music.none"), x, y + 32.0, w, 3, 9.5, false, th.dim, ui.a);
         return;
     };
     ui.label(&m.title, x, y + 14.0, 11.5, true, th.text, Some(w), Align::Left);

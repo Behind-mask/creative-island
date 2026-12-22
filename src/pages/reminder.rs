@@ -71,7 +71,7 @@ impl Page for Reminder {
             }
             f.draw(ui, Rect::new(x, area.y + 10.0, w, 36.0), cx.now);
             let cy = area.y + 74.0;
-            ui.label(t("reminder.every"), x + 2.0, cy, 10.0, true, th.text, Some(140.0), Align::Left);
+            ui.name(t("reminder.every"), x + 2.0, cy, 10.0, th.text, 140.0);
             let less = STEPS.iter().rev().find(|m| **m < every).map(|m| Action::Reminder(Do::Minutes(*m)));
             let more = STEPS.iter().find(|m| **m > every).map(|m| Action::Reminder(Do::Minutes(*m)));
             ui.stepper(x + 146.0, cy, 170.0, &duration(every as f64 * 60.0), (t("less"), less), (t("more"), more));

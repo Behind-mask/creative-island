@@ -752,7 +752,7 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
     rows.switch("option.water_reminders", Some("option.water_reminders_hint"), s.water_reminders, Act::Flip(|s| &mut s.water_reminders));
     let every = duration(s.water_every * 60.0);
     rows.number("reminder.every", s.water_every, every, &EVERY, |v| Act::Set(|s| &mut s.water_every, v));
-    rows.heading(t("settings.reminders"));
+    rows.heading(t("settings.reminders_when"));
     let hours: Vec<f64> = (0..48).map(|i| i as f64 / 2.0).collect();
     let clock = |h: f64| crate::days::hm((h * 60.0).round().max(0.0) as u32);
     rows.number("option.active_from", s.active_from, clock(s.active_from), &hours, |v| Act::Set(|s| &mut s.active_from, v));

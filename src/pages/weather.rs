@@ -89,7 +89,11 @@ impl Page for Weather {
 
         // the city, with a pin: another one
         let extra = match f {
-            Some(f) if cx.time - f.read > OLD => tf("weather.from", &[("time", &super::tasks::when(f.read, cx.time))]),
+            Some(f) if cx.time - f.read > OLD => {
+                let same = crate::days::date(f.read) == crate::days::date(cx.time);
+                let time = if same { super::clock_time(f.read) } else { super::tasks::when(f.read, cx.time) };
+                tf("weather.from", &[("time", &time)])
+            },
             Some(f) => tf("weather.feels", &[("t", &degrees(f.feels))]),
             None => String::new(),
         };
@@ -132,7 +136,7 @@ impl Page for Weather {
         for (i, (date, d)) in days.into_iter().enumerate() {
             let cy = area.y + 27.0 + 41.0 * i as f32;
             let name = if (date - today).num_days() < 2 { near_day(date, today) } else { weekday(date) };
-            ui.label(&name, x0, cy, 10.5, true, th.text, Some(72.0), Align::Left);
+            ui.name(&name, x0, cy, 10.5, th.text, 72.0);
             sky(ui, d.code, true, area.x + 326.0, cy - 9.0, 18.0);
             ui.label(&degrees(d.low), bar - 10.0, cy, 9.5, false, th.dim, None, Align::Right);
             ui.label(&degrees(d.high), area.x + area.w - 8.0, cy, 9.5, true, th.text, None, Align::Right);

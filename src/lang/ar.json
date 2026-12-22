@@ -196,7 +196,7 @@
   "pomodoro.long": "استراحة طويلة",
   "pomodoro.per_long": "لكل استراحة طويلة",
   "pomodoro.today": "أُنجز اليوم",
-  "settings.reminders": "الماء والتذكيرات",
+  "settings.reminders": "التذكيرات",
   "water.time": "حان وقت شرب الماء",
   "water.so_far": "{have} من {goal} اليوم",
   "water.drink": "شربت",
@@ -352,5 +352,6 @@
   "home.processor": "المعالج",
   "home.memory": "الذاكرة",
   "home.battery": "البطارية",
-  "home_layout": "الصفحة الرئيسية"
+  "home_layout": "الصفحة الرئيسية",
+  "settings.reminders_when": "متى تظهر"
 }

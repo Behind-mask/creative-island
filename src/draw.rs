@@ -1062,7 +1062,6 @@ impl Notch {
 }
 
 /// Shapes for the pages of the opened notch.
-#[allow(dead_code)] // some are first used by pages of phase 2
 impl Painter<'_> {
     /// Part of a ring. Degrees from 12 o'clock, clockwise; 360 or more is a full ring.
     #[allow(clippy::too_many_arguments)]

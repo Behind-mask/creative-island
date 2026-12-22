@@ -196,7 +196,7 @@
   "pomodoro.long": "Descanso largo",
   "pomodoro.per_long": "Por descanso largo",
   "pomodoro.today": "Hechos hoy",
-  "settings.reminders": "Agua y recordatorios",
+  "settings.reminders": "Recordatorios",
   "water.time": "Hora de beber agua",
   "water.so_far": "{have} de {goal} hoy",
   "water.drink": "Beber",
@@ -352,5 +352,6 @@
   "home.processor": "Procesador",
   "home.memory": "Memoria",
   "home.battery": "Batería",
-  "home_layout": "Página de inicio"
+  "home_layout": "Página de inicio",
+  "settings.reminders_when": "Cuándo pueden aparecer"
 }

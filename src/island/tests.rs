@@ -669,6 +669,11 @@ fn page_gallery() {
     r.i.set_theme(crate::ui::theme::Theme::light());
     r.ms(500);
     save(&mut r, "music-light");
+    for p in r.i.shown.clone() {
+        r.i.go(p);
+        r.ms(500);
+        save(&mut r, &format!("{}-light", p.key()));
+    }
     r.i.set_theme(crate::ui::theme::Theme::dark());
     r.i.cx.vinyl = false;
     r.ms(500);

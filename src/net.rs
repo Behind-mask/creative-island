@@ -32,7 +32,7 @@ impl Response {
     }
 }
 
-#[allow(dead_code)] // the pages that go online come with phase 2
+#[allow(dead_code)] // posting and streaming are first used by Ask, plan 03-03
 impl Request {
     pub fn get(url: &str) -> Request {
         Request { url: url.into(), headers: Vec::new(), body: None, timeout: Duration::from_secs(20), limit: DEFAULT_LIMIT, allow_http: false }

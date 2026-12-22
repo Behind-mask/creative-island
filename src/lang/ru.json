@@ -196,7 +196,7 @@
   "pomodoro.long": "Длинный перерыв",
   "pomodoro.per_long": "До длинного",
   "pomodoro.today": "Готово сегодня",
-  "settings.reminders": "Вода и напоминания",
+  "settings.reminders": "Напоминания",
   "water.time": "Пора выпить воды",
   "water.so_far": "{have} из {goal} сегодня",
   "water.drink": "Выпить",
@@ -352,5 +352,6 @@
   "home.processor": "Процессор",
   "home.memory": "Память",
   "home.battery": "Батарея",
-  "home_layout": "Главная страница"
+  "home_layout": "Главная страница",
+  "settings.reminders_when": "Когда напоминать"
 }
