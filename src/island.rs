@@ -48,12 +48,27 @@ const BATTERY_LOW: Duration = Duration::from_secs(8);
 const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
+const SAME_SPOT: f32 = 12.0; // a hand at rest moves the pointer less than this
 const DONE_SHOWN: Duration = Duration::from_secs(60);
 const MEETING_SOON: f64 = 10.0 * 60.0;
 const WHEEL_REST: Duration = Duration::from_millis(250); // one page per turn of the wheel
 
 pub fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// The page changed under the pointer. Pages differ in size, so the pointer may be beside the new
+/// one without having moved: where the old page was still counts as on it.
+struct Stay {
+    size: (f32, f32), // of the old page
+    at: (f32, f32),   // the pointer then
+    by: Option<i32>,  // it pressed an arrow: pressing again there turns again
+}
+
+impl Stay {
+    fn same_spot(&self, x: f32, y: f32) -> bool {
+        (x - self.at.0).hypot(y - self.at.1) <= SAME_SPOT
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -133,6 +148,7 @@ pub struct Island {
     inside: bool,
     hover_since: Option<Instant>,
     leave_since: Option<Instant>,
+    stay: Option<Stay>,
     hits: Vec<Hit<Action>>,
     held: Option<Hit<Action>>, // a slider that follows the pointer
     selecting: bool,           // the pointer selects text in a field
@@ -215,6 +231,7 @@ impl Island {
             inside: false,
             hover_since: None,
             leave_since: None,
+            stay: None,
             hits: Vec::new(),
             held: None,
             selecting: false,
@@ -440,6 +457,10 @@ impl Island {
         let (Some(from), Some(i)) = (at(self.page), at(to)) else { return };
         if from != i {
             self.slide = if i > from { 1.0 } else { -1.0 };
+            if let Some(at) = self.pointer.filter(|_| self.inside && self.expanded) {
+                let old = self.stay.as_ref().map_or((0.0, 0.0), |s| s.size);
+                self.stay = Some(Stay { size: (self.cur[0].max(old.0), self.cur[1].max(old.1)), at, by: None });
+            }
             self.stop_typing();
             self.leave_page();
             self.page = to;
@@ -811,6 +832,9 @@ impl Island {
             self.dirty = true;
             moving = true;
         }
+        if !self.expanded || (!moving && self.pointer.is_some_and(|(x, y)| self.hit_pill(x, y))) {
+            self.stay = None; // it is on the new page: from now on only that one counts
+        }
         let da = self.target_alpha - self.alpha;
         if da.abs() > 0.02 {
             self.alpha += da * (k * 1.4).min(1.0);
@@ -909,9 +933,21 @@ impl Island {
         px <= x && x <= px + w && py <= y && y <= py + h
     }
 
+    /// Whether clicks and the wheel at (x, y) are for this and not for the window below.
+    pub fn takes(&self, x: f32, y: f32) -> bool {
+        self.hit_pill(x, y) || self.stay.as_ref().is_some_and(|s| s.same_spot(x, y))
+    }
+
+    fn on_old_page(&self, x: f32, y: f32) -> bool {
+        self.stay.as_ref().is_some_and(|s| (x - self.win.0 / 2.0).abs() <= s.size.0 / 2.0 && (0.0..=s.size.1).contains(&y))
+    }
+
     /// Where the pointer is now (window points), None when it is elsewhere.
     pub fn set_pointer(&mut self, at: Option<(f32, f32)>, now: Instant) {
-        let inside = at.is_some_and(|(x, y)| self.hit_pill(x, y));
+        let inside = at.is_some_and(|(x, y)| self.hit_pill(x, y) || self.on_old_page(x, y));
+        if !inside {
+            self.stay = None;
+        }
         if (self.expanded || self.event.is_some()) && at != self.pointer {
             // only a control that lights up or goes dark is worth a new frame
             let over = |at: Option<(f32, f32)>| at.and_then(|(x, y)| self.hits.iter().rposition(|h| h.rect.contains(x, y)));
@@ -1025,7 +1061,22 @@ impl Island {
             Some(Mode::Open) => {
                 if let Some(h) = hit_at(&self.hits, x, y) {
                     let a = h.action(x, y);
-                    return self.act(a);
+                    let by = if let Action::Turn(by) = a { Some(by) } else { None };
+                    let what = self.act(a);
+                    if let Some(s) = &mut self.stay {
+                        s.by = by;
+                    }
+                    return what;
+                }
+                if !self.hit_pill(x, y) && self.takes(x, y) {
+                    let by = self.stay.as_ref().and_then(|s| s.by);
+                    if let Some(by) = by {
+                        self.turn(by);
+                        if let Some(s) = &mut self.stay {
+                            s.by = Some(by);
+                        }
+                    }
+                    return None;
                 }
                 if !self.pinned && (!self.hit_pill(x, y) || touch) {
                     self.expanded = false; // a tap on an empty spot closes it again
