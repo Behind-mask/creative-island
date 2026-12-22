@@ -127,8 +127,15 @@ A second copy of the program hands its command to the running one:
 creative-island --timer 5
 ```
 
-Also `--cancel-timer`, `--level volume 40` (or `brightness`), `--announce "Title" "Text"`,
+Also `--cancel-timer`, `--level volume 40` (or `brightness`), `--announce "Title" "Text"`
+(add `--icon wifi` and `--color "#30d158"` for a different icon and colour: `battery`,
+`battery-charging`, `bluetooth`, `wifi`, `wifi-off`, `calendar`, `alarm`, `music`),
 `--settings`, `--quit` and `--help`.
+
+Other programs can skip starting a copy: they connect to `127.0.0.1:48651`, send one line of
+tab-separated fields (for example `announce`, title, text, icon, colour) and get the line
+`creative-island 1` back. [Best of Both Worlds](https://github.com/Behind-mask/best-of-both-worlds)
+uses this to show the brightness keys and charger, Bluetooth and Wi-Fi messages in the pill.
 
 ## Build it yourself
 

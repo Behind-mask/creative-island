@@ -74,7 +74,8 @@ pub enum Command {
     Timer(f64),
     CancelTimer,
     Level { kind: String, value: f64 },
-    Announce { title: String, body: String },
+    /// icon: a name for Icon::from_name, colour: "#rrggbb" for the circle behind it (both may be empty)
+    Announce { title: String, body: String, icon: String, colour: String },
     OpenSettings,
     Quit,
 }
