@@ -33,6 +33,7 @@ const ROUNDS: [f64; 8] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0];
 const PERCENT: [f64; 9] = [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0];
 const GOALS: [f64; 11] = [1000.0, 1250.0, 1500.0, 1750.0, 2000.0, 2250.0, 2500.0, 3000.0, 3500.0, 4000.0, 5000.0];
 const GLASSES: [f64; 9] = [100.0, 150.0, 200.0, 250.0, 300.0, 330.0, 400.0, 500.0, 750.0];
+const BEFORE: [f64; 6] = [0.0, 5.0, 10.0, 15.0, 20.0, 30.0];
 const EVERY: [f64; 8] = [15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0];
 const GAPS: [f64; 13] = [0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 60.0];
 
@@ -45,14 +46,15 @@ pub enum Section {
     Music,
     Timer,
     Reminders,
+    Prayer,
     Calendar,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 9] = [
+    const ALL: [Section; 10] = [
         Section::General, Section::Appearance, Section::Pages, Section::Shortcuts, Section::Music, Section::Timer,
-        Section::Reminders, Section::Calendar, Section::About,
+        Section::Reminders, Section::Prayer, Section::Calendar, Section::About,
     ];
 
     fn look(self) -> (&'static str, Icon) {
@@ -64,6 +66,7 @@ impl Section {
             Section::Music => ("settings.music", Icon::Note),
             Section::Timer => ("timer", Icon::Alarm),
             Section::Reminders => ("settings.reminders", Icon::Bell),
+            Section::Prayer => ("page.prayer", Icon::Moon),
             Section::Calendar => ("settings.calendar", Icon::Calendar),
             Section::About => ("settings.about", Icon::Info),
         }
@@ -78,6 +81,8 @@ pub struct Shown<'a> {
     pub pages: Vec<PageId>,
     pub autostart: bool,
     pub pinned: bool,
+    /// A prayer sound is playing.
+    pub sounding: bool,
     /// How reading the calendars went.
     pub calendars: String,
     pub key_faults: &'a [hotkeys::Fault],
@@ -93,6 +98,9 @@ pub enum Ask {
     AddCalendar(String),
     ImportCalendar,
     ReadCalendars,
+    ChooseSound,
+    /// Play the prayer sound, or stop it.
+    TrySound,
     OpenFile,
     OpenUrl(String),
 }
@@ -405,6 +413,7 @@ impl SettingsWindow {
             }
             Section::Timer => timer(&mut rows, shown),
             Section::Reminders => reminders(&mut rows, shown),
+            Section::Prayer => prayer(&mut rows, shown),
             Section::Calendar => self.calendar(&mut rows, shown, now),
             Section::About => about(&mut rows, shown),
         }
@@ -748,6 +757,28 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
     rows.switch("option.reminder_sound", None, s.reminder_sound, Act::Flip(|s| &mut s.reminder_sound));
 }
 
+fn prayer(rows: &mut Rows, shown: &Shown) {
+    let s = shown.settings;
+    rows.switch("option.prayer_reminders", None, s.prayer_reminders, Act::Flip(|s| &mut s.prayer_reminders));
+    let before = if s.prayer_before > 0.0 { duration(s.prayer_before * 60.0) } else { t("prayer.not_before").into() };
+    rows.number("option.prayer_before", s.prayer_before, before, &BEFORE, |v| Act::Set(|s| &mut s.prayer_before, v));
+    let file = s.prayer_file();
+    rows.choice("prayer.sound", &[
+        ("prayer.tone", Act::Change(|s| s.prayer_sound = "tone".into())),
+        ("prayer.own", Act::Ask(Ask::ChooseSound)),
+        ("prayer.silent", Act::Change(|s| s.prayer_sound = "none".into())),
+    ], if file.is_some() { 1 } else if s.prayer_sound == "none" { 2 } else { 0 });
+    if let Some(f) = file {
+        let label = if shown.sounding { t("prayer.stop") } else { t("prayer.try") };
+        let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
+        let name = std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (right, cy) = rows.row(&name, None, None, w);
+        rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(Ask::TrySound));
+    }
+    rows.note(t("prayer.sound_hint"));
+    rows.note(t("prayer.sources"));
+}
+
 fn about(rows: &mut Rows, shown: &Shown) {
     let th = *rows.ui.theme;
     rows.ui.label("creative-island", rows.x + 2.0, rows.y + 8.0, 12.0, true, th.text, None, Align::Left);
@@ -880,6 +911,7 @@ mod tests {
 
     fn shown(s: &Settings) -> Shown<'_> {
         Shown {
+            sounding: false,
             settings: s,
             theme: Theme::dark(),
             pages: vec![PageId::Music, PageId::Focus, PageId::Calendar],

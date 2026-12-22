@@ -94,6 +94,7 @@ fn cities(r: &mut Run) {
     r.i.cx.places.set_home(now, home.clone());
     r.i.cx.places.star(now, &place("Denpasar Selatan", -8.65));
     r.i.cx.weather.answer(now, t, &home, Ok(crate::weather::tests::sample(home.day(t))));
+    crate::prayer::tests::answered(&mut r.i.cx.prayer, now, &home, t, 3);
 }
 
 /// The meetings are in the calendar, as an all-day event from the day before on.
@@ -617,6 +618,23 @@ fn page_gallery() {
     r.press("Denpasar Selatan");
     r.ms(100);
     save(&mut r, "weather-loading");
+    r.i.go(PageId::Prayer);
+    r.ms(400);
+    r.press("Times by hand");
+    r.ms(100);
+    save(&mut r, "prayer-hand");
+    r.press("Cancel");
+    let home = r.i.cx.places.home().unwrap().clone();
+    let klang = crate::prayer::tests::city("Klang", "Klang", "Selangor", "MY");
+    r.i.cx.places.set_home(r.t, klang.clone());
+    r.i.touch();
+    r.ms(100);
+    save(&mut r, "prayer-loading");
+    r.i.cx.places.set_home(r.t, crate::place::Place { code: "FR".into(), ..klang });
+    r.i.touch();
+    r.ms(100);
+    save(&mut r, "prayer-elsewhere");
+    r.i.cx.places.set_home(r.t, home);
     r.i.go(PageId::Tasks);
     let (now, t) = (r.t, r.i.cx.time);
     let list = [("Reply to client", None, Some(t + 7200.0)), ("Finish the report about the last quarter for everyone", None, Some(t - 4000.0)),
@@ -674,7 +692,7 @@ fn page_gallery() {
     r.ms(900);
     save(&mut r, "small-pomodoro");
     r.i.cx.note.set(r.t, r.i.cx.time, |n| n.on = true);
-    for k in [remind::Kind::Water, remind::Kind::Note] {
+    for k in [remind::Kind::Water, remind::Kind::Note, remind::Kind::Prayer(1), remind::Kind::PrayerSoon(3)] {
         r.i.cx.remind.snooze(k, r.i.cx.time - remind::SNOOZE);
         r.ms(900);
         save(&mut r, &format!("small-{k:?}"));
@@ -733,6 +751,21 @@ fn every_language_fits() {
         r.ms(500);
         assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
         r.press(i18n::t("done"));
+        for (code, on) in [("ID", false), ("MY", true), ("FR", true)] {
+            r.i.cx.places.set_home(r.t, crate::prayer::tests::city("Kuala Terengganu", "", "Terengganu", code));
+            if on {
+                r.i.cx.prayer.turn_on(r.t, r.i.cx.time);
+            }
+            r.i.go(PageId::Prayer);
+            r.i.touch();
+            r.ms(400);
+            assert!(r.text.cut.is_empty(), "{} {code}: {:?}", l.code(), r.text.cut);
+        }
+        r.press(i18n::t("prayer.write"));
+        r.ms(50);
+        r.press(i18n::t("tasks.save"));
+        r.ms(50);
+        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
         r.i.cx.act(&Action::Drink);
         r.i.cx.note.set(r.t, r.i.cx.time, |n| (n.on, n.minutes) = (true, 240));
         r.i.set_media(Some(media(true)));
@@ -763,7 +796,7 @@ fn every_language_fits() {
         r.i.cx.timer.done = None;
         r.i.set_pointer(None, r.t);
         r.ms(1500);
-        for k in [remind::Kind::Water, remind::Kind::Note] {
+        for k in [remind::Kind::Water, remind::Kind::Note, remind::Kind::Prayer(1), remind::Kind::PrayerSoon(3)] {
             r.i.cx.remind.snooze(k, r.i.cx.time - remind::SNOOZE);
             r.ms(900);
             assert_eq!(r.i.mode, Some(Mode::Event));
@@ -793,9 +826,10 @@ fn every_language_fits() {
 #[test]
 fn part_frames_match_whole_ones() {
     for (scale, max_w) in [(1.0f32, f32::INFINITY), (2.0, f32::INFINITY), (1.5, 460.0)] {
-        for page in [PageId::Music, PageId::Focus, PageId::Water, PageId::Reminder] {
+        for page in [PageId::Music, PageId::Focus, PageId::Water, PageId::Reminder, PageId::Prayer] {
             let mut r = Run::new(Island::new());
             r.i.max_w = max_w;
+            cities(&mut r);
             r.i.set_media(Some(media(true)));
             r.i.cx.timer.start(r.t, 60.0);
             r.i.cx.act(&Action::Drink);
@@ -1326,5 +1360,41 @@ fn choosing_a_city() {
     r.i.touch();
     r.ms(50);
     r.press("Try again");
+    assert_eq!(r.i.asks().len(), 1);
+}
+
+#[test]
+fn prayer_times() {
+    let mut r = Run::new(Island::new());
+    cities(&mut r);
+    r.open();
+    r.i.go(PageId::Prayer);
+    r.ms(400);
+    r.press("Times by hand");
+    r.ms(50);
+    r.i.key(&Key::Character("a".into()), None, ModifiersState::CONTROL, &mut NoClip, &mut r.text);
+    r.type_in("5:00 12:00");
+    r.press("Save");
+    r.ms(50);
+    assert!(r.i.cx.prayer.hand().is_none(), "not five");
+    r.type_in(" 15:00 18:00 19:00");
+    r.press("Save");
+    r.ms(50);
+    assert_eq!(r.i.cx.prayer.hand(), Some([300, 720, 900, 1080, 1140]));
+    r.i.cx.prayer.sounding = true;
+    r.i.touch();
+    r.ms(50);
+    assert_eq!(r.press("Stop"), Some(Outcome::Silence));
+    r.press("Times by hand");
+    r.ms(50);
+    r.press("Official times");
+    assert_eq!(r.i.cx.prayer.hand(), None);
+    // in Malaysia: another zone means other times
+    let klang = crate::prayer::tests::city("Klang", "Klang", "Selangor", "MY");
+    r.i.cx.places.set_home(r.t, klang);
+    r.i.touch();
+    r.ms(50);
+    assert_eq!(r.i.asks().len(), 1);
+    r.press("Next zone");
     assert_eq!(r.i.asks().len(), 1);
 }

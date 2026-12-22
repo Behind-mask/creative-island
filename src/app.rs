@@ -62,6 +62,7 @@ pub struct App {
     settings_frame: Instant, // its next one, while the caret blinks
     autostart: bool,
     calendars: CalendarStatus,
+    sound: Option<crate::sound::Player>, // of a prayer
     month: Option<chrono::NaiveDate>, // the one the calendars were asked for
     system_dark: Option<bool>, // how the desktop is
     watching_theme: bool,
@@ -152,6 +153,7 @@ impl App {
             settings_frame: now,
             autostart: false,
             calendars: CalendarStatus::default(),
+            sound: None,
             month: None,
             system_dark: None,
             watching_theme: false,
@@ -252,6 +254,8 @@ impl App {
         cx.water.every = s.water_every.max(1.0) * 60.0;
         cx.water.set_reminders(s.water_reminders, crate::island::unix_now());
         cx.remind.hours = s.hours();
+        (cx.prayer.remind, cx.prayer.before) = (s.prayer_reminders, s.prayer_before.clamp(0.0, 120.0) * 60.0);
+        cx.prayer.long_sound = s.prayer_file().is_some();
         self.island.top = s.top_gap.clamp(0.0, 60.0);
         self.island.set_media(if s.show_media { self.media.clone() } else { None });
         self.island.cx.meetings = if s.show_meetings { self.meetings.clone() } else { Vec::new() };
@@ -324,6 +328,15 @@ impl App {
         };
         self.new_calendar(url);
         true
+    }
+
+    /// Play this file, or stop what is playing.
+    fn play(&mut self, file: Option<&str>) {
+        self.sound = None; // (stops it)
+        self.sound = file.map(|f| crate::sound::Player::start(f, self.tx.clone()));
+        self.island.cx.prayer.sounding = self.sound.is_some();
+        self.island.touch();
+        self.refresh_settings_window();
     }
 
     fn import_calendar(&mut self, path: &std::path::Path) {
@@ -498,6 +511,11 @@ impl App {
                 }
             }
             Some(Ask::ImportCalendar) => crate::pick::start(crate::pick::What::Calendar, self.tx.clone()),
+            Some(Ask::ChooseSound) => crate::pick::start(crate::pick::What::Sound, self.tx.clone()),
+            Some(Ask::TrySound) => {
+                let file = self.settings.prayer_file().filter(|_| self.sound.is_none()).map(str::to_string);
+                self.play(file.as_deref());
+            }
             Some(Ask::ReadCalendars) => self.refresh_calendars(),
             Some(Ask::OpenFile) => {
                 if !settings::path().exists() {
@@ -733,6 +751,7 @@ impl App {
             }
             Some(Outcome::Settings(s)) => self.show_section = Some(s),
             Some(Outcome::Pick(what)) => crate::pick::start(what, self.tx.clone()),
+            Some(Outcome::Silence) => self.play(None),
             Some(Outcome::GoTo(_) | Outcome::On(..)) | None => {} // (the island did it)
         }
     }
@@ -903,6 +922,14 @@ impl ApplicationHandler<AppEvent> for App {
                 self.island.cx.answer(a);
                 self.island.touch();
             }
+            AppEvent::SoundFile(Ok(file)) => self.change_settings(Settings { prayer_sound: file, ..self.settings.clone() }),
+            AppEvent::SoundFile(Err(e)) => self.announce(t("pick.failed"), &e, "", ""),
+            AppEvent::SoundOver(result) => {
+                self.play(None);
+                if let Err(e) = result {
+                    self.announce(t("sound.failed"), &e, "", "");
+                }
+            }
             AppEvent::CalendarFile(Ok(entry)) => self.new_calendar(entry),
             AppEvent::CalendarFile(Err(e)) => self.announce(t("pick.failed"), &e, "calendar", ""),
             AppEvent::CalendarStatus(s) => {
@@ -976,7 +1003,13 @@ impl ApplicationHandler<AppEvent> for App {
         }
         let mut step = self.island.step(now);
         let bells = std::mem::take(&mut step.bells);
-        if (!bells.is_empty() && self.settings.reminder_sound) || (step.chime && self.settings.timer_sound) {
+        let prayer = bells.iter().any(|b| matches!(b.kind, crate::remind::Kind::Prayer(_)));
+        let others = bells.iter().any(|b| !matches!(b.kind, crate::remind::Kind::Prayer(_)));
+        if let Some(file) = self.settings.prayer_file().filter(|_| prayer).map(str::to_string) {
+            self.play(Some(&file));
+        }
+        let tone = prayer && self.settings.prayer_sound == "tone";
+        if tone || (others && self.settings.reminder_sound) || (step.chime && self.settings.timer_sound) {
             sys::chime();
         }
         let news = step.notice.is_some() || !bells.is_empty();
@@ -1064,6 +1097,7 @@ fn shown<'a>(
         pages: island.all_pages(),
         autostart,
         pinned: island.pinned(),
+        sounding: island.cx.prayer.sounding,
         calendars: calendars.text(),
         key_faults,
         file: settings::path().display().to_string(),

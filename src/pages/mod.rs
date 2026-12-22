@@ -7,6 +7,7 @@ pub mod calendar;
 mod focus;
 mod music;
 mod place;
+mod prayer;
 mod reminder;
 mod tasks;
 #[cfg(test)]
@@ -149,6 +150,9 @@ pub enum Action {
     FocusOn(u64),
     TaskDone(u64, bool),
     Place(place::Do),
+    Prayer(prayer::Do),
+    /// Stop the sound of a reminder.
+    Silence,
     // on a reminder in the pill
     Snooze(remind::Kind),
     Dismiss,
@@ -170,6 +174,8 @@ pub enum Outcome {
     Settings(Section),
     /// Let someone choose a file.
     Pick(What),
+    /// Stop the sound of a reminder.
+    Silence,
 }
 
 /// What the pages show: shared, so that two pages never disagree.
@@ -189,6 +195,7 @@ pub struct Cx {
     pub remind: Reminders,
     pub places: Places,
     pub weather: Weather,
+    pub prayer: crate::prayer::Prayer,
     /// Questions for web services; the app takes them on.
     pub asks: Vec<Ask>,
     /// Charge from 0 to 1 and whether it is charging; None without a battery.
@@ -203,7 +210,7 @@ impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
-            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), asks: Vec::new(), battery: None, volume: None, vinyl: true,
+            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, volume: None, vinyl: true,
         }
     }
 
@@ -221,7 +228,9 @@ impl Cx {
         self.places.load(places);
         let (weather, f) = Store::load("weather", 1);
         self.weather.load(weather);
-        [a, b, c, d, e, f].into_iter().flatten().collect()
+        let (prayer, g) = Store::load("prayer", 1);
+        self.prayer.load(prayer);
+        [a, b, c, d, e, f, g].into_iter().flatten().collect()
     }
 
     /// Bring the files up to date (each at most once a second). Returns what went wrong.
@@ -229,7 +238,7 @@ impl Cx {
         self.timer.remember(self.now, self.time);
         let now = self.now;
         [self.timer.file().flush(now), self.water.file().flush(now), self.note.file().flush(now), self.tasks.file().flush(now),
-         self.places.file().flush(now), self.weather.file().flush(now)].into_iter().filter_map(Result::err).collect()
+         self.places.file().flush(now), self.weather.file().flush(now), self.prayer.file().flush(now)].into_iter().filter_map(Result::err).collect()
     }
 
     /// Ask for what the open page needs and is too old.
@@ -246,6 +255,16 @@ impl Cx {
         }
     }
 
+    /// Prayer times are needed also for the reminders, whatever page is open.
+    pub fn refresh_prayer(&mut self) {
+        if !self.pages.contains(&PageId::Prayer) {
+            return;
+        }
+        if let Some(q) = self.places.home().and_then(|p| self.prayer.due(p, self.time)) {
+            self.asks.push(Ask::Prayer(q));
+        }
+    }
+
     /// A web service has answered.
     pub fn answer(&mut self, a: Answer) {
         match a {
@@ -259,6 +278,7 @@ impl Cx {
                     self.places.search = p.map_or_else(Search::Failed, |p| Search::Found(vec![p]));
                 }
             }
+            Answer::Prayer(q, table) => self.prayer.answer(self.now, self.time, &q, table),
             Answer::Weather(p, f) => self.weather.answer(self.now, self.time, &p, f),
         }
     }
@@ -343,7 +363,7 @@ pub trait Page {
 pub fn all() -> Vec<Box<dyn Page>> {
     vec![
         Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar::default()),
-        Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()), Box::new(weather::Weather::new()),
+        Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()), Box::new(weather::Weather::new()), Box::new(prayer::Prayer::new()),
     ]
 }
 

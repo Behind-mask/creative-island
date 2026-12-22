@@ -142,6 +142,10 @@ pub enum AppEvent {
     /// What is in the calendars in the weeks around this month.
     Month(chrono::NaiveDate, Vec<Event>),
     Online(crate::online::Answer),
+    /// A sound file someone chose for prayers.
+    SoundFile(Result<String, String>),
+    /// The sound that was playing has ended, or could not be played.
+    SoundOver(Result<(), String>),
     /// A calendar file was taken over; its entry for the settings.
     CalendarFile(Result<String, String>),
     CalendarStatus(CalendarStatus),

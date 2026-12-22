@@ -4,6 +4,7 @@ use std::sync::mpsc::{channel, Sender};
 
 use crate::model::{AppEvent, Tx};
 use crate::place::{self, Place};
+use crate::prayer;
 use crate::weather::{self, Forecast};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,6 +14,7 @@ pub enum Ask {
     /// The city this computer is in.
     Here,
     Weather(Place),
+    Prayer(prayer::Query),
 }
 
 #[derive(Debug)]
@@ -20,6 +22,7 @@ pub enum Answer {
     Found(String, Result<Vec<Place>, String>),
     Here(Result<Place, String>),
     Weather(Place, Result<Forecast, String>),
+    Prayer(prayer::Query, Result<prayer::Table, String>),
 }
 
 pub fn start(tx: Tx) -> Sender<Ask> {
@@ -37,6 +40,10 @@ pub fn start(tx: Tx) -> Sender<Ask> {
                     Ask::Weather(p) => {
                         let f = weather::ask(&p);
                         Answer::Weather(p, f)
+                    }
+                    Ask::Prayer(q) => {
+                        let table = prayer::ask(&q);
+                        Answer::Prayer(q, table)
                     }
                 };
                 if tx.send_event(AppEvent::Online(answer)).is_err() {

@@ -59,6 +59,15 @@ impl Place {
         }
     }
 
+    /// The minute of the day there.
+    pub fn minute(&self, time: f64) -> u32 {
+        use chrono::Timelike;
+        match (self.zone.parse::<chrono_tz::Tz>(), chrono::DateTime::from_timestamp(time as i64, 0)) {
+            (Ok(z), Some(d)) => d.with_timezone(&z).hour() * 60 + d.with_timezone(&z).minute(),
+            _ => crate::days::minute(time),
+        }
+    }
+
     /// A time of day there as a moment.
     pub fn moment(&self, d: chrono::NaiveDate, minutes: u32) -> f64 {
         use chrono::TimeZone;

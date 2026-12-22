@@ -9,6 +9,7 @@ use crate::model::{AppEvent, Tx};
 pub enum What {
     Picture,
     Calendar,
+    Sound,
 }
 
 impl What {
@@ -16,6 +17,7 @@ impl What {
         t(match self {
             What::Picture => "pick.picture",
             What::Calendar => "calendar.import",
+            What::Sound => "prayer.choose",
         })
     }
 
@@ -23,6 +25,7 @@ impl What {
         match self {
             What::Picture => &["*.png", "*.jpg", "*.jpeg", "*.webp"],
             What::Calendar => &["*.ics", "*.ical"],
+            What::Sound => &["*.mp3", "*.ogg", "*.oga", "*.opus", "*.wav", "*.flac", "*.m4a", "*.aac", "*.wma"],
         }
     }
 }
@@ -36,6 +39,7 @@ pub fn start(what: What, tx: Tx) {
                 let read = |p: PathBuf| std::fs::read(p).map_err(|e| e.to_string());
                 AppEvent::Picture(file.and_then(read).and_then(|b| crate::note::keep_picture(&b)))
             }
+            What::Sound => AppEvent::SoundFile(file.map(|p| p.display().to_string())),
             What::Calendar => AppEvent::CalendarFile(file.and_then(|p| crate::calendar::take_file(&p))),
         });
     });

@@ -78,6 +78,11 @@ pub struct Settings {
     pub active_to: f64,
     /// Play a sound with a reminder.
     pub reminder_sound: bool,
+    pub prayer_reminders: bool,
+    /// Remind also so many minutes before; 0: not.
+    pub prayer_before: f64,
+    /// "tone", "none" or a sound file (an adhan, say).
+    pub prayer_sound: String,
 }
 
 /// Seconds.
@@ -153,6 +158,9 @@ impl Default for Settings {
             active_from: 8.0,
             active_to: 22.0,
             reminder_sound: true,
+            prayer_reminders: true,
+            prayer_before: 0.0,
+            prayer_sound: "tone".into(),
         }
     }
 }
@@ -189,6 +197,11 @@ impl Settings {
     /// The timer lengths that make sense, in minutes.
     pub fn timers(&self) -> Vec<f64> {
         self.timer_minutes.iter().copied().filter(|m| *m > 0.0 && m * 60.0 <= timer::MAX).collect()
+    }
+
+    /// The sound file for prayers, when one was chosen.
+    pub fn prayer_file(&self) -> Option<&str> {
+        Some(self.prayer_sound.as_str()).filter(|s| !matches!(*s, "" | "tone" | "none"))
     }
 
     pub fn hours(&self) -> crate::remind::Hours {

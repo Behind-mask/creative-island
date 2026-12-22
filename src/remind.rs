@@ -7,10 +7,12 @@ use std::collections::BTreeMap;
 use crate::days;
 use crate::draw::{Icon, Rgb};
 use crate::i18n::{t, tf, tn};
+use crate::prayer;
 use crate::pages::{clock_time, Action, Cx, PageId};
 use crate::ui::theme::rgb;
 
 pub const SNOOZE: f64 = 600.0;
+const PRAYER_LATE: f64 = 600.0; // after that it is not announced any more
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Kind {
@@ -21,6 +23,9 @@ pub enum Kind {
     Due(u64),
     /// Several of them at once.
     Tasks,
+    /// One of the five prayers: now, or in some minutes.
+    Prayer(usize),
+    PrayerSoon(usize),
 }
 
 /// The hours in which repeating reminders may come, in minutes after midnight. They may go
@@ -103,6 +108,21 @@ fn bell(cx: &Cx, kind: Kind) -> Option<Bell> {
             body: tf("reminder.repeats", &[("time", &crate::i18n::duration(cx.note.minutes() as f64 * 60.0))]),
             buttons: vec![snooze, (t("done"), Action::Dismiss)],
         },
+        Kind::Prayer(i) | Kind::PrayerSoon(i) => {
+            let city = cx.places.home()?;
+            let now = matches!(kind, Kind::Prayer(_));
+            let stop = now && cx.prayer.long_sound;
+            Bell {
+                kind,
+                icon: Icon::Moon,
+                colour: rgb(0x2878D8),
+                title: if now { tf("prayer.now", &[("name", prayer::name(i))]) } else {
+                    tf("prayer.soon", &[("name", prayer::name(i)), ("time", &crate::i18n::duration(cx.prayer.before))])
+                },
+                body: city.name.clone(),
+                buttons: vec![if stop { (t("prayer.stop"), Action::Silence) } else { (t("done"), Action::Dismiss) }],
+            }
+        }
         Kind::Start(id) => Bell {
             kind,
             icon: Icon::Check,
@@ -142,10 +162,20 @@ fn bell(cx: &Cx, kind: Kind) -> Option<Bell> {
     })
 }
 
+fn prayers(cx: &Cx) -> impl Iterator<Item = (Kind, f64)> {
+    let city = cx.places.home().filter(|_| cx.pages.contains(&PageId::Prayer));
+    let one = |soon| {
+        let (i, at) = cx.prayer.bell(city?, cx.time, soon)?;
+        Some((if soon { Kind::PrayerSoon(i) } else { Kind::Prayer(i) }, at))
+    };
+    [one(false), one(true)].into_iter().flatten()
+}
+
 /// When each kind is due, by its own plan.
 fn planned(cx: &Cx) -> Vec<(Kind, f64)> {
     let h = &cx.remind.hours;
     cx.water.next(h).map(|at| (Kind::Water, at)).into_iter().chain(cx.note.next().map(|at| (Kind::Note, at)))
+        .chain(prayers(cx))
         .chain(cx.tasks.untold().map(|(id, due, at)| (if due { Kind::Due(id) } else { Kind::Start(id) }, at))).collect()
 }
 
@@ -163,6 +193,12 @@ pub fn due(cx: &mut Cx) -> Vec<Bell> {
             Kind::Note => cx.note.rung(cx.now, time, &cx.remind.hours),
             Kind::Start(id) => cx.tasks.told(cx.now, id, false),
             Kind::Due(id) => cx.tasks.told(cx.now, id, true),
+            Kind::Prayer(_) | Kind::PrayerSoon(_) => {
+                cx.prayer.told(cx.now, time, matches!(k, Kind::PrayerSoon(_)));
+                if time - at > PRAYER_LATE {
+                    continue;
+                }
+            }
             Kind::Tasks => {}
         }
         if !quiet || !matches!(k, Kind::Water | Kind::Note) {
@@ -289,6 +325,28 @@ mod tests {
         let all = due(&mut c);
         assert_eq!((all.len(), all[0].title.as_str(), all[0].body.as_str()), (1, "2 tasks are due", "x, x"));
         assert_eq!(at(&mut c, noon + 31.0 * 3600.0), []);
+    }
+
+    #[test]
+    fn prayers_on_time_or_not_at_all() {
+        let (mut c, noon) = cx();
+        c.water.remind = false;
+        c.pages = vec![PageId::Prayer];
+        let ubud = prayer::tests::city("Ubud", "", "Bali", "ID");
+        let noon = ubud.moment(ubud.day(noon), 12 * 60);
+        c.places.set_home(c.now, ubud.clone());
+        assert_eq!(wake(&c), None);
+        prayer::tests::answered(&mut c.prayer, c.now, &ubud, noon, 3);
+        c.prayer.before = 600.0;
+        c.time = noon;
+        assert_eq!(wake(&c), Some(noon + 60.0));
+        assert_eq!(at(&mut c, noon + 60.0), [Kind::Prayer(1)]);
+        assert_eq!(at(&mut c, noon + 61.0), []);
+        assert_eq!(at(&mut c, noon + 3.0 * 3600.0 + 15.0 * 60.0), [Kind::PrayerSoon(2)]);
+        assert_eq!(at(&mut c, noon + 9.0 * 3600.0), [], "slept through three of them");
+        assert_eq!(wake(&c).map(|t| ubud.minute(t)), Some(265), "ten minutes before the first one tomorrow");
+        c.pages.clear();
+        assert_eq!(wake(&c), None);
     }
 
     #[test]

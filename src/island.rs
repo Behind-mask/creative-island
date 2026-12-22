@@ -331,6 +331,7 @@ impl Island {
         if self.expanded {
             self.cx.refresh(self.page);
         }
+        self.cx.refresh_prayer();
         std::mem::take(&mut self.cx.asks)
     }
 
@@ -1061,6 +1062,7 @@ impl Island {
             Action::GoTo(p) => self.go(p),
             Action::Turn(by) => self.turn(by),
             Action::Unpin => self.toggle_pin(),
+            Action::Silence => return Some(Outcome::Silence),
             a => {
                 let i = self.pages.iter().position(|p| p.id() == self.page)?;
                 let out = self.pages[i].act(a, &mut self.cx);
