@@ -16,11 +16,45 @@ pub fn quiet(program: &str) -> Command {
     c
 }
 
-/// Open a web link (a meeting's Join link) in the default browser or app.
+/// A Teams meeting's web link in the form the Teams app is registered for (msteams:). None for
+/// any other link.
+#[cfg(any(target_os = "linux", test))]
+fn teams_app_link(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    let teams = ["teams.microsoft.com", "teams.live.com", "teams.cloud.microsoft"].contains(&host);
+    let meeting = path.starts_with("l/meetup-join/") || path.starts_with("meet/");
+    (teams && meeting).then(|| format!("msteams://{rest}"))
+}
+
+/// Is a program installed for msteams: links?
+#[cfg(target_os = "linux")]
+fn has_teams_app() -> bool {
+    Command::new("xdg-mime")
+        .args(["query", "default", "x-scheme-handler/msteams"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|o| !o.stdout.trim_ascii().is_empty())
+}
+
+/// Open a web link (a meeting's Join link) in the default browser or app. On Linux a Teams
+/// meeting opens in the Teams app if there is one.
 pub fn open_url(url: &str) {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(link) = teams_app_link(url) {
+        let web = url.to_string();
+        // on its own thread: asking for the program takes a moment
+        std::thread::spawn(move || open_with_system(if has_teams_app() { &link } else { &web }));
+        return;
+    }
+    open_with_system(url);
+}
+
+fn open_with_system(url: &str) {
     let r = if cfg!(target_os = "windows") {
         quiet("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn()
     } else {
@@ -152,5 +186,23 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
             exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\"")
         );
         std::fs::write(&f, text).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::teams_app_link;
+
+    #[test]
+    fn only_teams_meetings_go_to_the_teams_app() {
+        assert_eq!(
+            teams_app_link("https://teams.microsoft.com/l/meetup-join/19%3ameeting_a/0?context=%7B%7D").as_deref(),
+            Some("msteams://teams.microsoft.com/l/meetup-join/19%3ameeting_a/0?context=%7B%7D")
+        );
+        assert_eq!(teams_app_link("https://teams.live.com/meet/123?p=x").as_deref(), Some("msteams://teams.live.com/meet/123?p=x"));
+        for other in ["https://teams.microsoft.com/", "https://zoom.us/j/1", "https://meet.google.com/abc",
+                      "https://teams.microsoft.com.evil.example/meet/1", "http://teams.live.com/meet/1"] {
+            assert_eq!(teams_app_link(other), None, "{other}");
+        }
     }
 }
