@@ -294,6 +294,9 @@ src/ipc.rs        one copy at a time, commands from the command line (local port
   On a pure Wayland session without XWayland it can't stay on top.
 - **Brightness** is watched on built-in screens only: monitors on a cable don't report theirs.
   Scripts can show a level with `--level brightness 60`.
+- **Windows' own volume and brightness popup** is put away while the pill shows the level. This
+  was made for Windows 11; on Windows 10 both show. Turn off **Show volume changes** or **Show
+  brightness changes** to have Windows' popup back.
 - Calendar time zones: IANA names (`Europe/Berlin`) and the common Windows names Outlook uses
   are understood; anything else is taken as your own time zone.
 

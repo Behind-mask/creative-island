@@ -197,6 +197,7 @@ impl App {
 
         self.media_tx = media::start(self.tx.clone());
         self.volume_tx = Some(volume::start(self.tx.clone()));
+        platform::watch_level_popup();
         brightness::start(self.tx.clone());
         battery::start(self.tx.clone());
         self.cal_tx = Some(calendar::start(self.tx.clone(), self.settings.calendars.clone()));
@@ -881,10 +882,14 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Volume { level, muted, changed } => {
                 self.island.volume(level, muted, changed && self.settings.show_volume);
+                if changed && self.settings.show_volume {
+                    platform::hide_level_popup();
+                }
             }
             AppEvent::Brightness(level) => {
                 if self.settings.show_brightness {
                     self.island.level("brightness", level, false);
+                    platform::hide_level_popup();
                 }
             }
             AppEvent::Battery(r) => {
