@@ -150,6 +150,41 @@ pub fn take_file(from: &Path) -> Result<String, String> {
     Err(t("calendar.bad_file").into())
 }
 
+/// The calendar for events made here.
+const OWN: &str = "creative-island.ics";
+
+/// Write an event into a calendar of our own. Returns its entry for the settings.
+pub fn add_event(title: &str, start: f64, end: f64) -> Result<String, String> {
+    let path = file_path(OWN)?;
+    let old = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    write_atomic(&path, with_event(&old, title, start, end).as_bytes(), true).map_err(|e| e.to_string())?;
+    Ok(format!("{FILE}{OWN}"))
+}
+
+fn with_event(old: &str, title: &str, start: f64, end: f64) -> String {
+    let at = |t: f64| chrono::DateTime::from_timestamp(t as i64, 0).unwrap_or_default().format("%Y%m%dT%H%M%SZ").to_string();
+    let mut name = String::new();
+    for c in title.chars().take(200) {
+        match c {
+            '\\' | ',' | ';' => name.extend(['\\', c]),
+            c if c.is_control() => name.push(' '),
+            c => name.push(c),
+        }
+    }
+    let (start, end) = (at(start), at(end.max(start)));
+    let n = old.matches("BEGIN:VEVENT").count();
+    let event = format!("BEGIN:VEVENT\r\nUID:{start}-{n}@creative-island\r\nDTSTAMP:{start}\r\nDTSTART:{start}\r\nDTEND:{end}\r\nSUMMARY:{name}\r\nEND:VEVENT\r\n");
+    const END: &str = "END:VCALENDAR";
+    match old.rfind(END) {
+        Some(i) => format!("{}{event}{}", &old[..i], &old[i..]),
+        None => format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//creative-island//EN\r\n{event}{END}\r\n"),
+    }
+}
+
 /// It is no longer in the settings: our copy goes.
 pub fn drop_file(entry: &str) {
     if let Some(p) = file_name(entry).and_then(|n| file_path(n).ok()) {
@@ -466,6 +501,18 @@ fn expand(ev: &Props, sv: &str, sp: &Params, rule: &str, lo: f64, hi: f64) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn events_of_our_own() {
+        let t = 1_790_000_100.0;
+        let one = with_event("", "Lunch, with Ana; at \\ noon\nEND:VEVENT", t, t + 3600.0);
+        let two = with_event(&one, "Dentist", t + 7200.0, t + 7200.0);
+        let all = events_from_ics(&two, t - 86400.0, t + 86400.0);
+        let got: Vec<_> = all.iter().map(|e| (e.what.title.as_str(), e.what.start, e.what.end)).collect();
+        assert_eq!(got[0], ("Lunch, with Ana; at \\ noon END:VEVENT", t, t + 3600.0));
+        assert_eq!((got.len(), got[1].0), (2, "Dentist"));
+        assert_eq!(two.matches("END:VCALENDAR").count(), 1);
+    }
 
     #[test]
     fn weekly_meeting_with_exception_and_link() {

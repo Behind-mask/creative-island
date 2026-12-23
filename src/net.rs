@@ -32,7 +32,6 @@ impl Response {
     }
 }
 
-#[allow(dead_code)] // posting and streaming are first used by Ask, plan 03-03
 impl Request {
     pub fn get(url: &str) -> Request {
         Request { url: url.into(), headers: Vec::new(), body: None, timeout: Duration::from_secs(20), limit: DEFAULT_LIMIT, allow_http: false }
@@ -287,13 +286,13 @@ pub fn encode_query(pairs: &[(&str, &str)]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::net::{TcpListener, TcpStream};
     use std::sync::mpsc::{channel, Receiver};
 
     /// A web server for tests: answers each request with `answer`, passes on what it got.
-    fn server(answer: impl Fn(&str, &mut TcpStream) + Send + 'static) -> (String, Receiver<String>) {
+    pub fn server(answer: impl Fn(&str, &mut TcpStream) + Send + 'static) -> (String, Receiver<String>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
         let (tx, rx) = channel();
@@ -327,7 +326,7 @@ mod tests {
         (url, rx)
     }
 
-    fn reply(s: &mut TcpStream, status: &str, body: &str) {
+    pub fn reply(s: &mut TcpStream, status: &str, body: &str) {
         let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     }
 

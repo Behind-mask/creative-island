@@ -49,6 +49,7 @@ const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
 const SAME_SPOT: f32 = 12.0; // a hand at rest moves the pointer less than this
+const DRAG: f32 = 8.0; // a file moved this far is dragged out
 const SWIPE: f32 = 40.0; // a finger that goes this far turns the page
 const DONE_SHOWN: Duration = Duration::from_secs(60);
 const MEETING_SOON: f64 = 10.0 * 60.0;
@@ -159,6 +160,10 @@ pub struct Island {
     stay: Option<Stay>,
     finger: Option<Finger>,
     hits: Vec<Hit<Action>>,
+    grab: Option<(std::path::PathBuf, (f32, f32))>, // a file that may be dragged out, and where it was taken
+    dragged: bool, // it was: letting go is no click
+    before: PageId, // the page to go back to from Ask
+    reach: f32, // how much higher than the pill the opened notch is
     held: Option<Hit<Action>>, // a slider that follows the pointer
     selecting: bool,           // the pointer selects text in a field
     pinned: bool,              // stays open whatever the pointer does
@@ -200,7 +205,10 @@ pub struct Island {
 }
 
 /// Where a page draws, in a notch of (w, h) at (x, y).
-fn page_area(x: f32, y: f32, w: f32, h: f32) -> Rect {
+fn page_area(page: &dyn Page, x: f32, y: f32, w: f32, h: f32) -> Rect {
+    if page.bare() {
+        return Rect::new(x + 24.0, y + 12.0, w - 48.0, h - 24.0);
+    }
     Rect::new(x + SIDE, y + HEADER, w - 2.0 * SIDE, h - HEADER - FOOTER)
 }
 
@@ -243,6 +251,10 @@ impl Island {
             stay: None,
             finger: None,
             hits: Vec::new(),
+            grab: None,
+            dragged: false,
+            before: shown[0],
+            reach: 60.0,
             held: None,
             selecting: false,
             pinned: false,
@@ -318,7 +330,10 @@ impl Island {
 
     /// A page's size on this screen, and how much it is scaled down for that.
     fn fitted(&self, page: &dyn Page) -> (f32, f32, f32) {
-        let (w, h) = page.size(&self.cx);
+        self.scaled(page.size(&self.cx))
+    }
+
+    fn scaled(&self, (w, h): (f32, f32)) -> (f32, f32, f32) {
         let f = (self.max_w / w).min(1.0);
         (w * f, h * f, f)
     }
@@ -330,13 +345,18 @@ impl Island {
         if !self.fixed_window && !self.expanded && self.cur[1] < 50.0 && self.cur[0] <= BELL_W {
             return closed;
         }
-        self.pages.iter().map(|p| self.fitted(p.as_ref())).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
+        // (the open page may grow at any moment)
+        let size = |p: &dyn Page| if self.fixed_window || p.id() == self.page { p.largest(&self.cx) } else { p.size(&self.cx) };
+        self.pages.iter().map(|p| self.scaled(size(p.as_ref()))).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
     }
 
     /// Open it, on the page that fits what the pill shows.
     fn open(&mut self) {
         self.expanded = true;
         self.leave_since = None;
+        if !self.shown.contains(&self.page) {
+            self.page = if self.shown.contains(&self.before) { self.before } else { self.shown[0] };
+        }
         if !self.open_last_page {
             let fits = if self.cx.timer.busy() {
                 Some(PageId::Focus)
@@ -384,6 +404,55 @@ impl Island {
         } else {
             self.open();
             self.summoned = true;
+        }
+        self.dirty = true;
+    }
+
+    /// Open it on this page, or go there.
+    pub fn open_on(&mut self, to: PageId) {
+        if !self.expanded {
+            self.open();
+            self.summoned = true;
+        }
+        self.go(to);
+        self.dirty = true;
+    }
+
+    /// Open Ask, or close it.
+    pub fn toggle_ask(&mut self) {
+        if self.expanded && self.page == PageId::Ask { self.toggle_open() } else { self.open_on(PageId::Ask) }
+    }
+
+    /// Someone holds files over the notch, or no longer.
+    pub fn files_above(&mut self, on: bool) {
+        if on && !self.cx.dropping && self.shown.contains(&PageId::Shelf) {
+            self.open_on(PageId::Shelf);
+            self.summoned = false;
+        }
+        self.dirty |= self.cx.dropping != on;
+        self.cx.dropping = on;
+    }
+
+    /// ... and has let go of this one.
+    pub fn drop_file(&mut self, path: &std::path::Path) {
+        self.cx.dropping = false;
+        if self.shown.contains(&PageId::Shelf) {
+            self.cx.shelf.add(self.cx.now, path);
+        }
+        self.dirty = true;
+    }
+
+    /// The notch is open on this page.
+    pub fn shows(&self, p: PageId) -> bool {
+        self.expanded && self.page == p
+    }
+
+    /// What someone said goes where they would have typed it.
+    pub fn heard(&mut self, said: &str, e: &mut TextEngine) {
+        if std::mem::take(&mut self.cx.listening) {
+            if let Some(f) = self.typing_in() {
+                f.insert(said, e);
+            }
         }
         self.dirty = true;
     }
@@ -437,12 +506,21 @@ impl Island {
 
     pub fn key(&mut self, key: &Key, text: Option<&str>, m: ModifiersState, clip: &mut dyn Clip, e: &mut TextEngine) -> Option<Outcome> {
         self.dirty = true;
+        self.typing_in()?;
+        let i = self.pages.iter().position(|p| p.id() == self.page)?;
+        if self.pages[i].key(key, m, &mut self.cx) {
+            return None;
+        }
         match self.typing_in()?.key(key, text, m, clip, e) {
             Typed::Submit => {
-                let i = self.pages.iter().position(|p| p.id() == self.page)?;
-                return self.pages[i].submitted(&mut self.cx);
+                let what = self.pages[i].submitted(&mut self.cx);
+                return self.done(what);
             }
-            Typed::Leave => self.stop_typing(),
+            Typed::Leave => {
+                self.stop_typing();
+                let what = self.pages[i].escaped(&mut self.cx);
+                return self.done(what);
+            }
             Typed::Yes | Typed::No => {}
         }
         None
@@ -464,7 +542,13 @@ impl Island {
 
     fn go(&mut self, to: PageId) {
         let at = |p| self.shown.iter().position(|x| *x == p);
-        let (Some(from), Some(i)) = (at(self.page), at(to)) else { return };
+        // (Ask has no place among them: it comes in from the right)
+        let to_ask = to == PageId::Ask && self.pages.iter().any(|p| p.id() == to);
+        let Some(i) = at(to).or(to_ask.then_some(usize::MAX)) else { return };
+        let from = at(self.page).unwrap_or(usize::MAX);
+        if to_ask && from != i {
+            self.before = self.page;
+        }
         if from != i {
             self.slide = if i > from { 1.0 } else { -1.0 };
             if let Some(at) = self.pointer.filter(|_| self.inside && self.expanded) {
@@ -761,7 +845,7 @@ impl Island {
             self.dirty = true;
         }
         self.summoned &= self.expanded && !self.inside;
-        let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.wants_keyboard();
+        let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.cx.dropping || self.wants_keyboard() || (self.expanded && self.current().holds(&self.cx));
         if self.expanded && (stays || self.mode != Some(Mode::Open)) {
             self.leave_since = None; // or a level or message is in its place: wait for it to end
         } else if self.expanded && !self.inside {
@@ -1011,6 +1095,7 @@ impl Island {
     pub fn press(&mut self, x: f32, y: f32, shift: bool, e: &mut TextEngine) -> Option<Outcome> {
         self.held = None;
         self.selecting = false;
+        (self.grab, self.dragged) = (None, false);
         if self.content != Some(Mode::Open) {
             return None;
         }
@@ -1036,6 +1121,9 @@ impl Island {
             self.dirty = true;
             return None;
         }
+        if let (Some(Action::Shelf(pages::shelf::Do::Open(path))), None) = (hit.as_ref().map(|h| h.action(x, y)), &self.finger) {
+            self.grab = Some((path, (x, y)));
+        }
         self.held = hit.filter(|h| h.is_drag());
         self.pull(x, y, e)
     }
@@ -1047,6 +1135,10 @@ impl Island {
             self.typing_in()?.drag(x / f, y / f, e);
             self.dirty = true;
             return None;
+        }
+        if let Some((path, _)) = self.grab.take_if(|(_, at)| (x - at.0).hypot(y - at.1) > DRAG) {
+            self.dragged = true;
+            return Some(Outcome::DragOut(vec![path]));
         }
         let a = self.held.as_ref()?.action(x, y);
         self.act(a)
@@ -1064,7 +1156,8 @@ impl Island {
                 what = p.let_go(done, &mut self.cx).or(what);
             }
         }
-        (std::mem::take(&mut self.selecting) | held, what)
+        self.grab = None;
+        (std::mem::take(&mut self.selecting) | std::mem::take(&mut self.dragged) | held, what)
     }
 
     pub fn finger_down(&mut self, id: u64, at: (f32, f32), e: &mut TextEngine) -> Option<Outcome> {
@@ -1121,6 +1214,13 @@ impl Island {
 
     /// The wheel, in turns of one notch each; forward is towards the next page.
     pub fn wheel(&mut self, turns: f32, now: Instant) {
+        if self.mode == Some(Mode::Open) {
+            let page = self.page;
+            if self.pages.iter_mut().find(|p| p.id() == page).is_some_and(|p| p.wheel(turns)) {
+                self.dirty = true;
+                return;
+            }
+        }
         if self.mode != Some(Mode::Open) || self.wheel_rest.is_some_and(|t| now < t) {
             self.wheel = 0.0;
             return;
@@ -1196,24 +1296,39 @@ impl Island {
             Action::Turn(by) => self.turn(by),
             Action::Unpin => self.toggle_pin(),
             Action::Silence => return Some(Outcome::Silence),
+            Action::Back => return self.done(Some(Outcome::Back)),
             a => {
                 let i = self.pages.iter().position(|p| p.id() == self.page)?;
                 let out = self.pages[i].act(a, &mut self.cx);
-                if matches!(out, Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Pick(_))) {
-                    self.expanded = false;
-                }
-                if let Some(Outcome::GoTo(p)) = out {
-                    self.go(p);
-                    return None;
-                }
-                if let Some(Outcome::On(p, then)) = out {
-                    self.go(p);
-                    return if self.page == p { self.act(*then) } else { None };
-                }
-                return out;
+                return self.done(out);
             }
         }
         None
+    }
+
+    /// Do the shell's part of what a page asks for; the rest is for the app.
+    fn done(&mut self, out: Option<Outcome>) -> Option<Outcome> {
+        match out {
+            Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Pick(_) | Outcome::OpenPath(_) | Outcome::Start(_)) => self.expanded = false,
+            Some(Outcome::GoTo(p)) => {
+                self.go(p);
+                return None;
+            }
+            Some(Outcome::On(p, then)) => {
+                self.go(p);
+                return if self.page == p { self.act(*then) } else { None };
+            }
+            Some(Outcome::Back) => {
+                if self.pinned {
+                    self.go(self.before);
+                } else {
+                    (self.expanded, self.summoned) = (false, false);
+                }
+                return None;
+            }
+            _ => {}
+        }
+        out
     }
 
     // -- drawing ----------------------------------------------------------
@@ -1248,7 +1363,7 @@ impl Island {
         let (x, y, w, _, _) = self.pill_rect();
         let (_, _, f) = self.fitted(self.current());
         let (pw, ph) = self.current().size(&self.cx);
-        let area = page_area((x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
+        let area = page_area(self.current(), (x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
         let rects = self.current().moving_parts(&self.cx, area);
         let mut all = std::mem::take(&mut self.parts);
         all.resize_with(rects.len(), || Pixmap::new(1, 1).expect("not empty"));
@@ -1296,13 +1411,22 @@ impl Island {
         let a = alpha * (1.0 - off * 4.0).max(0.0);
         let cut = self.content == Some(Mode::Open) && a > 0.02 && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5);
         // from the black pill to the notch: how far it is open
-        let open = ((h - 50.0) / 60.0).clamp(0.0, 1.0);
+        if self.mode == Some(Mode::Open) {
+            self.reach = (th - 50.0).clamp(10.0, 60.0); // (a low page is open sooner)
+        }
+        let open = ((h - 50.0) / self.reach).clamp(0.0, 1.0);
+        let tint = if open > 0.0 {
+            let page = self.page;
+            self.pages.iter_mut().find(|p| p.id() == page).and_then(|p| p.tint(&self.cx))
+        } else {
+            None
+        };
         // without a gap above, it hangs from the edge of the screen: flat at the top
         let flush = self.top < 0.5;
         let top_r = if flush { 0.0 } else { r * (1.0 - open) };
         if open > 0.0 {
             let part = if cut { NotchPart::Inside } else { NotchPart::All };
-            p.notch_shape(x, y, w, h, top_r, r, self.look(open), part);
+            p.notch_shape(x, y, w, h, top_r, r, self.look(open, tint), part);
         } else if h > 40.0 {
             // soft shadow under a message
             for (i, a) in [(6.0, 0.05), (3.0, 0.08)] {
@@ -1338,19 +1462,21 @@ impl Island {
                 // the page has its final size at once: cut it off where the notch still grows
                 self.draw_open(p, a);
                 if cut && open > 0.0 {
-                    p.notch_shape(x, y, w, h, top_r, r, self.look(open), NotchPart::Rim);
+                    p.notch_shape(x, y, w, h, top_r, r, self.look(open, tint), NotchPart::Rim);
                 }
             }
         }
     }
 
     /// The notch's colours, from the closed pill (0) to fully open (1).
-    fn look(&self, open: f32) -> NotchLook {
+    fn look(&self, open: f32, tint: Option<Rgb>) -> NotchLook {
         let t = &self.theme;
+        // weak enough for every text on it
+        let dyed = |c: Rgb, much: f32| tint.map_or(c, |t| (c.0 + (t.0 - c.0) * much, c.1 + (t.1 - c.1) * much, c.2 + (t.2 - c.2) * much));
         let part = |from: f32, to: f32| from + (to - from) * open;
         let mix = |c: Rgb| (part(t.pill.0, c.0), part(t.pill.1, c.1), part(t.pill.2, c.2));
         NotchLook {
-            top: mix(t.bg_top), bottom: mix(t.bg_bottom), edge: t.edge, edge_a: part(t.pill_edge_alpha, t.edge_alpha), shadow: 1.0, a: self.alpha,
+            top: mix(dyed(t.bg_top, 0.08)), bottom: mix(dyed(t.bg_bottom, 0.22)), edge: t.edge, edge_a: part(t.pill_edge_alpha, t.edge_alpha), shadow: 1.0, a: self.alpha,
         }
     }
 
@@ -1538,8 +1664,10 @@ impl Island {
         let theme = self.theme;
         let mut ui = Ui::new(p, &theme, a, self.pointer.map(|(x, y)| (x / f, y / f)));
 
+        let bare = self.current().bare();
         let cy = y + 24.0;
         let mid = x + pw / 2.0;
+        if !bare {
         let date = day(self.cx.time);
         // the date's left end
         let left = match self.current().header_from(&self.cx) {
@@ -1559,15 +1687,20 @@ impl Island {
         if self.pinned {
             ui.icon_button(Icon::Pin, x + pw - 34.0, cy, 24.0, None, t("shell.unpin"), Some(Action::Unpin));
         }
+        if self.pages.iter().any(|p| p.id() == PageId::Ask) {
+            let from = if self.pinned { 64.0 } else { 34.0 };
+            ui.icon_button(Icon::Search, x + pw - from, cy, 24.0, None, t("ask"), Some(Action::GoTo(PageId::Ask)));
+        }
+        }
 
-        let page = page_area(x, y, pw, ph);
+        let page = page_area(self.current(), x, y, pw, ph);
         ui.a = a * (1.0 - self.slide.abs());
         let area = Rect { x: page.x + 24.0 * self.slide, ..page };
         let i = self.pages.iter().position(|p| p.id() == self.page).unwrap_or(0);
         self.pages[i].draw(&mut ui, &self.cx, area);
 
         ui.a = a;
-        if self.shown.len() > 1 {
+        if self.shown.len() > 1 && !bare {
             let cy = page.y + page.h / 2.0;
             ui.icon_button(Icon::ChevronLeft, x + 22.0, cy, 24.0, None, t("shell.previous_page"), Some(Action::Turn(-1)));
             ui.icon_button(Icon::ChevronRight, x + pw - 22.0, cy, 24.0, None, t("shell.next_page"), Some(Action::Turn(1)));
@@ -1582,8 +1715,12 @@ impl Island {
             h.rect = Rect::new(r.x * f, r.y * f, r.w * f, r.h * f);
         }
         p.scale /= f;
+        // it has grown or shrunk while it drew itself
+        self.dirty |= self.current().size(&self.cx) != (pw, ph);
     }
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod connected;

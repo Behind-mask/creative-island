@@ -3,14 +3,20 @@
 //!
 //! A new page is one file here and one line in `all`.
 
+pub mod ask;
 pub mod calendar;
+mod cassette;
+pub mod finance;
 mod focus;
 pub mod home;
 mod music;
 mod place;
 mod prayer;
+mod quicklog;
 mod reminder;
+pub mod shelf;
 mod tasks;
+pub mod transfer;
 #[cfg(test)]
 mod typing;
 mod water;
@@ -19,9 +25,11 @@ mod weather;
 #[cfg(test)]
 pub use typing::Typing;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
+use winit::keyboard::{Key, ModifiersState};
 
 use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::t;
@@ -59,9 +67,12 @@ pub enum PageId {
     Control,
     Reminder,
     Weather,
+    /// Not one of the row: it opens with its button, a shortcut or a command.
+    Ask,
 }
 
 impl PageId {
+    /// Those with a dot.
     pub const ALL: [PageId; 12] = [
         PageId::Home, PageId::Music, PageId::Focus, PageId::Water, PageId::Shelf, PageId::Tasks,
         PageId::Calendar, PageId::Prayer, PageId::Finance, PageId::Control, PageId::Reminder, PageId::Weather,
@@ -82,6 +93,7 @@ impl PageId {
             PageId::Control => "control",
             PageId::Reminder => "reminder",
             PageId::Weather => "weather",
+            PageId::Ask => "ask",
         }
     }
 
@@ -103,6 +115,7 @@ impl PageId {
             PageId::Control => "page.control",
             PageId::Reminder => "page.reminder",
             PageId::Weather => "page.weather",
+            PageId::Ask => "ask",
         })
     }
 }
@@ -156,6 +169,12 @@ pub enum Action {
     Work(bool),
     /// Stop the sound of a reminder.
     Silence,
+    Ask(ask::Do),
+    Shelf(shelf::Do),
+    Transfer(transfer::Do),
+    Finance(finance::Do),
+    /// To the page before, or close the notch.
+    Back,
     // on a reminder in the pill
     Snooze(remind::Kind),
     Dismiss,
@@ -180,6 +199,23 @@ pub enum Outcome {
     Pick(What),
     /// Stop the sound of a reminder.
     Silence,
+    /// For the shell: as with Esc.
+    Back,
+    Start(crate::apps::App),
+    /// Into the clipboard.
+    Copy(String),
+    /// Open a file or folder with the program for it.
+    OpenPath(PathBuf),
+    /// These files are dragged to another program.
+    DragOut(Vec<PathBuf>),
+    ClipboardHistory(bool),
+    /// Open the door for a phone.
+    Transfer,
+    /// Listen to what someone says.
+    Listen,
+    AddEvent(crate::ask::Plan),
+    /// Something went wrong.
+    Say(String),
 }
 
 /// What the pages show: shared, so that two pages never disagree.
@@ -211,6 +247,21 @@ pub struct Cx {
     pub work: bool,
     /// Music shows a record, not only the cover.
     pub vinyl: bool,
+    /// ... or a cassette.
+    pub cassette: bool,
+    pub lyrics: crate::lyrics::Shelf,
+    /// A question for the lyrics' services; the app takes it on.
+    pub lyrics_ask: Option<crate::lyrics::Ask>,
+    pub talk: crate::ask::Talk,
+    pub finance: crate::finance::Finance,
+    pub shelf: crate::shelf::Shelf,
+    pub clips: crate::clipboard::History,
+    /// The exchange with a phone, or why there is none.
+    pub transfer: Option<Result<crate::transfer::Session, String>>,
+    /// Someone holds files over the notch.
+    pub dropping: bool,
+    /// A page waits for what someone says.
+    pub listening: bool,
 }
 
 impl Cx {
@@ -218,6 +269,8 @@ impl Cx {
         Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
             remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, volume: None, load: crate::sysinfo::Load::default(), work: false, vinyl: true,
+            cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
+            transfer: None, dropping: false, listening: false,
         }
     }
 
@@ -237,7 +290,11 @@ impl Cx {
         self.weather.load(weather);
         let (prayer, g) = Store::load("prayer", 1);
         self.prayer.load(prayer);
-        [a, b, c, d, e, f, g].into_iter().flatten().collect()
+        let (finance, h) = Store::load("finance", 1);
+        self.finance.load(finance);
+        let (shelf, i) = Store::load("shelf", 1);
+        self.shelf.load(shelf);
+        [a, b, c, d, e, f, g, h, i].into_iter().flatten().collect()
     }
 
     /// Bring the files up to date (each at most once a second). Returns what went wrong.
@@ -245,13 +302,17 @@ impl Cx {
         self.timer.remember(self.now, self.time);
         let now = self.now;
         [self.timer.file().flush(now), self.water.file().flush(now), self.note.file().flush(now), self.tasks.file().flush(now),
-         self.places.file().flush(now), self.weather.file().flush(now), self.prayer.file().flush(now)].into_iter().filter_map(Result::err).collect()
+         self.places.file().flush(now), self.weather.file().flush(now), self.prayer.file().flush(now),
+         self.finance.file().flush(now), self.shelf.file().flush(now)].into_iter().filter_map(Result::err).collect()
     }
 
     /// Ask for what the open page needs and is too old.
     pub fn refresh(&mut self, page: PageId) {
         if page == PageId::Home && self.work {
             self.load.look(self.now);
+        }
+        if page == PageId::Music {
+            self.lyrics_ask = self.lyrics.due(self.media.as_ref()).or(self.lyrics_ask.take());
         }
         let city = match page {
             PageId::Weather => self.places.shown(),
@@ -263,6 +324,11 @@ impl Cx {
                 self.asks.push(Ask::Weather(p));
             }
         }
+    }
+
+    /// The song's words, when they are here.
+    pub fn words(&self) -> Option<&crate::lyrics::State> {
+        self.lyrics.of(self.media.as_ref()?)
     }
 
     /// Prayer times are needed also for the reminders, whatever page is open.
@@ -329,6 +395,22 @@ pub trait Page {
         PAGE
     }
 
+    /// The largest it gets. (Where a window can't change its size without showing it, it has this
+    /// size from the start.)
+    fn largest(&self, cx: &Cx) -> (f32, f32) {
+        self.size(cx)
+    }
+
+    /// Without header, arrows and dots.
+    fn bare(&self) -> bool {
+        false
+    }
+
+    /// A colour that shines through the background.
+    fn tint(&mut self, _cx: &Cx) -> Option<Rgb> {
+        None
+    }
+
     /// Draw inside `area`: what header, dots and arrows leave free.
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect);
 
@@ -358,6 +440,26 @@ pub trait Page {
         None
     }
 
+    /// A key before the focused field gets it. True: it was for the page.
+    fn key(&mut self, _key: &Key, _m: ModifiersState, _cx: &mut Cx) -> bool {
+        false
+    }
+
+    /// Esc was pressed in the focused field.
+    fn escaped(&mut self, _cx: &mut Cx) -> Option<Outcome> {
+        None
+    }
+
+    /// The wheel was turned (one notch is 1, down is more). False: it turns the pages.
+    fn wheel(&mut self, _turns: f32) -> bool {
+        false
+    }
+
+    /// It stays open without the pointer.
+    fn holds(&self, _cx: &Cx) -> bool {
+        false
+    }
+
     /// What changes in the frames it draws on its own. Empty: everything.
     fn moving_parts(&self, _cx: &Cx, _area: Rect) -> Vec<Rect> {
         Vec::new()
@@ -374,6 +476,7 @@ pub fn all() -> Vec<Box<dyn Page>> {
     vec![
         Box::new(home::Home), Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar::default()),
         Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()), Box::new(weather::Weather::new()), Box::new(prayer::Prayer::new()),
+        Box::new(shelf::Shelf::default()), Box::new(finance::Finance::default()), Box::new(ask::Ask::new()),
     ]
 }
 

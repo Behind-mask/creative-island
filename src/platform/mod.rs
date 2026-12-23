@@ -18,6 +18,14 @@ mod windows;
 #[cfg(windows)]
 pub use self::windows::*;
 
+#[cfg(unix)]
+#[path = "drag_x11.rs"]
+mod drag_out;
+#[cfg(windows)]
+#[path = "drag_windows.rs"]
+mod drag_out;
+pub use drag_out::drag_out;
+
 /// On Windows the window keeps the size of the opened notch: moving and resizing are two
 /// steps there, which could show.
 #[cfg(windows)]

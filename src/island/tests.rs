@@ -4,14 +4,14 @@ use crate::pages::home::SIZE as HOME;
 use crate::pages::PAGE;
 
 /// The island as the app runs it, on a clock of its own.
-struct Run {
-    i: Island,
-    t: Instant,
-    text: TextEngine,
+pub(super) struct Run {
+    pub(super) i: Island,
+    pub(super) t: Instant,
+    pub(super) text: TextEngine,
 }
 
 impl Run {
-    fn new(i: Island) -> Run {
+    pub(super) fn new(i: Island) -> Run {
         let t = i.last;
         let mut r = Run { i, t, text: TextEngine::new() };
         r.i.epoch = Some((t, 1_790_000_010.0));
@@ -19,7 +19,7 @@ impl Run {
         r
     }
 
-    fn step(&mut self) -> Step {
+    pub(super) fn step(&mut self) -> Step {
         let mut s = self.i.step(self.t);
         for b in s.bells.drain(..) {
             self.i.ring(b, &mut self.text); // as the app does
@@ -29,7 +29,7 @@ impl Run {
     }
 
     /// Time goes by; one frame each 16 ms. Returns the last step.
-    fn ms(&mut self, ms: u64) -> Step {
+    pub(super) fn ms(&mut self, ms: u64) -> Step {
         for _ in 0..ms / 16 {
             self.t += Duration::from_millis(16);
             self.step();
@@ -38,35 +38,35 @@ impl Run {
         self.step()
     }
 
-    fn draw(&mut self) -> Pixmap {
+    pub(super) fn draw(&mut self) -> Pixmap {
         let mut pm = Pixmap::new(self.i.win.0 as u32, self.i.win.1 as u32).unwrap();
         self.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut self.text), true);
         pm
     }
 
-    fn point(&mut self, dx: f32, y: f32) {
+    pub(super) fn point(&mut self, dx: f32, y: f32) {
         self.i.set_pointer(Some((self.i.win.0 / 2.0 + dx, y)), self.t);
     }
 
     /// Rest the pointer on the pill until it is open.
-    fn open(&mut self) {
+    pub(super) fn open(&mut self) {
         self.point(0.0, 12.0);
         self.ms(1000);
         self.point(0.0, 12.0);
         assert_eq!(self.i.mode, Some(Mode::Open));
     }
 
-    fn type_in(&mut self, s: &str) {
+    pub(super) fn type_in(&mut self, s: &str) {
         for c in s.split_inclusive(|_| true) {
             self.i.key(&Key::Character(c.into()), Some(c), ModifiersState::empty(), &mut NoClip, &mut self.text);
         }
     }
 
-    fn press(&mut self, label: &str) -> Option<Outcome> {
+    pub(super) fn press(&mut self, label: &str) -> Option<Outcome> {
         self.press_nth(label, 0)
     }
 
-    fn press_nth(&mut self, label: &str, n: usize) -> Option<Outcome> {
+    pub(super) fn press_nth(&mut self, label: &str, n: usize) -> Option<Outcome> {
         let r = self.i.hits.iter().filter(|h| h.label == label).nth(n).unwrap_or_else(|| panic!("no {label}")).rect;
         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         assert!(self.i.press(x, y, false, &mut self.text).is_none());
@@ -85,7 +85,7 @@ fn drag(r: &mut Run, label: &str, v: f32) -> Option<Outcome> {
 }
 
 /// Two cities, and the weather in the first.
-fn cities(r: &mut Run) {
+pub(super) fn cities(r: &mut Run) {
     let (now, t) = (r.t, r.i.cx.time);
     let place = |name: &str, lat: f64| crate::place::Place {
         name: name.into(), district: "Kabupaten Gianyar".into(), region: "Bali".into(), country: "Indonesia".into(), code: "ID".into(),
@@ -99,13 +99,13 @@ fn cities(r: &mut Run) {
 }
 
 /// The meetings are in the calendar, as an all-day event from the day before on.
-fn events(r: &mut Run, t: f64) {
+pub(super) fn events(r: &mut Run, t: f64) {
     let e = |what: &Meeting, all_day| crate::model::Event { what: what.clone(), all_day };
     let whole = Meeting { title: "Book fair".into(), start: t - 100_000.0, end: t + 50_000.0, link: String::new() };
     r.i.cx.calendar.events = r.i.cx.meetings.iter().map(|m| e(m, false)).chain([e(&whole, true)]).collect();
 }
 
-fn media(playing: bool) -> MediaInfo {
+pub(super) fn media(playing: bool) -> MediaInfo {
     MediaInfo {
         title: "Sunset".into(), artist: "Band".into(), app: "x".into(), playing, length: 220.0, position: 70.0,
         position_at: Instant::now(), can_next: true, can_prev: false, can_seek: true, art: None,
@@ -1030,7 +1030,7 @@ fn frame_times() {
             println!("scale {scale} pause {pause:2} {name:10} middle {:6.2} ms, longest {:6.2} ms", all[15], all[29]);
             }
         };
-        let look = r.i.look(1.0);
+        let look = r.i.look(1.0, None);
         time("clear", &mut |p| p.clear((0.0, 0.0, w, h)));
         time("shadow", &mut |p| p.round_rect(4.0, -40.0, 702.0, 296.0, 46.0, BLACK, 0.05));
         time("shape", &mut |p| p.notch_shape(10.0, 0.0, 690.0, 247.0, 0.0, 40.0, look, NotchPart::All));
@@ -1393,7 +1393,7 @@ fn a_reminder_waits_while_someone_types() {
     assert_eq!(r.i.cx.note.next().map(|n| (n - r.i.cx.time).round()), Some(1800.0));
 }
 
-struct NoClip;
+pub(super) struct NoClip;
 impl Clip for NoClip {
     fn get(&mut self) -> Option<String> {
         None

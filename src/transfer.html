@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="{lang}" dir="{dir}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>creative-island</title>
+<style>
+:root { color-scheme: dark light; --bg: #0b0c10; --card: #1b1d23; --text: #fff; --dim: #a0a1a8; --accent: #9a83ff; --on: #0b0c10 }
+@media (prefers-color-scheme: light) { :root { --bg: #eef0f4; --card: #fff; --text: #14151a; --dim: #5b5d66; --accent: #5b3fd6; --on: #fff } }
+* { box-sizing: border-box }
+body { margin: 0; padding: 24px 16px; font: 17px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--text) }
+main { max-width: 480px; margin: 0 auto }
+h1 { font-size: 22px; margin: 8px 0 20px }
+.button { display: block; width: 100%; padding: 18px; border-radius: 18px; background: var(--accent); color: var(--on); font-weight: 600; text-align: center }
+input:focus-visible + .button { outline: 3px solid var(--text); outline-offset: 3px }
+input[type=file] { position: absolute; opacity: 0; width: 1px; height: 1px }
+ul { list-style: none; margin: 20px 0; padding: 0 }
+li { background: var(--card); border-radius: 14px; padding: 12px 14px; margin: 8px 0; overflow-wrap: anywhere }
+li a { color: inherit; display: block; text-decoration: none }
+li small, p { color: var(--dim) }
+progress { width: 100%; height: 6px; accent-color: var(--accent) }
+[hidden] { display: none }
+</style>
+</head>
+<body>
+<main>
+<h1>{phone.title}</h1>
+<div id="give"><input type="file" id="pick" multiple><label class="button" for="pick">{phone.choose}</label></div>
+<p id="take" hidden>{phone.take}</p>
+<p id="none" hidden>{phone.none}</p>
+<ul id="list" aria-live="polite"></ul>
+<p id="over" hidden>{phone.over}</p>
+</main>
+<script>
+const say = { sending: "{phone.sending}", sent: "{phone.sent}", failed: "{phone.failed}" };
+const $ = id => document.getElementById(id);
+const rows = $("list"), queue = [];
+let busy = false, shown = "";
+
+function row(name, note) {
+  const li = document.createElement("li"), small = document.createElement("small");
+  li.append(document.createTextNode(name), document.createElement("br"), small);
+  small.textContent = note;
+  rows.prepend(li);
+  return li;
+}
+
+function next() {
+  const job = queue.shift();
+  if (!job) { busy = false; return; }
+  busy = true;
+  const bar = document.createElement("progress"), small = job.li.querySelector("small");
+  bar.max = 1; bar.value = 0;
+  job.li.append(bar);
+  const x = new XMLHttpRequest();
+  x.open("POST", "upload?name=" + encodeURIComponent(job.file.name));
+  x.upload.onprogress = e => { if (e.lengthComputable) bar.value = e.loaded / e.total; };
+  x.onloadend = () => { bar.remove(); small.textContent = x.status === 200 ? say.sent : say.failed; next(); };
+  x.send(job.file);
+}
+
+$("pick").onchange = e => {
+  for (const file of e.target.files) queue.push({ file, li: row(file.name, say.sending) });
+  e.target.value = "";
+  if (!busy) next();
+};
+
+async function look() {
+  try {
+    const got = await fetch("files");
+    if (!got.ok) throw 0;
+    const text = await got.text();
+    $("over").hidden = true;
+    if (text !== shown) {
+      const s = JSON.parse(text), was = shown && JSON.parse(shown).send;
+      shown = text;
+      $("give").hidden = s.send;
+      $("take").hidden = !s.send || !s.files.length;
+      $("none").hidden = !s.send || !!s.files.length;
+      if (s.send || was) rows.textContent = "";
+      s.files.forEach((f, i) => {
+        const li = document.createElement("li"), a = document.createElement("a"), small = document.createElement("small");
+        a.href = "file/" + i; a.download = f.name;
+        small.textContent = f.size;
+        a.append(document.createTextNode(f.name), document.createElement("br"), small);
+        li.append(a); rows.append(li);
+      });
+    }
+  } catch { if (!busy) $("over").hidden = false; }
+  setTimeout(look, 3000);
+}
+look();
+</script>
+</body>
+</html>

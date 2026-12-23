@@ -6,7 +6,7 @@
 
 pub mod textfield;
 pub mod theme;
-mod widgets;
+pub mod widgets;
 
 use std::rc::Rc;
 
