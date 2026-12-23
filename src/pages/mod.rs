@@ -50,6 +50,8 @@ use crate::ui::{Rect, Ui};
 use crate::water::Water;
 use crate::weather::Weather;
 
+/// A turning ring takes this much room, across.
+pub const SPINNER: f32 = 18.0;
 pub const PAGE: (f32, f32) = (690.0, 247.0);
 const MEETING_AHEAD: f64 = 12.0 * 3600.0; // meetings this far ahead are shown
 
@@ -481,6 +483,12 @@ pub trait Page {
 
     /// What changes in the frames it draws on its own. Empty: everything.
     fn moving_parts(&self, _cx: &Cx, _area: Rect) -> Vec<Rect> {
+        Vec::new()
+    }
+
+    /// The middles of the turning rings that say it is busy. The shell draws them on top, and
+    /// between two frames repaints nothing else.
+    fn spinners(&self, _cx: &Cx) -> Vec<(f32, f32)> {
         Vec::new()
     }
 

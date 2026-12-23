@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
 use tiny_skia::Pixmap;
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
+use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW, UpdateLayeredWindow, GWL_EXSTYLE, ULW_ALPHA,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW, UpdateLayeredWindowIndirect, GWL_EXSTYLE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use winit::event_loop::EventLoopBuilder;
@@ -176,11 +176,20 @@ impl Presenter {
         true
     }
 
-    /// Show a premultiplied RGBA picture the size of the window (all of it: `_damage`,
-    /// the part that changed, matters little here).
-    pub fn present(&mut self, pm: &Pixmap, _damage: (u32, u32, u32, u32)) {
+    /// Show a premultiplied RGBA picture the size of the window. `damage`: the part that
+    /// changed (x, y, width, height); only that is handed on.
+    pub fn present(&mut self, pm: &Pixmap, damage: (u32, u32, u32, u32)) {
         let (w, h) = (pm.width(), pm.height());
-        if self.size != (w, h) && !self.resize(w, h) {
+        let mut damage = damage;
+        if self.size != (w, h) {
+            if !self.resize(w, h) {
+                return;
+            }
+            damage = (0, 0, w, h);
+        }
+        let (x0, y0) = (damage.0.min(w) as usize, damage.1.min(h) as usize);
+        let (x1, y1) = (damage.0.saturating_add(damage.2).min(w) as usize, damage.1.saturating_add(damage.3).min(h) as usize);
+        if x0 >= x1 || y0 >= y1 {
             return;
         }
         let Some(hwnd) = hwnd(&self.window) else { return };
@@ -190,11 +199,14 @@ impl Presenter {
         let n = (w * h * 4) as usize;
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, n) };
         // premultiplied BGRA for the DIB
-        for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
-            d[0] = s[2];
-            d[1] = s[1];
-            d[2] = s[0];
-            d[3] = s[3];
+        for row in y0..y1 {
+            let part = (row * w as usize + x0) * 4..(row * w as usize + x1) * 4;
+            for (d, s) in dst[part.clone()].chunks_exact_mut(4).zip(pm.data()[part].chunks_exact(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
+            }
         }
         if self.kind == Kind::Ordinary {
             unsafe {
@@ -212,17 +224,19 @@ impl Presenter {
         };
         unsafe {
             let screen = GetDC(None);
-            let _ = UpdateLayeredWindow(
-                hwnd,
-                Some(screen),
-                None,
-                Some(&SIZE { cx: w as i32, cy: h as i32 }),
-                Some(self.dc),
-                Some(&POINT { x: 0, y: 0 }),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
+            let (size, from) = (SIZE { cx: w as i32, cy: h as i32 }, POINT { x: 0, y: 0 });
+            let dirty = RECT { left: x0 as i32, top: y0 as i32, right: x1 as i32, bottom: y1 as i32 };
+            let _ = UpdateLayeredWindowIndirect(hwnd, &UPDATELAYEREDWINDOWINFO {
+                cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                hdcDst: screen,
+                psize: &size,
+                hdcSrc: self.dc,
+                pptSrc: &from,
+                pblend: &blend,
+                dwFlags: ULW_ALPHA,
+                prcDirty: &dirty,
+                ..Default::default()
+            });
             ReleaseDC(None, screen);
         }
     }

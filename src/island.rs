@@ -24,7 +24,7 @@ use crate::i18n::{duration, t, tf};
 use crate::idle::{Face, Glance, Idle, Times};
 use crate::model::{MediaInfo, Meeting};
 use crate::focus::{self, phase_word};
-use crate::pages::{self, clock_time, day, Action, Cx, Outcome, Page, PageId};
+use crate::pages::{self, clock_time, day, Action, Cx, Outcome, Page, PageId, SPINNER};
 use crate::remind::{self, Bell};
 use crate::timer::{Phase, Plan};
 use crate::ui::textfield::{Clip, TextField, Typed};
@@ -208,6 +208,9 @@ pub struct Island {
     drawn: Option<(f32, f32, f32, f32)>, // the area painted last time
     only_moving: bool, // the frame to draw now is only due to what moves by itself on a page
     parts: Vec<Pixmap>, // where that is painted
+    in_part: bool,      // only a part is painted now
+    under: Vec<Under>,  // the turning rings, with what is behind them
+    born: Instant,
 }
 
 /// Where a page draws, in a notch of (w, h) at (x, y).
@@ -222,6 +225,41 @@ fn union(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> (f32, f32, f32, f3
     let (x0, y0) = (a.0.min(b.0), a.1.min(b.1));
     let (x1, y1) = ((a.0 + a.2).max(b.0 + b.2), (a.1 + a.3).max(b.1 + b.3));
     (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// A turning ring's middle, in the page's own measures, and the picture behind it.
+struct Under {
+    middle: (f32, f32),
+    /// Its left upper pixel.
+    at: (usize, usize),
+    what: Pixmap,
+}
+
+impl Under {
+    fn keep(p: &Painter, f: f32, middle: (f32, f32), half: f32) -> Option<Under> {
+        let s = p.scale * f;
+        let (full, high) = (p.pm.width() as usize, p.pm.height() as usize);
+        let (x0, y0) = (((middle.0 - half) * s).floor().max(0.0) as usize, ((middle.1 - half) * s).floor().max(0.0) as usize);
+        let (x1, y1) = (((middle.0 + half) * s).ceil().max(0.0) as usize, ((middle.1 + half) * s).ceil().max(0.0) as usize);
+        let (x1, y1) = (x1.min(full), y1.min(high));
+        let mut what = Pixmap::new(x1.checked_sub(x0)? as u32, y1.checked_sub(y0)? as u32)?;
+        let w = (x1 - x0) * 4;
+        for (i, row) in what.data_mut().chunks_exact_mut(w).enumerate() {
+            let from = ((y0 + i) * full + x0) * 4;
+            row.copy_from_slice(&p.pm.as_ref().data()[from..from + w]);
+        }
+        Some(Under { middle, at: (x0, y0), what })
+    }
+
+    fn put_back(&self, p: &mut Painter) {
+        let (full, w) = (p.pm.width() as usize, self.what.width() as usize * 4);
+        for (i, row) in self.what.data().chunks_exact(w).enumerate() {
+            let to = ((self.at.1 + i) * full + self.at.0) * 4;
+            if let Some(there) = p.pm.data_mut().get_mut(to..to + w) {
+                there.copy_from_slice(row);
+            }
+        }
+    }
 }
 
 impl Island {
@@ -293,6 +331,9 @@ impl Island {
             drawn: None,
             only_moving: false,
             parts: Vec::new(),
+            in_part: false,
+            under: Vec::new(),
+            born: now,
         }
     }
 
@@ -1030,7 +1071,12 @@ impl Island {
         if redraw {
             self.only_moving = !self.dirty && !moving && self.mode == Some(Mode::Open);
             self.dirty = false;
-            self.next_frame = now + every.unwrap_or(Duration::from_secs(3600));
+            // (in step with the frame before, or waking up a little late adds up)
+            let due = self.next_frame;
+            self.next_frame = match every {
+                Some(e) if self.only_moving && now < due + e / 2 => due + e,
+                e => now + e.unwrap_or(Duration::from_secs(3600)),
+            };
         } else if every.is_none() {
             self.next_frame = now + Duration::from_secs(3600); // nothing moves: no frames due
         }
@@ -1477,11 +1523,44 @@ impl Island {
         let (pw, ph) = self.current().size(&self.cx);
         let area = page_area(self.current(), (x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
         let rects = self.current().moving_parts(&self.cx, area);
+        // (one that began or ended needs the page around it, too)
+        if self.current().spinners(&self.cx).len() != self.under.len() {
+            return None;
+        }
         let mut all = std::mem::take(&mut self.parts);
         all.resize_with(rects.len(), || Pixmap::new(1, 1).expect("not empty"));
+        self.in_part = true;
         let done = rects.into_iter().zip(&mut all).map(|(r, to)| self.draw_rect(p, f, r, to)).collect::<Option<Vec<_>>>();
+        self.in_part = false;
         self.parts = all;
-        done?.into_iter().reduce(union)
+        let turned = self.turn_rings(p, f);
+        done?.into_iter().chain(turned).reduce(union)
+    }
+
+    /// Keep what is behind the page's rings, and draw them. After the rest of the page.
+    fn begin_turning(&mut self, p: &mut Painter, f: f32, a: f32) {
+        let half = SPINNER / 2.0;
+        self.under = self.current().spinners(&self.cx).into_iter().filter_map(|(x, y)| Under::keep(p, f, (x, y), half)).collect();
+        self.draw_rings(p, f, a);
+    }
+
+    /// The next place of the rings; everything else stays. Returns where, for each.
+    fn turn_rings(&mut self, p: &mut Painter, f: f32) -> Vec<(f32, f32, f32, f32)> {
+        for u in &self.under {
+            u.put_back(p);
+        }
+        self.draw_rings(p, f, 1.0);
+        let s = p.scale;
+        self.under.iter().map(|u| (u.at.0 as f32 / s, u.at.1 as f32 / s, u.what.width() as f32 / s, u.what.height() as f32 / s)).collect()
+    }
+
+    fn draw_rings(&self, p: &mut Painter, f: f32, a: f32) {
+        const TURNS: f64 = 1.1; // in a second
+        let angle = (self.last.saturating_duration_since(self.born).as_secs_f64() * TURNS).fract() as f32 * 360.0;
+        for u in &self.under {
+            let (x, y) = u.middle;
+            p.arc(x * f, y * f, 7.0 * f, angle, 270.0, 2.0 * f, self.theme.accents.control, a);
+        }
     }
 
     /// Paint what is inside `r`, in the page's own measures (`f` to a window point).
@@ -1827,6 +1906,9 @@ impl Island {
             h.rect = Rect::new(r.x * f, r.y * f, r.w * f, r.h * f);
         }
         p.scale /= f;
+        if !self.in_part {
+            self.begin_turning(p, f, a * (1.0 - self.slide.abs()));
+        }
         // it has grown or shrunk while it drew itself
         self.dirty |= self.current().size(&self.cx) != (pw, ph);
     }

@@ -66,10 +66,10 @@ fn height(groups: &[Group]) -> f32 {
     groups.iter().map(one).sum::<f32>() + BETWEEN * groups.len().saturating_sub(1) as f32
 }
 
-/// Draw the groups in `r`; `more` draws what belongs below a row, `spin` something that turns.
+/// Draw the groups in `r`; `more` draws what belongs below a row, `spin` is told where a ring turns.
 pub fn draw(
     ui: &mut Ui<Action>, s: &mut Scroll, r: Rect, groups: &[Group],
-    more: &mut dyn FnMut(&mut Ui<Action>, Rect), spin: &mut dyn FnMut(&mut Ui<Action>, f32, f32),
+    more: &mut dyn FnMut(&mut Ui<Action>, Rect), spin: &mut dyn FnMut(f32, f32),
 ) {
     let th = *ui.theme;
     let all = height(groups);
@@ -146,7 +146,7 @@ pub fn draw_ghosts(ui: &mut Ui<Action>, r: Rect) {
     }
 }
 
-fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(&mut Ui<Action>, f32, f32)) {
+fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) {
     let th = *ui.theme;
     let cy = r.y + r.h / 2.0;
     if let Some(tap) = &row.tap {
@@ -160,7 +160,7 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(&mut Ui<Act
     ui.p.icon(row.icon, r.x + 20.0, cy - 8.0, 16.0, fg, ui.a);
     let mut right = r.x + r.w - 14.0;
     if row.busy {
-        spin(ui, right - 9.0, cy);
+        spin(right - 9.0, cy);
         right -= 30.0;
     }
     if let Some((label, step)) = &row.button {

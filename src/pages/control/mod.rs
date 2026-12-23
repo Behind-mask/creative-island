@@ -6,7 +6,7 @@ mod bluetooth;
 mod list;
 mod wifi;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::{Action, Cx, Outcome, Page, PageId};
 use crate::control::radio::Kind;
@@ -28,7 +28,7 @@ const HEAD: f32 = 46.0;
 const SCREENS: usize = 3;
 /// The room a field takes below its row.
 const FORM: f32 = 46.0;
-const SPIN: Duration = Duration::from_millis(66);
+const SPIN: Duration = Duration::from_millis(16);
 
 /// What a click in the lists does.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,12 +69,11 @@ pub struct Control {
     /// The device that asks for a code, and the field for that.
     asked: Option<String>,
     code: Option<TextField>,
-    /// What moved in the last frame: things that turn, and the field with the caret.
-    spins: Vec<Rect>,
+    /// What moves by itself: the middles of the rings, and the field with the caret.
+    spins: Vec<(f32, f32)>,
     typing: Option<Rect>,
     /// It said "Searching…" then.
     searching: bool,
-    began: Option<Instant>,
 }
 
 /// Wi-Fi or Bluetooth: its own words and pictures.
@@ -298,26 +297,19 @@ impl Control {
         ui.filled_button(Rect::new(cx + GAP / 2.0, y, b, 36.0), t("control.turn_off"), th.accents.calendar, Some(Action::ControlSure(Some(d))));
     }
 
-    fn turn_for(&mut self, cx: &Cx) -> f32 {
-        cx.now.saturating_duration_since(*self.began.get_or_insert(cx.now)).as_secs_f32() * 400.0 % 360.0
-    }
-
     fn draw_details(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect, s: &Side) {
         let th = *ui.theme;
         let act = |s: Step| Some(Action::Near(s));
         let cy = area.y + 17.0;
-        let turn = self.turn_for(cx);
+        // (the shell turns them)
         let mut spins = Vec::new();
-        let mut spin = |ui: &mut Ui<Action>, x: f32, cy: f32| {
-            ui.p.arc(x, cy, 7.0, turn, 270.0, 2.0, th.accents.control, ui.a);
-            spins.push(Rect::new(x - 9.0, cy - 9.0, 18.0, 18.0));
-        };
+        let mut busy = Vec::new();
         ui.icon_button(Icon::ChevronLeft, area.x + 16.0, cy, 32.0, None, t("control.back"), act(Step::Back));
         let end = area.x + 44.0 + ui.label(s.name, area.x + 44.0, cy, 14.0, true, th.text, None, Align::Left);
         ui.switch(area.x + area.w - 4.0, cy, s.on, s.name, Some(Action::Control(s.switch)));
         let searching = s.on && self.sure.is_none() && searching(cx, s.kind);
         if searching {
-            spin(ui, end + 22.0, cy);
+            spins.push((end + 22.0, cy));
             ui.label(t("control.searching"), end + 38.0, cy, 9.5, false, th.dim, None, Align::Left);
         }
         let mut right = area.x + area.w - 60.0;
@@ -359,7 +351,10 @@ impl Control {
                     (Kind::Wifi, Some(f)) => typing = Some(wifi::form(ui, f, cx, r)),
                     (Kind::Wifi, None) => {}
                     (Kind::Bluetooth, _) => typing = bluetooth::question(ui, code.as_mut(), cx, r),
-                }, &mut spin);
+                }, &mut |x, cy| busy.push((x, cy)));
+                // (a row that is half out of sight does without)
+                let half = crate::pages::SPINNER / 2.0;
+                spins.extend(busy.into_iter().filter(|(_, cy)| cy - half >= rows.y && cy + half <= rows.y + rows.h));
             }
             if let Some(b) = blank {
                 let from = if groups.is_empty() { 0.0 } else { rows.h + GAP };
@@ -517,7 +512,12 @@ impl Page for Control {
         if self.searching && !cx.control.open.is_some_and(|k| searching(cx, k)) {
             return Vec::new();
         }
-        self.spins.iter().copied().chain(self.typing).collect()
+        self.typing.into_iter().collect()
+    }
+
+    fn spinners(&self, cx: &Cx) -> Vec<(f32, f32)> {
+        let over = self.searching && !cx.control.open.is_some_and(|k| searching(cx, k));
+        if over { Vec::new() } else { self.spins.clone() }
     }
 
     fn frame_every(&self, _cx: &Cx) -> Option<Duration> {

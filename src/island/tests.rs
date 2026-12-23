@@ -744,6 +744,48 @@ fn a_brightness_key_moves_the_slider_instead_of_covering_the_page() {
     assert!(r.i.hud.is_some());
 }
 
+/// The ring beside "Searching": smooth, and only its own place is painted again.
+#[test]
+fn a_ring_turns_without_painting_the_page_again() {
+    let mut r = Run::new(Island::new());
+    r.i.control(crate::control::tests::state());
+    r.open();
+    r.i.go(PageId::Control);
+    r.ms(400);
+    r.i.cx.control.open = Some(crate::control::radio::Kind::Wifi);
+    r.i.touch();
+    r.ms(600);
+    let (w, h) = r.i.win;
+    let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+    r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), true);
+    assert_eq!(r.i.under.len(), 1);
+    let mut frames = 0;
+    for _ in 0..30 {
+        let before = pm.clone();
+        r.t += Duration::from_millis(16);
+        if !r.step().redraw {
+            continue;
+        }
+        frames += 1;
+        assert!(r.i.only_moving);
+        let (x, y, w, h) = r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), false);
+        assert!(w <= 20.0 && h <= 20.0, "{w} x {h}");
+        let wide = pm.width() as usize;
+        let changed: Vec<usize> = before.pixels().iter().zip(pm.pixels()).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+        assert!(!changed.is_empty());
+        assert!(changed.into_iter().all(|i| (x..x + w).contains(&((i % wide) as f32)) && (y..y + h).contains(&((i / wide) as f32))));
+    }
+    assert!(frames >= 28, "{frames} of 30");
+    // the same as when everything is painted
+    let mut whole = Pixmap::new(pm.width(), pm.height()).unwrap();
+    r.i.draw(&mut Painter::new(whole.as_mut(), 1.0, &mut r.text), true);
+    assert!(whole.data() == pm.data());
+    // there is a list: the page is painted once more, without the ring
+    networks(&mut r);
+    r.ms(5000);
+    assert!(r.i.under.is_empty());
+}
+
 #[test]
 fn pages_still_do_their_job() {
     let mut r = Run::new(Island::new());
@@ -1587,6 +1629,11 @@ fn frame_times() {
         }
         r.i.page = PageId::Control;
         r.i.cx.control.open = Some(crate::control::radio::Kind::Wifi);
+        r.ms(500);
+        time("ring", &mut |p| {
+            r.i.only_moving = true;
+            r.i.draw(p, false);
+        });
         networks(&mut r);
         r.ms(500);
         time("networks", &mut |p| r.i.draw_open(p, 1.0));
