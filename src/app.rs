@@ -240,6 +240,7 @@ impl App {
 
     fn apply_settings(&mut self, old: Option<&Settings>) {
         let s = &self.settings;
+        platform::replace_level_popup(s.show_volume || s.show_brightness);
         self.island.clock = s.shows_clock();
         self.island.glances = s.glances;
         self.island.cx.work = s.home_layout == "work";
@@ -952,6 +953,7 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if self.quit {
+            platform::replace_level_popup(false);
             self.island.cx.keep();
             el.exit();
             return;

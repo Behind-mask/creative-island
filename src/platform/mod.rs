@@ -6,8 +6,8 @@
 //! `prepare_window`, `set_click_areas`, `set_geometry`, `reserved_top`, `cursor_position`,
 //! `fullscreen_app`, `watch_theme`, `give_memory_back`, `take_keyboard`, `has_keyboard`, `release_keyboard` (the window never takes the keyboard by
 //! itself; giving it back only does something while we still have it) and a
-//! `Presenter` that puts a premultiplied RGBA picture on the window. `watch_level_popup` and
-//! `hide_level_popup` are for the system's own volume and brightness popup.
+//! `Presenter` that puts a premultiplied RGBA picture on the window. `watch_level_popup`,
+//! `replace_level_popup` and `hide_level_popup` are for the system's own volume and brightness popup.
 
 #[cfg(unix)]
 mod linux;
@@ -27,6 +27,8 @@ pub use level_popup::*;
 /// Windows' is known how to put away.
 #[cfg(not(windows))]
 pub fn watch_level_popup() {}
+#[cfg(not(windows))]
+pub fn replace_level_popup(_on: bool) {}
 #[cfg(not(windows))]
 pub fn hide_level_popup() {}
 
