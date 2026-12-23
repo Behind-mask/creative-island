@@ -1331,6 +1331,50 @@ fn page_gallery() {
         r.ms(900);
         save(&mut r, name);
     }
+    r.i.hud = None;
+    r.i.cx.timer.cancel();
+    for (name, start) in [("10", 595.0), ("5", 290.0), ("1", 30.0), ("begun", -5.0)] {
+        r.i.cx.meetings = vec![Meeting { title: "Team meeting".into(), start: r.i.cx.time + start, end: r.i.cx.time + 3600.0, link: "https://a.b".into() }];
+        r.ms(900);
+        save(&mut r, &format!("small-meeting-{name}"));
+    }
+}
+
+/// How much of the bar to the next meeting is filled, by its colour, in pixels.
+fn filled(r: &mut Run, rgb: Rgb) -> usize {
+    let (x, y, w, h, _) = r.i.pill_rect();
+    let pm = r.draw();
+    let near = |v: u8, c: f32| (v as f32 - c * 255.0).abs() < 12.0;
+    (x as u32 + 32..(x + w) as u32 - 50)
+        .filter(|&px| pm.pixel(px, (y + h / 2.0) as u32).is_some_and(|c| near(c.red(), rgb.0) && near(c.green(), rgb.1) && near(c.blue(), rgb.2)))
+        .count()
+}
+
+#[test]
+fn a_bar_leads_to_the_meeting() {
+    let mut r = Run::new(Island::new());
+    let t = r.i.cx.time;
+    let m = |title: &str, start: f64, end: f64| Meeting { title: title.into(), start: t + start, end: t + end, link: "https://a.b".into() };
+    // the first goes on for an hour more: it doesn't hide the next
+    r.i.cx.meetings = vec![m("Long", -3600.0, 3600.0), m("Next", 601.0, 2400.0)];
+    r.i.touch();
+    r.ms(300);
+    assert_eq!(r.i.mode, Some(Mode::Idle), "not yet");
+    r.ms(1500);
+    assert_eq!((r.i.mode, r.i.meeting().map(|e| e.title.as_str())), (Some(Mode::Live), Some("Next")));
+    let (info, good) = (r.i.theme.info, r.i.theme.good);
+    let mut last = filled(&mut r, info);
+    for left in [450.0, 300.0, 150.0, 5.0] {
+        r.i.epoch = Some((r.t, t + 601.0 - left));
+        // it is painted again without anything else happening
+        assert!((0..150).any(|_| { r.t += Duration::from_millis(16); r.step().redraw }), "{left}");
+        let new = filled(&mut r, info);
+        assert!(new > last + 10, "{left} s before: {last} -> {new}");
+        last = new;
+    }
+    r.ms(8000);
+    assert_eq!(filled(&mut r, info), 0);
+    assert!(filled(&mut r, good) >= last, "full, and green");
 }
 
 /// The states of the Control Center, in both themes and in languages that need care:
@@ -1551,6 +1595,9 @@ fn every_language_fits() {
         // what the small pill says
         for s in [i18n::t("timer.done").to_string(), i18n::tf("meeting.in_min", &[("m", "10")])] {
             assert!(r.text.width(&s, 10.0, true) < COMPACT.0 - 48.0, "{}: {s}", l.code());
+        }
+        for s in [i18n::tf("meeting.in_min", &[("m", "10")]), i18n::t("meeting.now").into(), i18n::t("meeting.join").into()] {
+            assert!(r.text.width(&s, 10.0, true) < COMPACT.0 - 55.0 - 40.0, "{}: no room for the bar beside {s}", l.code());
         }
         for p in [Phase::Focus, Phase::Break, Phase::LongBreak] {
             assert!(r.text.width(phase_word(p), 8.0, true) < COMPACT.0 - 51.0 - r.text.width("45:00", 10.5, true), "{}: {p:?}", l.code());
