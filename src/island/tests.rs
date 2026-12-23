@@ -388,6 +388,63 @@ fn opens_on_the_page_that_fits() {
 }
 
 #[test]
+fn control_center_asks_before_cutting_the_connection() {
+    use crate::control::Do;
+    let mut r = Run::new(Island::new());
+    assert!(!r.i.wants_control(), "nothing is looked at while it is closed");
+    r.open();
+    r.i.go(PageId::Control);
+    r.ms(400);
+    assert!(r.i.wants_control() && !r.i.wants_control());
+    let labels = |r: &Run| r.i.hits.iter().map(|h| h.label.clone()).collect::<Vec<_>>();
+    assert!(labels(&r).contains(&"Lock".into()) && !labels(&r).contains(&"Wi-Fi".into()), "what is not there is left out");
+    r.i.control(crate::control::tests::state());
+    r.ms(50);
+    assert_eq!(r.press("Bluetooth"), Some(Outcome::Control(Do::Bluetooth(true))));
+    assert_eq!(r.i.cx.control.state.radios.bluetooth, Some(true), "shown at once");
+    for (what, d) in [("Wi-Fi", Do::Wifi(false)), ("Airplane mode", Do::Airplane(true))] {
+        r.i.control(crate::control::tests::state());
+        r.ms(50);
+        assert_eq!(r.press(what), None);
+        r.ms(50);
+        assert_eq!(r.press("Keep on"), None);
+        r.ms(50);
+        assert!(!labels(&r).contains(&"Turn off".into()));
+        r.press(what);
+        r.ms(50);
+        assert_eq!(r.press("Turn off"), Some(Outcome::Control(d)));
+        assert_eq!(r.i.cx.control.state.radios.wifi, Some(false));
+    }
+    // a question is forgotten with the page
+    r.i.control(crate::control::tests::state());
+    r.ms(50);
+    r.press("Wi-Fi");
+    r.i.go(PageId::Music);
+    r.ms(400);
+    r.i.go(PageId::Control);
+    r.ms(400);
+    assert!(!labels(&r).contains(&"Turn off".into()));
+}
+
+#[test]
+fn a_brightness_key_moves_the_slider_instead_of_covering_the_page() {
+    let mut r = Run::new(Island::new());
+    r.i.control(crate::control::tests::state());
+    r.open();
+    r.i.go(PageId::Control);
+    r.ms(400);
+    r.i.brightness(20.0, true);
+    r.ms(100);
+    assert!(r.i.hud.is_none());
+    assert_eq!((r.i.mode, r.i.cx.control.state.screens[0].level), (Some(Mode::Open), 0.2));
+    r.i.go(PageId::Music);
+    r.i.brightness(30.0, false);
+    assert!(r.i.hud.is_none(), "turned off in the settings");
+    r.i.brightness(40.0, true);
+    assert!(r.i.hud.is_some());
+}
+
+#[test]
 fn pages_still_do_their_job() {
     let mut r = Run::new(Island::new());
     r.i.set_media(Some(media(true)));
@@ -704,11 +761,17 @@ fn page_gallery() {
     r.i.cx.timer.start(r.t, 300.0);
     r.i.cx.battery = Some((0.84, false));
     r.i.volume(60.0, false, false);
+    r.i.control(crate::control::tests::state());
     for p in r.i.shown.clone() {
         r.i.go(p);
         r.ms(500);
         save(&mut r, p.key());
     }
+    r.i.go(PageId::Control);
+    r.ms(400);
+    r.press("Wi-Fi");
+    r.ms(400);
+    save(&mut r, "control-sure");
     r.i.go(PageId::Water);
     for _ in 0..6 {
         r.i.cx.act(&Action::Drink);
@@ -912,7 +975,13 @@ fn every_language_fits() {
         events(&mut r, t);
         cities(&mut r);
         r.i.cx.timer.start(r.t, 1500.0);
+        r.i.control(crate::control::tests::state());
         look(&mut r, "busy");
+        r.i.go(PageId::Control);
+        r.ms(400);
+        r.press(i18n::t("control.wifi"));
+        r.ms(100);
+        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
         r.i.cx.work = true;
         look(&mut r, "work");
         r.i.cx.work = false;

@@ -4,6 +4,7 @@
 //! A new page is one file here and one line in `all`.
 
 pub mod calendar;
+mod control;
 mod focus;
 pub mod home;
 mod music;
@@ -154,6 +155,10 @@ pub enum Action {
     Prayer(prayer::Do),
     /// Home for work, or for every day.
     Work(bool),
+    /// Something in the Control Center.
+    Control(crate::control::Do),
+    /// Yes to what would cut the connection; None: no.
+    ControlSure(Option<crate::control::Do>),
     /// Stop the sound of a reminder.
     Silence,
     // on a reminder in the pill
@@ -170,6 +175,7 @@ pub enum Outcome {
     On(PageId, Box<Action>),
     Media(MediaCmd),
     Volume(crate::volume::Set),
+    Control(crate::control::Do),
     OpenUrl(String),
     /// A new length for the Pomodoro cycle's focus rounds, in minutes.
     PomodoroFocus(f64),
@@ -207,6 +213,7 @@ pub struct Cx {
     /// From 0 to 1 and whether it is muted; None when the system does not say.
     pub volume: Option<(f32, bool)>,
     pub load: crate::sysinfo::Load,
+    pub control: crate::control::Controls,
     /// Home shows what is for work.
     pub work: bool,
     /// Music shows a record, not only the cover.
@@ -217,7 +224,7 @@ impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
-            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, volume: None, load: crate::sysinfo::Load::default(), work: false, vinyl: true,
+            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
         }
     }
 
@@ -374,6 +381,7 @@ pub fn all() -> Vec<Box<dyn Page>> {
     vec![
         Box::new(home::Home), Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar::default()),
         Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()), Box::new(weather::Weather::new()), Box::new(prayer::Prayer::new()),
+        Box::new(control::Control::default()),
     ]
 }
 

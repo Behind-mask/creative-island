@@ -353,5 +353,21 @@
   "home.memory": "الذاكرة",
   "home.battery": "البطارية",
   "home_layout": "الصفحة الرئيسية",
-  "settings.reminders_when": "متى تظهر"
+  "settings.reminders_when": "متى تظهر",
+  "control.wifi": "واي فاي",
+  "control.bluetooth": "بلوتوث",
+  "control.airplane": "وضع الطيران",
+  "control.lock": "قفل",
+  "control.sleep": "سكون",
+  "control.on": "مفعّل",
+  "control.off": "متوقف",
+  "control.brightness": "السطوع",
+  "control.screen": "الشاشة {n}",
+  "control.cut": "إيقاف واي فاي؟",
+  "control.cut_why": "هذا الحاسوب متصل من خلاله.",
+  "control.keep": "إبقاء",
+  "control.turn_off": "إيقاف",
+  "control.failed": "لم ينجح ذلك",
+  "control.denied": "النظام لا يسمح بذلك",
+  "control.gone": "لم يعد موجودًا"
 }

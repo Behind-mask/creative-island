@@ -353,5 +353,21 @@
   "home.memory": "Memori",
   "home.battery": "Bateri",
   "home_layout": "Laman utama",
-  "settings.reminders_when": "Bila boleh muncul"
+  "settings.reminders_when": "Bila boleh muncul",
+  "control.wifi": "Wi-Fi",
+  "control.bluetooth": "Bluetooth",
+  "control.airplane": "Mod pesawat",
+  "control.lock": "Kunci",
+  "control.sleep": "Tidur",
+  "control.on": "Hidup",
+  "control.off": "Mati",
+  "control.brightness": "Kecerahan",
+  "control.screen": "Skrin {n}",
+  "control.cut": "Matikan Wi-Fi?",
+  "control.cut_why": "Komputer ini disambungkan melaluinya.",
+  "control.keep": "Kekalkan",
+  "control.turn_off": "Matikan",
+  "control.failed": "Tidak berjaya",
+  "control.denied": "Sistem tidak membenarkannya",
+  "control.gone": "Sudah tiada"
 }

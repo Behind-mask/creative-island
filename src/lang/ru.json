@@ -353,5 +353,21 @@
   "home.memory": "Память",
   "home.battery": "Батарея",
   "home_layout": "Главная страница",
-  "settings.reminders_when": "Когда напоминать"
+  "settings.reminders_when": "Когда напоминать",
+  "control.wifi": "Wi-Fi",
+  "control.bluetooth": "Bluetooth",
+  "control.airplane": "Режим полёта",
+  "control.lock": "Блокировка",
+  "control.sleep": "Сон",
+  "control.on": "Вкл.",
+  "control.off": "Выкл.",
+  "control.brightness": "Яркость",
+  "control.screen": "Экран {n}",
+  "control.cut": "Выключить Wi-Fi?",
+  "control.cut_why": "Компьютер подключён через него.",
+  "control.keep": "Оставить",
+  "control.turn_off": "Выключить",
+  "control.failed": "Не получилось",
+  "control.denied": "Система этого не разрешает",
+  "control.gone": "Этого больше нет"
 }

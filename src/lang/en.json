@@ -353,5 +353,21 @@
   "home.memory": "Memory",
   "home.battery": "Battery",
   "home_layout": "Home page",
-  "settings.reminders_when": "When they may come"
+  "settings.reminders_when": "When they may come",
+  "control.wifi": "Wi-Fi",
+  "control.bluetooth": "Bluetooth",
+  "control.airplane": "Airplane mode",
+  "control.lock": "Lock",
+  "control.sleep": "Sleep",
+  "control.on": "On",
+  "control.off": "Off",
+  "control.brightness": "Brightness",
+  "control.screen": "Screen {n}",
+  "control.cut": "Turn off Wi-Fi?",
+  "control.cut_why": "This computer is connected through it.",
+  "control.keep": "Keep on",
+  "control.turn_off": "Turn off",
+  "control.failed": "That did not work",
+  "control.denied": "The system does not allow it",
+  "control.gone": "It is no longer there"
 }

@@ -353,5 +353,21 @@
   "home.memory": "Memória",
   "home.battery": "Bateria",
   "home_layout": "Página inicial",
-  "settings.reminders_when": "Quando podem aparecer"
+  "settings.reminders_when": "Quando podem aparecer",
+  "control.wifi": "Wi-Fi",
+  "control.bluetooth": "Bluetooth",
+  "control.airplane": "Modo avião",
+  "control.lock": "Bloquear",
+  "control.sleep": "Suspender",
+  "control.on": "Ativado",
+  "control.off": "Desativado",
+  "control.brightness": "Brilho",
+  "control.screen": "Tela {n}",
+  "control.cut": "Desativar o Wi-Fi?",
+  "control.cut_why": "Este computador está conectado por ele.",
+  "control.keep": "Manter",
+  "control.turn_off": "Desativar",
+  "control.failed": "Não funcionou",
+  "control.denied": "O sistema não permite",
+  "control.gone": "Não está mais lá"
 }

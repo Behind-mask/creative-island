@@ -362,6 +362,17 @@ impl Island {
         std::mem::take(&mut self.cx.asks)
     }
 
+    /// Time to look how the Control Center's switches stand: while it is open.
+    pub fn wants_control(&mut self) -> bool {
+        self.expanded && self.page == PageId::Control && self.cx.control.due(self.cx.now)
+    }
+
+    /// How they stand.
+    pub fn control(&mut self, s: crate::control::State) {
+        self.cx.control.answer(self.cx.now, s);
+        self.dirty |= self.expanded && self.page == PageId::Control;
+    }
+
     /// The month the Calendar page (or Home) shows, while one of them is open.
     pub fn wants_month(&self) -> Option<chrono::NaiveDate> {
         let shows = self.expanded && matches!(self.page, PageId::Calendar | PageId::Home);
@@ -558,6 +569,17 @@ impl Island {
         let level = if muted { 0.0 } else { value };
         self.hud = Some(Hud { icon, tone: Tone::Plain, label: "", level, until: Instant::now() + HUD });
         self.dirty = true;
+    }
+
+    /// The built-in screen's brightness is now this (0..100): a level bar, unless the page
+    /// that is open shows it anyway.
+    pub fn brightness(&mut self, level: f64, news: bool) {
+        self.cx.control.brightness(self.cx.now, level);
+        if self.expanded && self.page == PageId::Control {
+            self.dirty = true;
+        } else if news {
+            self.level("brightness", level, false);
+        }
     }
 
     /// The volume is now this (0..100). `news`: say so with a level bar, unless the page

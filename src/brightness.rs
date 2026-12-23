@@ -38,6 +38,16 @@ pub fn start(tx: Tx) {
     let _ = std::thread::Builder::new().name("brightness".into()).spawn(move || imp::run(tx));
 }
 
+/// The built-in screen's brightness now (0..100). None without one.
+pub fn read() -> Option<f64> {
+    imp::now()
+}
+
+/// Set it (0..100).
+pub fn set(level: f64) -> Result<(), String> {
+    imp::set(level.clamp(0.0, 100.0))
+}
+
 #[cfg(unix)]
 mod imp {
     use std::path::{Path, PathBuf};
@@ -62,6 +72,23 @@ mod imp {
     pub fn read(dev: &Path) -> Option<f64> {
         let max = number(&dev.join("max_brightness")).filter(|m| *m > 0.0)?;
         Some((number(&dev.join("brightness"))? / max * 100.0).clamp(0.0, 100.0))
+    }
+
+    pub fn now() -> Option<f64> {
+        read(&find(Path::new("/sys/class/backlight"))?)
+    }
+
+    pub fn set(level: f64) -> Result<(), String> {
+        let dev = find(Path::new("/sys/class/backlight")).ok_or("no backlight")?;
+        let max = number(&dev.join("max_brightness")).ok_or("no range")?;
+        let name = dev.file_name().unwrap_or_default().to_string_lossy();
+        let value = (level / 100.0 * max).round() as u32;
+        let go = || -> zbus::Result<()> {
+            let bus = zbus::blocking::Connection::system()?;
+            let session = zbus::blocking::Proxy::new(&bus, "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session")?;
+            session.call("SetBrightness", &("backlight", &*name, value))
+        };
+        go().map_err(|e| e.to_string())
     }
 
     pub fn run(tx: Tx) {
@@ -97,13 +124,14 @@ mod imp {
     use windows::Win32::System::Variant::{VariantClear, VariantToInt32, VARIANT};
     use windows::Win32::System::Wmi::{
         IEnumWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
-        WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+        WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_FLAG_RETURN_WBEM_COMPLETE, WBEM_GENERIC_FLAG_TYPE, WBEM_INFINITE,
     };
 
     use super::{Changes, Tx};
 
     const RPC_C_AUTHN_WINNT: u32 = 10;
     const RPC_C_AUTHZ_NONE: u32 = 0;
+    const FLAGS: WBEM_GENERIC_FLAG_TYPE = WBEM_GENERIC_FLAG_TYPE(WBEM_FLAG_FORWARD_ONLY.0 | WBEM_FLAG_RETURN_IMMEDIATELY.0);
 
     fn connect() -> windows::core::Result<IWbemServices> {
         unsafe {
@@ -134,24 +162,71 @@ mod imp {
         }
     }
 
+    fn level(svc: &IWbemServices) -> Option<f64> {
+        let now = BSTR::from("SELECT * FROM WmiMonitorBrightness WHERE Active = TRUE");
+        let en = unsafe { svc.ExecQuery(&BSTR::from("WQL"), &now, FLAGS, None) }.ok()?;
+        next(&en, w!("CurrentBrightness"), 5000)
+    }
+
+    /// (The thread must have started COM.)
+    pub fn now() -> Option<f64> {
+        level(&connect().ok()?)
+    }
+
+    pub fn set(to: f64) -> Result<(), String> {
+        let go = || -> windows::core::Result<bool> {
+            let svc = connect()?;
+            let class = BSTR::from("WmiMonitorBrightnessMethods");
+            let method = BSTR::from("WmiSetBrightness");
+            unsafe {
+                // the method's parameters: how many seconds to take, and the level
+                let mut c = None;
+                svc.GetObject(&class, WBEM_FLAG_RETURN_WBEM_COMPLETE, None, Some(&mut c), None)?;
+                let mut signature = None;
+                let Some(c) = c else { return Ok(false) };
+                c.GetMethod(&method, 0, &mut signature, std::ptr::null_mut())?;
+                let Some(signature) = signature else { return Ok(false) };
+                let with = signature.SpawnInstance(0)?;
+                with.Put(w!("Timeout"), 0, &VARIANT::from(0i32), 0)?;
+                with.Put(w!("Brightness"), 0, &VARIANT::from(to.round() as u8), 0)?;
+                let which = BSTR::from("SELECT * FROM WmiMonitorBrightnessMethods WHERE Active = TRUE");
+                let en = svc.ExecQuery(&BSTR::from("WQL"), &which, FLAGS, None)?;
+                let mut any = false;
+                loop {
+                    let mut found = [None];
+                    let mut n = 0u32;
+                    if en.Next(5000, &mut found, &mut n).is_err() || n == 0 {
+                        return Ok(any);
+                    }
+                    let Some(screen) = found[0].take() else { return Ok(any) };
+                    let mut path = VARIANT::default();
+                    screen.Get(w!("__PATH"), 0, &mut path, None, None)?;
+                    let at = BSTR::try_from(&path)?;
+                    svc.ExecMethod(&at, &method, WBEM_FLAG_RETURN_WBEM_COMPLETE, None, &with, None, None)?;
+                    any = true;
+                }
+            }
+        };
+        match go() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(crate::i18n::t("control.gone").into()),
+            Err(e) => Err(e.message().to_string()),
+        }
+    }
+
     pub fn run(tx: Tx) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         let Ok(svc) = connect() else { return };
         let wql = BSTR::from("WQL");
-        let flags = WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY;
         let mut changes = Changes::default();
         // where it stands now; fails on computers without a built-in screen
-        let now = BSTR::from("SELECT * FROM WmiMonitorBrightness WHERE Active = TRUE");
-        let level = unsafe { svc.ExecQuery(&wql, &now, flags, None) }
-            .ok()
-            .and_then(|en| next(&en, w!("CurrentBrightness"), 5000));
-        if let Some(l) = level {
+        if let Some(l) = level(&svc) {
             changes.report(&tx, l);
         }
         let events = BSTR::from("SELECT * FROM WmiMonitorBrightnessEvent");
-        let Ok(en) = (unsafe { svc.ExecNotificationQuery(&wql, &events, flags, None) }) else { return };
+        let Ok(en) = (unsafe { svc.ExecNotificationQuery(&wql, &events, FLAGS, None) }) else { return };
         while let Some(l) = next(&en, w!("Brightness"), WBEM_INFINITE) {
             if !changes.report(&tx, l) {
                 return;

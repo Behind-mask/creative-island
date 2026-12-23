@@ -24,7 +24,7 @@ use crate::settings_window::{self, Ask, SettingsWindow, Shown};
 use crate::surface::{Kind, Place, Surface};
 use crate::tray::Tray;
 use crate::ui::{textfield::Clip, theme};
-use crate::{battery, brightness, calendar, media, platform, sys, sysinfo, volume};
+use crate::{battery, brightness, calendar, control, media, platform, sys, sysinfo, volume};
 
 const POLL: Duration = Duration::from_millis(33);
 const POLL_FAR: Duration = Duration::from_millis(150); // the pointer is well away from the pill
@@ -44,6 +44,7 @@ pub struct App {
     volume_tx: Option<Sender<volume::Set>>,
     cal_tx: Option<Sender<calendar::Ask>>,
     online_tx: Option<Sender<crate::online::Ask>>,
+    control_tx: Option<Sender<control::Ask>>,
     tray: Option<Tray>,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
@@ -135,6 +136,7 @@ impl App {
             volume_tx: None,
             cal_tx: None,
             online_tx: None,
+            control_tx: None,
             tray: None,
             media: None,
             meetings: Vec::new(),
@@ -726,6 +728,11 @@ impl App {
         self.outcome(what);
     }
 
+    fn ask_control(&mut self, ask: control::Ask) {
+        let tx = self.control_tx.get_or_insert_with(|| control::start(self.tx.clone()));
+        let _ = tx.send(ask);
+    }
+
     fn outcome(&mut self, what: Option<Outcome>) {
         match what {
             Some(Outcome::Media(c)) => {
@@ -738,6 +745,7 @@ impl App {
                     let _ = tx.send(v);
                 }
             }
+            Some(Outcome::Control(d)) => self.ask_control(control::Ask::Do(d)),
             Some(Outcome::OpenUrl(u)) => sys::open_url(&u),
             Some(Outcome::PomodoroFocus(m)) => {
                 let new = Settings { pomodoro_focus: m, ..self.settings.clone() };
@@ -888,9 +896,15 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Brightness(level) => {
+                self.island.brightness(level, self.settings.show_brightness);
                 if self.settings.show_brightness {
-                    self.island.level("brightness", level, false);
                     platform::hide_level_popup();
+                }
+            }
+            AppEvent::Control(state, error) => {
+                self.island.control(state);
+                if let Some(e) = error {
+                    self.announce(t("control.failed"), &e, "", "");
                 }
             }
             AppEvent::Battery(r) => {
@@ -1020,6 +1034,9 @@ impl ApplicationHandler<AppEvent> for App {
         for ask in self.island.asks() {
             let tx = self.online_tx.get_or_insert_with(|| crate::online::start(self.tx.clone()));
             let _ = tx.send(ask);
+        }
+        if self.island.wants_control() {
+            self.ask_control(control::Ask::Look);
         }
         if let Some(m) = self.island.wants_month().filter(|m| self.month != Some(*m)) {
             if let Some(c) = &self.cal_tx {

@@ -9,6 +9,7 @@ mod app;
 mod battery;
 mod brightness;
 mod calendar;
+mod control;
 mod days;
 mod draw;
 mod focus;

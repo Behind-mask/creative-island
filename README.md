@@ -26,6 +26,7 @@ arrows, the dots or the wheel. On a touch screen, swipe left or right to turn th
 | **Tasks** | a to-do list with start and due times, and **Focus** to begin a Pomodoro on one |
 | **Calendar** | a month and what is on each day, from calendar links and `.ics` files, with your tasks |
 | **Prayer** | the next of the five prayers with a countdown, and the day's times |
+| **Control Center** | Wi-Fi, Bluetooth and airplane mode, lock, sleep, and the brightness of your screens |
 | **Reminder** | a note and a picture of your own that come back every so many minutes |
 | **Weather** | now and the next days, for your city and up to five more with a star |
 
@@ -281,6 +282,7 @@ src/online.rs, net.rs    questions for web services (curl)
 src/store.rs      files in the data folder
 src/calendar.rs   iCal links and files: events, repeats (rrule), Windows time zone names
 src/brightness.rs per system: backlight files / WMI
+src/control/      the Control Center: Radio API, WMI, DDC/CI / rfkill, logind
 src/battery.rs    per system: power supply files / GetSystemPowerStatus
 src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)
 src/tray.rs       the tray menu (tray-icon)
@@ -294,6 +296,10 @@ src/ipc.rs        one copy at a time, commands from the command line (local port
   On a pure Wayland session without XWayland it can't stay on top.
 - **Brightness** is watched on built-in screens only: monitors on a cable don't report theirs.
   Scripts can show a level with `--level brightness 60`.
+- **Control Center**: what a computer doesn't have, or doesn't let us change, is not shown. Monitors
+  on a cable can be dimmed on Windows if they speak DDC/CI, not on Linux. Airplane mode switches
+  Wi-Fi and Bluetooth off, and on again as they were; Windows' own airplane switch stays as it is.
+  Before Wi-Fi goes off while the computer is connected through it, the page asks.
 - **Windows' own volume and brightness popup** is kept out of sight, because the pill shows the
   level. This was made for Windows 11; on Windows 10 both show. Turn off **Show volume changes**
   and **Show brightness changes** to have it back; with only one of them off, it comes a moment

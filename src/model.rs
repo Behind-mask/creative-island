@@ -137,6 +137,8 @@ pub enum AppEvent {
     /// `changed`: false for the first reading.
     Volume { level: f64, muted: bool, changed: bool },
     Brightness(f64),
+    /// How the Control Center's switches stand, and what went wrong with the last change.
+    Control(crate::control::State, Option<String>),
     Battery(crate::battery::Reading),
     Meetings(Vec<Meeting>),
     /// What is in the calendars in the weeks around this month.
