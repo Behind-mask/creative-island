@@ -10,7 +10,7 @@
 //! and no new level comes in within `WAIT`, it is made visible until it goes away.
 //!
 //! A thread is told by Windows what the Explorer does with its windows; nothing is polled for
-//! it. When the app quits the popup is as before. If the app is killed, it stays see-through
+//! it. When the app quits or crashes the popup is as before. If the app is killed, it stays see-through
 //! until the app runs again or the Explorer starts anew.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -98,6 +98,18 @@ fn give_back(h: HWND) {
     }
 }
 
+/// On the watching thread: veil it, unless the app is just giving it back. That happens on the
+/// window's thread, so look again afterwards. (No lock: changing the Explorer's window can call
+/// `event` again from within.)
+fn veil_if_used(h: HWND) {
+    if USED.load(Ordering::SeqCst) {
+        veil(h, true);
+        if !USED.load(Ordering::SeqCst) {
+            give_back(h);
+        }
+    }
+}
+
 /// See-through it still takes clicks, so it is hidden, too.
 fn hide(h: HWND) {
     unsafe {
@@ -105,10 +117,11 @@ fn hide(h: HWND) {
     }
 }
 
-/// Whether the pill shows levels, so that Windows' popup is not needed. False when quitting.
+/// Whether the pill shows levels, so that Windows' popup is not needed. False when quitting or
+/// crashing (from any thread).
 pub fn replace_level_popup(on: bool) {
     // (off: always, for what a killed app may have left)
-    if USED.swap(on, Ordering::Relaxed) != on || !on {
+    if USED.swap(on, Ordering::SeqCst) != on || !on {
         each_popup(|h| if on { veil(h, true) } else { give_back(h) });
     }
 }
@@ -128,7 +141,7 @@ unsafe extern "system" fn event(_: HWINEVENTHOOK, what: u32, h: HWND, object: i3
     if object != OBJID_WINDOW.0 || child != 0 || !USED.load(Ordering::Relaxed) || !is_popup(h) {
         return;
     }
-    veil(h, true); // a new one, or ready for the next time
+    veil_if_used(h); // a new one, or ready for the next time
     if what == EVENT_OBJECT_SHOW {
         if pill_has_it() {
             hide(h); // one key press after another
@@ -168,9 +181,7 @@ pub fn watch_level_popup() {
                     EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, None, Some(event), pid, 0, WINEVENT_OUTOFCONTEXT,
                 ));
                 explorer = pid;
-                if USED.load(Ordering::Relaxed) {
-                    each_popup(|h| veil(h, true));
-                }
+                each_popup(veil_if_used);
             }
             // the hook's calls arrive in here; it returns for the timers
             if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
