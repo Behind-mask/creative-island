@@ -126,6 +126,8 @@ pub enum Command {
     /// icon: a name for Icon::from_name, colour: "#rrggbb" for the circle behind it (both may be empty)
     Announce { title: String, body: String, icon: String, colour: String },
     OpenSettings,
+    /// Open Ask, or close it.
+    Ask,
     /// Keep the notch open, or no longer.
     TogglePin,
     Quit,
@@ -162,6 +164,18 @@ pub enum AppEvent {
     Hotkey(u32),
     /// The picture chosen for the reminder.
     Picture(Result<Arc<Pixmap>, String>),
+    Lyrics(crate::lyrics::Answer),
+    /// A part of an answer, or its end.
+    Ask(crate::ask::Reply),
+    /// Whether there is a key for this service.
+    AskKey(&'static str, crate::ask::Kept),
+    /// Someone copied this text.
+    Copied(String),
+    /// What someone said, or why nobody could listen.
+    #[cfg_attr(unix, allow(dead_code))] // nothing listens there
+    Heard(Result<String, String>),
+    /// Something is new in the exchange with a phone.
+    Transfer,
 }
 
 /// Sends to the window's event loop from any thread.

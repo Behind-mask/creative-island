@@ -73,6 +73,10 @@ pub struct App {
     maybe_lost: Option<Instant>, // look then whether another window has it
     mods: ModifiersState,
     clipboard: Clipboard,
+    clip_watch: Option<crate::clipboard::Watch>,
+    lyrics_tx: Option<Sender<crate::lyrics::Ask>>,
+    /// Whether there is a key for this service; None while that is being looked up.
+    ask_key: Option<(&'static str, Option<crate::ask::Kept>)>,
     stats: Option<Stats>, // CREATIVE_ISLAND_DEBUG=1: how often it wakes and draws
 }
 
@@ -167,6 +171,9 @@ impl App {
             maybe_lost: None,
             mods: ModifiersState::empty(),
             clipboard: Clipboard(None),
+            clip_watch: None,
+            lyrics_tx: None,
+            ask_key: None,
             stats: std::env::var_os("CREATIVE_ISLAND_DEBUG").map(|_| Stats::default()),
         }
     }
@@ -250,7 +257,24 @@ impl App {
         self.island.clock = s.shows_clock();
         self.island.glances = s.glances;
         self.island.cx.work = s.home_layout == "work";
-        self.island.cx.vinyl = s.music_look != "cover";
+        let cx = &mut self.island.cx;
+        cx.vinyl = s.music_look != "cover";
+        cx.cassette = s.music_look == "cassette";
+        (cx.lyrics.on, cx.lyrics.backup) = (s.lyrics, s.lyrics_backup);
+        if old.is_some_and(|o| (o.lyrics, o.lyrics_backup) != (s.lyrics, s.lyrics_backup)) {
+            cx.lyrics.retry();
+        }
+        cx.finance.currency = crate::finance::Currency::choose(&s.currency);
+        cx.clips.turn(s.clipboard_history);
+        if s.clipboard_history && self.clip_watch.is_none() {
+            self.clip_watch = Some(crate::clipboard::Watch::start(self.tx.clone()));
+        }
+        if let Some(w) = &self.clip_watch {
+            w.turn(s.clipboard_history);
+        }
+        let p = crate::ask::provider(&s.ask_provider);
+        let model = s.ask_models.get(p.key()).filter(|m| !m.trim().is_empty()).map_or(p.model(), |m| m.trim());
+        cx.talk.choose(p, model.into());
         self.island.set_idle_times(s.idle.times());
         self.island.set_theme(theme::choose(&s.theme, self.system_dark));
         if s.theme == "system" && !self.watching_theme {
@@ -368,6 +392,27 @@ impl App {
         }
     }
 
+    /// An event from Ask goes into a calendar of our own.
+    fn add_event(&mut self, p: &crate::ask::Plan) {
+        let start = p.start.or(p.end).unwrap_or_else(crate::island::unix_now);
+        let end = p.end.filter(|e| *e > start).unwrap_or(start + 3600.0);
+        match calendar::add_event(&p.title, start, end) {
+            Ok(entry) if self.settings.calendars.contains(&entry) => self.refresh_calendars(),
+            Ok(entry) => {
+                let mut new = self.settings.clone();
+                new.calendars.push(entry);
+                new.show_meetings = true;
+                self.change_settings(new);
+            }
+            Err(e) => self.announce(t("calendar.bad_file"), &e, "calendar", ""),
+        }
+    }
+
+    /// The service that answers questions.
+    fn provider(&self) -> &'static dyn crate::ask::Provider {
+        crate::ask::provider(&self.settings.ask_provider)
+    }
+
     fn set_autostart(&mut self, on: bool) {
         if let Err(e) = sys::set_autostart(on) {
             self.announce(t("error.autostart"), &e, "", "");
@@ -429,6 +474,11 @@ impl App {
                 self.apply_shortcuts();
             }
         }
+        // only once the section is open: the key store may ask for a password
+        let asks = self.settings_window.as_ref().is_some_and(|(_, w)| w.section() == settings_window::Section::Ask);
+        if asks && self.ask_key.as_ref().is_none_or(|(p, _)| *p != self.provider().key()) {
+            self.keep_key(None);
+        }
         let Some((id, w)) = &self.settings_window else { return };
         let Some(s) = self.surfaces.get(id) else { return };
         if w.dirty {
@@ -440,8 +490,15 @@ impl App {
         }
     }
 
+    /// Look for the key of the service, or change it.
+    fn keep_key(&mut self, new: Option<String>) {
+        let p = self.provider();
+        self.ask_key = Some((p.key(), None));
+        crate::ask::keep_key(p, new, self.tx.clone());
+    }
+
     fn paint_settings(&mut self) {
-        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark);
+        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key);
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         s.paint(true, &mut self.text, |p, _, size| {
@@ -459,7 +516,7 @@ impl App {
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         let scale = s.scale;
-        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark);
+        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key);
         let points = |p: PhysicalPosition<f64>| ((p.x / scale) as f32, (p.y / scale) as f32);
         let mut ask = None;
         match ev {
@@ -533,6 +590,11 @@ impl App {
                 sys::open_text_file(&settings::path());
             }
             Some(Ask::OpenUrl(url)) => sys::open_url(&url),
+            Some(Ask::PasteKey) => match self.clipboard.get().as_deref().and_then(crate::ask::looks_like_key) {
+                Some(key) => self.keep_key(Some(key)),
+                None => self.announce(t("ask.key_not"), "", "clipboard", ""),
+            },
+            Some(Ask::RemoveKey) => self.keep_key(Some(String::new())),
             None => {}
         }
         self.settings_window_changed();
@@ -595,6 +657,7 @@ impl App {
             Command::Level { kind, value } => self.island.level(&kind, value, false),
             Command::Announce { title, body, icon, colour } => self.announce(&title, &body, &icon, &colour),
             Command::OpenSettings => self.open_settings(el),
+            Command::Ask => self.island.toggle_ask(),
             Command::TogglePin => {
                 self.island.toggle_pin();
                 self.refresh_settings_window();
@@ -680,6 +743,10 @@ impl App {
                     self.apply_settings(Some(&old));
                 }
             }
+        }
+        // files come and go while the shelf is in sight
+        if self.island.shows(crate::pages::PageId::Shelf) && self.island.cx.shelf.look(Instant::now()) {
+            self.island.touch();
         }
         if self.settings.hide_in_fullscreen {
             let fs = platform::fullscreen_app(self.notch().map(|n| &*n.window));
@@ -775,7 +842,33 @@ impl App {
                 self.change_settings(Settings { home_layout, ..self.settings.clone() });
             }
             Some(Outcome::Silence) => self.play(None),
-            Some(Outcome::GoTo(_) | Outcome::On(..)) | None => {} // (the island did it)
+            Some(Outcome::Start(app)) => {
+                if let Err(e) = crate::apps::open(&app) {
+                    self.announce(&app.name, &e, "", "");
+                }
+            }
+            Some(Outcome::Copy(text)) => self.clipboard.set(text),
+            Some(Outcome::OpenPath(p)) => sys::open_file(&p),
+            Some(Outcome::DragOut(paths)) => {
+                if let Some(w) = self.notch().map(|n| n.window.clone()) {
+                    platform::drag_out(&w, paths);
+                    // (there it is over by now, and the button's release went to the other program)
+                    if cfg!(windows) {
+                        self.island.release(false);
+                    }
+                }
+            }
+            Some(Outcome::ClipboardHistory(on)) => self.change_settings(Settings { clipboard_history: on, ..self.settings.clone() }),
+            Some(Outcome::Transfer) => {
+                let tx = self.tx.clone();
+                let tell = move || _ = tx.send_event(AppEvent::Transfer);
+                self.island.cx.transfer = Some(crate::transfer::Session::start(crate::transfer::downloads(), tell));
+                self.island.touch();
+            }
+            Some(Outcome::Listen) => crate::speech::listen(self.tx.clone()),
+            Some(Outcome::AddEvent(p)) => self.add_event(&p),
+            Some(Outcome::Say(e)) => self.announce(&e, "", "", ""),
+            Some(Outcome::GoTo(_) | Outcome::On(..) | Outcome::Back) | None => {} // (the island did it)
         }
     }
 
@@ -810,6 +903,9 @@ impl App {
                     self.outcome(what);
                 }
             }
+            WindowEvent::HoveredFile(_) => self.island.files_above(true),
+            WindowEvent::HoveredFileCancelled => self.island.files_above(false),
+            WindowEvent::DroppedFile(path) => self.island.drop_file(&path),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::Focused(false) if self.keyboard => {
                 // a shortcut also takes it for a moment: look again shortly
@@ -898,6 +994,35 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn user_event(&mut self, el: &ActiveEventLoop, ev: AppEvent) {
         match ev {
+            AppEvent::Lyrics(a) => {
+                self.island.cx.lyrics.answer(a);
+                self.island.touch();
+            }
+            AppEvent::Ask(r) => {
+                if self.island.cx.talk.take(r) {
+                    self.island.touch();
+                }
+            }
+            AppEvent::AskKey(provider, kept) => {
+                if let Err(e) = &kept {
+                    self.announce(t("ask"), e, "", "");
+                }
+                self.ask_key = Some((provider, Some(kept)));
+                self.refresh_settings_window();
+            }
+            AppEvent::Copied(text) => {
+                if self.island.cx.clips.on {
+                    self.island.cx.clips.add(text);
+                    self.island.touch();
+                }
+            }
+            AppEvent::Heard(said) => {
+                self.island.heard(said.as_deref().unwrap_or_default(), &mut self.text);
+                if let Err(e) = said {
+                    self.announce(&e, "", "mic", "");
+                }
+            }
+            AppEvent::Transfer => self.island.touch(),
             AppEvent::Media(m) => {
                 self.media = m;
                 if self.settings.show_media {
@@ -984,6 +1109,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Hotkey(id) => match self.hotkeys.as_ref().and_then(|h| h.what(id)) {
                 Some(Shortcut::TogglePin) => self.command(Command::TogglePin, el),
                 Some(Shortcut::OpenNotch) => self.island.toggle_open(),
+                Some(Shortcut::Ask) => self.island.toggle_ask(),
                 None => {}
             },
             AppEvent::Command(c) => self.command(c, el),
@@ -1002,6 +1128,7 @@ impl ApplicationHandler<AppEvent> for App {
             if let Some((_, w)) = &mut self.settings_window {
                 w.show(s);
             }
+            self.settings_window_changed();
             self.refresh_settings_window();
         }
         let now = Instant::now();
@@ -1065,6 +1192,13 @@ impl ApplicationHandler<AppEvent> for App {
         }
         for ask in self.island.ask_near() {
             self.ask_near(ask);
+        }
+        if let Some(ask) = self.island.cx.lyrics_ask.take() {
+            let tx = self.lyrics_tx.get_or_insert_with(|| crate::lyrics::start(self.tx.clone()));
+            let _ = tx.send(ask);
+        }
+        if let Some(job) = self.island.cx.talk.job.take() {
+            crate::ask::start(job, self.tx.clone());
         }
         if let Some(m) = self.island.wants_month().filter(|m| self.month != Some(*m)) {
             if let Some(c) = &self.cal_tx {
@@ -1136,6 +1270,7 @@ impl ApplicationHandler<AppEvent> for App {
 /// What the Settings window shows (of the parts, so that the rest stays free to change).
 fn shown<'a>(
     settings: &'a Settings, island: &Island, key_faults: &'a [Fault], autostart: bool, calendars: &CalendarStatus, dark: Option<bool>,
+    key: &Option<(&'static str, Option<crate::ask::Kept>)>,
 ) -> Shown<'a> {
     Shown {
         settings,
@@ -1147,6 +1282,7 @@ fn shown<'a>(
         calendars: calendars.text(),
         key_faults,
         file: settings::path().display().to_string(),
+        key: key.as_ref().filter(|(p, _)| *p == crate::ask::provider(&settings.ask_provider).key()).and_then(|(_, k)| k.clone()),
     }
 }
 

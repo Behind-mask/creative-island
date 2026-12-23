@@ -15,11 +15,12 @@ use crate::model::Tx;
 pub enum Shortcut {
     TogglePin,
     OpenNotch,
+    Ask,
 }
 
 /// Name in the settings, action, keys when the settings don't say.
-const ALL: [(&str, Shortcut, &str); 2] =
-    [("toggle_pin", Shortcut::TogglePin, "Ctrl+Alt+N"), ("open_notch", Shortcut::OpenNotch, "")];
+const ALL: [(&str, Shortcut, &str); 3] =
+    [("toggle_pin", Shortcut::TogglePin, "Ctrl+Alt+N"), ("open_notch", Shortcut::OpenNotch, ""), ("ask", Shortcut::Ask, "")];
 
 /// All of them off.
 pub fn none() -> BTreeMap<String, String> {

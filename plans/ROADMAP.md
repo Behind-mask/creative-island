@@ -203,6 +203,12 @@ Windows computer yet, only compiled for it.
 | 03-06 Phone transfer | 1 | `transfer.rs`, `pages/transfer.rs`, `transfer.html` | Server on the LAN only during a session; 128-bit token in the URL; expiry; size limit; cleaned file names, never overwriting; `qrcode` crate | Tests: wrong token 403, `../` names, expiry, interrupted upload |
 | 03-07 Finance | 1 | `finance.rs`, `pages/finance.rs`, `pages/quicklog.rs`, `speech.rs` | Whole minor units, no floats; currency setting; one-line parser ("coffee 25k"); CSV export; voice where available | Tests: parser, month totals, CSV round trip |
 
+Phase 3, 23 Dec 2026: built and tried on a private Xfce screen. Dragging in and out with Thunar, a phone's
+uploads and downloads (with curl), the keyring and the clipboard work; the key is in no command line, file or log.
+Release build at rest 0.4 % CPU and 20 MB. Cassette 6 % while its page is open: less than half of the record
+(17 % there), but more than the goal of 3 % (both for 08-02). Not tried: a real key with any of the four services
+(only local servers that answer like them), a real phone, and Windows (dragging out, speech), only compiled for it.
+
 ### Phase 4: System control (after 1; may run beside 2 and 3)
 | Plan | Wave | Files | What to do | Verify |
 |---|---|---|---|---|

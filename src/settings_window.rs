@@ -17,7 +17,7 @@ use crate::ui::{hit_at, Hit, Rect, Ui};
 
 /// Points.
 pub const SIZE: (f64, f64) = (780.0, 580.0);
-pub const MIN_SIZE: (f64, f64) = (640.0, 400.0);
+pub const MIN_SIZE: (f64, f64) = (640.0, 480.0);
 
 const SIDE: f32 = 190.0;
 const EDGE: f32 = 24.0; // around the options
@@ -48,13 +48,15 @@ pub enum Section {
     Reminders,
     Prayer,
     Calendar,
+    Ask,
+    Shelf,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 10] = [
+    const ALL: [Section; 12] = [
         Section::General, Section::Appearance, Section::Pages, Section::Shortcuts, Section::Music, Section::Timer,
-        Section::Reminders, Section::Prayer, Section::Calendar, Section::About,
+        Section::Reminders, Section::Prayer, Section::Calendar, Section::Ask, Section::Shelf, Section::About,
     ];
 
     fn look(self) -> (&'static str, Icon) {
@@ -68,6 +70,8 @@ impl Section {
             Section::Reminders => ("settings.reminders", Icon::Bell),
             Section::Prayer => ("page.prayer", Icon::Moon),
             Section::Calendar => ("settings.calendar", Icon::Calendar),
+            Section::Ask => ("ask", Icon::Search),
+            Section::Shelf => ("settings.shelf", Icon::Clipboard),
             Section::About => ("settings.about", Icon::Info),
         }
     }
@@ -87,6 +91,8 @@ pub struct Shown<'a> {
     pub calendars: String,
     pub key_faults: &'a [hotkeys::Fault],
     pub file: String,
+    /// Whether there is a key for Ask's service; None: nobody knows yet.
+    pub key: Option<crate::ask::Kept>,
 }
 
 /// What it asks of the app.
@@ -103,6 +109,9 @@ pub enum Ask {
     TrySound,
     OpenFile,
     OpenUrl(String),
+    /// The clipboard has the key for Ask's service.
+    PasteKey,
+    RemoveKey,
 }
 
 /// An option that is on or off.
@@ -122,6 +131,8 @@ enum Act {
     Rounds(u32),
     BatteryLow(u8),
     Language(&'static str),
+    Provider(&'static str),
+    Currency(&'static str),
     HidePage(PageId, bool),
     Grab(PageId),
     Record(&'static str),
@@ -281,6 +292,8 @@ impl SettingsWindow {
             Act::Rounds(n) => save(shown, |s| s.pomodoro_rounds = n),
             Act::BatteryLow(n) => save(shown, |s| s.battery_low = n),
             Act::Language(code) => save(shown, |s| s.language = code.into()),
+            Act::Provider(key) => save(shown, |s| s.ask_provider = key.into()),
+            Act::Currency(code) => save(shown, |s| s.currency = code.into()),
             Act::HidePage(p, hide) => save(shown, |s| {
                 s.hidden_pages.retain(|k| k != p.key());
                 if hide {
@@ -304,6 +317,10 @@ impl SettingsWindow {
             Act::AddLink => Some(Ask::AddCalendar(self.link.text())),
             Act::Ask(a) => Some(a),
         }
+    }
+
+    pub fn section(&self) -> Section {
+        self.section
     }
 
     pub fn show(&mut self, s: Section) {
@@ -403,7 +420,10 @@ impl SettingsWindow {
                 rows.choice("music_look", &[
                     ("music_look.vinyl", Act::Change(|s| s.music_look = "vinyl".into())),
                     ("music_look.cover", Act::Change(|s| s.music_look = "cover".into())),
-                ], (shown.settings.music_look == "cover") as usize);
+                    ("music_look.cassette", Act::Change(|s| s.music_look = "cassette".into())),
+                ], match shown.settings.music_look.as_str() { "cover" => 1, "cassette" => 2, _ => 0 });
+                rows.switch("option.lyrics", Some("option.lyrics_hint"), shown.settings.lyrics, Act::Flip(|s| &mut s.lyrics));
+                rows.switch("option.lyrics_backup", None, shown.settings.lyrics_backup, Act::Flip(|s| &mut s.lyrics_backup));
                 rows.switch("option.show_volume", None, shown.settings.show_volume, Act::Flip(|s| &mut s.show_volume));
                 rows.switch("option.show_brightness", None, shown.settings.show_brightness, Act::Flip(|s| &mut s.show_brightness));
                 rows.switch("option.show_battery", None, shown.settings.show_battery, Act::Flip(|s| &mut s.show_battery));
@@ -415,6 +435,8 @@ impl SettingsWindow {
             Section::Reminders => reminders(&mut rows, shown),
             Section::Prayer => prayer(&mut rows, shown),
             Section::Calendar => self.calendar(&mut rows, shown, now),
+            Section::Ask => ask(&mut rows, shown),
+            Section::Shelf => shelf(&mut rows, shown),
             Section::About => about(&mut rows, shown),
         }
         self.tall = rows.y + self.scroll + EDGE - GAP;
@@ -487,6 +509,7 @@ impl SettingsWindow {
         for name in hotkeys::names() {
             let title = t(match name {
                 "toggle_pin" => "shortcut.toggle_pin",
+                "ask" => "shortcut.ask",
                 _ => "shortcut.open_notch",
             });
             let keys = hotkeys::keys(&shown.settings.shortcuts, name);
@@ -605,7 +628,13 @@ impl Rows<'_, '_, '_> {
 
     /// Several choices; below the name when there is no room beside it.
     fn choice(&mut self, title: &str, options: &[(&str, Act)], chosen: usize) {
-        let labels: Vec<&str> = options.iter().map(|(l, _)| t(l)).collect();
+        let named: Vec<(&str, Act)> = options.iter().map(|(l, a)| (t(l), a.clone())).collect();
+        self.choice_of(title, &named, chosen);
+    }
+
+    /// ... with names that are the same in every language.
+    fn choice_of(&mut self, title: &str, options: &[(&str, Act)], chosen: usize) {
+        let labels: Vec<&str> = options.iter().map(|(l, _)| *l).collect();
         let widest = labels.iter().map(|l| self.ui.p.text_width(l, 9.0, true)).fold(40.0, f32::max);
         let w = (widest + 26.0) * labels.len() as f32;
         let name = self.ui.p.text_width(t(title), 10.0, true);
@@ -783,6 +812,48 @@ fn prayer(rows: &mut Rows, shown: &Shown) {
     rows.note(t("prayer.sources"));
 }
 
+fn ask(rows: &mut Rows, shown: &Shown) {
+    use crate::ask::{provider, ALL};
+    let p = provider(&shown.settings.ask_provider);
+    let all: Vec<(&str, Act)> = ALL.iter().map(|p| (p.name(), Act::Provider(p.key()))).collect();
+    rows.choice_of("ask.provider", &all, ALL.iter().position(|o| o.key() == p.key()).unwrap_or(0));
+    let saved = matches!(shown.key, Some(Ok(true)));
+    let hint = match &shown.key {
+        None => "…",
+        Some(Ok(true)) => t("ask.key_saved"),
+        Some(Ok(false)) => t("ask.key_none"),
+        Some(Err(e)) => e,
+    };
+    let buttons: Vec<(&str, Ask)> = [(t("ask.key_paste"), Ask::PasteKey)].into_iter()
+        .chain(saved.then(|| (t("calendar.remove"), Ask::RemoveKey))).collect();
+    let widths: Vec<f32> = buttons.iter().map(|(l, _)| rows.ui.p.text_width(l, 9.5, true) + 28.0).collect();
+    let rgb = matches!(shown.key, Some(Err(_))).then_some(rows.ui.theme.accents.calendar);
+    let (right, cy) = rows.row(&tf("ask.key", &[("name", p.name())]), Some(hint), rgb, widths.iter().sum::<f32>() + 8.0 * (widths.len() - 1) as f32);
+    let mut x = right;
+    for ((label, ask), w) in buttons.into_iter().zip(widths).rev() {
+        rows.ui.button(Rect::new(x - w, cy - 14.0, w, 28.0), label, Act::Ask(ask));
+        x -= w + 8.0;
+    }
+    let label = t("about.open");
+    let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
+    let (right, cy) = rows.row(t("ask.key_page"), Some(p.page().trim_start_matches("https://")), None, w);
+    rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(Ask::OpenUrl(p.page().into())));
+    rows.note(t("ask.privacy"));
+}
+
+fn shelf(rows: &mut Rows, shown: &Shown) {
+    use crate::finance::{Currency, CURRENCIES};
+    let s = shown.settings;
+    rows.switch("option.clipboard_history", Some("clip.off_hint"), s.clipboard_history, Act::Flip(|s| &mut s.clipboard_history));
+    // 0: by the language
+    let code = |i: usize| if i == 0 { "auto" } else { CURRENCIES[i - 1].code };
+    let chosen = CURRENCIES.iter().position(|c| c.code.eq_ignore_ascii_case(&s.currency)).map_or(0, |i| i + 1);
+    let text = if chosen == 0 { tf("currency.auto", &[("code", Currency::choose("auto").code)]) } else { code(chosen).into() };
+    let steps: Vec<f64> = (0..=CURRENCIES.len()).map(|i| i as f64).collect();
+    rows.number("currency", chosen as f64, text, &steps, |v| Act::Currency(code(v as usize)));
+    rows.note(t("currency.hint"));
+}
+
 fn about(rows: &mut Rows, shown: &Shown) {
     let th = *rows.ui.theme;
     rows.ui.label("creative-island", rows.x + 2.0, rows.y + 8.0, 12.0, true, th.text, None, Align::Left);
@@ -924,6 +995,7 @@ mod tests {
             calendars: "2 calendars".into(),
             key_faults: &[],
             file: "/home/someone/.config/creative-island/settings.json".into(),
+            key: Some(Ok(true)),
         }
     }
 
@@ -994,8 +1066,8 @@ mod tests {
                 }
             }
         }
-        // by dragging: see below; by itself, when a page is left
-        changed.extend(["page_order", "last_page"].map(String::from));
+        // by dragging: see below; by itself, when a page is left; in the file only
+        changed.extend(["page_order", "last_page", "ask_models"].map(String::from));
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);
     }

@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 
 use tiny_skia::Pixmap;
 
-use super::{empty, Action, Cx, Outcome, Page, PageId};
+use super::cassette::{self, Cassette};
+use super::{empty, Action, Cx, Outcome, Page, PageId, PAGE};
 use crate::draw::{mmss, Align, Icon, Painter, Rgb, TextEngine};
 use crate::i18n::t;
+use crate::lyrics::{Lyrics, State};
 use crate::model::{MediaCmd, MediaInfo};
 use crate::ui::theme::rgb;
 use crate::ui::{Axis, Rect, Ui};
@@ -18,6 +20,10 @@ const RECORD: f32 = 182.0;
 const LABEL: f32 = 83.0;
 /// Seconds for one turn.
 const TURN: f32 = 9.0;
+/// With a cassette and the song's words at its right.
+const WIDE: (f32, f32) = (805.0, 247.0);
+const WORDS: f32 = 226.0;
+const LINES: usize = 5;
 
 #[derive(Default)]
 pub struct Music {
@@ -27,6 +33,31 @@ pub struct Music {
     /// How far the record has turned (degrees), and when it was last drawn turning.
     angle: f32,
     turning: Option<Instant>,
+    cassette: Cassette,
+    shown: Shown,
+}
+
+/// What a frame shows of the parts that change now and then, to paint them only when they do.
+#[derive(Default, PartialEq)]
+struct Shown {
+    /// The two times and the blocks.
+    row: Option<(String, String, u32)>,
+    /// The line of the words, and how much of it has been sung.
+    words: Option<(Option<usize>, usize)>,
+}
+
+impl Shown {
+    fn of(cx: &Cx, m: &MediaInfo, pos: f64) -> Shown {
+        let row = (m.length > 0.0).then(|| (mmss(pos), mmss(m.length - pos), cassette::filled(pos, m.length)));
+        let words = match cx.words() {
+            Some(State::Found(l)) => {
+                let i = l.line_at(pos);
+                Some((i, i.map_or(0, |i| l.sung(i, pos))))
+            }
+            _ => None,
+        };
+        Shown { row, words }
+    }
 }
 
 /// The record as a picture, for one size and cover.
@@ -87,17 +118,100 @@ fn places(vinyl: bool, area: Rect) -> Places {
     Places { left, top: area.y + (area.h - COVER) / 2.0, record: (area.x + c, area.y + c) }
 }
 
+/// The cassette, and what is at its right: the texts and, perhaps, the words.
+struct Parts {
+    tape: Rect,
+    left: Rect,
+    words: Option<Rect>,
+}
+
+fn parts(cx: &Cx, area: Rect) -> Parts {
+    let tape = Rect::new(area.x - 8.0, area.y + (area.h - cassette::SIZE.1) / 2.0, cassette::SIZE.0, cassette::SIZE.1);
+    let x = tape.x + tape.w + 22.0;
+    let words = cx.lyrics.on.then(|| Rect::new(area.x + area.w - WORDS, area.y, WORDS, area.h));
+    let right = words.map_or(area.x + area.w, |w| w.x - 20.0);
+    Parts { tape, left: Rect::new(x, tape.y, right - x, tape.h), words }
+}
+
+/// The song's words on a line: what has been sung is bright.
+fn line(ui: &mut Ui<Action>, l: &Lyrics, i: usize, pos: f64, x: f32, cy: f32, size: f32, w: f32) {
+    let th = *ui.theme;
+    let (text, sung) = (&l.lines[i].text, l.sung(i, pos));
+    let rtl = text.chars().any(|c| ('\u{590}'..='\u{8ff}').contains(&c));
+    if sung >= text.len() || rtl || ui.p.text_width(text, size, true) > w {
+        ui.label(text, x, cy, size, true, th.text, Some(w), Align::Left);
+        return;
+    }
+    ui.label(text, x, cy, size, true, th.dim, Some(w), Align::Left);
+    ui.label(&text[..sung], x, cy, size, true, th.text, Some(w), Align::Left);
+}
+
+/// What there is to say when there are no words.
+fn no_words(s: Option<&State>) -> &'static str {
+    match s {
+        Some(State::Busy) => t("lyrics.busy"),
+        Some(State::Failed(_)) => t("lyrics.failed"),
+        _ => t("lyrics.none"),
+    }
+}
+
 impl Music {
+    /// Seconds since the last frame, while it plays.
+    fn passed(&mut self, m: &MediaInfo, now: Instant) -> f32 {
+        let since = self.turning.filter(|_| m.playing).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
+        self.turning = m.playing.then_some(now);
+        since.min(1.0)
+    }
+
+    fn draw_cassette(&mut self, ui: &mut Ui<Action>, cx: &Cx, m: &MediaInfo, area: Rect) {
+        let th = *ui.theme;
+        let at = parts(cx, area);
+        let now = m.position_now(cx.now);
+        let pos = self.held(m).map_or(now, |f| f as f64 * m.length);
+        let part = if m.length > 0.0 { (pos / m.length) as f32 } else { 0.0 };
+        let passed = self.passed(m, cx.now);
+        self.shown = Shown::of(cx, m, pos);
+        self.cassette.draw(ui, m, part, passed, at.tape);
+        let r = at.left;
+        ui.label(&m.title, r.x, r.y + 12.0, 13.0, true, th.text, Some(r.w), Align::Left);
+        ui.label(&artist(m), r.x, r.y + 34.0, 10.0, false, th.dim, Some(r.w), Align::Left);
+        if m.length > 0.0 {
+            // on a light background the cover's colour would be too pale
+            let c = if th.text.0 > 0.5 { self.cassette.colour(Some(m)) } else { th.accents.music };
+            Cassette::blocks(ui, Rect::new(r.x, r.y + 54.0, r.w, 12.0), pos, m.length, c, m.can_seek);
+        }
+        let sound = cx.volume.filter(|_| at.words.is_none());
+        let w = if sound.is_some() { r.w - 118.0 } else { r.w };
+        Cassette::keys(ui, m, r.x, r.y + 98.0, w);
+        if let Some(v) = sound {
+            volume(ui, v, r.x + r.w, r.y + 116.0);
+        }
+        let Some(r) = at.words else { return };
+        ui.p.round_rect(r.x - 10.0, r.y + 10.0, 1.0, r.h - 20.0, 0.0, th.faint, ui.a);
+        let Some(State::Found(l)) = cx.words() else {
+            ui.p.text_block(no_words(cx.words()), r.x + 6.0, r.y + r.h / 2.0 - 16.0, r.w - 8.0, 3, 9.5, false, th.dim, ui.a);
+            return;
+        };
+        let current = l.line_at(pos);
+        let first = current.unwrap_or(0) as isize - 1;
+        for k in 0..LINES as isize {
+            let Some(i) = usize::try_from(first + k).ok().filter(|i| *i < l.lines.len()) else { continue };
+            let cy = r.y + 24.0 + 32.0 * k as f32;
+            if current == Some(i) {
+                line(ui, l, i, pos, r.x + 6.0, cy, 11.0, r.w - 8.0);
+            } else {
+                ui.label(&l.lines[i].text, r.x + 6.0, cy, 9.5, false, th.dim, Some(r.w - 8.0), Align::Left);
+            }
+        }
+    }
+
     /// The place the handle is held at, if that was in this song.
     fn held(&self, m: &MediaInfo) -> Option<f32> {
         self.held.as_ref().filter(|(_, title, artist)| m.can_seek && *title == m.title && *artist == m.artist).map(|h| h.0)
     }
 
     fn draw_record(&mut self, ui: &mut Ui<Action>, m: &MediaInfo, now: Instant, (cx, cy): (f32, f32)) {
-        if let Some(t) = self.turning.filter(|_| m.playing) {
-            self.angle = (self.angle + now.saturating_duration_since(t).as_secs_f32() * 360.0 / TURN) % 360.0;
-        }
-        self.turning = m.playing.then_some(now);
+        self.angle = (self.angle + self.passed(m, now) * 360.0 / TURN) % 360.0;
         let px = (RECORD * ui.p.scale).round().max(1.0) as u32;
         if !self.record.as_ref().is_some_and(|r| r.fits(px, &m.art)) {
             self.record = Record::draw(px, m.art.clone(), ui.p.text);
@@ -113,12 +227,27 @@ impl Page for Music {
         PageId::Music
     }
 
+    fn size(&self, cx: &Cx) -> (f32, f32) {
+        if cx.cassette && cx.lyrics.on && cx.media.is_some() { WIDE } else { PAGE }
+    }
+
+    fn largest(&self, _cx: &Cx) -> (f32, f32) {
+        WIDE
+    }
+
+    fn tint(&mut self, cx: &Cx) -> Option<Rgb> {
+        (cx.cassette && cx.media.is_some()).then(|| self.cassette.colour(cx.media.as_ref()))
+    }
+
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
         let accent = ui.theme.accents.music;
         let Some(m) = &cx.media else {
             empty(ui, area, Icon::Note, accent, t("music.none"), t("music.none_hint"));
             return;
         };
+        if cx.cassette {
+            return self.draw_cassette(ui, cx, m, area);
+        }
         let (text, dim) = (ui.theme.text, ui.theme.dim);
         let at = places(cx.vinyl, area);
         let top = at.top;
@@ -133,8 +262,7 @@ impl Page for Music {
         }
         let (l, r) = (at.left, area.x + area.w);
         ui.label(&m.title, l, top + 16.0, 14.0, true, text, Some(r - l), Align::Left);
-        let sub = if m.artist.is_empty() { capitalize(&m.app) } else { m.artist.clone() };
-        ui.label(&sub, l, top + 41.0, 10.5, false, dim, Some(r - l), Align::Left);
+        ui.label(&artist(m), l, top + 41.0, 10.5, false, dim, Some(r - l), Align::Left);
         let cy = top + 71.0;
         if m.length > 0.0 {
             let now = m.position_now(cx.now);
@@ -150,11 +278,15 @@ impl Page for Music {
         ui.icon_button(Icon::Previous, mid - 58.0, cy, 36.0, None, t("music.previous"), m.can_prev.then_some(Action::Media(MediaCmd::Previous)));
         ui.icon_button(play.0, mid, cy, 44.0, None, play.1, Some(Action::Media(MediaCmd::PlayPause)));
         ui.icon_button(Icon::Next, mid + 58.0, cy, 36.0, None, t("music.next"), m.can_next.then_some(Action::Media(MediaCmd::Next)));
-        if let Some((level, muted)) = cx.volume {
-            let name = if muted { t("music.unmute") } else { t("music.mute") };
-            ui.icon_button(Icon::speaker(level as f64 * 100.0, muted), r - 92.0, cy, 28.0, None, name, Some(Action::Mute(!muted)));
-            let shown = if muted { 0.0 } else { level };
-            ui.slider(Rect::new(r - 72.0, cy - 4.0, 72.0, 8.0), Axis::Horizontal, shown, None, text, t("music.volume"), Action::Volume);
+        if let Some(v) = cx.volume {
+            volume(ui, v, r, cy);
+        }
+        // one line of the song's words, when there are any
+        if let Some(State::Found(words)) = cx.words() {
+            let pos = self.held(m).map_or(m.position_now(cx.now), |f| f as f64 * m.length);
+            if let Some(i) = words.line_at(pos) {
+                line(ui, words, i, pos, l, top + 146.0, 9.5, r - l);
+            }
         }
     }
 
@@ -180,10 +312,18 @@ impl Page for Music {
     }
 
     fn header_from(&self, cx: &Cx) -> Option<f32> {
-        (cx.vinyl && cx.media.is_some()).then_some(44.0 + RECORD)
+        (cx.vinyl && !cx.cassette && cx.media.is_some()).then_some(44.0 + RECORD)
     }
 
     fn moving_parts(&self, cx: &Cx, area: Rect) -> Vec<Rect> {
+        if cx.cassette {
+            let p = parts(cx, area);
+            let more = |r: Rect, by: f32| Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by);
+            let row = Rect::new(p.left.x - 2.0, p.left.y + 52.0, p.left.w + 4.0, 34.0);
+            let next = cx.media.as_ref().map(|m| Shown::of(cx, m, self.held(m).map_or(m.position_now(cx.now), |f| f as f64 * m.length)));
+            let (times, words) = next.map_or((true, true), |n| (n.row != self.shown.row, n.words != self.shown.words));
+            return [Some(more(cassette::window(p.tape), 1.0)), times.then_some(row), p.words.filter(|_| words)].into_iter().flatten().collect();
+        }
         // the row with the times and the wave, and the record
         let at = places(cx.vinyl, area);
         let mut parts = vec![Rect::new(at.left - 2.0, at.top + 61.0, area.x + area.w - at.left + 4.0, 20.0)];
@@ -191,13 +331,30 @@ impl Page for Music {
             let half = RECORD / 2.0 + 1.0;
             parts.push(Rect::new(at.record.0 - half, at.record.1 - half, 2.0 * half, 2.0 * half));
         }
+        if let Some(State::Found(_)) = cx.words() {
+            parts.push(Rect::new(at.left - 2.0, at.top + 134.0, area.x + area.w - at.left + 4.0, 24.0));
+        }
         parts
     }
 
     fn frame_every(&self, cx: &Cx) -> Option<Duration> {
-        let moves = cx.media.as_ref().is_some_and(|m| m.playing && (cx.vinyl || m.length > 0.0));
+        let moves = cx.media.as_ref().is_some_and(|m| m.playing && (cx.vinyl || cx.cassette || m.length > 0.0));
         moves.then_some(Duration::from_millis(50))
     }
+}
+
+/// Who plays it, else the program.
+fn artist(m: &MediaInfo) -> String {
+    if m.artist.is_empty() { capitalize(&m.app) } else { m.artist.clone() }
+}
+
+/// The volume with its right end at `r`.
+fn volume(ui: &mut Ui<Action>, (level, muted): (f32, bool), r: f32, cy: f32) {
+    let text = ui.theme.text;
+    let name = if muted { t("music.unmute") } else { t("music.mute") };
+    ui.icon_button(Icon::speaker(level as f64 * 100.0, muted), r - 92.0, cy, 28.0, None, name, Some(Action::Mute(!muted)));
+    let shown = if muted { 0.0 } else { level };
+    ui.slider(Rect::new(r - 72.0, cy - 4.0, 72.0, 8.0), Axis::Horizontal, shown, None, text, t("music.volume"), Action::Volume);
 }
 
 fn capitalize(s: &str) -> String {

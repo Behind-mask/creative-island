@@ -6,7 +6,7 @@ is going on:
 
 | | |
 |---|---|
-| **Music and videos** | the cover and little bouncing bars while something plays (Spotify, browsers, VLC…); opened, a turning record, a progress bar you can drag, and the volume |
+| **Music and videos** | the cover and little bouncing bars while something plays (Spotify, browsers, VLC…); opened, a turning record or a cassette, the song's words if you like, a progress bar you can drag, and the volume |
 | **Timer** | a countdown in the pill, a chime when it's done; any length, and you can pause it |
 | **Pomodoro** | focus rounds with breaks in between, going on by themselves |
 | **Volume and brightness** | a level bar in the pill when you change them |
@@ -20,15 +20,20 @@ arrows, the dots or the wheel. On a touch screen, swipe left or right to turn th
 | | |
 |---|---|
 | **Home** | *Daily*: music, the next days, the weather and water. *Work*: processor, memory and tasks instead of the last two |
-| **Music** | what's playing, with a progress bar to drag and the volume |
+| **Music** | what's playing, as a record, a cover or a cassette, with a progress bar to drag and the volume |
 | **Focus** | a timer, a Pomodoro cycle and a stopwatch; they go on after a restart |
 | **Water** | today's glasses, your goal and the last seven days |
+| **Shelf** | drop files on the pill and drag them out again later, somewhere else; what you copied lately; files to and from your phone |
 | **Tasks** | a to-do list with start and due times, and **Focus** to begin a Pomodoro on one |
 | **Calendar** | a month and what is on each day, from calendar links and `.ics` files, with your tasks |
 | **Prayer** | the next of the five prayers with a countdown, and the day's times |
+| **Finance** | what you earned and spent this month; type "coffee 25k" and it's sorted in |
 | **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, lock, sleep, the brightness of your screens and the volume. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
 | **Reminder** | a note and a picture of your own that come back every so many minutes |
 | **Weather** | now and the next days, for your city and up to five more with a star |
+
+The magnifying glass opens **Ask**: sums and small orders ("volume 40") right away, and questions
+for Gemini, OpenAI, Claude or OpenRouter with a key of your own.
 
 Move away and it closes again. Everywhere else, clicks go straight through to the windows
 underneath.
@@ -135,6 +140,44 @@ For other countries there is no official source here: write the five times yours
 the page). You can do that in Indonesia and Malaysia, too. In Malaysia the app guesses the zone
 from the district; the arrows beside it choose another one of the state.
 
+### Lyrics
+
+Off at first, because the song's name has to leave your computer for them. Turn on
+**Settings → Music and sound → Show lyrics**. Then, while the Music page is open:
+
+| Service | What it gets | When |
+|---|---|---|
+| [LRCLIB](https://lrclib.net) | title, artist and length of the song that plays | once per song |
+| [NetEase](https://music.163.com) | title and artist | only when LRCLIB has none or can't be reached; can be turned off |
+
+### Ask
+
+Some things it does by itself, without a key and without the network, in all seven languages:
+sums that end in `=` (`12*7=`), `open Spotify`, `volume 40`, `timer 10 minutes`, `pause`, `next`.
+
+Everything else goes to the service you choose in **Settings → Ask**: Google Gemini, OpenAI, Claude or
+OpenRouter. You need your own key and the service may charge you. Copy the key and press
+**Paste key**; it is kept in your system's key store (Windows Credential Manager, or the
+keyring of your desktop), never in the settings file. The service gets your question, today's date and
+up to six earlier questions and answers of the same conversation, and nothing before you ask. When an
+answer suggests a task or an event, it is only saved when you click it.
+
+### Shelf, clipboard and phone
+
+The shelf remembers where files are; it doesn't copy them. **Clipboard history** is off until you turn it
+on. It is kept in memory only and is gone when the app quits; what password managers mark as secret
+is left out.
+
+**Phone** shows a code to scan with the phone's camera. The phone then sends files to your
+*Downloads* folder, or takes those on the shelf when you choose **Send**. Both must be in the same
+network. The app only listens there while that page is open, for ten minutes at most, and only the
+address in the code works. The connection is not encrypted, so don't use it in a network you don't trust.
+
+### Finance
+
+Everything stays in a file on your computer, and **CSV** saves the list for a spreadsheet. The currency
+follows your language unless you choose one. On Windows you can also speak an entry.
+
 ### Settings
 
 **Settings…** opens a window with everything the app can be told: language, theme, how the pill
@@ -161,6 +204,8 @@ The window keeps the settings in a small text file, which you can also edit by h
   "language": "system",
   "show_media": true,
   "music_look": "vinyl",
+  "lyrics": false,
+  "lyrics_backup": true,
   "show_volume": true,
   "show_brightness": true,
   "show_battery": true,
@@ -194,10 +239,14 @@ The window keeps the settings in a small text file, which you can also edit by h
   "prayer_sound": "tone",
   "home_layout": "daily",
   "open_on": "hover",
-  "page_order": ["home", "music", "focus", "water", "tasks", "calendar", "prayer", "reminder", "weather"],
+  "page_order": ["home", "music", "focus", "water", "shelf", "tasks", "calendar", "prayer", "finance", "reminder", "weather"],
   "hidden_pages": [],
   "open_last_page": false,
-  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "" }
+  "ask_provider": "gemini",
+  "ask_models": {},
+  "clipboard_history": false,
+  "currency": "auto",
+  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "" }
 }
 ```
 
@@ -212,7 +261,11 @@ in seconds. Over a full-screen program the pill is hidden, and with `glances` it
 the battery or a running timer for a moment every ten minutes (not with `hidden`).
 
 `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
-a turning record) or `cover`.
+a turning record), `cover` or `cassette`. `lyrics` shows the song's words, and `lyrics_backup` lets it
+ask NetEase as well.
+
+`ask_provider` is `gemini`, `openai`, `claude` or `openrouter`. `ask_models` chooses other models than the
+usual ones, for example `{ "claude": "claude-sonnet-5-6" }`. `currency` is `auto` or a code such as `EUR`.
 
 `water_goal` and `water_glass` are in millilitres, `water_every` in minutes. `active_from` and
 `active_to` are the hours in which water and your own note may remind you (22.5 is half past
@@ -224,7 +277,7 @@ ten in the evening). `prayer_before` reminds so many minutes early as well (0: n
 page you used last.
 
 `shortcuts` work in any program: `toggle_pin` keeps the notch open until you press it again,
-`open_notch` opens and closes it. Leave one empty (`""`) to turn it off. They need Ctrl, Alt or
+`open_notch` opens and closes it, `ask` opens Ask. Leave one empty (`""`) to turn it off. They need Ctrl, Alt or
 Super, or an F key.
 
 `battery_low` is the percentage for the low-battery warning, which comes
@@ -232,7 +285,7 @@ once more at half of it (0 turns it off). `timer_minutes` are the timer lengths 
 pill (as many as fit) and the menu; the `pomodoro_` settings are in minutes, and
 `pomodoro_rounds` is how many focus rounds come before the long break.
 
-What you write on the pages (tasks, water, the note, your cities, imported calendars) is kept in
+What you write on the pages (tasks, water, the note, your cities, imported calendars, money, the list of the shelf) is kept in
 `~/.local/share/creative-island` (Linux) or `%LOCALAPPDATA%\creative-island` (Windows).
 
 ### From scripts
@@ -247,7 +300,7 @@ Also `--pause-timer` (again to go on), `--cancel-timer`, `--pomodoro`, `--skip` 
 Pomodoro step), `--level volume 40` (or `brightness`), `--announce "Title" "Text"`
 (add `--icon wifi` and `--color "#30d158"` for a different icon and colour: `battery`,
 `battery-charging`, `bluetooth`, `wifi`, `wifi-off`, `calendar`, `alarm`, `music`),
-`--pin` (keep the notch open, or no longer), `--settings`, `--quit` and `--help`.
+`--pin` (keep the notch open, or no longer), `--ask`, `--settings`, `--quit` and `--help`.
 
 Other programs can skip starting a copy: they connect to `127.0.0.1:48651`, send one line of
 tab-separated fields (for example `announce`, title, text, icon, colour) and get the line
@@ -293,6 +346,13 @@ src/pages/        the pages of the opened notch, one file each
 src/ui/           the controls they are made of
 src/focus.rs, water.rs, tasks.rs, note.rs, weather.rs, place.rs, prayer.rs
                   what the pages know (no drawing)
+src/finance.rs, shelf.rs, clipboard.rs, lyrics.rs
+                  the same for money, files, copies and the song's words
+src/ask/          one file per service that answers questions
+src/commands.rs, apps.rs   what Ask does by itself
+src/transfer.rs, transfer.html   files to and from the phone: a small web server
+src/speech.rs     speaking instead of typing (Windows)
+src/secrets.rs    keys, in the system's key store
 src/remind.rs     when to remind of what
 src/online.rs, net.rs    questions for web services (curl)
 src/store.rs      files in the data folder
@@ -325,6 +385,9 @@ src/ipc.rs        one copy at a time, commands from the command line (local port
   or a phone connects by itself when you use it, and the list says so. Devices are removed in the
   system's settings.
 - On **Linux** the lists need NetworkManager and BlueZ; without them there are only the switches.
+- **Speaking** instead of typing works on Windows only; Linux has no such service.
+- **Dragging out of the shelf** on Linux works to programs that take XDND drags, as file managers do.
+- **Ask on Linux** needs a keyring (GNOME Keyring, KWallet) for the key.
 - **Windows' own volume and brightness popup** is kept out of sight, because the pill shows the
   level. This was made for Windows 11; on Windows 10 both show. Turn off **Show volume changes**
   and **Show brightness changes** to have it back; with only one of them off, it comes a moment

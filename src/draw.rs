@@ -1316,6 +1316,11 @@ impl Painter<'_> {
         }
     }
 
+    /// The lines a text takes at this size and width.
+    pub fn lines(&mut self, s: &str, w: f32, size: f32) -> Vec<String> {
+        self.wrapped(s, w, usize::MAX, size)
+    }
+
     /// Until `pop_clip`, paint only inside this rounded rectangle (and any clip around it).
     /// Each one is a mask the size of the window: for a few places, not for every row.
     pub fn push_clip(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
