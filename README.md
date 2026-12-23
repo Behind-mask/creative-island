@@ -11,7 +11,7 @@ is going on:
 | **Pomodoro** | focus rounds with breaks in between, going on by themselves |
 | **Volume and brightness** | a level bar in the pill when you change them |
 | **Battery** | the level when you plug in or unplug the charger, and a warning when it runs low |
-| **Meetings** | your next meeting from a calendar link, with a **Join** button for Zoom, Teams, Meet… |
+| **Meetings** | your next meeting from a calendar link: a bar fills up in the ten minutes before it, then a **Join** button for Zoom, Teams, Meet… |
 | **Reminders** | to drink water, of a note of your own, of tasks and of prayer times, with buttons to answer them |
 
 Rest the pointer on the pill (or tap it) and it opens on one of its pages. Turn them with the

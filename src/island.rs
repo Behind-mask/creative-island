@@ -6,7 +6,8 @@
 //! something is going on:
 //!   - music or a video playing: the cover on the left, moving bars on the right
 //!   - a timer you started (counts down; chimes when it is done), or the Pomodoro cycle
-//!   - a meeting from your calendar starting within 10 minutes (Join when it has a link)
+//!   - a meeting from your calendar starting within 10 minutes: a bar that is full when it begins
+//!     (then Join, when it has a link)
 //!   - the volume or the brightness changing (a level bar in the pill)
 //!   - the charger going in or out, and the battery running low
 //! Rest the pointer on the pill (or tap it) and it opens, flush with the top of the screen:
@@ -53,6 +54,7 @@ const DRAG: f32 = 8.0; // a file moved this far is dragged out
 const SWIPE: f32 = 40.0; // a finger that goes this far turns the page
 const DONE_SHOWN: Duration = Duration::from_secs(60);
 const MEETING_SOON: f64 = 10.0 * 60.0;
+const MEETING_TICK: Duration = Duration::from_secs(2); // its bar grows by less than a pixel
 const WHEEL_REST: Duration = Duration::from_millis(250); // one page per turn of the wheel
 
 pub fn unix_now() -> f64 {
@@ -360,7 +362,7 @@ impl Island {
         if !self.open_last_page {
             let fits = if self.cx.timer.busy() {
                 Some(PageId::Focus)
-            } else if self.meeting().1 {
+            } else if self.meeting().is_some() {
                 Some(PageId::Calendar)
             } else if self.cx.playing() {
                 Some(PageId::Music)
@@ -627,11 +629,10 @@ impl Island {
         unix_now()
     }
 
-    /// (the next meeting, whether it is starting about now)
-    fn meeting(&self) -> (Option<&Meeting>, bool) {
+    /// The meeting that starts soon or has just begun (one that goes on for longer doesn't hide the next).
+    fn meeting(&self) -> Option<&Meeting> {
         let t = self.cx.time;
-        let e = self.cx.upcoming().next();
-        (e, e.is_some_and(|e| e.start - MEETING_SOON <= t && t < e.end.min(e.start + 600.0)))
+        self.cx.upcoming().find(|e| e.start - MEETING_SOON <= t && t < e.end.min(e.start + 600.0))
     }
 
     // -- what other parts of the app hand over ---------------------------
@@ -745,7 +746,7 @@ impl Island {
             return (Some(Mode::Open), (w, h));
         }
         let timer = &self.cx.timer;
-        let live = timer.busy() || self.meeting().1 || self.cx.playing();
+        let live = timer.busy() || self.meeting().is_some() || self.cx.playing();
         if live && !self.fullscreen {
             return (Some(Mode::Live), COMPACT);
         }
@@ -768,6 +769,7 @@ impl Island {
             Some(Mode::Hud) => Some(Duration::from_millis(250)),
             Some(Mode::Idle) => self.idle.frame_every(),
             _ if self.cx.timer.end().is_some() || self.cx.timer.stopwatch.running() => Some(focus::TICK),
+            Some(Mode::Live) if self.meeting().is_some() => Some(MEETING_TICK),
             Some(Mode::Live) if self.cx.playing() => Some(Duration::from_millis(100)),
             _ => None,
         }
@@ -1567,20 +1569,26 @@ impl Island {
 
     fn draw_live(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
         let (now, th) = (self.cx.time, &self.theme);
-        let (e, meeting_live) = self.meeting();
         let (l, r, cy) = (x + 9.0, x + w - 11.0, y + h / 2.0);
         if self.cx.timer.done.is_some() {
             p.icon(Icon::Alarm, l, cy - 8.0, 16.0, th.alarm, a);
             p.text(t("timer.done"), r, cy - 8.0, 10.0, true, th.alarm, a, None, Align::Right);
-        } else if let (true, Some(e)) = (meeting_live, e) {
+        } else if let Some(e) = self.meeting() {
             p.icon(Icon::Calendar, l, cy - 8.0, 16.0, th.info, a);
-            if now >= e.start {
-                let label = if e.link.is_empty() { t("meeting.now") } else { t("meeting.join") };
-                p.text(label, r, cy - 8.0, 10.0, true, th.good, a, None, Align::Right);
-            } else {
-                let mins = ((e.start - now) / 60.0).ceil() as i64;
-                p.text(&tf("meeting.in_min", &[("m", &mins.to_string())]), r, cy - 8.0, 10.0, true, th.text, a, None, Align::Right);
-            }
+            let begun = now >= e.start;
+            let soon = |mins: i64| tf("meeting.in_min", &[("m", &mins.to_string())]);
+            let (label, rgb) = match () {
+                _ if !begun => (soon(((e.start - now) / 60.0).ceil() as i64), th.text),
+                _ if e.link.is_empty() => (t("meeting.now").to_string(), th.good),
+                _ => (t("meeting.join").to_string(), th.good),
+            };
+            let lw = p.text(&label, r, cy - 8.0, 10.0, true, rgb, a, None, Align::Right);
+            // the way to its start; as long at 9 minutes as at 10
+            let bx = l + 25.0;
+            let bw = r - lw.max(p.text_width(&soon(10), 10.0, true)) - 10.0 - bx;
+            let done = (1.0 - (e.start - now) / MEETING_SOON).clamp(0.0, 1.0) as f32;
+            p.round_rect(bx, cy - 2.5, bw, 5.0, 2.5, th.text, 0.22 * a);
+            p.round_rect(bx, cy - 2.5, (bw * done).max(5.0), 5.0, 2.5, if begun { th.good } else { th.info }, a);
         } else if let Some(left) = self.cx.timer.left(self.cx.now) {
             let (icon, rgb) = self.timer_look();
             p.icon(icon, l, cy - 8.0, 16.0, rgb, a);
