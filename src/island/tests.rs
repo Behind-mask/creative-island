@@ -395,8 +395,9 @@ fn control_center_asks_before_cutting_the_connection() {
     r.open();
     r.i.go(PageId::Control);
     r.ms(400);
-    assert!(r.i.wants_control() && !r.i.wants_control());
     let labels = |r: &Run| r.i.hits.iter().map(|h| h.label.clone()).collect::<Vec<_>>();
+    r.i.control(crate::control::State::default());
+    r.ms(50);
     assert!(labels(&r).contains(&"Lock".into()) && !labels(&r).contains(&"Wi-Fi".into()), "what is not there is left out");
     r.i.control(crate::control::tests::state());
     r.ms(50);
@@ -742,6 +743,38 @@ fn a_brightness_key_moves_the_slider_instead_of_covering_the_page() {
     assert!(r.i.hud.is_none(), "turned off in the settings");
     r.i.brightness(40.0, true);
     assert!(r.i.hud.is_some());
+}
+
+/// Before the first answer the page shows where everything is going to be; nothing jumps.
+#[test]
+fn control_center_never_opens_half_empty() {
+    let mut r = Run::new(Island::new());
+    r.i.volume(40.0, false, false);
+    assert!(!r.i.wants_control(), "nothing is looked at while it is closed");
+    r.open();
+    assert_ne!(r.i.page(), PageId::Control);
+    assert!(r.i.wants_control() && !r.i.wants_control(), "once, before the page is opened");
+    r.i.go(PageId::Control);
+    r.ms(400);
+    let find = |r: &Run, l: &str| r.i.hits.iter().find(|h| h.label == l).map(|h| h.rect);
+    let volume = find(&r, "Volume").expect("known from the start");
+    for l in ["Lock", "Sleep", "Wi-Fi", "Brightness"] {
+        assert_eq!(find(&r, l), None, "{l} can't be pressed yet");
+    }
+    // its places are taken: the picture is not bare where the tiles come
+    let waiting = r.draw();
+    let mut s = crate::control::tests::state();
+    s.screens.truncate(1);
+    r.i.control(s);
+    r.ms(50);
+    assert_eq!(find(&r, "Volume"), Some(volume));
+    let empty = { r.i.go(PageId::Water); r.ms(400); r.i.go(PageId::Control); r.ms(400); r.draw() };
+    let bare = waiting.pixel(20, 100).unwrap();
+    for l in ["Lock", "Sleep", "Airplane mode", "Brightness"] {
+        let b = find(&r, l).unwrap();
+        let (x, y) = ((b.x + 12.0) as u32, (b.y + b.h / 2.0) as u32);
+        assert!(waiting.pixel(x, y).unwrap() != bare && empty.pixel(x, y).unwrap() != bare, "{l}");
+    }
 }
 
 /// The ring beside "Searching": smooth, and only its own place is painted again.

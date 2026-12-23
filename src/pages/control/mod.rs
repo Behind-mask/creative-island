@@ -239,6 +239,34 @@ impl Control {
         ui.click(r, name, Action::Control(d));
     }
 
+    /// The overview before the first answer: everything has its place already, so that nothing
+    /// jumps when it comes.
+    fn draw_ghosts(&self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
+        const ONE: f32 = 92.0;
+        let th = *ui.theme;
+        let mut ghost = |x: f32, y: f32, w: f32, h: f32, round: f32| {
+            ui.p.round_rect(x, y, w, h, round, th.control, 0.45 * ui.a);
+        };
+        let left = area.w - 2.0 * (ONE + GAP);
+        let (big, two, three) = (area.h - SMALL_H - GAP, (left - GAP) / 2.0, (left - 2.0 * GAP) / 3.0);
+        for i in 0..2 {
+            ghost(area.x + i as f32 * (two + GAP), area.y, two, big, 26.0);
+        }
+        for i in 0..3 {
+            ghost(area.x + i as f32 * (three + GAP), area.y + big + GAP, three, SMALL_H, 22.0);
+        }
+        ghost(area.x + left + GAP, area.y, ONE, area.h, 26.0);
+        let last = Rect::new(area.x + area.w - ONE, area.y, ONE, area.h);
+        // (the volume is known from the start)
+        match levels(cx).iter().find(|l| l.screen.is_none()) {
+            Some(volume) => draw_level(ui, last, volume),
+            None => ghost(last.x, last.y, last.w, last.h, 26.0),
+        }
+        for i in 0..2 {
+            ui.p.circle(area.x + i as f32 * (two + GAP) + 38.0, area.y + 38.0, 24.0, th.faint, 0.45 * ui.a);
+        }
+    }
+
     fn draw_overview(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
         let levels = levels(cx);
         let n = levels.len() as f32;
@@ -458,6 +486,7 @@ impl Page for Control {
         bluetooth::settle(self, cx);
         match cx.control.open.and_then(|k| side(cx, k)) {
             Some(s) => self.draw_details(ui, cx, area, &s),
+            None if !cx.control.known => self.draw_ghosts(ui, cx, area),
             None => self.draw_overview(ui, cx, area),
         }
     }

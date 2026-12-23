@@ -1,6 +1,6 @@
 //! What the Control Center sees and changes: the screens' brightness, the radios, locking and
 //! sleeping. One thread does it, because some answers take their time (a monitor on a cable,
-//! a radio that starts); it is only started when the page is opened for the first time.
+//! a radio that starts); it is only started when the notch is opened for the first time.
 //! Networks and devices (`wifi`, `bluetooth`) have threads of their own.
 
 pub mod bluetooth;
@@ -87,6 +87,8 @@ pub struct Controls {
     pub open: Option<Kind>,
     pub wifi: wifi::Nearby,
     pub bluetooth: bluetooth::Nearby,
+    /// There was an answer: `state` is not only the empty beginning.
+    pub known: bool,
     asked: Option<Instant>,
     changed: Option<Instant>,
     /// A radio was switched on, and has not said yet that it is.
@@ -94,6 +96,11 @@ pub struct Controls {
 }
 
 impl Controls {
+    /// Time for the first look, so that the page has something to show when it is opened?
+    pub fn first(&mut self, now: Instant) -> bool {
+        self.asked.is_none() && self.due(now)
+    }
+
     /// Time to look again? Says so once.
     pub fn due(&mut self, now: Instant) -> bool {
         let due = self.asked.is_none_or(|t| now >= t + LOOK_EVERY);
@@ -109,7 +116,7 @@ impl Controls {
 
     /// What the thread has found.
     pub fn answer(&mut self, now: Instant, new: State) {
-        self.starting = false;
+        (self.starting, self.known) = (false, true);
         let old = std::mem::replace(&mut self.state, new);
         if self.settling(now) {
             // a slider that is being moved is ahead of its screen
@@ -223,17 +230,39 @@ fn prepare_thread() {
     }
 }
 
-fn look() -> State {
-    let radios = radio::look();
+/// What was there the last time: something that is missing now is looked for once more.
+#[derive(Default)]
+struct Last {
+    radios: Option<Radios>,
+    own_screen: bool,
+}
+
+fn look(last: &mut Last) -> State {
+    // (side by side: the screens take the longest)
+    let had = last.own_screen;
+    let screens = std::thread::spawn(move || {
+        prepare_thread();
+        let own = |all: &[Screen]| all.iter().any(|s| s.built_in);
+        let found = brightness::look();
+        if had && !own(&found) {
+            std::thread::sleep(Duration::from_millis(250));
+            return brightness::look();
+        }
+        found
+    });
+    last.radios = radio::look_well(last.radios.as_ref());
+    let radios = last.radios.clone().unwrap_or_default();
     let (wifi, bluetooth) = (radios.wifi == Some(true), radios.bluetooth == Some(true));
-    State {
-        screens: brightness::look(),
+    let state = State {
         can_sleep: power::can_sleep(),
         network: wifi.then(wifi::current).flatten(),
         devices: if bluetooth { bluetooth::connected() } else { Vec::new() },
         lists: lists(&radios),
+        screens: screens.join().unwrap_or_default(),
         radios,
-    }
+    };
+    last.own_screen = state.screens.iter().any(|s| s.built_in);
+    state
 }
 
 #[cfg(windows)]
@@ -251,7 +280,7 @@ pub fn start(tx: Tx) -> Sender<Ask> {
     let (send, recv) = channel::<Ask>();
     let _ = std::thread::Builder::new().name("control".into()).spawn(move || {
         prepare_thread();
-        let mut before = None;
+        let (mut before, mut last) = (None, Last::default());
         while let Ok(first) = recv.recv() {
             let mut error = None;
             for ask in thin_out(std::iter::once(first).chain(recv.try_iter()).collect()) {
@@ -262,7 +291,7 @@ pub fn start(tx: Tx) -> Sender<Ask> {
                     Do::Bluetooth(on) => radio::set(Kind::Bluetooth, on),
                     Do::Airplane(on) => {
                         // (each of them, also when one fails)
-                        let all = airplane(on, &radio::look(), &mut before).into_iter().map(|(k, on)| radio::set(k, on));
+                        let all = airplane(on, &radio::look_well(last.radios.as_ref()).unwrap_or_default(), &mut before).into_iter().map(|(k, on)| radio::set(k, on));
                         all.fold(Ok(()), |r, one| r.and(one))
                     }
                     Do::Lock => power::lock(),
@@ -270,7 +299,7 @@ pub fn start(tx: Tx) -> Sender<Ask> {
                 };
                 error = done.err().or(error);
             }
-            if tx.send_event(AppEvent::Control(look(), error)).is_err() {
+            if tx.send_event(AppEvent::Control(look(&mut last), error)).is_err() {
                 return;
             }
         }
@@ -383,7 +412,7 @@ pub mod tests {
     fn real_look() {
         prepare_thread();
         let t = Instant::now();
-        println!("{:#?} in {:?}", look(), t.elapsed());
+        println!("{:#?} in {:?}", look(&mut Last::default()), t.elapsed());
     }
 
     /// Switches Bluetooth over and back.
@@ -391,12 +420,12 @@ pub mod tests {
     #[ignore]
     fn real_bluetooth() {
         prepare_thread();
-        let was = radio::look().bluetooth.expect("no Bluetooth");
+        let was = radio::look().unwrap().bluetooth.expect("no Bluetooth");
         radio::set(Kind::Bluetooth, !was).unwrap();
         std::thread::sleep(Duration::from_secs(2));
-        let now = radio::look().bluetooth;
+        let now = radio::look().unwrap().bluetooth;
         radio::set(Kind::Bluetooth, was).unwrap();
         std::thread::sleep(Duration::from_secs(2));
-        assert_eq!((now, radio::look().bluetooth), (Some(!was), Some(was)));
+        assert_eq!((now, radio::look().unwrap().bluetooth), (Some(!was), Some(was)));
     }
 }

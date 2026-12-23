@@ -25,8 +25,28 @@ impl Radios {
     }
 }
 
-pub fn look() -> Radios {
+/// None: the system did not answer just now. That is not the same as having no radio.
+pub fn look() -> Option<Radios> {
     imp::look()
+}
+
+/// Look, and believe that a radio is gone only when it is still gone a moment later: a service
+/// that is busy or just starting leaves one out at times.
+pub fn look_well(last: Option<&Radios>) -> Option<Radios> {
+    steady(last, look, || std::thread::sleep(std::time::Duration::from_millis(250)))
+}
+
+fn steady(last: Option<&Radios>, mut look: impl FnMut() -> Option<Radios>, mut wait: impl FnMut()) -> Option<Radios> {
+    let lacks = |r: &Radios| last.is_some_and(|l| (l.wifi.is_some() && r.wifi.is_none()) || (l.bluetooth.is_some() && r.bluetooth.is_none()));
+    let mut found = look();
+    for _ in 0..2 {
+        if found.as_ref().is_some_and(|r| !lacks(r)) {
+            break;
+        }
+        wait();
+        found = look().or(found);
+    }
+    found.or(last.cloned())
 }
 
 pub fn set(k: Kind, on: bool) -> Result<(), String> {
@@ -61,15 +81,15 @@ mod imp {
         Ok(false)
     }
 
-    pub fn look() -> Radios {
-        let radios = all().unwrap_or_default();
+    pub fn look() -> Option<Radios> {
+        let radios = all().ok()?;
         let on = |k| {
             let mut found = radios.iter().filter(|r| is(r, k)).peekable();
             found.peek()?;
             Some(found.any(|r| r.State().is_ok_and(|s| s == RadioState::On)))
         };
         // (when it can't be told, better ask once too often)
-        Radios { wifi: on(Kind::Wifi), bluetooth: on(Kind::Bluetooth), wifi_used: wifi_used().unwrap_or(true) }
+        Some(Radios { wifi: on(Kind::Wifi), bluetooth: on(Kind::Bluetooth), wifi_used: wifi_used().unwrap_or(true) })
     }
 
     pub fn set(k: Kind, on: bool) -> Result<(), String> {
@@ -123,8 +143,8 @@ mod imp {
             .any(|d| d.join("wireless").exists() && text(&d.join("operstate")) == "up")
     }
 
-    pub fn look() -> Radios {
-        Radios { wifi_used: wifi_used(), ..read(Path::new("/sys/class/rfkill")) }
+    pub fn look() -> Option<Radios> {
+        Some(Radios { wifi_used: wifi_used(), ..read(Path::new("/sys/class/rfkill")) })
     }
 
     /// The kernel's `struct rfkill_event`: index, type, operation, soft block, hard block.
@@ -147,6 +167,24 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_answer_is_not_no_radio() {
+        let r = |wifi, bluetooth| Radios { wifi, bluetooth, wifi_used: false };
+        let both = r(Some(true), Some(false));
+        let run = |last: Option<&Radios>, answers: &[Option<Radios>]| {
+            let (mut n, mut waits) = (0, 0);
+            let found = steady(last, || { n += 1; answers[n - 1].clone() }, || waits += 1);
+            (found, waits)
+        };
+        assert_eq!(run(None, &[Some(both.clone())]), (Some(both.clone()), 0));
+        assert_eq!(run(None, &[None, Some(both.clone())]), (Some(both.clone()), 1), "asked again at once");
+        assert_eq!(run(Some(&both), &[None, None, None]), (Some(both.clone()), 2), "as it was last");
+        assert_eq!(run(None, &[None, None, None]), (None, 2));
+        let less = r(Some(true), None);
+        assert_eq!(run(Some(&both), &[Some(less.clone()), Some(both.clone())]), (Some(both.clone()), 1));
+        assert_eq!(run(Some(&both), &[Some(less.clone()), Some(less.clone()), Some(less.clone())]), (Some(less), 2), "really pulled out");
+    }
 
     #[test]
     fn airplane_mode_is_everything_off() {

@@ -430,9 +430,11 @@ impl Island {
         std::mem::take(&mut self.cx.asks)
     }
 
-    /// Time to look how the Control Center's switches stand: while it is open.
+    /// Time to look how the Control Center's switches stand: while it is open, and once before,
+    /// as soon as the notch is open.
     pub fn wants_control(&mut self) -> bool {
-        self.expanded && self.page == PageId::Control && self.cx.control.due(self.cx.now)
+        let (c, now) = (&mut self.cx.control, self.cx.now);
+        self.expanded && self.shown.contains(&PageId::Control) && if self.page == PageId::Control { c.due(now) } else { c.first(now) }
     }
 
     /// How they stand.
