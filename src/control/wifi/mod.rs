@@ -203,6 +203,8 @@ impl Nearby {
             News::Seen(list) => {
                 let new = self.list.as_ref() != Some(&list);
                 self.list = Some(list);
+                // (the network whose password was asked for again is gone)
+                self.hold &= self.fault.as_ref().is_none_or(|(ssid, _)| self.find(ssid).is_some());
                 new
             }
             News::Joined(ssid, result) => {

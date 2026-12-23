@@ -49,8 +49,9 @@ static TYPING: AtomicBool = AtomicBool::new(false);
 /// Which window was in front before.
 static BEFORE: AtomicIsize = AtomicIsize::new(0);
 
-fn set_ex_style(window: &Window, click_through: Option<bool>) {
-    let Some(h) = hwnd(window) else { return };
+/// Returns whether the window was not a layered one any more: then its picture is lost, too.
+fn set_ex_style(window: &Window, click_through: Option<bool>) -> bool {
+    let Some(h) = hwnd(window) else { return false };
     unsafe {
         let old = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let mut new = old | OURS;
@@ -65,6 +66,7 @@ fn set_ex_style(window: &Window, click_through: Option<bool>) {
         if new != old {
             SetWindowLongPtrW(h, GWL_EXSTYLE, new as isize);
         }
+        old & WS_EX_LAYERED.0 == 0
     }
 }
 
@@ -187,15 +189,15 @@ impl Presenter {
             }
             damage = (0, 0, w, h);
         }
+        if self.kind == Kind::Overlay && set_ex_style(&self.window, None) {
+            damage = (0, 0, w, h); // winit has rewritten the style
+        }
         let (x0, y0) = (damage.0.min(w) as usize, damage.1.min(h) as usize);
         let (x1, y1) = (damage.0.saturating_add(damage.2).min(w) as usize, damage.1.saturating_add(damage.3).min(h) as usize);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
         let Some(hwnd) = hwnd(&self.window) else { return };
-        if self.kind == Kind::Overlay {
-            set_ex_style(&self.window, None); // winit may have rewritten the style
-        }
         let n = (w * h * 4) as usize;
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, n) };
         // premultiplied BGRA for the DIB

@@ -495,7 +495,7 @@ impl Page for Control {
         let d = match a {
             Action::Control(d) if cx.control.cuts_off(d) => {
                 self.sure = Some(d);
-                self.form = None;
+                (self.form, cx.control.wifi.hold) = (None, false);
                 return None;
             }
             Action::Control(d) => d,
@@ -533,7 +533,8 @@ impl Page for Control {
     }
 
     fn holds(&self, cx: &Cx) -> bool {
-        bluetooth::asked(cx).is_some()
+        // (closing would call the pairing off)
+        bluetooth::asked(cx).is_some() || cx.control.bluetooth.pairing()
     }
 
     fn moving_parts(&self, cx: &Cx, _area: Rect) -> Vec<Rect> {

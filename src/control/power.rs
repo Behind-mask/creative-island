@@ -32,6 +32,8 @@ mod imp {
     pub fn sleep() -> Result<(), String> {
         if capabilities().is_some_and(|c| modern(&c)) {
             const OFF: isize = 2;
+            // the hand is still on the mouse: its smallest movement would turn the screen on again
+            std::thread::sleep(std::time::Duration::from_millis(900));
             unsafe {
                 SendMessageTimeoutW(HWND_BROADCAST, WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), LPARAM(OFF), SMTO_ABORTIFHUNG, 200, None);
             }

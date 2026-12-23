@@ -777,6 +777,55 @@ fn control_center_never_opens_half_empty() {
     }
 }
 
+/// The switch's question takes the password's place; the list goes on afterwards.
+#[test]
+fn the_list_goes_on_after_a_question() {
+    let mut r = Run::new(Island::new());
+    r.i.control(crate::control::tests::state());
+    r.open();
+    r.i.go(PageId::Control);
+    r.ms(400);
+    r.press("Wi-Fi: show all");
+    networks(&mut r);
+    r.ms(400);
+    let new = crate::control::wifi::tidy(crate::control::wifi::tests::list()).into_iter()
+        .find(|n| n.needs() == crate::control::wifi::Needs::Password).unwrap();
+    r.i.act(Action::Near(pages::control::Step::Network(new.ssid.clone())));
+    r.ms(100);
+    assert!(r.i.cx.control.wifi.hold);
+    r.press("Wi-Fi");
+    r.ms(100);
+    r.press("Keep on");
+    r.ms(100);
+    assert!(!r.i.cx.control.wifi.hold);
+    r.t += Duration::from_secs(5);
+    r.step();
+    assert!(!r.i.ask_near().is_empty());
+}
+
+/// Closing would call it off, and nobody would know.
+#[test]
+fn stays_open_while_a_device_is_paired() {
+    let mut r = Run::new(Island::new());
+    let mut s = crate::control::tests::state();
+    s.radios.bluetooth = Some(true);
+    r.i.control(s);
+    r.open();
+    r.i.go(PageId::Control);
+    r.ms(400);
+    r.press("Bluetooth: show all");
+    devices(&mut r);
+    r.ms(400);
+    let new = crate::control::bluetooth::tests::list().into_iter().find(|d| !d.paired).unwrap().id;
+    r.i.act(Action::Near(pages::control::Step::Device(new.clone())));
+    r.i.set_pointer(None, r.t);
+    r.ms(3000);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+    r.i.bluetooth(crate::control::bluetooth::News::Done(new, Ok(())));
+    r.ms(3000);
+    assert_ne!(r.i.mode, Some(Mode::Open));
+}
+
 /// The ring beside "Searching": smooth, and only its own place is painted again.
 #[test]
 fn a_ring_turns_without_painting_the_page_again() {

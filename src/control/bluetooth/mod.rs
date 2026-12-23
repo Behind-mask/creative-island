@@ -217,6 +217,11 @@ impl Nearby {
         began.then_some(Ask::Stop)
     }
 
+    /// A device is being paired, whether it asks something or not.
+    pub fn pairing(&self) -> bool {
+        self.busy.as_ref().and_then(|id| self.find(id)).is_some_and(|d| !d.paired)
+    }
+
     pub fn find(&self, id: &str) -> Option<&Device> {
         self.list.as_ref()?.as_ref().ok()?.iter().find(|d| d.id == id)
     }

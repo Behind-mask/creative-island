@@ -32,6 +32,8 @@ use crate::control::fault::Fault;
 /// A device that is on and near is connected well before that.
 const LINK_WITHIN: Duration = Duration::from_secs(15);
 const STEP: Duration = Duration::from_millis(100);
+/// The driver of a new audio device comes some seconds after the device.
+const READ_EVERY: Duration = Duration::from_secs(5);
 
 const CLASSIC: &str = "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}";
 const LE: &str = "{bb7bb05e-5972-42b5-94fc-76eaa7084d49}";
@@ -333,8 +335,8 @@ pub struct Radio {
     asked: Option<Asked>,
     linkable: Vec<String>,
     batteries: HashMap<String, u8>,
-    /// How many devices were connected when the two above were read.
-    read_at: Option<usize>,
+    /// How many devices were connected when the two above were read, and when that was.
+    read_at: Option<(usize, Instant)>,
 }
 
 impl Radio {
@@ -418,11 +420,11 @@ impl Radio {
         if let Some(f) = &self.failed {
             return Err(f.clone());
         }
-        // (these take longer: again only when something was connected or paired)
+        // (these take longer: again when something was connected or paired, else now and then)
         let entries = self.entries();
         let state = entries.iter().map(|e| e.device.paired as usize * 1000 + e.device.connected as usize).sum();
-        if self.read_at != Some(state) {
-            self.read_at = Some(state);
+        if self.read_at.is_none_or(|(s, t)| s != state || t.elapsed() >= READ_EVERY) {
+            self.read_at = Some((state, Instant::now()));
             self.linkable = with_sound();
             self.batteries = batteries();
         }

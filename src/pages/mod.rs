@@ -6,7 +6,7 @@
 pub mod ask;
 pub mod calendar;
 mod cassette;
-mod control;
+pub mod control;
 pub mod finance;
 mod focus;
 pub mod home;
