@@ -206,7 +206,7 @@ Windows computer yet, only compiled for it.
 ### Phase 4: System control (after 1; may run beside 2 and 3)
 | Plan | Wave | Files | What to do | Verify |
 |---|---|---|---|---|
-| 04-01 Radios, brightness | 1 | `control/radio.rs`, `control/brightness.rs`, `control/power.rs` | Laptop panel and DDC/CI brightness; radios; lock, sleep; hide what a system can't do | Read, set, read back, restore; confirm before turning off the network in use |
+| 04-01 Radios, brightness | 1 | `control/radio.rs`, `control/wifi/`, `control/bluetooth/`, `control/brightness.rs`, `control/power.rs` | Laptop panel and DDC/CI brightness; radios; lists to connect to networks and devices; lock, sleep; hide what a system can't do | Read, set, read back, restore; confirm before turning off the network in use |
 | 04-02 Sound | 1 | `volume.rs`, `control/audio.rs`, `pages/control.rs` | Set volume, per-app sessions, outputs, microphone mute; Control page | Parser tests for `pactl`; round trip |
 | 04-03 Notifications | 1 | `notify/*.rs`, `island.rs` | Windows listener, Linux D-Bus monitor; one or two lines, queue, buttons, quiet, hidden content | Tests: queue and wrapping; `notify-send` shows in the pill |
 | 04-04 Capture | 1 | `capture/*.rs` | Screen, window, area; banner; text by Windows OCR, or `tesseract` if installed; only text goes to the browser | Capture size and scale; own windows excluded |

@@ -426,6 +426,306 @@ fn control_center_asks_before_cutting_the_connection() {
     assert!(!labels(&r).contains(&"Turn off".into()));
 }
 
+/// The Control Center is open, with both radios on.
+fn control_open(r: &mut Run) {
+    let mut s = crate::control::tests::state();
+    s.radios.bluetooth = Some(true);
+    r.i.control(s);
+    r.i.volume(40.0, false, false);
+    r.open();
+    r.i.go(PageId::Control);
+    r.ms(500);
+}
+
+fn labels(r: &Run) -> Vec<String> {
+    r.i.hits.iter().map(|h| h.label.clone()).collect()
+}
+
+fn networks(r: &mut Run) {
+    r.i.wifi(crate::control::wifi::News::Seen(Ok(crate::control::wifi::tests::list())));
+    r.ms(50);
+}
+
+fn devices(r: &mut Run) {
+    r.i.bluetooth(crate::control::bluetooth::News::Seen { devices: crate::control::bluetooth::tests::list(), searching: false });
+    r.ms(50);
+}
+
+fn esc(r: &mut Run) -> Option<Outcome> {
+    r.i.key(&Key::Named(winit::keyboard::NamedKey::Escape), None, ModifiersState::empty(), &mut NoClip, &mut r.text)
+}
+
+fn enter(r: &mut Run) -> Option<Outcome> {
+    r.i.key(&Key::Named(winit::keyboard::NamedKey::Enter), None, ModifiersState::empty(), &mut NoClip, &mut r.text)
+}
+
+#[test]
+fn a_new_network_asks_for_its_password() {
+    use crate::control::{fault::Fault, wifi::{Ask, News}, Near};
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    assert_eq!(r.i.ask_near(), [], "nothing on the overview");
+    assert_eq!(r.press("Wi-Fi: show all"), None);
+    r.ms(500);
+    assert_eq!(r.i.pill_rect().3, 392.0, "it has grown");
+    assert_eq!(r.i.ask_near(), [Near::Wifi(Ask::Look { scan: true })]);
+    networks(&mut r);
+    // a known one at once
+    let ssid = |o: Option<Outcome>| match o {
+        Some(Outcome::Near(Near::Wifi(Ask::Join(n, p)))) => (n.name(), p.map(|p| p.reveal().to_string())),
+        o => panic!("{o:?}"),
+    };
+    assert_eq!(ssid(r.press("Studio North")), ("Studio North".into(), None));
+    r.ms(50);
+    assert!(!labels(&r).contains(&"Attic".into()), "one after the other");
+    r.i.wifi(News::Joined(b"Studio North".to_vec(), Err(Fault::OutOfReach)));
+    r.ms(50);
+    // a new one asks first
+    assert_eq!(r.press("Oak Street 12"), None);
+    r.ms(50);
+    assert!(r.i.wants_keyboard());
+    r.type_in("short");
+    assert_eq!(enter(&mut r), None, "too short");
+    r.ms(50);
+    assert!(!labels(&r).contains(&"Connect".into()));
+    r.type_in("er password");
+    r.ms(50);
+    assert!(labels(&r).contains(&"Connect".into()) && labels(&r).contains(&"Show the password".into()));
+    let sent = enter(&mut r);
+    assert!(!format!("{sent:?}").contains("shorter"), "{sent:?}");
+    assert_eq!(ssid(sent), ("Oak Street 12".into(), Some("shorter password".into())));
+    r.ms(50);
+    assert!(!r.i.wants_keyboard());
+    // wrong: once more, with an empty field
+    r.i.wifi(News::Joined(b"Oak Street 12".to_vec(), Err(Fault::WrongPassword)));
+    r.ms(50);
+    assert!(r.i.wants_keyboard());
+    assert_eq!(r.i.fields()[0].text(), "");
+    // Esc: never mind; it stays open
+    assert_eq!(esc(&mut r), None);
+    r.ms(50);
+    assert!(!r.i.wants_keyboard() && r.i.expanded && r.i.fields().is_empty());
+    assert!(r.i.cx.control.wifi.fault.is_none());
+    // one for the system's settings
+    assert_eq!(r.press("Campus-Secure"), None);
+    r.ms(50);
+    assert!(!r.i.wants_keyboard());
+    assert_eq!(r.press("Disconnect"), Some(Outcome::Near(Near::Wifi(Ask::Leave))));
+    r.ms(50);
+    r.press("Back");
+    r.ms(600);
+    assert_eq!(r.i.pill_rect().3, 300.0);
+    assert_eq!(r.i.ask_near(), []);
+}
+
+#[test]
+fn nothing_is_left_of_a_password_when_the_notch_closes() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    r.press("Wi-Fi: show all");
+    r.ms(500);
+    networks(&mut r);
+    r.press("Attic");
+    r.ms(50);
+    r.type_in("half a password");
+    r.i.lost_keyboard();
+    r.ms(1500);
+    r.i.set_pointer(None, r.t);
+    r.ms(100);
+    r.open();
+    r.i.go(PageId::Control);
+    r.ms(500);
+    assert!(r.i.fields().is_empty() && labels(&r).contains(&"Wi-Fi: show all".into()), "the overview again");
+}
+
+#[test]
+fn a_failure_nobody_sees_is_told_in_the_pill() {
+    use crate::control::{fault::Fault, wifi::News};
+    let mut r = Run::new(Island::new());
+    let failed = || News::Joined(b"Attic".to_vec(), Err(Fault::OutOfReach));
+    assert!(r.i.wifi(failed()).is_some());
+    control_open(&mut r);
+    r.press("Wi-Fi: show all");
+    r.ms(500);
+    assert!(r.i.wifi(failed()).is_none(), "it stands in the list");
+}
+
+#[test]
+fn a_list_takes_the_wheel_and_gives_it_back() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    r.press("Wi-Fi: show all");
+    r.ms(500);
+    networks(&mut r);
+    let y = |r: &Run, l: &str| r.i.hits.iter().find(|h| h.label == l).map(|h| h.rect.y);
+    let before = y(&r, "Studio North").unwrap();
+    r.point(0.0, 200.0);
+    r.i.roll(1.0, r.t);
+    r.ms(50);
+    assert!((before - y(&r, "Studio North").unwrap() - 48.0).abs() < 0.5);
+    // to the end: it stays on the page, also when the wheel goes on turning
+    for _ in 0..20 {
+        r.i.roll(1.0, r.t);
+        r.ms(50);
+    }
+    assert_eq!(r.i.page, PageId::Control);
+    let list = r.i.hits.iter().find(|h| h.label == "Printer Room").unwrap().rect;
+    assert!(list.y + list.h <= 392.0 - 26.0, "the last one is in view");
+    assert_eq!(y(&r, "Studio North"), None, "what is out of view can't be clicked");
+    // not over the list: another page
+    r.point(0.0, 60.0);
+    r.i.roll(1.0, r.t);
+    assert_ne!(r.i.page, PageId::Control);
+    // after a rest at the end, too
+    r.i.go(PageId::Control);
+    r.ms(500);
+    r.press("Wi-Fi: show all");
+    r.ms(500);
+    networks(&mut r);
+    r.point(0.0, 200.0);
+    r.i.roll(50.0, r.t);
+    r.i.roll(1.0, r.t);
+    assert_eq!(r.i.page, PageId::Control);
+    r.ms(1000);
+    r.i.roll(1.0, r.t);
+    assert_ne!(r.i.page, PageId::Control);
+}
+
+#[test]
+fn a_finger_moves_the_list() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    r.press("Wi-Fi: show all");
+    r.ms(500);
+    networks(&mut r);
+    let y = |r: &Run| r.i.hits.iter().find(|h| h.label == "Studio North").map(|h| h.rect.y);
+    let (before, mid) = (y(&r).unwrap(), r.i.win.0 / 2.0);
+    assert_eq!(r.finger((mid, 300.0), (mid + 5.0, 270.0), 60), None);
+    r.ms(100);
+    assert!((before - y(&r).unwrap() - 30.0).abs() < 0.5, "{before} {:?}", y(&r));
+    assert!(r.i.expanded && r.i.cx.control.wifi.joining.is_none(), "neither closed nor clicked");
+    // to the side: still another page
+    r.finger((mid, 300.0), (mid - 120.0, 295.0), 60);
+    assert_ne!(r.i.page, PageId::Control);
+}
+
+#[test]
+fn pairing_with_a_code() {
+    use crate::control::{bluetooth::{Answer, Ask, News, Question}, fault::Fault, Near};
+    let near = |a| Some(Outcome::Near(Near::Bluetooth(a)));
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    r.press("Bluetooth: show all");
+    r.ms(500);
+    assert_eq!(r.i.ask_near(), [Near::Bluetooth(Ask::Search)]);
+    devices(&mut r);
+    assert!(!labels(&r).contains(&"Travel Mouse".into()), "nothing to click: it connects by itself");
+    assert_eq!(r.press("Disconnect"), near(Ask::Link("id-Studio Buds".into(), false)));
+    r.i.bluetooth(News::Done("id-Studio Buds".into(), Ok(())));
+    r.ms(50);
+    let id = "id-K380 Keyboard".to_string();
+    assert_eq!(r.press("K380 Keyboard"), near(Ask::Pair(id.clone())));
+    // the same code?
+    r.i.bluetooth(News::Question(id.clone(), Question::Same("481516".into())));
+    r.i.set_pointer(None, r.t);
+    r.ms(3000);
+    assert!(r.i.expanded, "it waits for the answer");
+    assert_eq!(r.press("Pair"), near(Ask::Answer(Answer::Yes)));
+    r.ms(50);
+    r.point(0.0, 200.0);
+    r.i.bluetooth(News::Done(id.clone(), Err(Fault::Code)));
+    r.ms(50);
+    // a code to type here
+    r.press("K380 Keyboard");
+    r.i.bluetooth(News::Question(id.clone(), Question::Code));
+    r.ms(50);
+    assert!(r.i.wants_keyboard());
+    assert_eq!(enter(&mut r), None, "nothing typed yet");
+    r.type_in("0420");
+    let sent = enter(&mut r);
+    assert!(matches!(&sent, Some(Outcome::Near(Near::Bluetooth(Ask::Answer(Answer::Code(c))))) if c.reveal() == "0420"));
+    r.i.bluetooth(News::Question(id.clone(), Question::Code));
+    r.ms(50);
+    assert_eq!(esc(&mut r), near(Ask::Answer(Answer::No)));
+    r.i.bluetooth(News::Done(id, Err(Fault::Cancelled)));
+    r.ms(50);
+    assert!(r.i.cx.control.bluetooth.fault.is_none() && !r.i.wants_keyboard());
+    // closed: the search ends
+    r.i.go(PageId::Music);
+    assert_eq!(r.i.ask_near(), [Near::Bluetooth(Ask::Stop)]);
+}
+
+#[test]
+fn what_windows_hides_is_explained() {
+    use crate::control::{fault::Fault, wifi::News};
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    r.press("Wi-Fi: show all");
+    r.ms(500);
+    r.i.wifi(News::Seen(Err(Fault::NotAllowed)));
+    r.ms(50);
+    assert!(labels(&r).contains(&"Disconnect".into()), "the one in use is still there");
+    assert_eq!(r.press("Open Location settings"), Some(Outcome::Panel(crate::sys::Panel::Location)));
+    assert!(!r.i.expanded, "makes room for the settings");
+}
+
+#[test]
+fn switching_off_from_the_list_asks_too() {
+    use crate::control::Do;
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    r.press("Wi-Fi: show all");
+    r.ms(500);
+    networks(&mut r);
+    assert_eq!(r.press("Wi-Fi"), None);
+    r.ms(50);
+    assert!(!labels(&r).contains(&"Attic".into()));
+    assert_eq!(r.press("Turn off"), Some(Outcome::Control(Do::Wifi(false))));
+    r.ms(50);
+    assert_eq!(r.press("Turn on"), Some(Outcome::Control(Do::Wifi(true))));
+}
+
+/// Sizes of small screens, in points.
+#[test]
+fn the_control_center_fits_on_small_screens() {
+    for (w, h) in [(1280.0, 720.0), (853.0, 480.0), (640.0, 360.0)] {
+        let mut r = Run::new(Island::new());
+        r.i.max_w = w - 16.0;
+        control_open(&mut r);
+        r.press("Wi-Fi: show all");
+        r.ms(500);
+        let (_, _, pw, ph, _) = r.i.pill_rect();
+        assert!(pw <= w && ph <= h, "{pw} x {ph} on {w} x {h}");
+    }
+}
+
+/// The window has its largest size at once: it must not move while the page grows.
+#[test]
+fn a_fixed_window_has_room_for_the_lists() {
+    let mut r = Run::new(Island::new());
+    r.i.fixed_window = true;
+    let closed = r.i.window_size();
+    control_open(&mut r);
+    r.press("Wi-Fi: show all");
+    r.ms(500);
+    assert_eq!(r.i.window_size(), closed);
+    assert!(closed.1 >= 392.0);
+}
+
+#[test]
+fn the_volume_beside_the_brightness() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    let h = r.i.hits.iter().find(|h| h.label == "Volume").unwrap().rect;
+    let what = r.i.press(h.x + h.w / 2.0, h.y + h.h * 0.25, false, &mut r.text);
+    assert!(matches!(what, Some(Outcome::Volume(v)) if (v.level.unwrap() - 75.0).abs() < 1.0));
+    r.i.release(true);
+    r.ms(50);
+    assert!(matches!(r.press("Mute"), Some(Outcome::Volume(v)) if v.muted == Some(true)));
+    r.i.volume(20.0, false, true);
+    assert!(r.i.hud.is_none(), "the slider shows it");
+}
+
 #[test]
 fn a_brightness_key_moves_the_slider_instead_of_covering_the_page() {
     let mut r = Run::new(Island::new());
@@ -772,6 +1072,7 @@ fn page_gallery() {
     r.press("Wi-Fi");
     r.ms(400);
     save(&mut r, "control-sure");
+    r.press("Keep on");
     r.i.go(PageId::Water);
     for _ in 0..6 {
         r.i.cx.act(&Action::Drink);
@@ -908,6 +1209,108 @@ fn page_gallery() {
     }
 }
 
+/// The states of the Control Center, in both themes and in languages that need care:
+/// UI_GALLERY=/some/folder cargo test control_gallery -- --ignored
+#[test]
+#[ignore]
+fn control_gallery() {
+    use crate::control::{bluetooth, fault::Fault, wifi};
+    use crate::i18n;
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    for (lang, light) in [("en", false), ("en", true), ("ar", false), ("ru", true)] {
+        i18n::choose(lang);
+        let save = |r: &mut Run, name: &str| {
+            let (w, h) = r.i.win;
+            let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+            pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
+            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text));
+            // (only the notch: the window is wider)
+            let (x, y, w, h, _) = r.i.pill_rect();
+            let part = tiny_skia::IntRect::from_xywh((x * 2.0) as i32 - 20, y as i32, w as u32 * 2 + 40, h as u32 * 2 + 20).unwrap();
+            let pm = pm.clone_rect(part).unwrap();
+            let theme = if light { "light" } else { "dark" };
+            image::save_buffer(dir.join(format!("control-{lang}-{theme}-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+        };
+        let show = |name: &str| i18n::tf("control.list", &[("name", i18n::t(name))]);
+        let mut r = Run::new(Island::new());
+        r.i.set_theme(if light { crate::ui::theme::Theme::light() } else { crate::ui::theme::Theme::dark() });
+        r.i.cx.battery = Some((0.84, false));
+        control_open(&mut r);
+        r.i.cx.control.state.devices = vec!["Studio Buds".into()];
+        r.i.touch();
+        r.ms(50);
+        save(&mut r, "overview");
+        r.i.cx.control.state.screens.truncate(1);
+        r.i.touch();
+        r.ms(50);
+        save(&mut r, "overview-one-screen");
+        r.press(i18n::t("control.wifi"));
+        r.ms(50);
+        save(&mut r, "sure");
+        r.press(i18n::t("control.keep"));
+        r.ms(50);
+        r.press(&show("control.wifi"));
+        r.ms(500);
+        r.i.ask_near();
+        save(&mut r, "wifi-loading");
+        r.ms(5000);
+        networks(&mut r);
+        r.point(0.0, 160.0);
+        r.ms(50);
+        save(&mut r, "wifi");
+        r.press("Oak Street 12");
+        r.ms(50);
+        r.type_in("correct horse");
+        r.ms(50);
+        save(&mut r, "wifi-password");
+        r.i.wifi(wifi::News::Joined(b"Oak Street 12".to_vec(), Err(Fault::WrongPassword)));
+        enter(&mut r);
+        r.ms(300);
+        save(&mut r, "wifi-connecting");
+        r.i.wifi(wifi::News::Joined(b"Oak Street 12".to_vec(), Err(Fault::WrongPassword)));
+        r.ms(50);
+        save(&mut r, "wifi-wrong");
+        esc(&mut r);
+        r.i.roll(9.0, r.t);
+        r.ms(50);
+        r.press("Campus-Secure");
+        r.ms(50);
+        save(&mut r, "wifi-enterprise");
+        for (name, news) in [("wifi-hidden", Err(Fault::NotAllowed)), ("wifi-empty", Ok(Vec::new())), ("wifi-failed", Err(Fault::Other("The service has not been started.".into())))] {
+            r.i.wifi(wifi::News::Seen(news));
+            r.ms(50);
+            save(&mut r, name);
+        }
+        r.press(i18n::t("control.back"));
+        r.ms(500);
+        r.press(&show("control.bluetooth"));
+        r.ms(500);
+        devices(&mut r);
+        save(&mut r, "bluetooth");
+        r.press("K380 Keyboard");
+        let ask = |q| bluetooth::News::Question("id-K380 Keyboard".into(), q);
+        for (name, q) in [("same", bluetooth::Question::Same("481516".into())), ("type", bluetooth::Question::Type("2342".into())), ("code", bluetooth::Question::Code)] {
+            r.i.cx.control.bluetooth.question = None;
+            r.i.touch();
+            r.ms(50);
+            r.i.bluetooth(ask(q));
+            r.ms(50);
+            save(&mut r, &format!("bluetooth-{name}"));
+        }
+        r.i.bluetooth(bluetooth::News::Done("id-K380 Keyboard".into(), Err(Fault::NotReady)));
+        r.ms(50);
+        save(&mut r, "bluetooth-not-ready");
+        r.i.bluetooth(bluetooth::News::Seen { devices: Vec::new(), searching: false });
+        r.ms(50);
+        save(&mut r, "bluetooth-empty");
+        r.i.cx.control.state.radios.bluetooth = Some(false);
+        r.i.touch();
+        r.ms(50);
+        save(&mut r, "bluetooth-off");
+    }
+    i18n::choose("en");
+}
+
 #[test]
 fn every_language_fits() {
     use crate::i18n::{self, Lang};
@@ -982,6 +1385,9 @@ fn every_language_fits() {
         r.press(i18n::t("control.wifi"));
         r.ms(100);
         assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+        r.press(i18n::t("control.keep"));
+        r.ms(50);
+        every_list_fits(&mut r, l.code());
         r.i.cx.work = true;
         look(&mut r, "work");
         r.i.cx.work = false;
@@ -1031,11 +1437,71 @@ fn every_language_fits() {
     }
 }
 
+/// Every state of the Control Center's lists.
+fn every_list_fits(r: &mut Run, lang: &str) {
+    use crate::control::{bluetooth, fault::Fault, wifi};
+    use crate::i18n::{t, tf};
+    let faults = [
+        Fault::NotAllowed, Fault::WrongPassword, Fault::SavedPassword, Fault::NeedsSettings, Fault::OutOfReach, Fault::Refused, Fault::Code,
+        Fault::NotReady, Fault::Other(String::new()),
+    ];
+    let fits = |r: &mut Run, what: &str| {
+        r.i.touch();
+        r.ms(50);
+        assert!(r.text.cut.is_empty(), "{lang} {what}: {:?}", r.text.cut);
+    };
+    r.i.cx.control.state.radios.bluetooth = Some(true);
+    fits(r, "not connected");
+    r.press(&tf("control.list", &[("name", t("control.wifi"))]));
+    r.ms(500);
+    fits(r, "loading");
+    networks(r);
+    fits(r, "networks");
+    r.press("Oak Street 12");
+    fits(r, "password");
+    esc(r);
+    for f in faults.clone() {
+        for name in ["Oak Street 12", "Studio North"] {
+            r.i.cx.control.wifi.fault = Some((name.into(), f.clone()));
+            fits(r, &format!("{f:?}"));
+        }
+    }
+    for list in [Ok(Vec::new()), Err(Fault::NotAllowed), Err(Fault::Other(String::new()))] {
+        r.i.wifi(wifi::News::Seen(list));
+        fits(r, "no list");
+    }
+    r.press(t("control.back"));
+    r.ms(500);
+    r.press(&tf("control.list", &[("name", t("control.bluetooth"))]));
+    r.ms(500);
+    devices(r);
+    fits(r, "devices");
+    r.press("K380 Keyboard");
+    fits(r, "pairing");
+    for q in [bluetooth::Question::Same("481516".into()), bluetooth::Question::Type("481516".into()), bluetooth::Question::Code] {
+        r.i.bluetooth(bluetooth::News::Question("id-K380 Keyboard".into(), q.clone()));
+        fits(r, &format!("{q:?}"));
+        r.i.cx.control.bluetooth.question = None;
+        fits(r, "asked");
+    }
+    for f in faults {
+        r.i.cx.control.bluetooth.start("id-K380 Keyboard");
+        r.i.bluetooth(bluetooth::News::Done("id-K380 Keyboard".into(), Err(f.clone())));
+        fits(r, &format!("{f:?}"));
+    }
+    r.i.bluetooth(bluetooth::News::Seen { devices: Vec::new(), searching: false });
+    fits(r, "no devices");
+    r.i.cx.control.state.radios.bluetooth = Some(false);
+    fits(r, "off");
+    r.press(t("control.back"));
+    r.ms(500);
+}
+
 /// A frame that only repaints what moves looks exactly like one painted whole.
 #[test]
 fn part_frames_match_whole_ones() {
     for (scale, max_w) in [(1.0f32, f32::INFINITY), (2.0, f32::INFINITY), (1.5, 460.0)] {
-        for page in [PageId::Music, PageId::Focus, PageId::Water, PageId::Reminder, PageId::Prayer] {
+        for page in [PageId::Music, PageId::Focus, PageId::Water, PageId::Reminder, PageId::Prayer, PageId::Control] {
             let mut r = Run::new(Island::new());
             r.i.max_w = max_w;
             cities(&mut r);
@@ -1046,6 +1512,15 @@ fn part_frames_match_whole_ones() {
             r.open();
             r.i.go(page);
             r.ms(600);
+            if page == PageId::Control {
+                // a network it is connecting to, with something that turns
+                control_open(&mut r);
+                r.press("Wi-Fi: show all");
+                r.ms(500);
+                networks(&mut r);
+                r.press("Studio North");
+                r.ms(6000);
+            }
             let size = |v: f32| (v * scale) as u32;
             let mut pm = Pixmap::new(size(r.i.win.0), size(r.i.win.1)).unwrap();
             r.i.draw(&mut Painter::new(pm.as_mut(), scale, &mut r.text), true);
@@ -1081,6 +1556,8 @@ fn frame_times() {
     for scale in [1.0f32, 2.0] {
         let mut r = Run::new(Island::new());
         r.i.set_media(Some(media(true)));
+        r.i.control(crate::control::tests::state());
+        r.i.volume(40.0, false, false);
         r.open();
         let (w, h) = r.i.win;
         let mut pm = Pixmap::new((w * scale) as u32, (h * scale) as u32).unwrap();
@@ -1108,6 +1585,12 @@ fn frame_times() {
             r.i.page = page;
             time(page.key(), &mut |p| r.i.draw_open(p, 1.0));
         }
+        r.i.page = PageId::Control;
+        r.i.cx.control.open = Some(crate::control::radio::Kind::Wifi);
+        networks(&mut r);
+        r.ms(500);
+        time("networks", &mut |p| r.i.draw_open(p, 1.0));
+        r.i.cx.control.open = None;
         r.i.page = PageId::Music;
         time("faded", &mut |p| r.i.draw_open(p, 0.77));
         time("all", &mut |p| { r.i.draw(p, true); });

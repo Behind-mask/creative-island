@@ -26,7 +26,7 @@ arrows, the dots or the wheel. On a touch screen, swipe left or right to turn th
 | **Tasks** | a to-do list with start and due times, and **Focus** to begin a Pomodoro on one |
 | **Calendar** | a month and what is on each day, from calendar links and `.ics` files, with your tasks |
 | **Prayer** | the next of the five prayers with a countdown, and the day's times |
-| **Control Center** | Wi-Fi, Bluetooth and airplane mode, lock, sleep, and the brightness of your screens |
+| **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, lock, sleep, the brightness of your screens and the volume. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
 | **Reminder** | a note and a picture of your own that come back every so many minutes |
 | **Weather** | now and the next days, for your city and up to five more with a star |
 
@@ -102,6 +102,22 @@ Right-click the tray icon:
 - **Always show the pill** – a clock when nothing is going on, or else nothing at all.
 - **Hide over full-screen programs** – step aside for films, games and presentations.
 - **Chime when a timer ends**, **Start at login**, **Settings…**, **Quit**.
+
+### Wi-Fi and Bluetooth
+
+On the Control Center, the round picture of **Wi-Fi** or **Bluetooth** switches it; the rest of the
+tile opens its list: what is connected, what is known, and what else is around.
+
+- **Networks**: a click connects. A new one with a password asks for it right there; the eye shows
+  what you type, Enter connects, Esc cancels. The password goes to the system, which keeps it as for
+  any other network. This app never keeps it or writes it down.
+- **Devices**: **Connect**, **Disconnect** or **Pair**. When a device wants a code, it is asked or
+  shown there.
+- The app looks for networks and devices only while their list is open.
+
+Windows 11 shows the networks only to programs that may know where the computer is (they give that
+away). If it hides them, the page says so and opens the right settings: turn on *Location services*
+and *Let desktop apps access your location*.
 
 ### Weather and prayer times
 
@@ -283,6 +299,8 @@ src/store.rs      files in the data folder
 src/calendar.rs   iCal links and files: events, repeats (rrule), Windows time zone names
 src/brightness.rs per system: backlight files / WMI
 src/control/      the Control Center: Radio API, WMI, DDC/CI / rfkill, logind
+                    wifi       Native Wifi API / NetworkManager
+                    bluetooth  Windows.Devices, audio drivers / BlueZ
 src/battery.rs    per system: power supply files / GetSystemPowerStatus
 src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)
 src/tray.rs       the tray menu (tray-icon)
@@ -300,6 +318,13 @@ src/ipc.rs        one copy at a time, commands from the command line (local port
   on a cable can be dimmed on Windows if they speak DDC/CI, not on Linux. Airplane mode switches
   Wi-Fi and Bluetooth off, and on again as they were; Windows' own airplane switch stays as it is.
   Before Wi-Fi goes off while the computer is connected through it, the page asks.
+- **Wi-Fi**: company and university networks that need more than a password (a user name, a
+  certificate), very old ones (WEP) and hidden ones have to be set up in the system's own settings;
+  after that they are in the list. A network is also forgotten there, or its saved password changed.
+- **Bluetooth**: Windows lets programs connect and disconnect audio devices only. A mouse, a keyboard
+  or a phone connects by itself when you use it, and the list says so. Devices are removed in the
+  system's settings.
+- On **Linux** the lists need NetworkManager and BlueZ; without them there are only the switches.
 - **Windows' own volume and brightness popup** is kept out of sight, because the pill shows the
   level. This was made for Windows 11; on Windows 10 both show. Turn off **Show volume changes**
   and **Show brightness changes** to have it back; with only one of them off, it comes a moment

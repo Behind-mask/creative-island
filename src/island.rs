@@ -49,6 +49,9 @@ const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
 const SAME_SPOT: f32 = 12.0; // a hand at rest moves the pointer less than this
+const LINES: f32 = 48.0; // a list moves this far with one turn of the wheel
+const ROLL_REST: Duration = Duration::from_millis(500); // at its end the wheel stops this long
+const DRAG: f32 = 6.0; // a finger that goes this far up or down moves a list
 const SWIPE: f32 = 40.0; // a finger that goes this far turns the page
 const DONE_SHOWN: Duration = Duration::from_secs(60);
 const MEETING_SOON: f64 = 10.0 * 60.0;
@@ -62,7 +65,9 @@ pub fn unix_now() -> f64 {
 struct Finger {
     id: u64,
     at: (f32, f32), // where it came down
-    opens: bool,    // it came down on the closed pill
+    last: (f32, f32),
+    opens: bool,   // it came down on the closed pill
+    scrolls: bool, // it moves a list
 }
 
 /// The page changed under the pointer. Pages differ in size, so the pointer may be beside the new
@@ -172,6 +177,7 @@ pub struct Island {
     slide: f32, // a page coming in: from 1 (right) or -1 (left) to 0
     wheel: f32,
     wheel_rest: Option<Instant>,
+    rolled: Option<Instant>, // the wheel last moved a list
     theme: Theme,
     pub cx: Cx,
     idle: Idle,
@@ -256,6 +262,7 @@ impl Island {
             slide: 0.0,
             wheel: 0.0,
             wheel_rest: None,
+            rolled: None,
             theme: Theme::dark(),
             cx,
             idle: Idle::new(now),
@@ -281,7 +288,7 @@ impl Island {
     /// letters have to be made.
     pub fn warm_up(&mut self, scale: f32, text: &mut TextEngine) {
         let (page, win) = (self.page, self.win);
-        self.win = self.pages.iter().map(|p| self.fitted(p.as_ref())).fold((1.0, 1.0), |a, (w, h, _)| (w.max(a.0), h.max(a.1)));
+        self.win = self.pages.iter().map(|p| self.fit(p.largest(&self.cx))).fold((1.0, 1.0), |a, (w, h, _)| (w.max(a.0), h.max(a.1)));
         let size = |v: f32| (v * scale).ceil() as u32;
         if let Some(mut pm) = Pixmap::new(size(self.win.0), size(self.win.1)) {
             for p in self.shown.clone() {
@@ -318,7 +325,10 @@ impl Island {
 
     /// A page's size on this screen, and how much it is scaled down for that.
     fn fitted(&self, page: &dyn Page) -> (f32, f32, f32) {
-        let (w, h) = page.size(&self.cx);
+        self.fit(page.size(&self.cx))
+    }
+
+    fn fit(&self, (w, h): (f32, f32)) -> (f32, f32, f32) {
         let f = (self.max_w / w).min(1.0);
         (w * f, h * f, f)
     }
@@ -330,7 +340,7 @@ impl Island {
         if !self.fixed_window && !self.expanded && self.cur[1] < 50.0 && self.cur[0] <= BELL_W {
             return closed;
         }
-        self.pages.iter().map(|p| self.fitted(p.as_ref())).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
+        self.pages.iter().map(|p| self.fit(p.largest(&self.cx))).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
     }
 
     /// Open it, on the page that fits what the pill shows.
@@ -371,6 +381,47 @@ impl Island {
     pub fn control(&mut self, s: crate::control::State) {
         self.cx.control.answer(self.cx.now, s);
         self.dirty |= self.expanded && self.page == PageId::Control;
+    }
+
+    /// What to ask about networks and devices now: only while their list is open. Call it often:
+    /// it also says when to stop.
+    pub fn ask_near(&mut self) -> Vec<crate::control::Near> {
+        let shown = self.expanded && self.page == PageId::Control;
+        self.cx.control.near(self.cx.now, shown)
+    }
+
+    /// News of the Wi-Fi networks. Returns what went wrong when nobody is looking at them.
+    pub fn wifi(&mut self, n: crate::control::wifi::News) -> Option<String> {
+        use crate::control::{radio::Kind, wifi::News};
+        let looking = self.looking_at(Kind::Wifi);
+        let missed = match &n {
+            News::Joined(_, Err(f)) if !looking => Some(f.text().to_string()),
+            _ => None,
+        };
+        if matches!(n, News::Joined(..)) {
+            self.cx.control.hurry(); // the name on the overview
+        }
+        self.dirty |= self.cx.control.wifi.news(n) && looking;
+        missed
+    }
+
+    /// The same for Bluetooth.
+    pub fn bluetooth(&mut self, n: crate::control::bluetooth::News) -> Option<String> {
+        use crate::control::{bluetooth::News, fault::Fault, radio::Kind};
+        let looking = self.looking_at(Kind::Bluetooth);
+        let missed = match &n {
+            News::Done(_, Err(f)) if !looking && *f != Fault::Cancelled => Some(f.text().to_string()),
+            _ => None,
+        };
+        if matches!(n, News::Done(..)) {
+            self.cx.control.hurry();
+        }
+        self.dirty |= self.cx.control.bluetooth.news(n) && looking;
+        missed
+    }
+
+    fn looking_at(&self, list: crate::control::radio::Kind) -> bool {
+        self.expanded && self.page == PageId::Control && self.cx.control.open == Some(list)
     }
 
     /// The month the Calendar page (or Home) shows, while one of them is open.
@@ -453,7 +504,11 @@ impl Island {
                 let i = self.pages.iter().position(|p| p.id() == self.page)?;
                 return self.pages[i].submitted(&mut self.cx);
             }
-            Typed::Leave => self.stop_typing(),
+            Typed::Leave => {
+                self.stop_typing();
+                let i = self.pages.iter().position(|p| p.id() == self.page)?;
+                return self.pages[i].escaped(&mut self.cx);
+            }
             Typed::Yes | Typed::No => {}
         }
         None
@@ -589,7 +644,7 @@ impl Island {
             // (while the slider is held it is ahead of the system)
             self.cx.volume = Some(((level / 100.0) as f32, muted));
         }
-        if self.expanded && self.page == PageId::Music {
+        if self.expanded && matches!(self.page, PageId::Music | PageId::Control) {
             self.dirty = true;
         } else if news {
             self.level("volume", level, muted);
@@ -783,7 +838,7 @@ impl Island {
             self.dirty = true;
         }
         self.summoned &= self.expanded && !self.inside;
-        let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.wants_keyboard();
+        let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.wants_keyboard() || self.current().holds(&self.cx);
         if self.expanded && (stays || self.mode != Some(Mode::Open)) {
             self.leave_since = None; // or a level or message is in its place: wait for it to end
         } else if self.expanded && !self.inside {
@@ -891,6 +946,9 @@ impl Island {
         // frames: 60 a second while moving, slower when only the bars or a countdown move,
         // and right away when something changed (whatever else wakes the app)
         let every = if moving { Some(Duration::from_millis(16)) } else { self.frame_every() };
+        if let Some(e) = every {
+            self.next_frame = self.next_frame.min(now + e); // (it may have begun to move with the last frame)
+        }
         let redraw = self.dirty || (every.is_some() && now >= self.next_frame);
         if redraw {
             self.only_moving = !self.dirty && !moving && self.mode == Some(Mode::Open);
@@ -1093,13 +1151,37 @@ impl Island {
         if self.finger.is_some() {
             return None; // one at a time
         }
-        self.finger = Some(Finger { id, at, opens: self.content != Some(Mode::Open) });
+        self.finger = Some(Finger { id, at, last: at, scrolls: false, opens: self.content != Some(Mode::Open) });
         self.press(at.0, at.1, false, e)
     }
 
     pub fn finger_moves(&mut self, id: u64, at: (f32, f32), e: &mut TextEngine) -> Option<Outcome> {
-        self.finger.as_ref().filter(|f| f.id == id)?;
-        self.pull(at.0, at.1, e)
+        let f = self.finger.as_ref().filter(|f| f.id == id)?;
+        let (from, last, scrolls, opens) = (f.at, f.last, f.scrolls, f.opens);
+        if opens || self.holding() {
+            return self.pull(at.0, at.1, e);
+        }
+        let (dx, dy) = (at.0 - from.0, at.1 - from.1);
+        let begins = dy.abs() >= DRAG && dy.abs() > dx.abs() && self.scroll(from, 0.0).is_some();
+        if scrolls || begins {
+            self.scroll(from, last.1 - at.1);
+            if let Some(f) = &mut self.finger {
+                (f.last, f.scrolls) = (at, true);
+            }
+        }
+        None
+    }
+
+    /// Move the list at this place, if the page has one there (see `Page::scroll`).
+    fn scroll(&mut self, at: (f32, f32), by: f32) -> Option<bool> {
+        if self.content != Some(Mode::Open) {
+            return None;
+        }
+        let f = self.fitted(self.current()).2;
+        let page = self.pages.iter_mut().find(|p| p.id() == self.page)?;
+        let moved = page.scroll((at.0 / f, at.1 / f), by / f)?;
+        self.dirty |= moved;
+        Some(moved)
     }
 
     /// Called off: the system took the touch for something else.
@@ -1114,7 +1196,7 @@ impl Island {
     pub fn finger_up(&mut self, id: u64, at: (f32, f32)) -> Option<Outcome> {
         let f = self.finger.take_if(|f| f.id == id)?;
         let (held, what) = self.release(true);
-        if held {
+        if held || f.scrolls {
             return what;
         }
         if f.opens && self.content == Some(Mode::Open) {
@@ -1139,6 +1221,21 @@ impl Island {
 
     pub fn holding(&self) -> bool {
         self.held.is_some() || self.selecting
+    }
+
+    /// The wheel turns up or down: a list under the pointer moves. At its end the wheel rests,
+    /// and only then turns the page.
+    pub fn roll(&mut self, turns: f32, now: Instant) {
+        let moved = match (self.mode, self.pointer) {
+            (Some(Mode::Open), Some(at)) if self.wheel_rest.is_none_or(|t| now >= t) => self.scroll(at, turns * LINES),
+            _ => None,
+        };
+        let resting = self.rolled.is_some_and(|t| now < t + ROLL_REST);
+        if moved == Some(true) || (moved == Some(false) && resting) {
+            self.rolled = Some(now);
+        } else {
+            self.wheel(turns, now);
+        }
     }
 
     /// The wheel, in turns of one notch each; forward is towards the next page.
@@ -1221,7 +1318,7 @@ impl Island {
             a => {
                 let i = self.pages.iter().position(|p| p.id() == self.page)?;
                 let out = self.pages[i].act(a, &mut self.cx);
-                if matches!(out, Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Pick(_))) {
+                if matches!(out, Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Panel(_) | Outcome::Pick(_))) {
                     self.expanded = false;
                 }
                 if let Some(Outcome::GoTo(p)) = out {

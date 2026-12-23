@@ -31,6 +31,29 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// A page of the system's own settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Panel {
+    /// Which programs may know where the computer is.
+    Location,
+    Wifi,
+    Bluetooth,
+}
+
+/// Open it (on Windows; elsewhere each desktop has its own).
+pub fn open_panel(p: Panel) {
+    let page = match p {
+        Panel::Location => "ms-settings:privacy-location",
+        Panel::Wifi => "ms-settings:network-wifi",
+        Panel::Bluetooth => "ms-settings:bluetooth",
+    };
+    if cfg!(windows) {
+        if let Err(e) = quiet("explorer").arg(page).spawn() {
+            eprintln!("creative-island: could not open {page}: {e}");
+        }
+    }
+}
+
 /// Open a text file in a text editor.
 pub fn open_text_file(path: &Path) {
     let r = if cfg!(target_os = "windows") {

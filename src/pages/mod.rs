@@ -159,6 +159,8 @@ pub enum Action {
     Control(crate::control::Do),
     /// Yes to what would cut the connection; None: no.
     ControlSure(Option<crate::control::Do>),
+    /// In its lists of networks and devices.
+    Near(control::Step),
     /// Stop the sound of a reminder.
     Silence,
     // on a reminder in the pill
@@ -176,6 +178,10 @@ pub enum Outcome {
     Media(MediaCmd),
     Volume(crate::volume::Set),
     Control(crate::control::Do),
+    /// For a network or a device.
+    Near(crate::control::Near),
+    /// The system's own settings.
+    Panel(crate::sys::Panel),
     OpenUrl(String),
     /// A new length for the Pomodoro cycle's focus rounds, in minutes.
     PomodoroFocus(f64),
@@ -336,6 +342,11 @@ pub trait Page {
         PAGE
     }
 
+    /// The most room it ever takes.
+    fn largest(&self, cx: &Cx) -> (f32, f32) {
+        self.size(cx)
+    }
+
     /// Draw inside `area`: what header, dots and arrows leave free.
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect);
 
@@ -363,6 +374,22 @@ pub trait Page {
     /// Enter was pressed in the focused field.
     fn submitted(&mut self, _cx: &mut Cx) -> Option<Outcome> {
         None
+    }
+
+    /// Esc was pressed in the focused field, which has let go of the keyboard.
+    fn escaped(&mut self, _cx: &mut Cx) -> Option<Outcome> {
+        None
+    }
+
+    /// Move the list under `at` by so many points. None: there is none, or it is all in view.
+    /// Otherwise whether it moved: at its ends it does not.
+    fn scroll(&mut self, _at: (f32, f32), _by: f32) -> Option<bool> {
+        None
+    }
+
+    /// Someone has to answer something: it stays open when the pointer leaves.
+    fn holds(&self, _cx: &Cx) -> bool {
+        false
     }
 
     /// What changes in the frames it draws on its own. Empty: everything.
@@ -401,6 +428,24 @@ pub fn arrange(have: &[PageId], order: &[String], hidden: &[String]) -> Vec<Page
         return keep.into_iter().collect();
     }
     shown
+}
+
+/// The volume slider and the button that mutes, on whatever page they are.
+fn set_volume(a: Action, cx: &mut Cx) -> Option<Outcome> {
+    use crate::volume::Set;
+    let set = match a {
+        Action::Volume(v) => {
+            let muted = cx.volume.is_some_and(|v| v.1);
+            cx.volume = Some((v, false));
+            Set { level: Some(v as f64 * 100.0), muted: muted.then_some(false) }
+        }
+        Action::Mute(m) => {
+            cx.volume = cx.volume.map(|v| (v.0, m));
+            Set { level: None, muted: Some(m) }
+        }
+        _ => return None,
+    };
+    Some(Outcome::Volume(set))
 }
 
 /// A page with nothing to show: a picture and a line or two in the middle.

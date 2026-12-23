@@ -1,10 +1,17 @@
 //! What the Control Center sees and changes: the screens' brightness, the radios, locking and
 //! sleeping. One thread does it, because some answers take their time (a monitor on a cable,
 //! a radio that starts); it is only started when the page is opened for the first time.
+//! Networks and devices (`wifi`, `bluetooth`) have threads of their own.
 
+pub mod bluetooth;
 pub mod brightness;
+#[cfg(unix)]
+mod bus;
+pub mod fault;
 pub mod power;
 pub mod radio;
+pub mod secret;
+pub mod wifi;
 
 use std::sync::mpsc::{channel, Sender};
 use std::time::{Duration, Instant};
@@ -51,14 +58,39 @@ pub struct State {
     pub screens: Vec<Screen>,
     pub radios: Radios,
     pub can_sleep: bool,
+    /// The Wi-Fi network in use.
+    pub network: Option<String>,
+    /// The names of the connected Bluetooth devices.
+    pub devices: Vec<String>,
+    pub lists: Lists,
+}
+
+/// Whether the system can list networks and devices, not only switch the radio.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lists {
+    pub wifi: bool,
+    pub bluetooth: bool,
+}
+
+/// What to ask the threads of the lists.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Near {
+    Wifi(wifi::Ask),
+    Bluetooth(bluetooth::Ask),
 }
 
 /// The state as the page shows it.
 #[derive(Default)]
 pub struct Controls {
     pub state: State,
+    /// The list that is open.
+    pub open: Option<Kind>,
+    pub wifi: wifi::Nearby,
+    pub bluetooth: bluetooth::Nearby,
     asked: Option<Instant>,
     changed: Option<Instant>,
+    /// A radio was switched on, and has not said yet that it is.
+    starting: bool,
 }
 
 impl Controls {
@@ -77,6 +109,7 @@ impl Controls {
 
     /// What the thread has found.
     pub fn answer(&mut self, now: Instant, new: State) {
+        self.starting = false;
         let old = std::mem::replace(&mut self.state, new);
         if self.settling(now) {
             // a slider that is being moved is ahead of its screen
@@ -99,6 +132,7 @@ impl Controls {
 
     /// Show a change at once; the thread tells later how it really went.
     pub fn expect(&mut self, now: Instant, d: Do) {
+        self.starting |= matches!(d, Do::Wifi(true) | Do::Bluetooth(true));
         let r = &mut self.state.radios;
         match d {
             Do::Screen(id, v) => {
@@ -112,6 +146,36 @@ impl Controls {
             Do::Airplane(on) if on => (r.wifi, r.bluetooth) = (r.wifi.map(|_| false), r.bluetooth.map(|_| false)),
             Do::Airplane(_) | Do::Lock | Do::Sleep => {}
         }
+        if self.state.radios.wifi != Some(true) {
+            self.state.network = None;
+        }
+        if self.state.radios.bluetooth != Some(true) {
+            self.state.devices.clear();
+        }
+    }
+
+    /// What to ask about networks and devices now. `shown`: the page is on screen.
+    pub fn near(&mut self, now: Instant, shown: bool) -> Vec<Near> {
+        let on = |k| match k {
+            Kind::Wifi => self.state.radios.wifi == Some(true),
+            Kind::Bluetooth => self.state.radios.bluetooth == Some(true),
+        };
+        match self.open.filter(|k| shown && on(*k) && !self.starting) {
+            Some(Kind::Wifi) => self.wifi.due(now).map(Near::Wifi).into_iter().chain(self.bluetooth.close().map(Near::Bluetooth)).collect(),
+            Some(Kind::Bluetooth) => {
+                self.wifi.close();
+                self.bluetooth.due(now).map(Near::Bluetooth).into_iter().collect()
+            }
+            None => {
+                self.wifi.close();
+                self.bluetooth.close().map(Near::Bluetooth).into_iter().collect()
+            }
+        }
+    }
+
+    /// Look again at the next moment, not only when it is time.
+    pub fn hurry(&mut self) {
+        self.asked = None;
     }
 
     /// This would cut the connection the computer has now: ask first.
@@ -160,7 +224,26 @@ fn prepare_thread() {
 }
 
 fn look() -> State {
-    State { screens: brightness::look(), radios: radio::look(), can_sleep: power::can_sleep() }
+    let radios = radio::look();
+    let (wifi, bluetooth) = (radios.wifi == Some(true), radios.bluetooth == Some(true));
+    State {
+        screens: brightness::look(),
+        can_sleep: power::can_sleep(),
+        network: wifi.then(wifi::current).flatten(),
+        devices: if bluetooth { bluetooth::connected() } else { Vec::new() },
+        lists: lists(&radios),
+        radios,
+    }
+}
+
+#[cfg(windows)]
+fn lists(r: &Radios) -> Lists {
+    Lists { wifi: r.wifi.is_some(), bluetooth: r.bluetooth.is_some() }
+}
+
+#[cfg(unix)]
+fn lists(r: &Radios) -> Lists {
+    Lists { wifi: r.wifi.is_some() && wifi::there(), bluetooth: r.bluetooth.is_some() && bluetooth::there() }
 }
 
 /// The answer is an `AppEvent::Control` with the new state, and what went wrong.
@@ -205,6 +288,9 @@ pub mod tests {
             screens: vec![screen(0, "", true, 0.6), screen(1, "DELL U2723QE", false, 0.35)],
             radios: Radios { wifi: Some(true), bluetooth: Some(false), wifi_used: true },
             can_sleep: true,
+            network: Some("Maple House".into()),
+            devices: Vec::new(),
+            lists: Lists { wifi: true, bluetooth: true },
         }
     }
 
@@ -250,6 +336,26 @@ pub mod tests {
         assert!(!c.cuts_off(Do::Wifi(true)) && !c.cuts_off(Do::Bluetooth(false)) && !c.cuts_off(Do::Airplane(false)));
         c.state.radios.wifi_used = false;
         assert!(!c.cuts_off(Do::Wifi(false)));
+    }
+
+    #[test]
+    fn asks_about_the_open_list_only() {
+        let (t, s) = (Instant::now(), Duration::from_secs(60));
+        let mut c = Controls { state: state(), ..Controls::default() };
+        assert_eq!(c.near(t, true), [], "none is open");
+        c.open = Some(Kind::Wifi);
+        assert_eq!(c.near(t, false), [], "not on screen");
+        assert_eq!(c.near(t, true), [Near::Wifi(wifi::Ask::Look { scan: true })]);
+        c.open = Some(Kind::Bluetooth);
+        assert_eq!(c.near(t + s, true), [], "switched off");
+        c.expect(t, Do::Bluetooth(true));
+        assert_eq!(c.near(t + s, true), [], "it only begins to start");
+        let mut on = state();
+        on.radios.bluetooth = Some(true);
+        c.answer(t, on);
+        assert_eq!(c.near(t + s, true), [Near::Bluetooth(bluetooth::Ask::Search)]);
+        assert_eq!(c.near(t + s, false), [Near::Bluetooth(bluetooth::Ask::Stop)], "closed: nothing goes on");
+        assert_eq!(c.near(t + s * 2, false), []);
     }
 
     /// Changes this computer's brightness a little and puts it back: cargo test real_ -- --ignored
