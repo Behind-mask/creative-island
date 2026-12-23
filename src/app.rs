@@ -204,6 +204,7 @@ impl App {
 
         self.media_tx = media::start(self.tx.clone());
         self.volume_tx = Some(volume::start(self.tx.clone()));
+        platform::watch_level_popup();
         brightness::start(self.tx.clone());
         battery::start(self.tx.clone());
         self.cal_tx = Some(calendar::start(self.tx.clone(), self.settings.calendars.clone()));
@@ -246,6 +247,7 @@ impl App {
 
     fn apply_settings(&mut self, old: Option<&Settings>) {
         let s = &self.settings;
+        platform::replace_level_popup(s.show_volume || s.show_brightness);
         self.island.clock = s.shows_clock();
         self.island.glances = s.glances;
         self.island.cx.work = s.home_layout == "work";
@@ -1006,10 +1008,14 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Volume { level, muted, changed } => {
                 self.island.volume(level, muted, changed && self.settings.show_volume);
+                if changed && self.settings.show_volume {
+                    platform::hide_level_popup();
+                }
             }
             AppEvent::Brightness(level) => {
                 if self.settings.show_brightness {
                     self.island.level("brightness", level, false);
+                    platform::hide_level_popup();
                 }
             }
             AppEvent::Battery(r) => {
@@ -1073,6 +1079,7 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if self.quit {
+            platform::replace_level_popup(false);
             self.island.cx.keep();
             el.exit();
             return;

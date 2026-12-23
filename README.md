@@ -357,6 +357,10 @@ src/ipc.rs        one copy at a time, commands from the command line (local port
 - **Speaking** instead of typing works on Windows only; Linux has no such service.
 - **Dragging out of the shelf** on Linux works to programs that take XDND drags, as file managers do.
 - **Ask on Linux** needs a keyring (GNOME Keyring, KWallet) for the key.
+- **Windows' own volume and brightness popup** is kept out of sight, because the pill shows the
+  level. This was made for Windows 11; on Windows 10 both show. Turn off **Show volume changes**
+  and **Show brightness changes** to have it back; with only one of them off, it comes a moment
+  late for that one. If the app is killed instead of quit, start and quit it once to have it back.
 - Calendar time zones: IANA names (`Europe/Berlin`) and the common Windows names Outlook uses
   are understood; anything else is taken as your own time zone.
 
