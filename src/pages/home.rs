@@ -171,6 +171,18 @@ fn computer(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
     }
 }
 
+fn copied(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
+    let th = *ui.theme;
+    link(ui, cx, r, PageId::Shelf);
+    ui.label(t("shelf.clipboard"), r.x, r.y + 14.0, 11.0, true, th.text, Some(r.w), Align::Left);
+    if cx.clips.items.is_empty() {
+        ui.p.text_block(t("clip.none"), r.x, r.y + 36.0, r.w, 2, 9.5, false, th.dim, ui.a);
+    }
+    for (i, item) in cx.clips.items.iter().take(3).enumerate() {
+        super::shelf::clip(ui, item, Rect::new(r.x, r.y + 32.0 + 40.0 * i as f32, r.w, 34.0), 1);
+    }
+}
+
 fn to_do(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
     let (th, green) = (*ui.theme, ui.theme.accents.tasks);
     link(ui, cx, r, PageId::Tasks);
@@ -203,7 +215,11 @@ impl Page for Home {
             ui.p.round_rect(area.x + COLUMNS[i].0 - 16.5, area.y + 6.0, 1.0, 142.0, 0.0, th.faint, ui.a);
         }
         music(ui, cx, column(area, 0));
-        next_days(ui, cx, column(area, 1));
+        if cx.work && cx.clips.on {
+            copied(ui, cx, column(area, 1));
+        } else {
+            next_days(ui, cx, column(area, 1));
+        }
         if cx.work {
             computer(ui, cx, column(area, 2));
             to_do(ui, cx, column(area, 3));
@@ -219,6 +235,7 @@ impl Page for Home {
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {
         match a {
             Action::Media(c) => Some(Outcome::Media(c)),
+            Action::Shelf(super::shelf::Do::Copy(id)) => cx.clips.get(id).map(|c| Outcome::Copy(c.text.clone())),
             Action::Work(on) => {
                 cx.work = on;
                 Some(Outcome::Work(on))

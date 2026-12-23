@@ -5,8 +5,6 @@
 //! The system may ask the user to unlock the store and wait for that: call these from a
 //! thread, not from the window's.
 
-#![allow(dead_code)] // first used by Ask, plan 03-03
-
 use keyring::{Entry, Error};
 
 const SERVICE: &str = "creative-island";

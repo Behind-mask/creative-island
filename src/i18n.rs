@@ -32,6 +32,11 @@ impl Lang {
         ["English", "Bahasa Indonesia", "Bahasa Melayu", "العربية", "Русский", "Español", "Português"][self as usize]
     }
 
+    /// Its English name, for those who are told in English what to do.
+    pub fn english(self) -> &'static str {
+        ["English", "Indonesian", "Malay", "Arabic", "Russian", "Spanish", "Portuguese"][self as usize]
+    }
+
     /// From a code or a longer name: "pt", "pt-BR", "ar_EG.UTF-8".
     pub fn from_tag(tag: &str) -> Option<Lang> {
         let code = tag.split(['-', '_', '.', '@']).next().unwrap_or("").to_lowercase();
@@ -168,6 +173,24 @@ pub fn t(key: &str) -> &'static str {
     }
 }
 
+/// The words a text lists, with commas between them: the language's own and the English ones.
+pub fn words(key: &str) -> Vec<&'static str> {
+    let of = |l: Lang| match l.texts().get(key) {
+        Some(Text::One(s)) => s.split(',').map(str::trim).filter(|w| !w.is_empty()).collect(),
+        _ => Vec::new(),
+    };
+    let mut all: Vec<&'static str> = of(current());
+    if current() != Lang::En {
+        all.extend(of(Lang::En));
+    }
+    all
+}
+
+/// The language writes 1.000,5 and not 1,000.5.
+pub fn comma_decimals() -> bool {
+    matches!(current(), Lang::Id | Lang::Ru | Lang::Es | Lang::Pt)
+}
+
 fn fill(text: &str, values: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     let mut rest = text;
@@ -224,7 +247,7 @@ pub fn minutes(m: f64) -> String {
 /// A number with the comma or point of the language.
 pub fn decimal(v: f64) -> String {
     let s = v.to_string();
-    if matches!(current(), Lang::Id | Lang::Ru | Lang::Es | Lang::Pt) { s.replace('.', ",") } else { s }
+    if comma_decimals() { s.replace('.', ",") } else { s }
 }
 
 /// A day close by: "Today", "Tomorrow", else "Thu 24 Dec".

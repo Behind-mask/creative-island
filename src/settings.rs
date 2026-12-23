@@ -19,8 +19,12 @@ pub struct Settings {
     pub language: String,
     /// Show what is playing.
     pub show_media: bool,
-    /// The Music page: "vinyl" (the cover on a turning record) or "cover".
+    /// The Music page: "vinyl" (the cover on a turning record), "cover" or "cassette".
     pub music_look: String,
+    /// Show the song's words. Its title and artist go to LRCLIB, while the Music page is open.
+    pub lyrics: bool,
+    /// ... and to NetEase, when LRCLIB has none.
+    pub lyrics_backup: bool,
     /// What Home shows: "daily" or "work".
     pub home_layout: String,
     /// Show a level bar when the volume changes.
@@ -85,6 +89,15 @@ pub struct Settings {
     pub prayer_before: f64,
     /// "tone", "none" or a sound file (an adhan, say).
     pub prayer_sound: String,
+    /// Who answers questions: "gemini", "openai", "claude" or "openrouter". The keys are in the
+    /// system's key store, never here.
+    pub ask_provider: String,
+    /// Other models than the usual ones, by service: {"claude": "claude-sonnet-5-6"}.
+    pub ask_models: BTreeMap<String, String>,
+    /// Remember what was copied, in memory only.
+    pub clipboard_history: bool,
+    /// Of new entries in Finance: "auto" (by language) or a code such as "EUR".
+    pub currency: String,
 }
 
 /// Seconds.
@@ -129,6 +142,8 @@ impl Default for Settings {
             language: "system".into(),
             show_media: true,
             music_look: "vinyl".into(),
+            lyrics: false,
+            lyrics_backup: true,
             home_layout: "daily".into(),
             show_volume: true,
             show_brightness: true,
@@ -164,6 +179,10 @@ impl Default for Settings {
             prayer_reminders: true,
             prayer_before: 0.0,
             prayer_sound: "tone".into(),
+            ask_provider: "gemini".into(),
+            ask_models: BTreeMap::new(),
+            clipboard_history: false,
+            currency: "auto".into(),
         }
     }
 }

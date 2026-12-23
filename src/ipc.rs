@@ -6,6 +6,7 @@
 //!   creative-island --level volume 40   show a level bar (for scripts and other programs)
 //!   creative-island --announce "Title" "Text" [--icon wifi] [--color "#0a84ff"]
 //!   creative-island --pin            keep the notch open, or no longer
+//!   creative-island --ask            open the line to ask something, or close it
 //!   creative-island --settings       open the settings
 //!   creative-island --quit
 //! The first copy listens on a local-only TCP port (127.0.0.1); a second copy hands its
@@ -16,7 +17,7 @@
 //! "creative-island 1" (anything else: it is not running). The lines:
 //!   timer SECONDS | pause-timer | cancel-timer | pomodoro | pomodoro-skip
 //!   | level KIND VALUE | announce TITLE BODY [ICON [COLOUR]]
-//!   | pin | settings | quit
+//!   | pin | ask | settings | quit
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -41,6 +42,7 @@ Usage: creative-island [OPTION]
                            show a short message (NAME: battery, battery-charging,
                            bluetooth, wifi, wifi-off, calendar, alarm, music, info)
   --pin                    keep the notch open, or no longer
+  --ask                    open the line to ask something, or close it
   --settings               open the settings
   --quit                   quit the running copy
   --help, --version
@@ -67,6 +69,7 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
         },
         ["--announce", rest @ ..] if !rest.is_empty() => announce(rest)?,
         ["--pin"] => Command::TogglePin,
+        ["--ask"] => Command::Ask,
         ["--settings"] => Command::OpenSettings,
         ["--quit"] => Command::Quit,
         _ => return Err(format!("unknown option\n\n{USAGE}")),
@@ -106,6 +109,7 @@ fn encode(c: &Command) -> String {
             format!("announce\t{}\t{}\t{}\t{}", clean(title), clean(body), clean(icon), clean(colour))
         }
         Command::TogglePin => "pin".into(),
+        Command::Ask => "ask".into(),
         Command::OpenSettings => "settings".into(),
         Command::Quit => "quit".into(),
     }
@@ -127,6 +131,7 @@ fn decode(line: &str) -> Option<Command> {
             colour: more.get(1).unwrap_or(&"").to_string(),
         },
         ["pin"] => Command::TogglePin,
+        ["ask"] => Command::Ask,
         ["settings"] => Command::OpenSettings,
         ["quit"] => Command::Quit,
         _ => return None,
@@ -202,6 +207,7 @@ mod tests {
             Command::Level { kind: "volume".into(), value: 40.0 },
             Command::Announce { title: "Hi\tthere".into(), body: "x".into(), icon: "wifi".into(), colour: "#30d158".into() },
             Command::TogglePin,
+            Command::Ask,
             Command::Quit,
         ] {
             let back = decode(&encode(&c)).unwrap();

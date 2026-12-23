@@ -43,6 +43,24 @@ pub fn open_text_file(path: &Path) {
     }
 }
 
+/// Open a file or folder with the program for it.
+pub fn open_file(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: the name ends in a zero and outlives the call.
+        unsafe { ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL) };
+    }
+    #[cfg(unix)]
+    if let Err(e) = quiet("xdg-open").arg(path).spawn() {
+        eprintln!("creative-island: could not open {}: {e}", path.display());
+    }
+}
+
 /// The timer is done.
 pub fn chime() {
     #[cfg(windows)]
