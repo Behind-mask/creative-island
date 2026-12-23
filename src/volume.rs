@@ -2,6 +2,7 @@
 //! `AppEvent::Volume` (0..100 and muted), and so is the first reading. Also sets it.
 //!   Linux:   `pactl subscribe` (PulseAudio, or PipeWire's pulse server)
 //!   Windows: the default output device's endpoint volume, read 4 times a second
+//!            (and at once when Windows shows its own volume popup)
 
 use std::sync::mpsc::{channel, Sender};
 
@@ -30,6 +31,12 @@ impl Last {
         let before = self.0.replace(now);
         before == Some(now) || tx.send_event(AppEvent::Volume { level, muted, changed: before.is_some() }).is_ok()
     }
+}
+
+/// Something hints at a change: read the volume at once instead of at the next turn.
+#[cfg(windows)]
+pub fn look_now() {
+    imp::look_now();
 }
 
 /// Watch it, and set what comes in on the returned channel.
@@ -112,7 +119,9 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use std::time::Duration;
+    use std::sync::OnceLock;
+    use std::thread::Thread;
+    use std::time::{Duration, Instant};
 
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
@@ -133,6 +142,18 @@ mod imp {
         }
     }
 
+    const EVERY: Duration = Duration::from_millis(250);
+    const SOON: Duration = Duration::from_millis(20);
+
+    /// The thread that reads the volume.
+    static READER: OnceLock<Thread> = OnceLock::new();
+
+    pub fn look_now() {
+        if let Some(t) = READER.get() {
+            t.unpark();
+        }
+    }
+
     fn endpoint() -> Option<IAudioEndpointVolume> {
         unsafe {
             let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
@@ -145,7 +166,9 @@ mod imp {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
+        let _ = READER.set(std::thread::current());
         let mut last = Last(None);
+        let mut soon = 0; // looks left at short intervals
         let mut ep = None;
         let mut n = 0u32;
         loop {
@@ -165,7 +188,16 @@ mod imp {
                     _ => ep = None,
                 }
             }
-            std::thread::sleep(Duration::from_millis(250));
+            if soon > 0 {
+                soon -= 1;
+                std::thread::sleep(SOON);
+            } else {
+                let t = Instant::now();
+                std::thread::park_timeout(EVERY);
+                if t.elapsed() < EVERY {
+                    soon = 10; // woken by `look_now`: the new level may be a moment away
+                }
+            }
         }
     }
 }

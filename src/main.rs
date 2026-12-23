@@ -83,7 +83,15 @@ fn main() {
         ipc::serve(l, tx.clone());
     }
     let mut app = app::App::new(tx, cmd);
-    if let Err(e) = event_loop.run_app(&mut app) {
+    // a crash must not leave the system's volume popup out of sight
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        platform::replace_level_popup(false);
+        report(info);
+    }));
+    let end = event_loop.run_app(&mut app);
+    platform::replace_level_popup(false);
+    if let Err(e) = end {
         eprintln!("creative-island: {e}");
         std::process::exit(1);
     }
