@@ -65,7 +65,8 @@ impl Finance {
         let all = cx.finance.latest();
         if all.is_empty() {
             let (mid, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            ui.label(t("finance.none"), mid, cy - 11.0, 11.0, true, th.text, Some(r.w - 28.0), Align::Center);
+            let size = ui.fitting(t("finance.none"), 11.0, true, r.w - 28.0);
+            ui.label(t("finance.none"), mid, cy - 11.0, size, true, th.text, Some(r.w - 28.0), Align::Center);
             ui.small(t("finance.none_hint"), mid, cy + 13.0, 9.0, th.dim, r.w - 28.0);
             return;
         }
@@ -91,12 +92,16 @@ impl Finance {
                 34.0
             } else {
                 let text = if e.income { format!("+{}", cur.show(e.amount)) } else { cur.show(e.amount) };
-                ui.label(&text, right, cy, 9.5, true, if e.income { c } else { th.text }, Some(r.w * 0.5), Align::Right) + 10.0
+                ui.label(&text, right, cy - 7.0, 9.5, true, if e.income { c } else { th.text }, Some(r.w * 0.5), Align::Right) + 10.0
             };
             let w = right - used - r.x - 34.0;
             ui.label(name, r.x + 34.0, cy - 7.0, 9.5, true, th.text, Some(w), Align::Left);
             let day = days::from_key(&e.day).map(|d| if d == days::plus(today, -1) { t("yesterday").into() } else { near_day(d, today) }).unwrap_or_default();
-            ui.label(&format!("{day} · {}", e.category.title()), r.x + 34.0, cy + 8.0, 8.0, false, th.dim, Some(w), Align::Left);
+            let under = format!("{day} · {}", e.category.title());
+            // below the amount, too
+            let w = if on { w } else { right - r.x - 34.0 };
+            let size = ui.fitting(&under, 8.0, false, w);
+            ui.label(&under, r.x + 34.0, cy + 8.0, size, false, th.dim, Some(w), Align::Left);
         }
     }
 }

@@ -539,7 +539,8 @@ pub mod tests {
     #[test]
     fn the_phone_takes_only_what_is_offered() {
         let d = TestDir::new("transfer-out");
-        let file = d.0.join("Ünï \"1\".txt");
+        // (Windows allows no quotes in names)
+        let file = d.0.join(if cfg!(windows) { "Ünï '1'.txt" } else { "Ünï \"1\".txt" });
         std::fs::write(&file, "content").unwrap();
         let s = open(&d, Duration::from_secs(60));
         s.status().offer = vec![file.clone(), d.0.join("gone")];

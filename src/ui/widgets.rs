@@ -20,6 +20,11 @@ impl<A> Ui<'_, '_, A> {
         self.p.round_rect(r.x, r.y, r.w, r.h, radius, c, self.a);
     }
 
+    /// The size at which a text fits into `w`: `size`, or a little smaller.
+    pub fn fitting(&mut self, s: &str, size: f32, bold: bool, w: f32) -> f32 {
+        (size * (w - 1.0) / self.p.text_width(s, size, bold).max(1.0)).clamp(size.min(6.5), size)
+    }
+
     /// Bold text from `x` on, a little smaller where it would not fit.
     #[allow(clippy::too_many_arguments)]
     pub fn name(&mut self, s: &str, x: f32, cy: f32, size: f32, rgb: Rgb, w: f32) -> f32 {

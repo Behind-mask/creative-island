@@ -219,8 +219,14 @@ impl Page for Shelf {
         button(ui, &mut right, t("shelf.phone"), Do::Phone);
         if !cx.shelf.items.is_empty() {
             button(ui, &mut right, t("shelf.clear"), Do::Clear);
-            let text = format!("{} · {}", tn("files", cx.shelf.items.len() as u64), size_text(cx.shelf.size()));
-            ui.label(&text, right - 4.0, cy, 9.0, false, th.dim, Some(right - area.x - 2.0 * w - 16.0), Align::Right);
+            let count = tn("files", cx.shelf.items.len() as u64);
+            let mut text = format!("{count} · {}", size_text(cx.shelf.size()));
+            let room = right - area.x - 2.0 * w - 16.0;
+            if ui.p.text_width(&text, 7.5, false) > room {
+                text = count;
+            }
+            let size = ui.fitting(&text, 9.0, false, room);
+            ui.label(&text, right - 4.0, cy, size, false, th.dim, Some(room), Align::Right);
         }
         self.files(ui, cx, r);
     }
