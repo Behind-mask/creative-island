@@ -1088,9 +1088,9 @@ mod tests {
         }
         // by dragging: see below; by itself, when a page is left; in the file only; in the Dock's menu
         changed.extend(["page_order", "last_page", "ask_models", "dock_pins"].map(String::from));
-        // there is no such list of programs there
+        // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.insert("dock_background".into());
+            changed.extend(["dock_background", "dock_genie"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);
