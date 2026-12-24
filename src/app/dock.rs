@@ -191,11 +191,10 @@ impl App {
     fn run_one(&mut self, d: &mut Docked, now: Instant) -> Option<Instant> {
         let s = &self.settings;
         let (edge, hide) = (Edge::named(&s.dock_edge), Hide::named(&s.dock_hide));
-        let zoom = s.dock_size.clamp(24.0, 96.0) as f32 / ICON;
-        // pixels in a point of the screen, and in one of the Dock's own
-        let (scale, own) = (d.screen.scale, d.screen.scale * zoom as f64);
-        let px = |v: f32| (v as f64 * own).ceil() as i32;
-        let thick = if hide == Hide::Never { px(Dock::thickness()) } else { 0 };
+        let size = s.dock_size.clamp(24.0, 96.0) as f32 / ICON;
+        let scale = d.screen.scale;
+        // (as thick as with a few icons: windows must not change with each program that opens)
+        let thick = if hide == Hide::Never && !d.dock.is_empty() { (Dock::thickness() as f64 * size as f64 * scale).ceil() as i32 } else { 0 };
         if thick == 0 {
             d.reserved = None;
         } else {
@@ -204,13 +203,16 @@ impl App {
                 d.reserved = Reserved::new(&w.window);
             }
             if let Some(r) = &mut d.reserved {
-                r.set(d.screen.area, edge, thick);
+                r.set(d.screen.area, edge, thick, now);
             }
         }
         let free = platform::work_area(d.screen.area);
         let room = with_own_room(free, d.screen.area, edge, if d.reserved.is_some() { thick } else { 0 });
         let points = ((room.w as f64 / scale) as f32, (room.h as f64 / scale) as f32);
-        d.dock.set_place(edge, zoom, hide, points, room);
+        let zoom = d.dock.fits(size, if edge.stands() { points.1 } else { points.0 });
+        let own = scale * zoom as f64;
+        let px = |v: f32| (v as f64 * own).ceil() as i32;
+        d.dock.set_place(edge, zoom, hide, points, free);
         d.dock.set_previews(s.dock_previews, points.0);
         d.dock.set_full(self.island.fullscreen);
         if d.pins.as_ref() != Some(&s.dock_pins) {
@@ -235,7 +237,7 @@ impl App {
         };
         let (at, r) = (place(&d.dock), d.dock.resting());
         let rest = Area { x: at.x + px(r.x), y: at.y + px(r.y), w: px(r.w), h: px(r.h) };
-        d.dock.covered_at(rest);
+        d.dock.covered_at(rest, d.screen.area);
         let mut wake = None;
         if d.dock.waits_at_edge() {
             if now >= d.next_look {
