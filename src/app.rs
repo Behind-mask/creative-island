@@ -30,7 +30,8 @@ use crate::ui::{textfield::Clip, theme};
 use crate::{battery, brightness, calendar, control, media, platform, sys, sysinfo, volume};
 
 const POLL: Duration = Duration::from_millis(33);
-const POLL_FAR: Duration = Duration::from_millis(150); // the pointer is well away from the pill
+const POLL_FAR: Duration = Duration::from_millis(150); // the pointer is well away from the pill, or rests
+const POINTER_RESTS: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(1);
 const BATTERY_EVERY: u32 = 30; // slow checks
 const FOCUS_SETTLES: Duration = Duration::from_millis(150);
@@ -63,6 +64,8 @@ pub struct App {
     battery: battery::Watch,
     cursor: Option<(f32, f32)>, // last pointer position inside the notch's window (points)
     next_poll: Instant,
+    /// Where the pointer was the last time, and since when it has been there.
+    pointer_rests: Option<((f64, f64), Instant)>,
     next_slow: Instant,
     slow_count: u32,
     pending: Vec<Command>,
@@ -190,6 +193,7 @@ impl App {
             battery: battery::Watch::default(),
             cursor: None,
             next_poll: now,
+            pointer_rests: None,
             next_slow: now,
             slow_count: 0,
             pending: first.into_iter().collect(),
@@ -922,13 +926,18 @@ impl App {
     /// Returns whether the pointer is near the window (then look again soon).
     fn poll_pointer(&mut self, now: Instant) -> bool {
         let Some((pos, scale)) = self.notch().map(|n| (n.pos, n.scale)) else { return false };
-        let local = platform::cursor_position(scale)
+        let at = platform::cursor_position(scale);
+        if at != self.pointer_rests.map(|(p, _)| p) {
+            self.pointer_rests = at.map(|p| (p, now));
+        }
+        let rests = self.pointer_rests.is_some_and(|(_, t)| now >= t + POINTER_RESTS);
+        let local = at
             .map(|(x, y)| (((x - pos.0) / scale) as f32, ((y - pos.1) / scale) as f32));
         let win = self.island.win;
         let inside_window = local.filter(|(x, y)| (0.0..win.0).contains(x) && (0.0..win.1).contains(y));
         self.island.set_pointer(inside_window, now);
         self.island.look_toward(local);
-        local.is_some_and(|(x, y)| self.island.near(x, y))
+        !rests && local.is_some_and(|(x, y)| self.island.near(x, y))
     }
 
     /// Paint and show the pill; `full`: send the whole window (it was just shown or exposed).

@@ -826,9 +826,15 @@ impl Island {
 
     /// The pointer is so near that it may soon be on the pill, or be looked at.
     pub fn near(&self, x: f32, y: f32) -> bool {
-        let slim = self.mode == Some(Mode::Idle) && self.idle.face() == Face::Slim;
+        let idle = self.mode == Some(Mode::Idle);
         let (px, _, w, h, _) = self.pill_rect();
-        let (left, right, below) = if slim { (px - 60.0, px + w + 60.0, h + 60.0) } else { (-150.0, self.win.0 + 150.0, self.win.1 + 150.0) };
+        // (the eyes look at it from further away; the window may be much larger than the pill)
+        let far = match self.idle.face() {
+            Face::Slim if idle => 60.0,
+            Face::Eyes if idle => 500.0,
+            _ => 150.0,
+        };
+        let (left, right, below) = (px - far, px + w + far, h + far);
         (left..right).contains(&x) && y < below
     }
 
