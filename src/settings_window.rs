@@ -788,6 +788,10 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
     rows.number("option.active_to", s.active_to, clock(s.active_to), &hours, |v| Act::Set(|s| &mut s.active_to, v));
     rows.note(t("option.active_hint"));
     rows.switch("option.reminder_sound", None, s.reminder_sound, Act::Flip(|s| &mut s.reminder_sound));
+    rows.heading(t("control.notifications"));
+    rows.switch("option.show_notifications", None, s.show_notifications, Act::Flip(|s| &mut s.show_notifications));
+    rows.switch("option.notification_text", None, s.notification_text, Act::Flip(|s| &mut s.notification_text));
+    rows.note(t(if cfg!(windows) { "notify.windows_too" } else { "notify.desktop_too" }));
 }
 
 fn prayer(rows: &mut Rows, shown: &Shown) {

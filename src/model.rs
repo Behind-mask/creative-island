@@ -144,6 +144,8 @@ pub enum AppEvent {
     Wifi(crate::control::wifi::News),
     Bluetooth(crate::control::bluetooth::News),
     Sound(crate::control::sound::News),
+    /// What another program tells, or why that can't be read.
+    Notify(Result<crate::notify::Note, String>),
     Battery(crate::battery::Reading),
     Meetings(Vec<Meeting>),
     /// What is in the calendars in the weeks around this month.

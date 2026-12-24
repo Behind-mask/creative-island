@@ -48,6 +48,7 @@ pub struct App {
     wifi_tx: Option<Sender<control::wifi::Ask>>,
     bluetooth_tx: Option<Sender<control::bluetooth::Ask>>,
     sound_tx: Option<Sender<control::sound::Ask>>,
+    notify: Option<crate::notify::Watch>,
     tray: Option<Tray>,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
@@ -147,6 +148,7 @@ impl App {
             wifi_tx: None,
             bluetooth_tx: None,
             sound_tx: None,
+            notify: None,
             tray: None,
             media: None,
             meetings: Vec::new(),
@@ -291,6 +293,7 @@ impl App {
         cx.remind.hours = s.hours();
         (cx.prayer.remind, cx.prayer.before) = (s.prayer_reminders, s.prayer_before.clamp(0.0, 120.0) * 60.0);
         cx.prayer.long_sound = s.prayer_file().is_some();
+        cx.notifications = s.show_notifications;
         self.island.top = s.top_gap.clamp(0.0, 60.0);
         self.island.set_media(if s.show_media { self.media.clone() } else { None });
         self.island.cx.meetings = if s.show_meetings { self.meetings.clone() } else { Vec::new() };
@@ -299,6 +302,12 @@ impl App {
             self.island.cx.calendar.events.clear();
         }
         self.month = None; // ask again
+        if s.show_notifications != self.notify.is_some() {
+            self.notify = s.show_notifications.then(|| crate::notify::Watch::start(self.tx.clone()));
+        }
+        if !s.show_notifications {
+            self.island.no_notes();
+        }
         self.island.open_on_hover = s.open_on != "click";
         self.island.open_last_page = s.open_last_page;
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
@@ -692,6 +701,7 @@ impl App {
                 "show_brightness" => &mut s.show_brightness,
                 "show_battery" => &mut s.show_battery,
                 "show_meetings" => &mut s.show_meetings,
+                "show_notifications" => &mut s.show_notifications,
                 "hide_in_fullscreen" => &mut s.hide_in_fullscreen,
                 "timer_sound" => &mut s.timer_sound,
                 _ => return,
@@ -845,6 +855,8 @@ impl App {
                 self.change_settings(Settings { home_layout, ..self.settings.clone() });
             }
             Some(Outcome::Silence) => self.play(None),
+            Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
+            Some(Outcome::OpenApp(id)) => crate::apps::open_id(&id),
             Some(Outcome::Start(app)) => {
                 if let Err(e) = crate::apps::open(&app) {
                     self.announce(&app.name, &e, "", "");
@@ -1060,6 +1072,13 @@ impl ApplicationHandler<AppEvent> for App {
                     self.announce(t("control.failed"), &e, "bluetooth", "");
                 }
             }
+            // (one may still be on its way when they are turned off)
+            AppEvent::Notify(_) if !self.settings.show_notifications => {}
+            AppEvent::Notify(Ok(n)) => {
+                let n = if self.settings.notification_text { n } else { n.without_text() };
+                self.island.notify(n, &mut self.text);
+            }
+            AppEvent::Notify(Err(e)) => self.announce(t("control.notifications"), &e, "bell", ""),
             AppEvent::Sound(n) => {
                 if let Some(e) = self.island.sound(n) {
                     self.announce(t("control.failed"), &e, "volume", "");

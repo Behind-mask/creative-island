@@ -10,6 +10,7 @@
 //!     (then Join, when it has a link)
 //!   - the volume or the brightness changing (a level bar in the pill)
 //!   - the charger going in or out, and the battery running low
+//!   - what other programs tell (`notify`)
 //! Rest the pointer on the pill (or tap it) and it opens, flush with the top of the screen:
 //! one page at a time (`pages`), changed with the arrows, the dots or the wheel.
 
@@ -20,7 +21,7 @@ use tiny_skia::Pixmap;
 use winit::keyboard::{Key, ModifiersState};
 
 use crate::battery::{Alert, Reading};
-use crate::draw::{hex_rgb, mmss, Align, Icon, NotchLook, NotchPart, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
+use crate::draw::{hex_rgb, mmss, pt, Align, Icon, NotchLook, NotchPart, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
 use crate::i18n::{duration, t, tf};
 use crate::idle::{Face, Glance, Idle, Times};
 use crate::model::{MediaInfo, Meeting};
@@ -38,6 +39,11 @@ const EVENT_W: f32 = 440.0; // the widest message
 const BELL_W: f32 = 460.0; // ... with buttons
 const BELL: Duration = Duration::from_secs(30);
 const BELL_LEFT: Duration = Duration::from_secs(3); // after the pointer was on it
+const NOTE: Duration = Duration::from_secs(6);
+const NOTE_WAITS: Duration = Duration::from_secs(60); // later it is no news any more
+const NOTES: usize = 5; // so many wait
+const NOTE_LINE: f32 = 15.0; // a second line of text
+const LOW: f32 = 50.0; // what is no higher is a pill, not a page
 const CLOSED_WIN: (f32, f32) = (480.0, 60.0); // the window while closed, without the gap above
 const RADIUS: f32 = 40.0; // of the opened notch
 const SIDE: f32 = 44.0; // left and right of a page: the arrows
@@ -122,6 +128,21 @@ struct Announcement {
     until: Instant,
     /// A reminder's: what they say, how wide they are and what they do.
     buttons: Vec<(&'static str, f32, Action)>,
+    /// From another program.
+    note: Option<NoteLook>,
+}
+
+struct NoteLook {
+    app: String,
+    art: Option<std::sync::Arc<Pixmap>>,
+    /// The text, as it fits.
+    lines: Vec<String>,
+}
+
+impl Announcement {
+    fn height(&self) -> f32 {
+        44.0 + if self.note.as_ref().is_some_and(|n| n.lines.len() > 1) { NOTE_LINE } else { 0.0 }
+    }
 }
 
 /// What the app should do after a step.
@@ -159,6 +180,8 @@ pub struct Island {
     hud: Option<Hud>,
     event: Option<Announcement>,
     waiting: VecDeque<Announcement>, // reminders, one after the other
+    notes: VecDeque<Announcement>, // from other programs; `until` is when they came
+    low: f32, // the height up to which it counts as a pill: more while a long note is there
     expanded: bool,
     was_open: bool, // at the last step
     inside: bool,
@@ -327,6 +350,8 @@ impl Island {
             open_on_hover: true,
             open_last_page: false,
             top: 3.0,
+            notes: VecDeque::new(),
+            low: LOW,
             win: CLOSED_WIN,
             max_w: f32::INFINITY,
             fixed_window: false,
@@ -391,8 +416,8 @@ impl Island {
     /// The window this needs now (points): room for any page while open or closing, a strip
     /// for the pill otherwise.
     pub fn window_size(&self) -> (f32, f32) {
-        let closed = (CLOSED_WIN.0, CLOSED_WIN.1 + self.top);
-        if !self.fixed_window && !self.expanded && self.cur[1] < 50.0 && self.cur[0] <= BELL_W {
+        let closed = (CLOSED_WIN.0, CLOSED_WIN.1 + self.top + self.low - LOW);
+        if !self.fixed_window && !self.expanded && self.cur[1] < self.low && self.cur[0] <= BELL_W {
             return closed;
         }
         // (the open page may grow at any moment)
@@ -812,6 +837,7 @@ impl Island {
             width: width.max(COMPACT.0 + 40.0).min(EVENT_W),
             until: Instant::now() + EVENT,
             buttons: Vec::new(),
+            note: None,
         });
         self.dirty = true;
     }
@@ -823,9 +849,42 @@ impl Island {
         let room = buttons.iter().map(|(_, w, _)| w + 8.0).sum::<f32>();
         let width = 58.0 + text.width(&b.title, 10.0, true).max(text.width(&b.body, 9.0, false)) + 14.0 + room;
         self.waiting.push_back(Announcement {
-            icon: b.icon, colour: b.colour, title: b.title, body: b.body, width: width.min(BELL_W), until: Instant::now(), buttons,
+            icon: b.icon, colour: b.colour, title: b.title, body: b.body, width: width.min(BELL_W), until: Instant::now(), buttons, note: None,
         });
         self.dirty = true;
+    }
+
+    /// What another program tells. It waits for the ones before it and for an open page, and is
+    /// not shown over a full-screen program: the system keeps it anyway.
+    pub fn notify(&mut self, n: crate::notify::Note, text: &mut TextEngine) {
+        if self.fullscreen {
+            return;
+        }
+        let open = n.open.map(|id| (t("notify.open"), (text.width(t("notify.open"), 9.5, true) + 28.0).max(60.0), Action::OpenApp(id)));
+        let taken = 48.0 + 18.0 + open.as_ref().map_or(0.0, |(_, w, _)| w + 8.0);
+        let app = if n.app == n.title { String::new() } else { n.app };
+        let head = text.width(&n.title, 10.0, true) + if app.is_empty() { 0.0 } else { 8.0 + text.width(&app, 8.5, false) };
+        let room = BELL_W - taken;
+        let lines: Vec<String> = if n.body.is_empty() { Vec::new() } else { text.split(&n.body, pt(9.0), false, room - 4.0, 2) };
+        let wide = lines.iter().map(|l| text.width(l, 9.0, false)).fold(head, f32::max);
+        self.notes.push_back(Announcement {
+            icon: Icon::Bell, colour: BLUE, title: n.title, body: String::new(),
+            width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, BELL_W), until: self.cx.now, buttons: open.into_iter().collect(),
+            note: Some(NoteLook { app, art: n.art, lines }),
+        });
+        if self.notes.len() > NOTES {
+            self.notes.pop_front();
+        }
+        self.dirty = true;
+    }
+
+    /// They were turned off: none any more.
+    pub fn no_notes(&mut self) {
+        self.notes.clear();
+        if self.event.as_ref().is_some_and(|e| e.note.is_some()) {
+            self.event = None;
+            self.dirty = true;
+        }
     }
 
     pub fn start_timer(&mut self, seconds: f64) {
@@ -868,7 +927,7 @@ impl Island {
             return (Some(Mode::Hud), ((COMPACT.0 + 60.0).max(290.0), 30.0));
         }
         if let Some(ev) = self.event.as_ref().filter(|e| e.until > now) {
-            return (Some(Mode::Event), (ev.width, 44.0));
+            return (Some(Mode::Event), (ev.width, ev.height()));
         }
         if self.expanded && !(self.pinned && self.fullscreen) {
             let (w, h, _) = self.fitted(self.current());
@@ -948,7 +1007,7 @@ impl Island {
             self.hud = None;
             self.dirty = true;
         }
-        if let Some(e) = self.event.as_mut().filter(|e| self.inside && !e.buttons.is_empty()) {
+        if let Some(e) = self.event.as_mut().filter(|e| self.inside && (!e.buttons.is_empty() || e.note.is_some())) {
             e.until = e.until.max(now + BELL_LEFT); // someone is reading it
         }
         if self.event.as_ref().is_some_and(|e| e.until <= now) {
@@ -959,6 +1018,12 @@ impl Island {
             if let Some(b) = self.waiting.pop_front() {
                 self.event = Some(Announcement { until: now + BELL, ..b });
                 self.dirty = true;
+            } else if !self.expanded && self.hud.is_none() {
+                self.notes.retain(|n| now < n.until + NOTE_WAITS);
+                if let Some(n) = self.notes.pop_front() {
+                    self.event = Some(Announcement { until: now + NOTE, ..n });
+                    self.dirty = true;
+                }
             }
         }
         let bells = remind::due(&mut self.cx);
@@ -1016,7 +1081,12 @@ impl Island {
             self.dirty = true;
         }
         self.mode = mode;
-        let (radius, gap) = if mode == Some(Mode::Open) { (RADIUS, 0.0) } else { (size.1 / 2.0, self.top) };
+        let (radius, gap) = if mode == Some(Mode::Open) { (RADIUS, 0.0) } else { ((size.1 / 2.0).min(24.0), self.top) };
+        if mode == Some(Mode::Event) && size.1 > 44.0 {
+            self.low = LOW + NOTE_LINE;
+        } else if self.expanded || self.cur[1] <= 44.0 {
+            self.low = LOW;
+        }
         self.target = [size.0, size.1, radius, gap];
         let ticks = self.shows_the_time();
         if ticks {
@@ -1474,6 +1544,7 @@ impl Island {
             Action::Turn(by) => self.turn(by),
             Action::Unpin => self.toggle_pin(),
             Action::Silence => return Some(Outcome::Silence),
+            Action::OpenApp(id) => return Some(Outcome::OpenApp(id)),
             Action::Back => return self.done(Some(Outcome::Back)),
             a => {
                 let i = self.pages.iter().position(|p| p.id() == self.page)?;
@@ -1623,9 +1694,9 @@ impl Island {
         let cut = self.content == Some(Mode::Open) && a > 0.02 && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5);
         // from the black pill to the notch: how far it is open
         if self.mode == Some(Mode::Open) {
-            self.reach = (th - 50.0).clamp(10.0, 60.0); // (a low page is open sooner)
+            self.reach = (th - LOW).clamp(10.0, 60.0); // (a low page is open sooner)
         }
-        let open = ((h - 50.0) / self.reach).clamp(0.0, 1.0);
+        let open = ((h - self.low) / self.reach).clamp(0.0, 1.0);
         let tint = if open > 0.0 {
             let page = self.page;
             self.pages.iter_mut().find(|p| p.id() == page).and_then(|p| p.tint(&self.cx))
@@ -1861,6 +1932,28 @@ impl Island {
         }
         self.hits = std::mem::take(&mut ui.hits);
         let room = right - x - 48.0 - if ev.buttons.is_empty() { 10.0 } else { 6.0 };
+        if let Some(n) = &ev.note {
+            match &n.art {
+                Some(img) => p.image(img, x + 11.0, cy - 14.0, 28.0, 7.0, a),
+                None => {
+                    p.circle(x + 25.0, cy, 14.0, ev.colour, a);
+                    p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
+                }
+            }
+            let mut y = cy - 15.0 - NOTE_LINE / 2.0 * (n.lines.len() as f32 - 1.0);
+            // the program's name behind the title, as far as there is room
+            let app = if n.app.is_empty() { 0.0 } else { p.text_width(&n.app, 8.5, false).min(room * 0.4) };
+            let used = p.text(&ev.title, x + 48.0, y, 10.0, true, th.text, a, Some(if app > 0.0 { room - app - 8.0 } else { room }), Align::Left);
+            if app > 0.0 {
+                p.text(&n.app, x + 48.0 + used + 8.0, y + 1.5, 8.5, false, th.pill_dim, a, Some(app + 1.0), Align::Left);
+            }
+            y += 1.0;
+            for line in &n.lines {
+                y += NOTE_LINE;
+                p.text(line, x + 48.0, y, 9.0, false, th.pill_dim, a, Some(room), Align::Left);
+            }
+            return;
+        }
         p.circle(x + 25.0, cy, 14.0, ev.colour, a);
         p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
         // a long title is a little smaller

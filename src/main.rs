@@ -19,6 +19,7 @@ mod draw;
 mod finance;
 mod focus;
 mod note;
+mod notify;
 mod online;
 mod pick;
 mod place;

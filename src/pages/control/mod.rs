@@ -26,6 +26,8 @@ const DETAILS: (f32, f32) = (690.0, 392.0);
 const GAP: f32 = 10.0;
 /// The lower row of the overview.
 const SMALL_H: f32 = 78.0;
+/// A small tile with a name on it is no narrower.
+const NAMED: f32 = 70.0;
 const HEAD: f32 = 46.0;
 /// More screens than this have no room side by side.
 const SCREENS: usize = 3;
@@ -242,7 +244,8 @@ impl Control {
         }
         let w = r.w - 32.0;
         ui.name(s.name, r.x + 16.0, r.y + r.h - 40.0, 12.0, th.text, w);
-        ui.label(&s.sub, r.x + 16.0, r.y + r.h - 20.0, 9.5, false, if s.on { th.text } else { th.dim }, Some(w), Align::Left);
+        let size = (9.5 * (w - 1.0) / ui.p.text_width(&s.sub, 9.5, false).max(1.0)).clamp(7.5, 9.5);
+        ui.label(&s.sub, r.x + 16.0, r.y + r.h - 20.0, size, false, if s.on { th.text } else { th.dim }, Some(w), Align::Left);
     }
 
     fn draw_small(&self, ui: &mut Ui<Action>, r: Rect, icon: Icon, name: &str, on: Option<bool>, act: Action) {
@@ -316,15 +319,44 @@ impl Control {
                 let (icon, name) = if muted { (Icon::MicOff, "control.mic_muted") } else { (Icon::Mic, "control.mic") };
                 (icon, name, Some(muted), Action::Near(Step::Sound(audio::Do::MuteMic(!muted))))
             }),
+            Some(match cx.notifications {
+                true => (Icon::Bell, "control.notifications", Some(false), Action::Notifications(false)),
+                false => (Icon::BellOff, "control.quiet", Some(true), Action::Notifications(true)),
+            }),
             Some((Icon::Lock, "control.lock", None, Action::Control(Do::Lock))),
             state.can_sleep.then_some((Icon::Moon, "control.sleep", None, Action::Control(Do::Sleep))),
         ];
         let small: Vec<_> = small.into_iter().flatten().collect();
-        let w = across(small.len());
-        let y = if big > 0.0 { left.y + big + GAP } else { left.y + (left.h - SMALL_H) / 2.0 };
-        for (i, (icon, name, on, act)) in small.into_iter().enumerate() {
-            self.draw_small(ui, Rect::new(left.x + i as f32 * (w + GAP), y, w, SMALL_H), icon, t(name), on, act);
+        // too narrow for their names: the last ones share a place, two by two, without them
+        let mut pairs = 0;
+        while across(small.len() - pairs) < NAMED && (pairs + 1) * 2 <= small.len() {
+            pairs += 1;
         }
+        let w = across(small.len() - pairs);
+        let named = small.len() - 2 * pairs;
+        let y = if big > 0.0 { left.y + big + GAP } else { left.y + (left.h - SMALL_H) / 2.0 };
+        let half = (SMALL_H - 6.0) / 2.0;
+        for (i, (icon, name, on, act)) in small.into_iter().enumerate() {
+            let (column, below) = if i < named { (i, false) } else { (named + (i - named) / 2, (i - named) % 2 == 1) };
+            let x = left.x + column as f32 * (w + GAP);
+            if i < named {
+                self.draw_small(ui, Rect::new(x, y, w, SMALL_H), icon, t(name), on, act);
+            } else {
+                self.draw_half(ui, Rect::new(x, if below { y + half + 6.0 } else { y }, w, half), icon, t(name), on, act);
+            }
+        }
+    }
+
+    /// Only the picture.
+    fn draw_half(&self, ui: &mut Ui<Action>, r: Rect, icon: Icon, name: &str, on: Option<bool>, act: Action) {
+        let th = *ui.theme;
+        let (back, fg) = match on {
+            Some(true) => (th.accents.focus, th.on_accent),
+            _ => (if ui.hovered(r) { th.control_hover } else { th.control }, th.text),
+        };
+        ui.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, back, ui.a);
+        ui.p.icon(icon, r.x + r.w / 2.0 - 8.0, r.y + r.h / 2.0 - 8.0, 16.0, fg, ui.a);
+        ui.click(r, name, act);
     }
 
     fn draw_question(&self, ui: &mut Ui<Action>, r: Rect, d: Do) {
@@ -563,6 +595,10 @@ impl Page for Control {
                 d?
             }
             Action::Near(s) => return self.step(s, cx),
+            Action::Notifications(on) => {
+                cx.notifications = on;
+                return Some(Outcome::Notifications(on));
+            }
             a => return super::set_volume(a, cx),
         };
         self.sure = None;

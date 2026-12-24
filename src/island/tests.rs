@@ -465,6 +465,120 @@ fn enter(r: &mut Run) -> Option<Outcome> {
     r.i.key(&Key::Named(winit::keyboard::NamedKey::Enter), None, ModifiersState::empty(), &mut NoClip, &mut r.text)
 }
 
+fn note(title: &str, body: &str) -> crate::notify::Note {
+    crate::notify::Note { app: "Mail".into(), title: title.into(), body: body.into(), art: None, open: Some("mail".into()) }
+}
+
+const LONG_TEXT: &str = "The room on the second floor is free from three, so we can start earlier and go through all of the drafts before the others arrive";
+
+#[test]
+fn other_programs_speak_one_after_the_other() {
+    let mut r = Run::new(Island::new());
+    r.ms(500);
+    r.i.notify(note("Lunch", "At noon?"), &mut r.text);
+    r.i.notify(note("Tomorrow", LONG_TEXT), &mut r.text);
+    r.ms(700);
+    assert_eq!((r.i.mode, r.i.pill_rect().3), (Some(Mode::Event), 44.0));
+    assert_eq!(r.i.window_size(), (480.0, 63.0));
+    assert_eq!(r.press("Open"), Some(Outcome::OpenApp("mail".into())));
+    // the long one: two lines, in a window that is only as much larger
+    r.ms(700);
+    assert_eq!(r.i.event.as_ref().map(|e| (e.title.as_str(), e.note.as_ref().unwrap().lines.len())), Some(("Tomorrow", 2)));
+    assert_eq!(r.i.pill_rect().3, 59.0);
+    assert_eq!(r.i.window_size(), (480.0, 78.0));
+    // it stays while the pointer is on it, and leaves a little later
+    r.point(-120.0, 20.0);
+    r.ms(20_000);
+    assert_eq!(r.i.mode, Some(Mode::Event));
+    r.i.set_pointer(None, r.t);
+    for _ in 0..300 {
+        r.t += Duration::from_millis(16);
+        r.step();
+        assert!(r.i.window_size().1 < 80.0, "never as large as a page");
+    }
+    assert_ne!(r.i.mode, Some(Mode::Event));
+    assert_eq!(r.i.window_size(), (480.0, 63.0));
+    // a click beside the button only sends it away
+    r.i.notify(note("Again", ""), &mut r.text);
+    r.ms(700);
+    let (x, y, _, h, _) = r.i.pill_rect();
+    assert_eq!(r.i.click(x + 60.0, y + h / 2.0, false), None);
+    r.ms(700);
+    assert_ne!(r.i.mode, Some(Mode::Event));
+}
+
+#[test]
+fn notifications_do_not_disturb() {
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.notify(note("One", ""), &mut r.text);
+    r.ms(3000);
+    assert_eq!(r.i.mode, Some(Mode::Open), "it waits for the page");
+    r.i.set_pointer(None, r.t);
+    r.ms(3000);
+    assert_eq!(r.i.event.as_ref().map(|e| e.title.as_str()), Some("One"));
+    r.ms(8000);
+    // too old by the time the page is closed
+    r.open();
+    r.i.notify(note("Old", ""), &mut r.text);
+    r.ms(61_000);
+    r.i.set_pointer(None, r.t);
+    r.ms(3000);
+    assert!(r.i.event.is_none() && r.i.notes.is_empty());
+    // not over a full-screen program, and only so many wait
+    r.i.fullscreen = true;
+    r.i.notify(note("Film", ""), &mut r.text);
+    assert!(r.i.notes.is_empty());
+    r.i.fullscreen = false;
+    for i in 0..9 {
+        r.i.notify(note(&i.to_string(), ""), &mut r.text);
+    }
+    assert_eq!(r.i.notes.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["4", "5", "6", "7", "8"]);
+    // turned off: gone at once
+    r.ms(500);
+    r.i.no_notes();
+    r.ms(500);
+    assert!(r.i.event.is_none() && r.i.mode != Some(Mode::Event));
+    // the tile
+    control_open(&mut r);
+    assert_eq!(r.press("Notifications"), Some(Outcome::Notifications(false)));
+    r.ms(50);
+    assert_eq!(r.press("Quiet"), Some(Outcome::Notifications(true)));
+}
+
+/// UI_GALLERY=/some/folder cargo test note_gallery -- --ignored
+#[test]
+#[ignore]
+fn note_gallery() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let mut all = Pixmap::new(960, 8 * 170).unwrap();
+    all.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
+    let mut art = Pixmap::new(64, 64).unwrap();
+    art.fill(tiny_skia::Color::from_rgba8(30, 160, 110, 255));
+    let art = Some(std::sync::Arc::new(art));
+    let notes = [
+        note("Lunch", "At noon?"),
+        note("Tomorrow", LONG_TEXT),
+        crate::notify::Note { art: art.clone(), ..note("A very long title that has no room beside the name of its program at all", "Short") },
+        crate::notify::Note { art, open: None, ..note("Mail", "New notification") },
+    ];
+    for (i, light) in [false, true].into_iter().enumerate() {
+        for (j, n) in notes.iter().enumerate() {
+            let mut r = Run::new(Island::new());
+            r.i.set_theme(if light { crate::ui::theme::Theme::light() } else { crate::ui::theme::Theme::dark() });
+            r.i.top = 0.0;
+            r.ms(300);
+            r.i.notify(n.clone(), &mut r.text);
+            r.ms(900);
+            let (w, h) = r.i.window_size();
+            let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+            r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+            all.draw_pixmap(0, (i * 4 + j) as i32 * 170, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+        }
+    }
+    image::save_buffer(dir.join("notes.png"), all.data(), all.width(), all.height(), image::ColorType::Rgba8).unwrap();
+}
+
 #[test]
 fn outputs_and_programs_behind_the_volume() {
     use crate::control::{sound::{Ask, Do, News, State}, Near};
@@ -1451,6 +1565,11 @@ fn control_gallery() {
         save(&mut r, "overview");
         sound(&mut r);
         save(&mut r, "overview-mic");
+        let two = r.i.cx.control.state.screens.clone();
+        r.i.cx.control.state.screens.push(crate::control::Screen { id: 9, ..two[1].clone() });
+        r.i.touch();
+        r.ms(50);
+        save(&mut r, "overview-three");
         r.i.cx.control.state.screens.truncate(1);
         r.i.cx.control.sound.state.mic = Some(true);
         r.i.touch();
@@ -1680,8 +1799,17 @@ fn every_list_fits(r: &mut Run, lang: &str) {
     r.i.volume(40.0, false, false);
     sound(r);
     fits(r, "microphone");
+    let two = r.i.cx.control.state.screens.clone();
+    for n in 0..5 {
+        r.i.cx.control.state.screens = (0..n).map(|i| crate::control::Screen { id: i, ..two[(i as usize).min(1)].clone() }).collect();
+        fits(r, &format!("{n} screens"));
+    }
+    r.i.cx.control.state.screens = two;
     r.i.cx.control.sound.state.mic = Some(true);
     fits(r, "muted");
+    r.i.cx.notifications = false;
+    fits(r, "quiet");
+    r.i.cx.notifications = true;
     r.press(&tf("control.list", &[("name", t("control.sound"))]));
     r.ms(500);
     r.point(0.0, 160.0);

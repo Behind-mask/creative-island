@@ -96,6 +96,8 @@ pub enum Icon {
     Phone,
     Heart,
     Bell,
+    /// Quiet.
+    BellOff,
     Sliders,
     Expand,
     Translate,
@@ -274,7 +276,7 @@ impl TextEngine {
 
     /// `s` in lines no wider than `max_w` pixels, at most `max` of them. The last one holds
     /// all the rest when there is more (to be cut with "…").
-    fn split(&mut self, s: &str, px: f32, bold: bool, max_w: f32, max: usize) -> Vec<String> {
+    pub fn split(&mut self, s: &str, px: f32, bold: bool, max_w: f32, max: usize) -> Vec<String> {
         let paragraphs: Vec<Cow<str>> = s.lines().map(marked).collect(); // (the places below are in these)
         let mut out = Vec::new();
         for (i, para) in paragraphs.iter().enumerate() {
@@ -953,6 +955,10 @@ impl<'a> Painter<'a> {
                 [(6.0, 1.8), (7.3, 2.6), (8.0, 4.0)], [(8.7, 2.6), (10.0, 1.8), (11.5, 1.8)],
                 [(13.2, 1.8), (14.8, 3.0), (14.8, 5.2)], [(14.8, 7.0), (14.0, 9.6), (8.0, 14.2)],
             ]), rgb, a),
+            Icon::BellOff => {
+                self.icon(Icon::Bell, x, y, size, rgb, a);
+                self.stroke(lines(&[&[(2.2, 1.8), (13.8, 14.2)]]), 1.5 * k, rgb, a);
+            }
             Icon::Bell => {
                 self.fill(curve((8.0, 1.4), &[
                     [(5.0, 1.4), (4.0, 4.0), (4.0, 6.5)], [(4.0, 9.5), (2.4, 10.4), (2.4, 11.8)],

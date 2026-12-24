@@ -35,6 +35,10 @@ pub struct Settings {
     pub show_battery: bool,
     /// Warn at this many percent, and again at half of it (0: never).
     pub battery_low: u8,
+    /// Show what other programs tell (the system shows it, too).
+    pub show_notifications: bool,
+    /// ... with what they say, not only who it is from.
+    pub notification_text: bool,
     /// Show meetings from the calendars below.
     pub show_meetings: bool,
     /// Calendar links (.ics / webcal://), e.g. the "secret address in iCal format" of a
@@ -149,6 +153,8 @@ impl Default for Settings {
             show_brightness: true,
             show_battery: true,
             battery_low: 20,
+            show_notifications: true,
+            notification_text: true,
             show_meetings: true,
             calendars: Vec::new(),
             idle_style: "clock".into(),

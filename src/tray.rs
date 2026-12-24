@@ -21,6 +21,7 @@ struct Items {
     show_brightness: CheckMenuItem,
     show_battery: CheckMenuItem,
     show_meetings: CheckMenuItem,
+    show_notifications: CheckMenuItem,
     always_show: CheckMenuItem,
     hide_fullscreen: CheckMenuItem,
     timer_sound: CheckMenuItem,
@@ -84,6 +85,7 @@ fn build_menu(s: &Settings, autostart: bool, calendars: &str) -> Result<(Menu, I
         show_brightness: check("set:show_brightness", t("option.show_brightness"), s.show_brightness),
         show_battery: check("set:show_battery", t("option.show_battery"), s.show_battery),
         show_meetings: check("set:show_meetings", t("option.show_meetings"), s.show_meetings),
+        show_notifications: check("set:show_notifications", t("option.show_notifications"), s.show_notifications),
         always_show: check("set:always_show", t("option.clock"), s.shows_clock()),
         hide_fullscreen: check("set:hide_in_fullscreen", t("option.hide_in_fullscreen"), s.hide_in_fullscreen),
         timer_sound: check("set:timer_sound", t("option.timer_sound"), s.timer_sound),
@@ -103,6 +105,7 @@ fn build_menu(s: &Settings, autostart: bool, calendars: &str) -> Result<(Menu, I
         &items.show_brightness,
         &items.show_battery,
         &items.show_meetings,
+        &items.show_notifications,
         &calendar,
         &PredefinedMenuItem::separator(),
         &items.always_show,
@@ -151,6 +154,7 @@ impl Tray {
         self.items.show_brightness.set_checked(s.show_brightness);
         self.items.show_battery.set_checked(s.show_battery);
         self.items.show_meetings.set_checked(s.show_meetings);
+        self.items.show_notifications.set_checked(s.show_notifications);
         self.items.always_show.set_checked(s.shows_clock());
         self.items.hide_fullscreen.set_checked(s.hide_in_fullscreen);
         self.items.timer_sound.set_checked(s.timer_sound);

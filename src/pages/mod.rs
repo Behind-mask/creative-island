@@ -178,6 +178,10 @@ pub enum Action {
     Near(control::Step),
     /// Stop the sound of a reminder.
     Silence,
+    /// Show what other programs tell, or be quiet.
+    Notifications(bool),
+    /// Open the program a notification came from.
+    OpenApp(String),
     Ask(ask::Do),
     Shelf(shelf::Do),
     Transfer(transfer::Do),
@@ -213,6 +217,8 @@ pub enum Outcome {
     Pick(What),
     /// Stop the sound of a reminder.
     Silence,
+    Notifications(bool),
+    OpenApp(String),
     /// For the shell: as with Esc.
     Back,
     Start(crate::apps::App),
@@ -254,6 +260,8 @@ pub struct Cx {
     pub asks: Vec<Ask>,
     /// Charge from 0 to 1 and whether it is charging; None without a battery.
     pub battery: Option<(f32, bool)>,
+    /// What other programs tell is shown.
+    pub notifications: bool,
     /// From 0 to 1 and whether it is muted; None when the system does not say.
     pub volume: Option<(f32, bool)>,
     pub load: crate::sysinfo::Load,
@@ -283,7 +291,7 @@ impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
-            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
+            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
             transfer: None, dropping: false, listening: false,
         }
