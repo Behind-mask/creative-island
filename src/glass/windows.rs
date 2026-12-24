@@ -68,7 +68,7 @@ thread_local! {
     static NEWS: Cell<bool> = const { Cell::new(false) };
 }
 
-pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>) -> Told) {
+pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool) -> Told) {
     let mut m = MSG::default();
     unsafe {
         let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE); // (from now on it can be sent messages)
@@ -78,7 +78,7 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>) -> Told) {
     }
     // (what it needs while something is asked for)
     let mut eyes: Option<(Wallpaper, Option<Host>)> = None;
-    let (mut asked, mut due, mut last) = (true, None::<Instant>, None::<Instant>);
+    let (mut asked, mut again, mut due, mut last) = (true, false, None::<Instant>, None::<Instant>);
     loop {
         // (the hooks are called while it takes its messages)
         while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -94,13 +94,14 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>) -> Told) {
         } else {
             let eyes = eyes.get_or_insert_with(|| (Wallpaper::default(), Host::new()));
             let now = Instant::now();
+            again |= asked;
             if std::mem::take(&mut asked) || NEWS.take() {
                 let soon = last.map_or(now, |l| (l + EVERY).max(now + SETTLE));
                 due = Some(due.map_or(soon, |d| d.min(soon)));
             }
             if due.is_none_or(|d| d <= now) {
                 last = Some(now);
-                if tell(part, eyes.0.picture(part)) == Told::Over {
+                if tell(part, eyes.0.picture(part), std::mem::take(&mut again)) == Told::Over {
                     return;
                 }
                 due = Some(Instant::now() + RARELY);
@@ -261,7 +262,7 @@ impl Paper {
             return;
         };
         // only what is on the screen, in small pixels, and where that is in the picture
-        let from = |a: i32, len: i32, most: u32| (a.max(0) / step, ((a + len) / step).clamp(0, most as i32));
+        let from = |a: i32, len: i32, most: u32| (a.max(0) / step, ((a + len + step - 1) / step).clamp(0, most as i32));
         let ((x0, x1), (y0, y1)) = (from(at.x, at.w, to.width()), from(at.y, at.h, to.height()));
         if x1 <= x0 || y1 <= y0 {
             return;
@@ -355,6 +356,12 @@ mod tests {
         assert_eq!(lay(4, (20_000, 20))[1..3], [red, blue], "however long it is");
         assert_eq!(lay(DWPOS_SPAN.0, (1600, 400)), [blue; 5], "its right half is on this screen");
         assert_eq!(lay(DWPOS_TILE.0, (400, 100)), [red, blue, red, blue, blue]);
+        // a screen whose sides are no multiples of four: up to its last pixel
+        let screen = Area { x: 0, y: 0, w: 1366, h: 1050 };
+        let p = Paper { file: None, how: 4, colour: [7, 8, 9], screen, all: screen };
+        let mut to = p.paint().unwrap();
+        p.lay(&two(683, 525), &mut to);
+        assert_eq!([at(&to, to.width() - 1, 9), at(&to, 9, to.height() - 1)], [blue, red]);
     }
 
     #[test]

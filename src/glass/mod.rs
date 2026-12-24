@@ -44,7 +44,7 @@ impl Watch {
         let _ = std::thread::Builder::new().name("glass".into()).spawn(move || {
             crate::control::prepare_thread();
             let mut news = News::default();
-            imp::watch(&handle, &mut |part, small| news.tell(part, small, &mut |b| tx.send_event(AppEvent::Behind(b)).is_ok()));
+            imp::watch(&handle, &mut |part, small, again| news.tell(part, small, again, &mut |b| tx.send_event(AppEvent::Behind(part, b)).is_ok()));
         });
         Watch(stop)
     }
@@ -81,8 +81,9 @@ enum Told {
 struct News(Option<Option<Behind>>);
 
 impl News {
-    /// `small`: sharp, as `shrink` makes it.
-    fn tell(&mut self, part: Area, small: Option<Pixmap>, send: &mut dyn FnMut(Option<Behind>) -> bool) -> Told {
+    /// `small`: sharp, as `shrink` makes it. `again`: something else was asked for in between, so
+    /// what was sent may have been thrown away.
+    fn tell(&mut self, part: Area, small: Option<Pixmap>, again: bool, send: &mut dyn FnMut(Option<Behind>) -> bool) -> Told {
         let new = small.map(|mut p| {
             blur(&mut p, SOFT);
             p
@@ -92,7 +93,7 @@ impl News {
             (Some(Some(old)), Some(new)) => old.part == part && alike(&old.picture, new),
             _ => false,
         };
-        if same {
+        if same && !again {
             return Told::Same;
         }
         let new = new.map(|p| Behind { part, picture: Arc::new(p) });
@@ -303,13 +304,18 @@ mod tests {
     #[test]
     fn told_only_what_is_new() {
         let (mut news, mut sent) = (News::default(), Vec::new());
-        let mut tell = |part, p| news.tell(part, p, &mut |b| { sent.push(b.map(|b| b.part)); sent.len() < 6 });
+        let mut tell = |part, p| news.tell(part, p, false, &mut |b| { sent.push(b.map(|b| b.part)); sent.len() < 6 });
         let grey = |v| Some(plain(20, 10, (v, v, v)));
         assert_eq!([tell(PART, None), tell(PART, None)], [Told::New, Told::Same]);
         assert_eq!([tell(PART, grey(9)), tell(PART, grey(10)), tell(PART, grey(40))], [Told::New, Told::Same, Told::New]);
         let moved = Area { x: 4, ..PART };
         assert_eq!([tell(moved, grey(40)), tell(moved, None), tell(PART, grey(1))], [Told::New, Told::New, Told::Over]);
         assert_eq!(sent, [None, Some(PART), Some(PART), Some(moved), None, Some(PART)]);
+        let mut n = 0;
+        for again in [false, false, true] {
+            news.tell(PART, grey(1), again, &mut |_| { n += 1; true });
+        }
+        assert_eq!(n, 1, "only when it was asked for anew");
     }
 
     #[test]

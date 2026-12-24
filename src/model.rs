@@ -163,7 +163,7 @@ pub enum AppEvent {
     /// A program could not open the files dropped on it, and why.
     NotOpened(String),
     /// What is behind the part of the screen that `glass::Watch` was asked for; None: nobody knows.
-    Behind(Option<crate::glass::Behind>),
+    Behind(crate::shell::Area, Option<crate::glass::Behind>),
     /// Other icons for programs (their keys), in the style with this number.
     Dressed(u32, Vec<(String, std::sync::Arc<crate::shell::Art>)>),
     /// A picture of the screen was saved, or could not be.
