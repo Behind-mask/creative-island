@@ -575,6 +575,13 @@ impl Island {
         self.dirty = true;
     }
 
+    /// Open it, if it is not.
+    pub fn show(&mut self) {
+        if !self.expanded {
+            self.toggle_open();
+        }
+    }
+
     /// Out of the way.
     pub fn close(&mut self) {
         (self.expanded, self.summoned, self.dirty) = (false, false, true);

@@ -60,7 +60,7 @@ Download the file for your system from the
 2. Double-click `creative-island.exe`. Windows may say *"Windows protected your PC"*, because
    the program isn't signed by a paid certificate: click **More info → Run anyway**.
 3. The pill icon appears in the tray (bottom right; it may be behind the **^** arrow).
-   Right-click it for the menu and tick **Start at login** to have it start with Windows.
+   Right-click it and turn on **Settings… → Start at login** to have it start with Windows.
 
 ### Linux
 
@@ -76,7 +76,7 @@ Download the file for your system from the
    creative-island &
    ```
 3. The pill icon appears in your panel's tray (on GNOME you need the *AppIndicator* extension
-   for the icon; the pill works without it). Tick **Start at login** in its menu.
+   for the icon; the pill works without it). **Start at login** is in its **Settings…**.
 
 It needs a compositor for the see-through corners (Xfce, Cinnamon, KDE and GNOME have one
 built in; in Xfce it's *Window Manager Tweaks → Compositor*). For media it uses MPRIS (any
@@ -89,24 +89,24 @@ sound file uses `zenity` or `kdialog`. An own sound for prayers is played by `mp
 
 Right-click the tray icon:
 
-- **Timer** – start a 1, 5, 10 or 25-minute timer (or your own lengths, see
-  [Settings file](#settings-file)), pause it or cancel it.
+- **Open** – the notch, as if you had pointed at the pill.
+- **Previous**, **Play** or **Pause**, **Next** – for the music or video that is on.
+- **Settings…** – everything else: what the pill shows, timers, calendars, start at login.
+- **Finance** – opens that page.
 - **Pomodoro** – 25 minutes of focus, a 5-minute break, and so on, with a 15-minute break after
-  every fourth round. It chimes and goes on to the next step until you stop it; *Skip* goes on
-  right away.
-- **Show music and videos**, **Show volume changes**, **Show brightness changes**,
-  **Show battery alerts**, **Show meetings** – turn each on or off.
-- **Calendar → Add calendar link from clipboard** – copy your calendar's private iCal link
-  first:
-  - *Google Calendar*: Settings → your calendar → *Secret address in iCal format*
-  - *Outlook / Microsoft 365*: Settings → Calendar → Shared calendars → *Publish a calendar* →
-    ICS link
-  - *Apple iCloud*: Calendar → share icon → *Public Calendar* → copy the `webcal://` link
+  every fourth round. It chimes and goes on to the next step until you click it again.
+- **Keep the notch open**, **Quit**.
 
-  The link stays on your computer (in the settings file) and is read every 15 minutes.
-- **Always show the pill** – a clock when nothing is going on, or else nothing at all.
-- **Hide over full-screen programs** – step aside for films, games and presentations.
-- **Chime when a timer ends**, **Start at login**, **Settings…**, **Quit**.
+### Calendars
+
+Copy your calendar's private iCal link and add it in **Settings → Calendar**:
+
+- *Google Calendar*: Settings → your calendar → *Secret address in iCal format*
+- *Outlook / Microsoft 365*: Settings → Calendar → Shared calendars → *Publish a calendar* →
+  ICS link
+- *Apple iCloud*: Calendar → share icon → *Public Calendar* → copy the `webcal://` link
+
+The link stays on your computer (in the settings file) and is read every 15 minutes.
 
 ### Wi-Fi and Bluetooth
 
@@ -255,7 +255,6 @@ The window keeps the settings in a small text file, which you can also edit by h
   "top_gap": 0.0,
   "hide_in_fullscreen": true,
   "timer_sound": true,
-  "timer_minutes": [1, 5, 10, 25],
   "pomodoro_focus": 25,
   "pomodoro_break": 5,
   "pomodoro_long_break": 15,
@@ -314,8 +313,7 @@ page you used last.
 Super, or an F key.
 
 `battery_low` is the percentage for the low-battery warning, which comes
-once more at half of it (0 turns it off). `timer_minutes` are the timer lengths offered in the
-pill (as many as fit) and the menu; the `pomodoro_` settings are in minutes, and
+once more at half of it (0 turns it off). The `pomodoro_` settings are in minutes, and
 `pomodoro_rounds` is how many focus rounds come before the long break.
 
 What you write on the pages (tasks, water, the note, your cities, imported calendars, money, the list of the shelf) is kept in

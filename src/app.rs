@@ -19,11 +19,11 @@ use crate::hotkeys::{Fault, Hotkeys, Shortcut};
 use crate::i18n::{self, t};
 use crate::island::Island;
 use crate::model::{AppEvent, CalendarStatus, Command, MediaCmd, MediaInfo, Meeting, Tx};
-use crate::pages::{Action, Outcome};
+use crate::pages::{Action, Outcome, PageId};
 use crate::settings::{self, Settings};
 use crate::settings_window::{self, Ask, SettingsWindow, Shown};
 use crate::surface::{Kind, Place, Surface};
-use crate::tray::Tray;
+use crate::tray::{self, Item, Tray};
 use crate::ui::{textfield::Clip, theme};
 use crate::{battery, brightness, calendar, control, media, platform, sys, sysinfo, volume};
 
@@ -231,7 +231,7 @@ impl App {
         battery::start(self.tx.clone());
         self.cal_tx = Some(calendar::start(self.tx.clone(), self.settings.calendars.clone()));
         self.autostart = sys::autostart_enabled();
-        match Tray::new(self.tx.clone(), &self.settings, self.autostart) {
+        match Tray::new(self.tx.clone()) {
             Ok(t) => self.tray = Some(t),
             Err(e) => eprintln!("creative-island: no tray icon: {e}"),
         }
@@ -334,13 +334,11 @@ impl App {
         }
         if i18n::choose(&s.language) {
             if let Some(t) = &mut self.tray {
-                t.rename(s, self.autostart, &self.calendars.text());
+                t.rename();
             }
             if let Some(w) = self.settings_window.as_ref().and_then(|(id, _)| self.surfaces.get(id)) {
                 w.window.set_title(t("settings.title"));
             }
-        } else if let Some(t) = &self.tray {
-            t.sync(s, self.autostart);
         }
         if old.is_none_or(|o| o.shortcuts != s.shortcuts) {
             self.apply_shortcuts();
@@ -441,9 +439,6 @@ impl App {
             self.announce(t("error.autostart"), &e, "", "");
         }
         self.autostart = sys::autostart_enabled();
-        if let Some(t) = &self.tray {
-            t.sync(&self.settings, self.autostart);
-        }
         self.refresh_settings_window();
     }
 
@@ -813,56 +808,34 @@ impl App {
         }
     }
 
-    fn menu(&mut self, id: &str, el: &ActiveEventLoop) {
-        if let Some(secs) = id.strip_prefix("timer:") {
-            match secs.parse::<f64>() {
-                Ok(s) => self.island.start_timer(s),
-                Err(_) if secs == "pause" => self.island.pause_timer(),
-                Err(_) => self.island.cancel_timer(),
-            }
-            return;
+    fn menu(&mut self, i: Item, el: &ActiveEventLoop) {
+        if let Some(t) = &mut self.tray {
+            t.clicked();
         }
-        if let Some(name) = id.strip_prefix("set:") {
-            let old = self.settings.clone();
-            let s = &mut self.settings;
-            if name == "always_show" {
-                s.idle_style = if s.shows_clock() { "hidden" } else { "clock" }.into();
-                self.save();
-                self.apply_settings(Some(&old));
-                return;
-            }
-            let flag = match name {
-                "show_media" => &mut s.show_media,
-                "show_volume" => &mut s.show_volume,
-                "show_brightness" => &mut s.show_brightness,
-                "show_battery" => &mut s.show_battery,
-                "show_meetings" => &mut s.show_meetings,
-                "show_notifications" => &mut s.show_notifications,
-                "hide_in_fullscreen" => &mut s.hide_in_fullscreen,
-                "timer_sound" => &mut s.timer_sound,
-                _ => return,
-            };
-            *flag = !*flag;
-            self.save();
-            self.apply_settings(Some(&old));
-            return;
+        let media = |cmd| Some(Outcome::Media(cmd));
+        match i {
+            Item::Open => self.island.show(),
+            Item::Previous => self.outcome(media(MediaCmd::Previous)),
+            Item::Play => self.outcome(media(MediaCmd::PlayPause)),
+            Item::Next => self.outcome(media(MediaCmd::Next)),
+            Item::Settings => self.command(Command::OpenSettings, el),
+            Item::Finance => self.island.open_on(PageId::Finance),
+            Item::Pomodoro if self.island.cx.timer.pomodoro().is_some() => self.island.cancel_timer(),
+            Item::Pomodoro => self.island.start_pomodoro(),
+            Item::Pin => self.command(Command::TogglePin, el),
+            Item::Quit => self.quit = true,
         }
-        match id {
-            "pomodoro:start" => self.island.start_pomodoro(),
-            "pomodoro:skip" => self.island.skip_phase(),
-            "cal:add" => {
-                let text = self.clipboard.get().unwrap_or_default();
-                self.add_calendar(&text);
-            }
-            "cal:refresh" => self.refresh_calendars(),
-            "cal:clear" => {
-                self.change_settings(Settings { calendars: Vec::new(), ..self.settings.clone() });
-            }
-            "autostart" => self.set_autostart(!sys::autostart_enabled()),
-            "settings" => self.command(Command::OpenSettings, el),
-            "quit" => self.quit = true,
-            _ => {}
-        }
+    }
+
+    /// How things stand, for the menu.
+    fn sync_tray(&mut self) {
+        let Some(t) = &mut self.tray else { return };
+        t.sync(tray::Now {
+            finance: self.island.cx.pages.contains(&PageId::Finance),
+            pomodoro: self.island.cx.timer.pomodoro().is_some(),
+            pinned: self.island.pinned(),
+            ..tray::Now::with(self.media.as_ref())
+        });
     }
 
     fn refresh_calendars(&self) {
@@ -1279,9 +1252,6 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::CalendarFile(Ok(entry)) => self.new_calendar(entry),
             AppEvent::CalendarFile(Err(e)) => self.announce(t("pick.failed"), &e, "calendar", ""),
             AppEvent::CalendarStatus(s) => {
-                if let Some(t) = &self.tray {
-                    t.calendar_status(&s.text());
-                }
                 self.calendars = s;
                 self.refresh_settings_window();
             }
@@ -1291,7 +1261,11 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Picture(Err(e)) => self.announce(t("pick.failed"), &e, "", ""),
             AppEvent::SystemTheme { dark } => self.desktop_is(dark),
-            AppEvent::Menu(id) => self.menu(&id, el),
+            AppEvent::Menu(id) => {
+                if let Some(i) = Item::from_key(&id) {
+                    self.menu(i, el);
+                }
+            }
             AppEvent::Hotkey(id) => match self.hotkeys.as_ref().and_then(|h| h.what(id)) {
                 Some(Shortcut::TogglePin) => self.command(Command::TogglePin, el),
                 Some(Shortcut::OpenNotch) => self.island.toggle_open(),
@@ -1420,6 +1394,7 @@ impl ApplicationHandler<AppEvent> for App {
             self.settings.last_page = self.island.page().key().into();
             self.save();
         }
+        self.sync_tray();
         self.place(el); // only does something when the size has to change
         let shown = self.notch().is_some_and(|n| n.shown);
         if step.visible != shown {

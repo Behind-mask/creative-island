@@ -70,8 +70,6 @@ pub struct Settings {
     /// Shortcuts that work in any program ("" turns one off): "toggle_pin" keeps the notch
     /// open, "open_notch" opens or closes it.
     pub shortcuts: BTreeMap<String, String>,
-    /// The timer lengths offered, in minutes.
-    pub timer_minutes: Vec<f64>,
     /// The Pomodoro cycle, in minutes, and the focus rounds before the long break.
     pub pomodoro_focus: f64,
     pub pomodoro_break: f64,
@@ -170,7 +168,6 @@ impl Default for Settings {
             open_last_page: false,
             last_page: String::new(),
             shortcuts: crate::hotkeys::defaults(),
-            timer_minutes: vec![1.0, 5.0, 10.0, 25.0],
             pomodoro_focus: 25.0,
             pomodoro_break: 5.0,
             pomodoro_long_break: 15.0,
@@ -222,11 +219,6 @@ pub fn modified() -> Option<SystemTime> {
 }
 
 impl Settings {
-    /// The timer lengths that make sense, in minutes.
-    pub fn timers(&self) -> Vec<f64> {
-        self.timer_minutes.iter().copied().filter(|m| *m > 0.0 && m * 60.0 <= timer::MAX).collect()
-    }
-
     /// The sound file for prayers, when one was chosen.
     pub fn prayer_file(&self) -> Option<&str> {
         Some(self.prayer_sound.as_str()).filter(|s| !matches!(*s, "" | "tone" | "none"))
