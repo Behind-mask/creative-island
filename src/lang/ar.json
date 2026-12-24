@@ -179,6 +179,7 @@
   "dock.pin": "إبقاء في الشريط",
   "dock.unpin": "إزالة من الشريط",
   "dock.close": "إغلاق",
+  "dock.apart": "فك المجموعة",
   "dock.background": "تطبيقات الخلفية",
   "option.dock_background_hint": "مجلد في الشريط للبرامج التي تعمل بلا نافذة",
   "dock.no_background": "لا توجد تطبيقات في الخلفية",

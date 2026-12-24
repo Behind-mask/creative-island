@@ -179,6 +179,7 @@
   "dock.pin": "Manter na Dock",
   "dock.unpin": "Remover da Dock",
   "dock.close": "Fechar",
+  "dock.apart": "Separar o grupo",
   "dock.background": "Programas em segundo plano",
   "option.dock_background_hint": "Pasta na Dock com programas sem janela",
   "dock.no_background": "Nada em segundo plano",

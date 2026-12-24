@@ -8,7 +8,7 @@ use winit::window::WindowId;
 
 use super::App;
 use crate::dock::layout::{Edge, ICON};
-use crate::dock::{Act, Dock, Hide};
+use crate::dock::{members, Act, Dock, Hide};
 use crate::platform::{self, reserve::Reserved, thumbs::Picture};
 use crate::settings::Settings;
 use crate::shell::{self, Area, Program, State, Watch};
@@ -60,6 +60,11 @@ struct Docked {
     pictures: Vec<(u64, Picture)>,
     /// The room other windows leave for it, when it is always there.
     reserved: Option<Reserved>,
+}
+
+/// All programs that are pinned, those in groups too.
+fn programs(pins: &[String]) -> Vec<String> {
+    pins.iter().flat_map(|p| members(p)).map(String::from).collect()
 }
 
 /// The saved pins, and the new ones after them.
@@ -215,7 +220,7 @@ impl App {
         d.dock.set_full(self.island.fullscreen);
         if d.pins.as_ref() != Some(&s.dock_pins) {
             (d.pins, d.ready) = (Some(s.dock_pins.clone()), false);
-            shell::ask_programs(s.dock_pins.clone(), self.tx.clone());
+            shell::ask_programs(programs(&s.dock_pins), self.tx.clone());
         }
         let place = |dock: &Dock| {
             let (w, h) = dock.window_size();
@@ -312,8 +317,8 @@ impl App {
     pub(super) fn pinned_are(&mut self, all: Vec<Program>) {
         for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
             // (they may have changed meanwhile)
-            if !one.ready && one.pins.as_ref().is_some_and(|p| p.iter().eq(all.iter().map(|a| &a.key))) {
-                one.dock.set_pins(all.clone());
+            if !one.ready && one.pins.as_ref().is_some_and(|p| programs(p).iter().eq(all.iter().map(|a| &a.key))) {
+                one.dock.set_pins(one.pins.as_deref().unwrap_or_default(), &all);
                 one.dock.warm_up(&mut self.text);
                 one.ready = true;
             }

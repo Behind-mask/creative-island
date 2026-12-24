@@ -175,6 +175,8 @@ one in use.
 - **Drag** an icon to give it another place.
 - When the window in use reaches the Dock's place, the Dock steps aside. Rest the pointer at the bottom
   edge of the screen to have it back.
+- **Groups**: hold an icon over another one for a moment and let go. A click shows what is in the group; pull
+  a program off it to take it out, or choose **Take apart** in the group's menu.
 - **Settings…** is in the same menu. There you choose the **icon size**, the **screen edge** (bottom, left or
   right), on **which screens** it is, and when it **hides**: when a window covers it, always, or never. With
   *never* windows leave room for it, and only one that is too large for the rest covers it.

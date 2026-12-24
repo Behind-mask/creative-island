@@ -179,6 +179,7 @@
   "dock.pin": "Keep in the Dock",
   "dock.unpin": "Remove from the Dock",
   "dock.close": "Close",
+  "dock.apart": "Take apart",
   "dock.background": "Background apps",
   "option.dock_background_hint": "A folder in the Dock with programs that run without a window",
   "dock.no_background": "No background apps",

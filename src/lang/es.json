@@ -179,6 +179,7 @@
   "dock.pin": "Mantener en el Dock",
   "dock.unpin": "Quitar del Dock",
   "dock.close": "Cerrar",
+  "dock.apart": "Separar el grupo",
   "dock.background": "Programas en segundo plano",
   "option.dock_background_hint": "Carpeta en el Dock con programas sin ventana",
   "dock.no_background": "Nada en segundo plano",

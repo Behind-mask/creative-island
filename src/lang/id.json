@@ -179,6 +179,7 @@
   "dock.pin": "Simpan di Dock",
   "dock.unpin": "Hapus dari Dock",
   "dock.close": "Tutup",
+  "dock.apart": "Pisahkan grup",
   "dock.background": "Aplikasi latar belakang",
   "option.dock_background_hint": "Folder di Dock untuk program yang berjalan tanpa jendela",
   "dock.no_background": "Tidak ada aplikasi latar belakang",
