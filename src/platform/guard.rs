@@ -27,7 +27,6 @@ pub fn ensure() -> Result<(), String> {
 
 /// False: there is no task bar just now that could come back.
 pub fn give_everything_back() -> bool {
-    super::genie::restore();
     super::replace_level_popup(false);
     super::toast::replace(false);
     super::taskbar::restore()
@@ -54,6 +53,8 @@ pub fn run(pid: u32) {
             let _ = CloseHandle(p);
         }
     }
+    // (only once: a new copy of the app may be there soon, with a note of its own)
+    super::genie::restore();
     // (the Explorer may be starting anew as well: give it some time)
     for _ in 0..120 {
         if give_everything_back() {

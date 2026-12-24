@@ -114,6 +114,15 @@ struct Calm {
 }
 
 impl Calm {
+    /// Windows animates all of them again.
+    fn end(&mut self, system: &impl System) {
+        for (id, pid) in self.windows.drain(..) {
+            if system.owner(id) == Some(pid) {
+                system.animate(id, true);
+            }
+        }
+    }
+
     fn has(&self, id: u64) -> bool {
         self.windows.iter().any(|w| w.0 == id)
     }
@@ -286,6 +295,26 @@ fn work(inbox: Receiver<Order>, note: PathBuf, tell: Sender<u32>) {
         unsafe { DispatchMessageW(&m) };
         w.do_all();
     }
+    // (from what we know ourselves: the note is for when we can't do this)
+    w.calm.end(&Real);
+}
+
+/// What is to be done with a window; or, when it was put away without us, only to be shown: then
+/// nothing may be done to it, it may have hidden itself since.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Flight {
+    id: u64,
+    way: Way,
+    gone: bool,
+}
+
+/// Whether this order is new: a second click comes while the first one is still being done.
+fn is_new(f: Flight, flies: Option<Flight>, waiting: &[Flight]) -> bool {
+    let same = |o: &Flight| (o.id, o.way) == (f.id, f.way);
+    match waiting.last() {
+        Some(last) => !same(last),
+        None => !flies.as_ref().is_some_and(same),
+    }
 }
 
 struct Worker {
@@ -295,7 +324,7 @@ struct Worker {
     sky: Pane,
     _hook: Hook,
     /// Windows to fly, in the order they came.
-    waiting: Vec<(u64, Way)>,
+    waiting: Vec<Flight>,
     layout: Layout,
     /// Where windows were when they were last seen.
     areas: HashMap<u64, Area>,
@@ -327,7 +356,7 @@ impl Worker {
     }
 
     /// Listen to what is new, without waiting. `flies`: this one is on its way, since then.
-    fn listen(&mut self, flies: Option<(u64, Instant)>) {
+    fn listen(&mut self, flies: Option<(Flight, Instant)>) {
         let mut m = MSG::default();
         while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
             self.stops |= m.message == WM_QUIT;
@@ -336,7 +365,12 @@ impl Worker {
         while let Ok(o) = self.inbox.try_recv() {
             match o {
                 Order::Layout(l) => self.set(l),
-                Order::Fly(id, way) => self.waiting.push((id, way)),
+                Order::Fly(id, way) => {
+                    let new = Flight { id, way, gone: false };
+                    if is_new(new, flies.map(|f| f.0), &self.waiting) {
+                        self.waiting.push(new);
+                    }
+                }
                 Order::Stop => self.stops = true,
             }
         }
@@ -345,9 +379,9 @@ impl Worker {
         let busy = flies.is_some_and(|(_, since)| since.elapsed() < AT_ONCE);
         for id in WENT.take().into_iter().filter(|_| !busy) {
             let known = self.calm.has(id) && self.layout.spots.iter().any(|s| s.id == id);
-            let ours = flies.is_some_and(|f| f.0 == id) || self.ours.iter().any(|o| o.0 == id);
-            if known && !ours && !self.waiting.contains(&(id, Way::In)) {
-                self.waiting.push((id, Way::In));
+            let ours = flies.is_some_and(|f| f.0.id == id) || self.ours.iter().any(|o| o.0 == id);
+            if known && !ours && !self.waiting.iter().any(|f| (f.id, f.way) == (id, Way::In)) {
+                self.waiting.push(Flight { id, way: Way::In, gone: true });
             }
         }
     }
@@ -370,13 +404,13 @@ impl Worker {
     fn do_all(&mut self) {
         loop {
             self.listen(None);
-            let Some((id, way)) = self.waiting.pop() else { return };
+            let Some(last) = self.waiting.pop() else { return };
             // many at once ("show the desktop"): only the last one flies
-            for (id, way) in std::mem::take(&mut self.waiting) {
-                self.plainly(id, way);
+            for f in std::mem::take(&mut self.waiting) {
+                self.plainly(f);
             }
-            if self.stops || self.fly(id, way).is_none() {
-                self.plainly(id, way);
+            if self.stops || self.fly(last).is_none() {
+                self.plainly(last);
             }
             self.stage.hide();
             self.sky.hide();
@@ -388,16 +422,25 @@ impl Worker {
         }
     }
 
-    fn plainly(&mut self, id: u64, way: Way) {
-        self.ours.push((id, Instant::now()));
-        plainly(id, way);
+    fn plainly(&mut self, f: Flight) {
+        if f.gone {
+            return;
+        }
+        if f.way == Way::In {
+            self.ours.push((f.id, Instant::now()));
+        }
+        plainly(f.id, f.way);
     }
 
     /// None: it can't, and nothing has been done.
-    fn fly(&mut self, id: u64, way: Way) -> Option<()> {
+    fn fly(&mut self, flight: Flight) -> Option<()> {
+        let Flight { id, way, gone } = flight;
         let (h, since) = (handle(id), Instant::now());
         let icon = self.layout.spots.iter().find(|s| s.id == id)?.icon;
         let minimised = unsafe { IsIconic(h) }.as_bool();
+        if gone && !minimised {
+            return None; // (it is back already)
+        }
         if !self.calm.has(id) || !allowed() || way == Way::Out && !minimised {
             return None;
         }
@@ -436,7 +479,7 @@ impl Worker {
         self.stage.hide();
         drop(picture);
         if way == Way::In && !minimised {
-            self.plainly(id, way);
+            self.plainly(flight);
             // one that hangs stays where it is
             if !until(|| unsafe { IsIconic(h) }.as_bool()) {
                 return Some(());
@@ -444,7 +487,7 @@ impl Worker {
         }
         let begun = Instant::now();
         while let Some(t) = moment(begun.elapsed(), way) {
-            self.listen(Some((id, since)));
+            self.listen(Some((flight, since)));
             if self.stops || !self.waiting.is_empty() {
                 break; // (what comes next is more important)
             }

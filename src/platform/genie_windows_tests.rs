@@ -79,6 +79,29 @@ fn nothing_is_calm_without_a_note() {
 }
 
 #[test]
+fn a_second_click_is_no_second_order() {
+    let f = |id, way| Flight { id, way, gone: false };
+    let (go, back) = (f(1, Way::In), f(1, Way::Out));
+    assert!(is_new(go, None, &[]) && !is_new(go, Some(go), &[]) && is_new(back, Some(go), &[]));
+    assert!(!is_new(back, Some(go), &[back]) && is_new(go, Some(go), &[back]) && is_new(f(2, Way::In), Some(go), &[]));
+    // (one that went by itself is on its way: putting it away once more is nothing new either)
+    assert!(!is_new(go, Some(Flight { gone: true, ..go }), &[]));
+}
+
+/// Also when its note is gone.
+#[test]
+fn all_comes_back_from_memory() {
+    let d = TestDir::new("genie-memory");
+    let note = d.0.join("genie.txt");
+    let (f, mut c) = (Fake::default(), Calm::default());
+    c.follow([1, 2, 3].into_iter(), &note, &f).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    f.others.borrow_mut().insert(2);
+    c.end(&f);
+    assert_eq!((f.calm.borrow().iter().copied().collect::<Vec<_>>(), c.has(1)), (vec![2], false), "2 is another's by now");
+}
+
+#[test]
 fn strange_notes_do_no_harm() {
     let d = TestDir::new("genie-strange");
     let note = d.0.join("genie.txt");
@@ -248,7 +271,7 @@ fn real_genie() {
             }
         }));
         let t = Instant::now();
-        assert!(w.fly(o.id, way).is_some(), "{name}");
+        assert!(w.fly(Flight { id: o.id, way, gone: false }).is_some(), "{name}");
         let all = t.elapsed();
         w.stage.hide();
         w.sky.hide();

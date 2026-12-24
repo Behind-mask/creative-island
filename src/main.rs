@@ -109,6 +109,8 @@ fn main() {
     let mut app = app::App::new(tx, cmd);
     // (still hidden when neither this app nor its guard could bring it back)
     platform::guard::give_everything_back();
+    #[cfg(windows)]
+    platform::genie::restore();
     // a crash must not leave the system's popups and task bar out of sight
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
