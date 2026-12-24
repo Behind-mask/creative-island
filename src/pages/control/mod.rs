@@ -251,7 +251,7 @@ impl Control {
         }
         let w = r.w - 32.0;
         ui.name(s.name, r.x + 16.0, r.y + r.h - 40.0, 12.0, th.text, w);
-        let size = (9.5 * (w - 1.0) / ui.p.text_width(&s.sub, 9.5, false).max(1.0)).clamp(7.5, 9.5);
+        let size = (9.5 * (w - 1.0) / ui.p.text_width(&s.sub, 9.5, false).max(1.0)).clamp(6.5, 9.5);
         ui.label(&s.sub, r.x + 16.0, r.y + r.h - 20.0, size, false, if s.on { th.text } else { th.dim }, Some(w), Align::Left);
     }
 

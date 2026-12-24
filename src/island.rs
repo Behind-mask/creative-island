@@ -2005,7 +2005,10 @@ impl Island {
             let mut y = cy - 15.0 - NOTE_LINE / 2.0 * (n.lines.len() as f32 - 1.0);
             // the program's name behind the title, as far as there is room
             let app = if n.app.is_empty() { 0.0 } else { p.text_width(&n.app, 8.5, false).min(room * 0.4) };
-            let used = p.text(&ev.title, x + 48.0, y, 10.0, true, th.text, a, Some(if app > 0.0 { room - app - 8.0 } else { room }), Align::Left);
+            let own = if app > 0.0 { room - app - 8.0 } else { room };
+            // our own words are a little smaller beside wide buttons
+            let size = if n.told { 10.0 } else { (10.0 * (own - 1.0) / p.text_width(&ev.title, 10.0, true).max(1.0)).clamp(7.0, 10.0) };
+            let used = p.text(&ev.title, x + 48.0, y + (10.0 - size) * 0.7, size, true, th.text, a, Some(own), Align::Left);
             if app > 0.0 {
                 p.text(&n.app, x + 48.0 + used + 8.0, y + 1.5, 8.5, false, th.pill_dim, a, Some(app + 1.0), Align::Left);
             }
