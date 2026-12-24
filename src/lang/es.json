@@ -180,6 +180,8 @@
   "dock.unpin": "Quitar del Dock",
   "dock.close": "Cerrar",
   "dock.apart": "Separar el grupo",
+  "dock.genie": "Efecto genio",
+  "option.dock_genie_hint": "Las ventanas se deslizan a su icono al minimizarlas",
   "dock.glass": "Cristal",
   "option.dock_glass_hint": "El fondo de pantalla se ve a través del Dock",
   "dock.icons": "Iconos",

@@ -145,3 +145,7 @@ fn what_asking_costs() {
     time("task bar windows", &mut || { let _ = taskbar::windows_there(); });
     time("battery", &mut || { let _ = crate::sysinfo::battery(); });
 }
+/// Windows pour into their icon in the Dock when they are put away.
+#[cfg_attr(windows, path = "genie_windows.rs")]
+#[cfg_attr(unix, path = "genie_linux.rs")]
+pub mod genie;

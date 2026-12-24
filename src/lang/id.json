@@ -180,6 +180,8 @@
   "dock.unpin": "Hapus dari Dock",
   "dock.close": "Tutup",
   "dock.apart": "Pisahkan grup",
+  "dock.genie": "Efek jin",
+  "option.dock_genie_hint": "Jendela mengalir ke ikonnya saat diciutkan",
   "dock.glass": "Kaca",
   "option.dock_glass_hint": "Wallpaper tembus melalui Dock",
   "dock.icons": "Ikon",

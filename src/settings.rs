@@ -56,6 +56,8 @@ pub struct Settings {
     pub top_gap: f32,
     /// Show the open programs at the bottom of the screen.
     pub dock: bool,
+    /// Windows pour into their icon when they are put away (Windows only).
+    pub dock_genie: bool,
     /// It looks like glass, with the wallpaper behind it.
     pub dock_glass: bool,
     /// Icons: "own" (as the programs have them), "even" (all on the same shape) or "folder"
@@ -185,6 +187,7 @@ impl Default for Settings {
             theme: "dark".into(),
             top_gap: 0.0,
             dock: false,
+            dock_genie: false,
             dock_glass: true,
             dock_icons: "own".into(),
             dock_bin: false,

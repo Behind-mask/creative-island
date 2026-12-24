@@ -180,6 +180,8 @@
   "dock.unpin": "Открепить",
   "dock.close": "Закрыть",
   "dock.apart": "Разделить группу",
+  "dock.genie": "Эффект джинна",
+  "option.dock_genie_hint": "Окна перетекают в свой значок, когда их сворачивают",
   "dock.glass": "Стекло",
   "option.dock_glass_hint": "Сквозь Dock просвечивают обои",
   "dock.icons": "Значки",

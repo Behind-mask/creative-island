@@ -772,6 +772,7 @@ fn dock(rows: &mut Rows, shown: &Shown) {
     rows.switch("dock.previews", Some("option.dock_previews_hint"), s.dock_previews, Act::Flip(|s| &mut s.dock_previews));
     rows.switch("dock.bin", Some("option.dock_bin_hint"), s.dock_bin, Act::Flip(|s| &mut s.dock_bin));
     if cfg!(windows) {
+        rows.switch("dock.genie", Some("option.dock_genie_hint"), s.dock_genie, Act::Flip(|s| &mut s.dock_genie));
         rows.switch("dock.background", Some("option.dock_background_hint"), s.dock_background, Act::Flip(|s| &mut s.dock_background));
     }
 }
@@ -1087,9 +1088,9 @@ mod tests {
         }
         // by dragging: see below; by itself, when a page is left; in the file only; in the Dock's menu
         changed.extend(["page_order", "last_page", "ask_models", "dock_pins"].map(String::from));
-        // there is no such list of programs there
+        // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.insert("dock_background".into());
+            changed.extend(["dock_background", "dock_genie"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);

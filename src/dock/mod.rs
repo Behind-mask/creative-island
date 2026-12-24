@@ -889,6 +889,15 @@ impl Dock {
         self.edge.out(Rect::new((self.size().0 - w) / 2.0, self.high() - BELOW - HEIGHT, w, HEIGHT), self.high())
     }
 
+    /// Where the icon of a program is at rest, or that of its group (on the window, its own points).
+    pub fn icon_at_rest(&self, key: &str) -> Option<Rect> {
+        let i = self.entries.iter().position(|e| e.has(key))?;
+        let rooms: Vec<f32> = self.entries.iter().map(|e| if e.going { 0.0 } else { 1.0 }).collect();
+        let x = self.size().0 / 2.0 + spots(&rooms, None).0[i].x;
+        let foot = self.high() - BELOW - DOTS - 5.0;
+        Some(self.edge.out(Rect::new(x - ICON / 2.0, foot - ICON, ICON, ICON), self.high()))
+    }
+
     /// How far it reaches from the screen's edge at rest (its own points).
     pub fn thickness() -> f32 {
         HEIGHT + 2.0 * BELOW
@@ -1996,6 +2005,29 @@ mod tests {
         r.d.set_pointer(None, r.t);
         r.ms(2500);
         assert_eq!(keys(&r), ["group:x|y", "c", "b", "a"]);
+    }
+
+    #[test]
+    fn where_an_icon_rests() {
+        for edge in [Edge::Bottom, Edge::Left, Edge::Right] {
+            let mut r = Run::new(three());
+            r.d.set_place(edge, 1.3, Hide::Smart, (1280.0, 800.0), SCREEN);
+            r.d.set_pins(&["group:x|b".to_string()], &[program("x"), program("b")]);
+            r.ms(600);
+            for (i, key) in ["b", "c", "a"].into_iter().enumerate() {
+                let (p, q) = (r.d.icon_at_rest(key).unwrap(), centre(&r, edge, i));
+                assert!(p.contains(q.0, q.1) && (p.x + p.w / 2.0 - q.0).abs() < 6.0 && (p.y + p.h / 2.0 - q.1).abs() < 6.0, "{edge:?} {key} {p:?} {q:?}");
+                // also while others are grown
+                r.d.set_pointer(Some(q), r.t);
+                r.ms(300);
+                let s = r.d.window_size();
+                let now = r.d.icon_at_rest(key).unwrap();
+                assert!(now.x >= 0.0 && now.y >= 0.0 && now.x + now.w <= s.0 && now.y + now.h <= s.1);
+                r.d.set_pointer(None, r.t);
+                r.ms(900);
+            }
+            assert_eq!(r.d.icon_at_rest("nobody"), None);
+        }
     }
 
     #[test]
