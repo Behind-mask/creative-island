@@ -33,10 +33,10 @@ struct X {
     names: HashMap<&'static str, u32>,
 }
 
-const NAMES: [&str; 14] = [
+const NAMES: [&str; 15] = [
     "_NET_CLIENT_LIST_STACKING", "_NET_ACTIVE_WINDOW", "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_WINDOW_TYPE",
     "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG", "_NET_WM_ICON", "WM_CHANGE_STATE", "_NET_WM_DESKTOP", "_NET_CURRENT_DESKTOP",
-    "_NET_FRAME_EXTENTS", "_NET_CLOSE_WINDOW",
+    "_NET_FRAME_EXTENTS", "_NET_CLOSE_WINDOW", "_NET_WM_NAME",
 ];
 
 impl X {
@@ -208,6 +208,16 @@ pub fn open(key: &str) {
     if let Some(Err(e)) = entry(key).map(|a| crate::apps::open(&a)) {
         eprintln!("creative-island: could not open {key}: {e}");
     }
+}
+
+pub fn title(id: u64) -> String {
+    let text = || {
+        let x = X::new()?;
+        let of = |name: u32| Some(x.conn.get_property(false, id as Window, name, AtomEnum::ANY, 0, 256).ok()?.reply().ok()?.value);
+        let new = of(x.names["_NET_WM_NAME"]).filter(|v| !v.is_empty());
+        Some(String::from_utf8_lossy(&new.or_else(|| of(AtomEnum::WM_NAME.into()))?).into_owned())
+    };
+    text().unwrap_or_default()
 }
 
 pub fn act(d: Do) {

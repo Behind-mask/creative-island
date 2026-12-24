@@ -93,6 +93,19 @@ pub mod taskbar {
 }
 #[cfg(windows)]
 pub mod toast;
+/// Live pictures of other windows. On Linux that would need a compositor's help: there are none.
+#[cfg(windows)]
+pub mod thumbs;
+#[cfg(unix)]
+pub mod thumbs {
+    pub struct Picture;
+    impl Picture {
+        pub fn new(_: &winit::window::Window, _: u64) -> Option<Picture> {
+            None
+        }
+        pub fn place(&mut self, _: i32, _: i32, _: i32, _: i32) {}
+    }
+}
 /// Gives back what is hidden of the system, whatever happens to the app.
 #[cfg(windows)]
 pub mod guard;

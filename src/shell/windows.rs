@@ -26,7 +26,7 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SHGetKnownFolderPath, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
+    DispatchMessageW, EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, PeekMessageW, PostMessageW, PostThreadMessageW, SetForegroundWindow, SetTimer, ShowWindowAsync,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_UNCLOAKED,
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GW_OWNER, MSG, OBJID_WINDOW, PM_NOREMOVE,
@@ -395,6 +395,13 @@ fn description(file: &str) -> Option<String> {
         let text = String::from_utf16_lossy(std::slice::from_raw_parts(text as *const u16, len as usize));
         Some(text.trim_end_matches('\0').trim().to_string()).filter(|t| !t.is_empty())
     }
+}
+
+/// (as the system knows it: the other program is not asked)
+pub fn title(id: u64) -> String {
+    let mut text = [0u16; 256];
+    let n = unsafe { GetWindowTextW(HWND(id as *mut _), &mut text) }.max(0) as usize;
+    String::from_utf16_lossy(&text[..n])
 }
 
 pub fn act(d: Do) {

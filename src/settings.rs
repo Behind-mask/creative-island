@@ -56,6 +56,8 @@ pub struct Settings {
     pub top_gap: f32,
     /// Show the open programs at the bottom of the screen.
     pub dock: bool,
+    /// ... with pictures of a program's windows above its icon.
+    pub dock_previews: bool,
     /// The programs that are always in it, in their order. The Dock's menu changes them.
     pub dock_pins: Vec<String>,
     /// ... with a folder of those that run without a window (Windows).
@@ -167,6 +169,7 @@ impl Default for Settings {
             theme: "dark".into(),
             top_gap: 0.0,
             dock: false,
+            dock_previews: true,
             dock_pins: Vec::new(),
             dock_background: false,
             hide_in_fullscreen: true,

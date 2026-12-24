@@ -160,6 +160,8 @@
   "pin": "Manter o notch aberto",
   "dock": "Dock",
   "option.dock_hint": "Os programas abertos, em baixo no ecrã",
+  "dock.previews": "Pré-visualização das janelas",
+  "option.dock_previews_hint": "Pare o ponteiro num ícone da Dock para ver as janelas",
   "dock.again": "Abrir de novo",
   "dock.pin": "Manter na Dock",
   "dock.unpin": "Remover da Dock",

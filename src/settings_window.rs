@@ -701,6 +701,7 @@ fn general(rows: &mut Rows, shown: &Shown) {
     rows.y += (36.0 + GAP) * 5.0 + 8.0;
     rows.switch("option.autostart", None, shown.autostart, Act::Ask(Ask::Autostart(!shown.autostart)));
     rows.switch("dock", Some("option.dock_hint"), s.dock, Act::Flip(|s| &mut s.dock));
+    rows.switch("dock.previews", Some("option.dock_previews_hint"), s.dock_previews, Act::Flip(|s| &mut s.dock_previews));
     if cfg!(windows) {
         rows.switch("dock.background", Some("option.dock_background_hint"), s.dock_background, Act::Flip(|s| &mut s.dock_background));
     }
