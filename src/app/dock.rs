@@ -1,6 +1,8 @@
 //! The Dock's windows: one on each screen, at its edge, beside what the system keeps there.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
@@ -10,11 +12,12 @@ use winit::window::WindowId;
 use super::App;
 use crate::dock::layout::{Edge, ICON};
 use crate::dock::{members, Act, Dock, Hide, Target};
+use crate::glass::{self, Behind};
 use crate::jumps::Jump;
 use crate::model::{AppEvent, Tx};
 use crate::platform::{self, reserve::Reserved, thumbs::Picture};
 use crate::settings::Settings;
-use crate::shell::{self, Area, Program, State, Watch};
+use crate::shell::{self, Area, Art, Program, State, Watch};
 use crate::surface::{Kind, Place, Surface};
 use crate::ui::theme;
 
@@ -43,7 +46,17 @@ pub struct Docks {
     folder: bool,
     screens: Vec<Screen>,
     looked: Option<Instant>,
+    /// The battery is to last, or nothing is to be see-through: no glass.
+    frugal: bool,
+    pinned: Vec<Program>,
+    /// How icons look, counted; for which programs that was asked, by key and own icon; and what came.
+    style: (u32, Style),
+    asked: HashMap<String, usize>,
+    looks: Vec<(String, Arc<Art>)>,
 }
+
+/// The setting, whether the theme is dark, and when the folder with icons changed.
+type Style = (String, bool, Option<std::time::SystemTime>);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Screen {
@@ -67,6 +80,12 @@ struct Docked {
     reserved: Option<Reserved>,
     /// It has the Recycle Bin.
     bin: bool,
+    /// It looks at what is behind it, this part of the desktop; what it saw; and whether that was
+    /// made for the dark theme.
+    glass: Option<glass::Watch>,
+    strip: Area,
+    behind: Option<Behind>,
+    tinted: Option<bool>,
     /// Files are held over it; and these were let go.
     files: bool,
     dropped: Vec<PathBuf>,
@@ -90,6 +109,15 @@ fn deliver(files: Vec<PathBuf>, to: Option<Target>, tx: Tx) {
         }
         None => {}
     }
+}
+
+/// Where someone puts icons of their own: pictures with the names of the programs.
+pub(super) fn icon_folder() -> PathBuf {
+    crate::settings::config_dir().join("icons")
+}
+
+fn is_dark(t: &theme::Theme) -> bool {
+    t.bg_top.1 < 0.5
 }
 
 /// The saved pins, and the new ones after them.
@@ -136,12 +164,27 @@ impl App {
         if d.looked.is_none_or(|t| now >= t + SCREENS) {
             d.looked = Some(now);
             self.follow_screens(el, &mut d);
+            d.frugal = self.settings.dock_glass && glass::saving_power();
         }
         if d.folder != self.settings.dock_background {
             d.folder = self.settings.dock_background;
             d.all.iter_mut().for_each(|o| o.dock.set_folder(self.settings.dock_background));
             if d.folder {
                 self.ask_background(&d);
+            }
+        }
+        self.dress(&mut d);
+        let glass = self.settings.dock_glass && !d.frugal;
+        if !glass || d.all.iter().any(|o| o.glass.is_none()) {
+            for one in &mut d.all {
+                match glass {
+                    true => one.glass = one.glass.take().or_else(|| Some(glass::Watch::start(self.tx.clone()))),
+                    false if one.glass.take().is_some() || one.behind.is_some() => {
+                        one.behind = None;
+                        one.dock.set_glass(None);
+                    }
+                    false => {}
+                }
             }
         }
         let wake = d.all.iter_mut().filter_map(|one| self.run_one(one, now)).min();
@@ -156,7 +199,7 @@ impl App {
         }
         self.dock = Some(Docks {
             all: Vec::new(), _watch: Watch::start(self.tx.clone()), alone: alone.is_ok(), state: None, background: None, folder: false,
-            screens: Vec::new(), looked: None,
+            screens: Vec::new(), looked: None, frugal: false, pinned: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(),
         });
     }
 
@@ -206,11 +249,12 @@ impl App {
                 Ok(w) => {
                     let mut dock = Dock::new();
                     dock.set_folder(d.folder);
+                    dock.set_looks(&d.looks, true);
                     d.state.iter().for_each(|s| dock.set(s.clone()));
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, bin: false, files: false, dropped: Vec::new() });
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new() });
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
@@ -303,6 +347,22 @@ impl App {
         d.pictures.retain(|(id, _)| keep.iter().any(|(i, _)| i == id));
         let at = place(&d.dock); // (it may have become wider)
         let areas = d.dock.click_areas();
+        if let Some(g) = &d.glass {
+            // (all along the edge: it stays the same whatever comes and goes)
+            d.strip = edge.strip(room, px(Dock::thickness()));
+            g.ask(d.strip);
+            let theme = theme::choose(&self.settings.theme, self.system_dark);
+            let dark = is_dark(&theme);
+            if let Some(b) = d.behind.as_ref().filter(|_| d.tinted != Some(dark)) {
+                let (a, b2) = (theme.bg_top, theme.bg_bottom);
+                let over = ((a.0 + b2.0) / 2.0, (a.1 + b2.1) / 2.0, (a.2 + b2.2) / 2.0);
+                d.dock.set_glass(glass::pane(b, over, if dark { 0.52 } else { 0.58 }).map(Arc::new));
+                d.tinted = Some(dark);
+            }
+            if let Some(b) = &d.behind {
+                d.dock.set_glass_at((b.part.x - at.x, b.part.y - at.y));
+            }
+        }
         let w = self.surfaces.get_mut(&d.id)?;
         w.scale = own;
         w.place(Place { x: at.x, y: at.y, w: at.w as u32, h: at.h as u32 });
@@ -356,7 +416,81 @@ impl App {
         }
     }
 
+    /// What is behind one of the Docks.
+    pub(super) fn behind_is(&mut self, b: Option<Behind>) {
+        for one in self.dock.iter_mut().flat_map(|d| &mut d.all).filter(|o| o.glass.is_some()) {
+            match &b {
+                Some(b) if b.part == one.strip => (one.behind, one.tinted) = (Some(b.clone()), None),
+                Some(_) => {}
+                None => {
+                    one.behind = None;
+                    one.dock.set_glass(None);
+                }
+            }
+        }
+    }
+
+    /// Icons in the style that was chosen, for the programs that are new.
+    fn dress(&mut self, d: &mut Docks) {
+        let s = &self.settings;
+        let (how, dark) = (s.dock_icons.as_str(), is_dark(&theme::choose(&s.theme, self.system_dark)));
+        let folder = icon_folder();
+        // (looked at once a second, with the screens)
+        let changed = match how {
+            "folder" if d.looked == self.dock_looked => d.style.1.2,
+            "folder" => std::fs::metadata(&folder).and_then(|m| m.modified()).ok(),
+            _ => None,
+        };
+        self.dock_looked = d.looked;
+        let style = (how.to_string(), how == "even" && dark, changed);
+        if style != d.style.1 {
+            // (another theme: the old ones stay until the new ones are there)
+            if style.0 != d.style.1.0 || style.2 != d.style.1.2 {
+                d.looks.clear();
+                d.all.iter_mut().for_each(|o| o.dock.set_looks(&[], true));
+            }
+            (d.style, d.asked) = ((d.style.0 + 1, style), HashMap::new());
+        }
+        if !matches!(how, "even" | "folder") {
+            return;
+        }
+        let mut new: Vec<Program> = Vec::new();
+        for p in d.state.iter().flat_map(|s| &s.programs).chain(&d.pinned).chain(d.background.iter().flatten()) {
+            // (the same program may come with another icon)
+            let own = p.icon.as_ref().map_or(0, |i| Arc::as_ptr(i) as usize);
+            if !d.asked.contains_key(&p.key) || (d.asked[&p.key] == 0 && own != 0) {
+                d.asked.insert(p.key.clone(), own);
+                new.push(p.clone());
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        let (tx, number, pack) = (self.tx.clone(), d.style.0, (how == "folder").then_some(folder));
+        let _ = std::thread::Builder::new().name("icons".into()).spawn(move || {
+            let pack = pack.map(|f| crate::icons::Pack::load(&f));
+            let one = |p: Program| match &pack {
+                Some(all) => Some((all.find(&p.name, &p.key)?, p.key)),
+                None => Some((crate::icons::plate(p.icon.as_ref()?, dark), p.key)),
+            };
+            let all: Vec<_> = new.into_iter().filter_map(one).map(|(a, k)| (k, a)).collect();
+            if !all.is_empty() {
+                let _ = tx.send_event(AppEvent::Dressed(number, all));
+            }
+        });
+    }
+
+    pub(super) fn dressed_are(&mut self, style: u32, all: Vec<(String, Arc<Art>)>) {
+        let Some(d) = self.dock.as_mut().filter(|d| d.style.0 == style) else { return };
+        d.all.iter_mut().for_each(|o| o.dock.set_looks(&all, false));
+        d.looks.retain(|(k, _)| !all.iter().any(|(n, _)| n == k));
+        d.looks.extend(all);
+    }
+
     pub(super) fn pinned_are(&mut self, all: Vec<Program>) {
+        if let Some(d) = &mut self.dock {
+            d.pinned = all.clone();
+        }
         for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
             // (they may have changed meanwhile)
             if !one.ready && one.pins.as_ref().is_some_and(|p| programs(p).iter().eq(all.iter().map(|a| &a.key))) {

@@ -180,6 +180,9 @@ one in use.
 - The menu of an icon also has the program's **recent files and tasks**, as the task bar shows them.
 - **Drop files** on an icon to open them with that program. With **Recycle Bin** turned on in the settings, the bin
   is at the end of the Dock: drop files on it, or click it to see what is in it.
+- The Dock is a plate of **glass** with your wallpaper behind it. While Windows saves power, or its transparency
+  effects are off, it is a plain colour.
+- **Icons**: the programs' own, all in the same shape, or your own pictures from a folder.
 - **Settings…** is in the same menu. There you choose the **icon size**, the **screen edge** (bottom, left or
   right), on **which screens** it is, and when it **hides**: when a window covers it, always, or never. With
   *never* windows leave room for it, and only one that is too large for the rest covers it.
