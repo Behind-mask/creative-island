@@ -28,7 +28,7 @@ arrows, the dots or the wheel. On a touch screen, swipe left or right to turn th
 | **Calendar** | a month and what is on each day, from calendar links and `.ics` files, with your tasks |
 | **Prayer** | the next of the five prayers with a countdown, and the day's times |
 | **Finance** | what you earned and spent this month; type "coffee 25k" and it's sorted in |
-| **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, lock, sleep, the brightness of your screens and the volume. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
+| **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, the microphone, notifications, screenshots, a camera mirror, lock, sleep, the brightness of your screens and the volume. The arrow on the volume opens the outputs and a slider for each program. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
 | **Reminder** | a note and a picture of your own that come back every so many minutes |
 | **Weather** | now and the next days, for your city and up to five more with a star |
 
@@ -60,7 +60,7 @@ Download the file for your system from the
 2. Double-click `creative-island.exe`. Windows may say *"Windows protected your PC"*, because
    the program isn't signed by a paid certificate: click **More info → Run anyway**.
 3. The pill icon appears in the tray (bottom right; it may be behind the **^** arrow).
-   Right-click it for the menu and tick **Start at login** to have it start with Windows.
+   Right-click it and turn on **Settings… → Start at login** to have it start with Windows.
 
 ### Linux
 
@@ -76,7 +76,7 @@ Download the file for your system from the
    creative-island &
    ```
 3. The pill icon appears in your panel's tray (on GNOME you need the *AppIndicator* extension
-   for the icon; the pill works without it). Tick **Start at login** in its menu.
+   for the icon; the pill works without it). **Start at login** is in its **Settings…**.
 
 It needs a compositor for the see-through corners (Xfce, Cinnamon, KDE and GNOME have one
 built in; in Xfce it's *Window Manager Tweaks → Compositor*). For media it uses MPRIS (any
@@ -89,24 +89,24 @@ sound file uses `zenity` or `kdialog`. An own sound for prayers is played by `mp
 
 Right-click the tray icon:
 
-- **Timer** – start a 1, 5, 10 or 25-minute timer (or your own lengths, see
-  [Settings file](#settings-file)), pause it or cancel it.
+- **Open** – the notch, as if you had pointed at the pill.
+- **Previous**, **Play** or **Pause**, **Next** – for the music or video that is on.
+- **Settings…** – everything else: what the pill shows, timers, calendars, start at login.
+- **Finance** – opens that page.
 - **Pomodoro** – 25 minutes of focus, a 5-minute break, and so on, with a 15-minute break after
-  every fourth round. It chimes and goes on to the next step until you stop it; *Skip* goes on
-  right away.
-- **Show music and videos**, **Show volume changes**, **Show brightness changes**,
-  **Show battery alerts**, **Show meetings** – turn each on or off.
-- **Calendar → Add calendar link from clipboard** – copy your calendar's private iCal link
-  first:
-  - *Google Calendar*: Settings → your calendar → *Secret address in iCal format*
-  - *Outlook / Microsoft 365*: Settings → Calendar → Shared calendars → *Publish a calendar* →
-    ICS link
-  - *Apple iCloud*: Calendar → share icon → *Public Calendar* → copy the `webcal://` link
+  every fourth round. It chimes and goes on to the next step until you click it again.
+- **Keep the notch open**, **Quit**.
 
-  The link stays on your computer (in the settings file) and is read every 15 minutes.
-- **Always show the pill** – a clock when nothing is going on, or else nothing at all.
-- **Hide over full-screen programs** – step aside for films, games and presentations.
-- **Chime when a timer ends**, **Start at login**, **Settings…**, **Quit**.
+### Calendars
+
+Copy your calendar's private iCal link and add it in **Settings → Calendar**:
+
+- *Google Calendar*: Settings → your calendar → *Secret address in iCal format*
+- *Outlook / Microsoft 365*: Settings → Calendar → Shared calendars → *Publish a calendar* →
+  ICS link
+- *Apple iCloud*: Calendar → share icon → *Public Calendar* → copy the `webcal://` link
+
+The link stays on your computer (in the settings file) and is read every 15 minutes.
 
 ### Wi-Fi and Bluetooth
 
@@ -123,6 +123,37 @@ tile opens its list: what is connected, what is known, and what else is around.
 Windows 11 shows the networks only to programs that may know where the computer is (they give that
 away). If it hides them, the page says so and opens the right settings: turn on *Location services*
 and *Let desktop apps access your location*.
+
+### Notifications
+
+What other programs tell appears in the pill for a few seconds: one line, or two when it is long.
+**Open** goes to the program, a click anywhere else sends it away, and while the pointer is on it, it
+stays. Several come one after the other. While a page is open they wait, and over a full-screen
+program there are none.
+
+- The **Notifications** tile of the Control Center turns them off and on.
+- **Settings → Reminders → Show what they say**: off, the pill only tells who it is from.
+- The system still shows its own popup and keeps the list. On Windows, turn on *Do not disturb* to see
+  them only in the pill.
+- They are only read, never kept, written down or sent anywhere.
+
+### Screenshots
+
+**Ctrl+Alt+P**, or the **Screenshot** tile of the Control Center, freezes the screen the pointer is on: drag an
+area, click a window, or take the whole screen (Enter). Esc or a right click calls it off. The picture is
+saved in *Pictures → Screenshots* and copied; the pill then offers to open it, to show its folder, or
+to read the text in it.
+
+- The text is read on your computer: by Windows itself, or on Linux by `tesseract`, if you install it.
+- **Search** and **Translate** open Google in your browser with the text, never with the picture, and only
+  when you click them.
+- The pill itself is not on the pictures. On Wayland the desktop's own dialog takes them.
+
+### Mirror
+
+The **Mirror** tile of the Control Center shows the camera's picture, mirrored, for a quick look. The camera
+is on only while this page is open; its light goes off when you leave. Nothing is saved or sent.
+On Linux it needs `ffmpeg`.
 
 ### Weather and prayer times
 
@@ -210,6 +241,8 @@ The window keeps the settings in a small text file, which you can also edit by h
   "show_brightness": true,
   "show_battery": true,
   "battery_low": 20,
+  "show_notifications": true,
+  "notification_text": true,
   "show_meetings": true,
   "calendars": ["https://calendar.google.com/calendar/ical/…/basic.ics"],
   "idle_style": "clock",
@@ -222,7 +255,6 @@ The window keeps the settings in a small text file, which you can also edit by h
   "top_gap": 0.0,
   "hide_in_fullscreen": true,
   "timer_sound": true,
-  "timer_minutes": [1, 5, 10, 25],
   "pomodoro_focus": 25,
   "pomodoro_break": 5,
   "pomodoro_long_break": 15,
@@ -246,7 +278,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "ask_models": {},
   "clipboard_history": false,
   "currency": "auto",
-  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "" }
+  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P" }
 }
 ```
 
@@ -281,8 +313,7 @@ page you used last.
 Super, or an F key.
 
 `battery_low` is the percentage for the low-battery warning, which comes
-once more at half of it (0 turns it off). `timer_minutes` are the timer lengths offered in the
-pill (as many as fit) and the menu; the `pomodoro_` settings are in minutes, and
+once more at half of it (0 turns it off). The `pomodoro_` settings are in minutes, and
 `pomodoro_rounds` is how many focus rounds come before the long break.
 
 What you write on the pages (tasks, water, the note, your cities, imported calendars, money, the list of the shelf) is kept in
@@ -300,7 +331,7 @@ Also `--pause-timer` (again to go on), `--cancel-timer`, `--pomodoro`, `--skip` 
 Pomodoro step), `--level volume 40` (or `brightness`), `--announce "Title" "Text"`
 (add `--icon wifi` and `--color "#30d158"` for a different icon and colour: `battery`,
 `battery-charging`, `bluetooth`, `wifi`, `wifi-off`, `calendar`, `alarm`, `music`),
-`--pin` (keep the notch open, or no longer), `--ask`, `--settings`, `--quit` and `--help`.
+`--pin` (keep the notch open, or no longer), `--ask`, `--capture`, `--settings`, `--quit` and `--help`.
 
 Other programs can skip starting a copy: they connect to `127.0.0.1:48651`, send one line of
 tab-separated fields (for example `announce`, title, text, icon, colour) and get the line
@@ -358,7 +389,7 @@ src/online.rs, net.rs    questions for web services (curl)
 src/store.rs      files in the data folder
 src/calendar.rs   iCal links and files: events, repeats (rrule), Windows time zone names
 src/brightness.rs per system: backlight files / WMI
-src/control/      the Control Center: Radio API, WMI, DDC/CI / rfkill, logind
+src/control/      the Control Center: Radio API, WMI, DDC/CI, Core Audio / rfkill, logind, pactl
                     wifi       Native Wifi API / NetworkManager
                     bluetooth  Windows.Devices, audio drivers / BlueZ
 src/battery.rs    per system: power supply files / GetSystemPowerStatus

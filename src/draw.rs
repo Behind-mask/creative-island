@@ -85,7 +85,12 @@ pub enum Icon {
     Pin,
     Gear,
     Search,
+    Camera,
+    /// A round one on its stand.
+    Mirror,
     Mic,
+    /// Muted.
+    MicOff,
     Lock,
     Power,
     Crop,
@@ -94,6 +99,8 @@ pub enum Icon {
     Phone,
     Heart,
     Bell,
+    /// Quiet.
+    BellOff,
     Sliders,
     Expand,
     Translate,
@@ -272,7 +279,7 @@ impl TextEngine {
 
     /// `s` in lines no wider than `max_w` pixels, at most `max` of them. The last one holds
     /// all the rest when there is more (to be cut with "…").
-    fn split(&mut self, s: &str, px: f32, bold: bool, max_w: f32, max: usize) -> Vec<String> {
+    pub fn split(&mut self, s: &str, px: f32, bold: bool, max_w: f32, max: usize) -> Vec<String> {
         let paragraphs: Vec<Cow<str>> = s.lines().map(marked).collect(); // (the places below are in these)
         let mut out = Vec::new();
         for (i, para) in paragraphs.iter().enumerate() {
@@ -456,6 +463,44 @@ impl<'a> Painter<'a> {
         let p = Paint { shader, anti_alias: true, ..Paint::default() };
         let t = self.ts();
         self.pm.fill_path(&path, &p, FillRule::Winding, t, self.clips.last());
+    }
+
+    /// A picture that has just this size on the screen already, without anything see-through: a
+    /// film, say. Copied as it is, which takes a fraction of the time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn still(&mut self, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, radius: f32, a: f32) {
+        let s = self.scale;
+        let fits = ((w * s).round() as i32 - img.width() as i32).abs() <= 1 && ((h * s).round() as i32 - img.height() as i32).abs() <= 1;
+        if a < 0.999 || !self.clips.is_empty() || !fits {
+            return self.picture(img, x, y, w, h, radius, a);
+        }
+        let (x0, y0) = ((x * s).round() as i32 - self.origin.0, (y * s).round() as i32 - self.origin.1);
+        let (iw, ih, r) = (img.width() as i32, img.height() as i32, radius * s);
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let to = self.pm.data_mut();
+        for row in (-y0).max(0)..ih.min(ph - y0) {
+            let line = |c0: i32, c1: i32| {
+                let (c0, c1) = (c0.max(-x0).max(0), c1.min(pw - x0).min(iw));
+                (c0 < c1).then(|| (((row * iw + c0) * 4) as usize..((row * iw + c1) * 4) as usize, (((y0 + row) * pw + x0 + c0) * 4) as usize))
+            };
+            let mid = row as f32 + 0.5;
+            let dy = (r - mid).max(mid - (ih as f32 - r)).max(0.0);
+            // so far a round corner reaches into this line
+            let edge = if dy > 0.0 { r.ceil() as i32 } else { 0 };
+            if let Some((from, at)) = line(edge, iw - edge) {
+                to[at..at + from.len()].copy_from_slice(&img.data()[from]);
+            }
+            for col in (0..edge).chain(iw - edge..iw) {
+                let mid = col as f32 + 0.5;
+                let dx = (r - mid).max(mid - (iw as f32 - r)).max(0.0);
+                let part = ((r - dx.hypot(dy) + 0.5).clamp(0.0, 1.0) * 256.0) as u32;
+                if let Some((from, at)) = line(col, col + 1).filter(|_| part > 0) {
+                    for (t, f) in to[at..at + 4].iter_mut().zip(&img.data()[from]) {
+                        *t = ((*f as u32 * part + *t as u32 * (256 - part)) >> 8) as u8;
+                    }
+                }
+            }
+        }
     }
 
     /// A square picture whose corners are clear, `size` across, turned clockwise around its
@@ -895,6 +940,19 @@ impl<'a> Painter<'a> {
                 self.stroke(PathBuilder::from_circle(cx, cy, 4.6 * k), 1.6 * k, rgb, a);
                 self.stroke(lines(&[&[(10.3, 10.3), (14.0, 14.0)]]), 1.8 * k, rgb, a);
             }
+            Icon::Camera => {
+                self.fill(rounded(x + 1.2 * k, y + 3.6 * k, 9.4 * k, 8.8 * k, 2.2 * k), rgb, a);
+                self.fill(poly(&[(11.4, 7.0), (14.8, 4.8), (14.8, 11.2), (11.4, 9.0)]), rgb, a);
+            }
+            Icon::Mirror => {
+                self.stroke(PathBuilder::from_circle(x + 8.0 * k, y + 6.3 * k, 5.2 * k), 1.5 * k, rgb, a);
+                self.stroke(lines(&[&[(5.9, 6.7), (8.4, 4.2)], &[(7.7, 8.3), (10.1, 5.9)]]), 1.1 * k, rgb, a);
+                self.stroke(lines(&[&[(8.0, 11.5), (8.0, 14.4)], &[(4.8, 14.6), (11.2, 14.6)]]), 1.5 * k, rgb, a);
+            }
+            Icon::MicOff => {
+                self.icon(Icon::Mic, x, y, size, rgb, a);
+                self.stroke(lines(&[&[(2.2, 1.8), (13.8, 14.2)]]), 1.5 * k, rgb, a);
+            }
             Icon::Mic => {
                 self.fill(rounded(x + 5.7 * k, y + 1.2 * k, 4.6 * k, 8.4 * k, 2.3 * k), rgb, a);
                 let cup = arc_points(8.0, 7.2, 4.7, 0.0, 180.0);
@@ -947,6 +1005,10 @@ impl<'a> Painter<'a> {
                 [(6.0, 1.8), (7.3, 2.6), (8.0, 4.0)], [(8.7, 2.6), (10.0, 1.8), (11.5, 1.8)],
                 [(13.2, 1.8), (14.8, 3.0), (14.8, 5.2)], [(14.8, 7.0), (14.0, 9.6), (8.0, 14.2)],
             ]), rgb, a),
+            Icon::BellOff => {
+                self.icon(Icon::Bell, x, y, size, rgb, a);
+                self.stroke(lines(&[&[(2.2, 1.8), (13.8, 14.2)]]), 1.5 * k, rgb, a);
+            }
             Icon::Bell => {
                 self.fill(curve((8.0, 1.4), &[
                     [(5.0, 1.4), (4.0, 4.0), (4.0, 6.5)], [(4.0, 9.5), (2.4, 10.4), (2.4, 11.8)],

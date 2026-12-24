@@ -113,6 +113,13 @@ impl Surface {
         }
     }
 
+    /// Moving to a screen with another scale, Windows gives it another size too: ask again.
+    pub fn keep_place(&self) {
+        if let Some(at) = self.placed.filter(|a| cfg!(windows) && self.window.inner_size() != PhysicalSize::new(a.w, a.h)) {
+            platform::set_geometry(&self.window, at.x, at.y, at.w, at.h);
+        }
+    }
+
     pub fn id(&self) -> WindowId {
         self.window.id()
     }

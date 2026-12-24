@@ -11,6 +11,7 @@ pub mod finance;
 mod focus;
 pub mod home;
 mod music;
+pub mod mirror;
 mod place;
 mod prayer;
 mod quicklog;
@@ -72,9 +73,16 @@ pub enum PageId {
     Weather,
     /// Not one of the row: it opens with its button, a shortcut or a command.
     Ask,
+    /// Nor is this: turning the pages must not turn on the camera.
+    Mirror,
 }
 
 impl PageId {
+    /// Not one of the row.
+    pub fn apart(self) -> bool {
+        matches!(self, PageId::Ask | PageId::Mirror)
+    }
+
     /// Those with a dot.
     pub const ALL: [PageId; 12] = [
         PageId::Home, PageId::Music, PageId::Focus, PageId::Water, PageId::Shelf, PageId::Tasks,
@@ -97,6 +105,7 @@ impl PageId {
             PageId::Reminder => "reminder",
             PageId::Weather => "weather",
             PageId::Ask => "ask",
+            PageId::Mirror => "mirror",
         }
     }
 
@@ -119,6 +128,7 @@ impl PageId {
             PageId::Reminder => "page.reminder",
             PageId::Weather => "page.weather",
             PageId::Ask => "ask",
+            PageId::Mirror => "mirror",
         })
     }
 }
@@ -178,6 +188,18 @@ pub enum Action {
     Near(control::Step),
     /// Stop the sound of a reminder.
     Silence,
+    /// Show what other programs tell, or be quiet.
+    Notifications(bool),
+    /// The system's own settings.
+    Panel(crate::sys::Panel),
+    /// Try the camera once more.
+    MirrorAgain,
+    /// Take a picture of the screen.
+    Capture,
+    /// With such a picture, or its text.
+    After(crate::capture::After),
+    /// Open the program a notification came from.
+    OpenApp(String),
     Ask(ask::Do),
     Shelf(shelf::Do),
     Transfer(transfer::Do),
@@ -213,6 +235,11 @@ pub enum Outcome {
     Pick(What),
     /// Stop the sound of a reminder.
     Silence,
+    Notifications(bool),
+    Capture,
+    MirrorAgain,
+    After(crate::capture::After),
+    OpenApp(String),
     /// For the shell: as with Esc.
     Back,
     Start(crate::apps::App),
@@ -254,6 +281,10 @@ pub struct Cx {
     pub asks: Vec<Ask>,
     /// Charge from 0 to 1 and whether it is charging; None without a battery.
     pub battery: Option<(f32, bool)>,
+    /// What other programs tell is shown.
+    pub notifications: bool,
+    /// The camera's picture.
+    pub mirror: crate::mirror::View,
     /// From 0 to 1 and whether it is muted; None when the system does not say.
     pub volume: Option<(f32, bool)>,
     pub load: crate::sysinfo::Load,
@@ -283,7 +314,7 @@ impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
-            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
+            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
             transfer: None, dropping: false, listening: false,
         }
@@ -505,6 +536,7 @@ pub fn all() -> Vec<Box<dyn Page>> {
         Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()), Box::new(weather::Weather::new()), Box::new(prayer::Prayer::new()),
         Box::new(control::Control::default()),
         Box::new(shelf::Shelf::default()), Box::new(finance::Finance::default()), Box::new(ask::Ask::new()),
+        Box::new(mirror::Mirror),
     ]
 }
 

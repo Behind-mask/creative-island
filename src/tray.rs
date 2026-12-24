@@ -1,165 +1,187 @@
-//! The tray icon and its menu: timers, what the
-//! pill shows, calendars, start at login, the Settings window and Quit.
+//! The tray icon and its short menu. Everything one sets is in the Settings window.
 
-use std::cell::RefCell;
-
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-use crate::i18n::{duration, t};
-use crate::model::{AppEvent, Tx};
-use crate::settings::Settings;
+use crate::i18n::t;
+use crate::model::{AppEvent, MediaInfo, Tx};
+
+/// What a click in the menu does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Item {
+    Open,
+    Previous,
+    Play,
+    Next,
+    Settings,
+    Finance,
+    Pomodoro,
+    Pin,
+    Quit,
+}
+
+impl Item {
+    /// From the top; a line goes before those with `true`.
+    const ALL: [(Item, bool); 9] = [
+        (Item::Open, false), (Item::Previous, true), (Item::Play, false), (Item::Next, false), (Item::Settings, true), (Item::Finance, false),
+        (Item::Pomodoro, false), (Item::Pin, false), (Item::Quit, true),
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            Item::Open => "open",
+            Item::Previous => "previous",
+            Item::Play => "play",
+            Item::Next => "next",
+            Item::Settings => "settings",
+            Item::Finance => "finance",
+            Item::Pomodoro => "pomodoro",
+            Item::Pin => "pin",
+            Item::Quit => "quit",
+        }
+    }
+
+    /// From what `AppEvent::Menu` carries.
+    pub fn from_key(key: &str) -> Option<Item> {
+        Item::ALL.into_iter().map(|(i, _)| i).find(|i| i.key() == key)
+    }
+
+    fn label(self, now: &Now) -> &'static str {
+        t(match self {
+            Item::Open => "notify.open",
+            Item::Previous => "music.previous",
+            Item::Play if now.playing => "music.pause",
+            Item::Play => "music.play",
+            Item::Next => "music.next",
+            Item::Settings => "tray.settings",
+            Item::Finance => "page.finance",
+            Item::Pomodoro => "pomodoro",
+            Item::Pin => "pin",
+            Item::Quit => "tray.quit",
+        })
+    }
+
+    /// Whether there is anything it could do.
+    fn works(self, now: &Now) -> bool {
+        match self {
+            Item::Previous => now.previous,
+            Item::Play => now.media,
+            Item::Next => now.next,
+            Item::Finance => now.finance,
+            _ => true,
+        }
+    }
+
+    /// With a tick, and whether it is there.
+    fn ticked(self, now: &Now) -> Option<bool> {
+        match self {
+            Item::Pomodoro => Some(now.pomodoro),
+            Item::Pin => Some(now.pinned),
+            _ => None,
+        }
+    }
+}
+
+/// How things stand, as far as the menu shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Now {
+    pub media: bool,
+    pub playing: bool,
+    pub previous: bool,
+    pub next: bool,
+    pub finance: bool,
+    pub pomodoro: bool,
+    pub pinned: bool,
+}
+
+impl Now {
+    pub fn with(media: Option<&MediaInfo>) -> Now {
+        media.map_or(Now::default(), |m| Now { media: true, playing: m.playing, previous: m.can_prev, next: m.can_next, ..Now::default() })
+    }
+}
+
+enum Entry {
+    Plain(MenuItem),
+    Tick(CheckMenuItem),
+}
+
+impl Entry {
+    fn new(i: Item, now: &Now) -> Entry {
+        match i.ticked(now) {
+            Some(on) => Entry::Tick(CheckMenuItem::with_id(i.key(), i.label(now), i.works(now), on, None)),
+            None => Entry::Plain(MenuItem::with_id(i.key(), i.label(now), i.works(now), None)),
+        }
+    }
+
+    fn item(&self) -> &dyn IsMenuItem {
+        match self {
+            Entry::Plain(m) => m,
+            Entry::Tick(m) => m,
+        }
+    }
+}
 
 pub struct Tray {
     icon: TrayIcon,
-    items: Items,
-}
-
-struct Items {
-    show_media: CheckMenuItem,
-    show_volume: CheckMenuItem,
-    show_brightness: CheckMenuItem,
-    show_battery: CheckMenuItem,
-    show_meetings: CheckMenuItem,
-    always_show: CheckMenuItem,
-    hide_fullscreen: CheckMenuItem,
-    timer_sound: CheckMenuItem,
-    autostart: CheckMenuItem,
-    cal_status: MenuItem,
-    timer: Submenu,
-    timers: RefCell<Vec<f64>>, // the lengths now at the top of the timer menu
-}
-
-impl Items {
-    /// The lengths at the top of the timer menu.
-    fn list_timers(&self, minutes: Vec<f64>) {
-        let mut shown = self.timers.borrow_mut();
-        if *shown == minutes {
-            return;
-        }
-        for _ in 0..shown.len() {
-            self.timer.remove_at(0);
-        }
-        for (i, m) in minutes.iter().enumerate() {
-            let _ = self.timer.insert(&item(&format!("timer:{}", m * 60.0), &duration(m * 60.0)), i);
-        }
-        *shown = minutes;
-    }
-}
-
-fn check(id: &str, text: &str, on: bool) -> CheckMenuItem {
-    CheckMenuItem::with_id(id, text, true, on, None)
-}
-
-fn item(id: &str, text: &str) -> MenuItem {
-    MenuItem::with_id(id, text, true, None)
+    items: Vec<(Item, Entry)>,
+    /// None: something may have changed by itself (a click moves a tick).
+    shows: Option<Now>,
 }
 
 /// The menu in the language in use.
-fn build_menu(s: &Settings, autostart: bool, calendars: &str) -> Result<(Menu, Items), String> {
-    let timer = Submenu::with_items(t("timer"), true, &[
-        &PredefinedMenuItem::separator(),
-        &item("timer:pause", t("tray.pause_timer")),
-        &item("timer:cancel", t("tray.cancel_timer")),
-    ]).map_err(|e| e.to_string())?;
-
-    let pomodoro = Submenu::with_items(t("pomodoro"), true, &[
-        &item("pomodoro:start", t("timer.start")),
-        &item("pomodoro:skip", t("pomodoro.skip")),
-        &item("timer:cancel", t("pomodoro.stop")),
-    ]).map_err(|e| e.to_string())?;
-
-    let cal_status = MenuItem::with_id("cal:status", short(calendars), false, None);
-    let calendar = Submenu::with_items(t("settings.calendar"), true, &[
-        &item("cal:add", t("calendar.from_clipboard")),
-        &item("cal:refresh", t("calendar.refresh")),
-        &item("cal:clear", t("calendar.clear")),
-        &PredefinedMenuItem::separator(),
-        &cal_status,
-    ]).map_err(|e| e.to_string())?;
-
-    let items = Items {
-        show_media: check("set:show_media", t("option.show_media"), s.show_media),
-        show_volume: check("set:show_volume", t("option.show_volume"), s.show_volume),
-        show_brightness: check("set:show_brightness", t("option.show_brightness"), s.show_brightness),
-        show_battery: check("set:show_battery", t("option.show_battery"), s.show_battery),
-        show_meetings: check("set:show_meetings", t("option.show_meetings"), s.show_meetings),
-        always_show: check("set:always_show", t("option.clock"), s.shows_clock()),
-        hide_fullscreen: check("set:hide_in_fullscreen", t("option.hide_in_fullscreen"), s.hide_in_fullscreen),
-        timer_sound: check("set:timer_sound", t("option.timer_sound"), s.timer_sound),
-        autostart: check("autostart", t("option.autostart"), autostart),
-        cal_status,
-        timer,
-        timers: RefCell::new(Vec::new()),
-    };
-    items.list_timers(s.timers());
+fn build_menu(now: &Now) -> Result<(Menu, Vec<(Item, Entry)>), String> {
     let menu = Menu::new();
-    menu.append_items(&[
-        &items.timer,
-        &pomodoro,
-        &PredefinedMenuItem::separator(),
-        &items.show_media,
-        &items.show_volume,
-        &items.show_brightness,
-        &items.show_battery,
-        &items.show_meetings,
-        &calendar,
-        &PredefinedMenuItem::separator(),
-        &items.always_show,
-        &items.hide_fullscreen,
-        &items.timer_sound,
-        &items.autostart,
-        &item("settings", t("tray.settings")),
-        &PredefinedMenuItem::separator(),
-        &item("quit", t("tray.quit")),
-    ]).map_err(|e| e.to_string())?;
+    let mut items = Vec::new();
+    for (i, line) in Item::ALL {
+        if line {
+            menu.append(&PredefinedMenuItem::separator()).map_err(|e| e.to_string())?;
+        }
+        let e = Entry::new(i, now);
+        menu.append(e.item()).map_err(|e| e.to_string())?;
+        items.push((i, e));
+    }
     Ok((menu, items))
 }
 
-fn short(text: &str) -> String {
-    let mut s: String = text.chars().take(70).collect();
-    if s.len() < text.len() {
-        s.push('…');
-    }
-    s
-}
-
 impl Tray {
-    pub fn new(tx: Tx, s: &Settings, autostart: bool) -> Result<Tray, String> {
+    pub fn new(tx: Tx) -> Result<Tray, String> {
         let tx = std::sync::Mutex::new(tx);
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
             if let Ok(tx) = tx.lock() {
                 let _ = tx.send_event(AppEvent::Menu(e.id.0));
             }
         })));
-        let (menu, items) = build_menu(s, autostart, t("calendar.no"))?;
-        Ok(Tray { icon: build_icon(menu)?, items })
+        let (menu, items) = build_menu(&Now::default())?;
+        Ok(Tray { icon: build_icon(menu)?, items, shows: None })
     }
 
     /// The same menu in another language.
-    pub fn rename(&mut self, s: &Settings, autostart: bool, calendars: &str) {
-        if let Ok((menu, items)) = build_menu(s, autostart, calendars) {
+    pub fn rename(&mut self) {
+        if let Ok((menu, items)) = build_menu(&self.shows.unwrap_or_default()) {
             self.icon.set_menu(Some(Box::new(menu)));
-            self.items = items;
+            (self.items, self.shows) = (items, None);
         }
     }
 
-    /// Bring the ticks in line with the settings (after the file was edited by hand).
-    pub fn sync(&self, s: &Settings, autostart: bool) {
-        self.items.show_media.set_checked(s.show_media);
-        self.items.show_volume.set_checked(s.show_volume);
-        self.items.show_brightness.set_checked(s.show_brightness);
-        self.items.show_battery.set_checked(s.show_battery);
-        self.items.show_meetings.set_checked(s.show_meetings);
-        self.items.always_show.set_checked(s.shows_clock());
-        self.items.hide_fullscreen.set_checked(s.hide_in_fullscreen);
-        self.items.timer_sound.set_checked(s.timer_sound);
-        self.items.autostart.set_checked(autostart);
-        self.items.list_timers(s.timers());
+    /// Something was clicked: look at the ticks again.
+    pub fn clicked(&mut self) {
+        self.shows = None;
     }
 
-    pub fn calendar_status(&self, text: &str) {
-        self.items.cal_status.set_text(short(text));
+    /// Bring it in line with how things stand. Costs nothing when nothing has changed.
+    pub fn sync(&mut self, now: Now) {
+        if self.shows.replace(now) == Some(now) {
+            return;
+        }
+        for (i, e) in &self.items {
+            match e {
+                Entry::Plain(m) => {
+                    m.set_text(i.label(&now));
+                    m.set_enabled(i.works(&now));
+                }
+                Entry::Tick(m) => m.set_checked(i.ticked(&now) == Some(true)),
+            }
+        }
     }
 }
 
@@ -173,4 +195,28 @@ fn build_icon(menu: Menu) -> Result<TrayIcon, String> {
         .with_icon(icon)
         .build()
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_item_is_found_again() {
+        for (i, _) in Item::ALL {
+            assert_eq!(Item::from_key(i.key()), Some(i));
+        }
+        assert_eq!(Item::from_key("dock"), None);
+    }
+
+    #[test]
+    fn shows_only_what_works() {
+        let none = Now::default();
+        let off = |n: &Now| Item::ALL.into_iter().map(|(i, _)| i).filter(|i| !i.works(n)).collect::<Vec<_>>();
+        assert_eq!(off(&none), [Item::Previous, Item::Play, Item::Next, Item::Finance]);
+        let now = Now { media: true, playing: true, next: true, finance: true, pinned: true, ..none };
+        assert_eq!(off(&now), [Item::Previous]);
+        assert_eq!((Item::Play.label(&none), Item::Play.label(&now)), ("Play", "Pause"));
+        assert_eq!((Item::Pin.ticked(&now), Item::Pomodoro.ticked(&now), Item::Open.ticked(&now)), (Some(true), Some(false), None));
+    }
 }

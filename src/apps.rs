@@ -40,6 +40,28 @@ pub fn open(a: &App) -> Result<(), String> {
     system::open(a)
 }
 
+/// The program with this name in the system: its .desktop file, without the ending.
+#[cfg(unix)]
+pub fn by_id(id: &str) -> Option<App> {
+    system::by_id(id)
+}
+
+/// What the shell calls the program with this "app user model" name.
+#[cfg(windows)]
+pub fn shell_name(id: &str) -> String {
+    format!("shell:AppsFolder\\{id}")
+}
+
+/// Open the program that a notification came from; it comes to the front when it runs already.
+pub fn open_id(id: &str) {
+    #[cfg(windows)]
+    crate::sys::open_file(std::path::Path::new(&shell_name(id)));
+    #[cfg(unix)]
+    if let Some(Err(e)) = by_id(id).map(|a| open(&a)) {
+        eprintln!("creative-island: could not open {id}: {e}");
+    }
+}
+
 #[cfg(unix)]
 mod system {
     use std::path::{Path, PathBuf};
@@ -81,6 +103,17 @@ mod system {
             }
         }
         out
+    }
+
+    pub fn by_id(id: &str) -> Option<App> {
+        // (the name comes from another program: only a file in these folders)
+        let id = id.trim_end_matches(".desktop");
+        if id.is_empty() || id.contains('/') {
+            return None;
+        }
+        folders().iter().map(|d| d.join(format!("{id}.desktop"))).find_map(|p| {
+            names(&std::fs::read_to_string(&p).ok()?, &p.to_string_lossy()).pop()
+        })
     }
 
     /// The words of an Exec line, without the %-marks for files.

@@ -72,6 +72,9 @@ pub enum Panel {
     Location,
     Wifi,
     Bluetooth,
+    Sound,
+    /// Which programs may use the camera.
+    Camera,
 }
 
 /// Open it (on Windows; elsewhere each desktop has its own).
@@ -80,12 +83,28 @@ pub fn open_panel(p: Panel) {
         Panel::Location => "ms-settings:privacy-location",
         Panel::Wifi => "ms-settings:network-wifi",
         Panel::Bluetooth => "ms-settings:bluetooth",
+        Panel::Sound => "ms-settings:sound",
+        Panel::Camera => "ms-settings:privacy-webcam",
     };
     if cfg!(windows) {
         if let Err(e) = quiet("explorer").arg(page).spawn() {
             eprintln!("creative-island: could not open {page}: {e}");
         }
     }
+}
+
+/// Open its folder, with the file chosen where the system can do that.
+pub fn show_in_folder(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // (explorer wants the quotes just there)
+        if let Err(e) = quiet("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn() {
+            eprintln!("creative-island: could not open the folder of {}: {e}", path.display());
+        }
+    }
+    #[cfg(unix)]
+    open_file(path.parent().unwrap_or(path));
 }
 
 /// Open a text file in a text editor.

@@ -56,6 +56,7 @@ fn row(d: &Device, cx: &Cx) -> Row {
             Some(_) => QUESTION,
             None => 0.0,
         },
+        level: None,
     }
 }
 

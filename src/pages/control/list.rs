@@ -2,9 +2,11 @@
 //! with what it draws and with what can be clicked.
 
 use super::Step;
+use crate::control::sound;
 use crate::draw::{Align, Icon, Rgb};
+use crate::i18n::t;
 use crate::pages::Action;
-use crate::ui::{Rect, Ui};
+use crate::ui::{Axis, Rect, Ui};
 
 pub const ROW: f32 = 50.0;
 const CAPTION: f32 = 25.0;
@@ -28,6 +30,14 @@ pub struct Row {
     pub tap: Option<Step>,
     /// Room below it for a form or a question.
     pub more: f32,
+    /// A program's volume: a slider, and the picture mutes it.
+    pub level: Option<Level>,
+}
+
+pub struct Level {
+    pub id: String,
+    pub value: f32,
+    pub muted: bool,
 }
 
 pub struct Group {
@@ -159,6 +169,19 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) 
     ui.p.circle(r.x + 28.0, cy, 16.0, back, ui.a);
     ui.p.icon(row.icon, r.x + 20.0, cy - 8.0, 16.0, fg, ui.a);
     let mut right = r.x + r.w - 14.0;
+    if let Some(l) = &row.level {
+        const W: f32 = 230.0;
+        let word = t(if l.muted { "music.unmute" } else { "music.mute" });
+        let mute = sound::Do::MuteApp(l.id.clone(), !l.muted);
+        ui.click(Rect::new(r.x + 10.0, cy - 18.0, 36.0, 36.0), word, Action::Near(Step::Sound(mute)));
+        let shown = if l.muted { 0.0 } else { l.value };
+        ui.label(&super::percent(shown), right, cy, 9.5, false, th.dim, None, Align::Right);
+        let id = l.id.clone();
+        ui.slider(Rect::new(right - 40.0 - W, cy - 8.0, W, 16.0), Axis::Horizontal, shown, None, th.level, &row.title, move |v| {
+            Action::Near(Step::Sound(sound::Do::App(id.clone(), v)))
+        });
+        right -= W + 56.0;
+    }
     if row.busy {
         spin(right - 9.0, cy);
         right -= 30.0;
@@ -176,7 +199,7 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) 
     let room = right - x - 4.0;
     ui.label(&row.title, x, if sub { cy - 8.0 } else { cy }, 10.5, true, th.text, Some(room), Align::Left);
     if sub {
-        let size = (8.5 * (room - 1.0) / ui.p.text_width(&row.sub, 8.5, false).max(1.0)).clamp(7.0, 8.5);
+        let size = (8.5 * (room - 1.0) / ui.p.text_width(&row.sub, 8.5, false).max(1.0)).clamp(6.5, 8.5);
         ui.label(&row.sub, x, cy + 9.0, size, false, if row.bad { th.accents.calendar } else { th.dim }, Some(room), Align::Left);
     }
 }

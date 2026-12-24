@@ -126,8 +126,6 @@ enum Act {
     Flip(Flag),
     Set(Number, f64),
     TopGap(f32),
-    /// Offer a timer length (minutes), or no longer.
-    Length(f64),
     Rounds(u32),
     BatteryLow(u8),
     Language(&'static str),
@@ -281,14 +279,6 @@ impl SettingsWindow {
             Act::Flip(f) => save(shown, |s| *f(s) = !*f(s)),
             Act::Set(f, v) => save(shown, |s| *f(s) = v),
             Act::TopGap(v) => save(shown, |s| s.top_gap = v),
-            Act::Length(m) => save(shown, |s| {
-                if s.timer_minutes.contains(&m) {
-                    s.timer_minutes.retain(|x| *x != m);
-                } else {
-                    s.timer_minutes.push(m);
-                    s.timer_minutes.sort_by(f64::total_cmp);
-                }
-            }),
             Act::Rounds(n) => save(shown, |s| s.pomodoro_rounds = n),
             Act::BatteryLow(n) => save(shown, |s| s.battery_low = n),
             Act::Language(code) => save(shown, |s| s.language = code.into()),
@@ -510,6 +500,7 @@ impl SettingsWindow {
             let title = t(match name {
                 "toggle_pin" => "shortcut.toggle_pin",
                 "ask" => "shortcut.ask",
+                "capture" => "capture",
                 _ => "shortcut.open_notch",
             });
             let keys = hotkeys::keys(&shown.settings.shortcuts, name);
@@ -746,24 +737,6 @@ fn appearance(rows: &mut Rows, shown: &Shown) {
 fn timer(rows: &mut Rows, shown: &Shown) {
     let s = shown.settings;
     rows.switch("option.timer_sound", None, s.timer_sound, Act::Flip(|s| &mut s.timer_sound));
-    rows.heading(t("timer.lengths"));
-    // the usual ones, and those from the settings file
-    let mut all = MINUTES.to_vec();
-    all.extend(s.timer_minutes.iter().filter(|m| !MINUTES.contains(m)));
-    all.sort_by(f64::total_cmp);
-    let columns = 4;
-    let w = (rows.w - GAP * (columns - 1) as f32) / columns as f32;
-    let (x0, y0, th) = (rows.x, rows.y, *rows.ui.theme);
-    for (i, m) in all.iter().enumerate() {
-        let r = Rect::new(x0 + (w + GAP) * (i % columns) as f32, y0 + (32.0 + GAP) * (i / columns) as f32, w, 32.0);
-        let on = s.timer_minutes.contains(m);
-        let over = rows.ui.pointer.is_some_and(|(x, y)| r.contains(x, y));
-        rows.ui.p.round_rect(r.x, r.y, r.w, r.h, 10.0, if on { th.accents.control } else { th.control }, if on { 1.0 } else if over { 0.9 } else { 0.55 });
-        let name = minutes(*m);
-        rows.ui.label(&name, r.x + w / 2.0, r.y + 16.0, 9.5, on, if on { th.on_accent } else { th.dim }, Some(w - 12.0), Align::Center);
-        rows.ui.click(r, &name, Act::Length(*m));
-    }
-    rows.y += (32.0 + GAP) * all.len().div_ceil(columns) as f32;
     rows.heading(t("pomodoro"));
     rows.minutes("phase.focus", s, |s| &mut s.pomodoro_focus);
     rows.minutes("phase.break", s, |s| &mut s.pomodoro_break);
@@ -788,6 +761,10 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
     rows.number("option.active_to", s.active_to, clock(s.active_to), &hours, |v| Act::Set(|s| &mut s.active_to, v));
     rows.note(t("option.active_hint"));
     rows.switch("option.reminder_sound", None, s.reminder_sound, Act::Flip(|s| &mut s.reminder_sound));
+    rows.heading(t("control.notifications"));
+    rows.switch("option.show_notifications", None, s.show_notifications, Act::Flip(|s| &mut s.show_notifications));
+    rows.switch("option.notification_text", None, s.notification_text, Act::Flip(|s| &mut s.notification_text));
+    rows.note(t(if cfg!(windows) { "notify.windows_too" } else { "notify.desktop_too" }));
 }
 
 fn prayer(rows: &mut Rows, shown: &Shown) {

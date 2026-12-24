@@ -10,6 +10,7 @@
 //!     (then Join, when it has a link)
 //!   - the volume or the brightness changing (a level bar in the pill)
 //!   - the charger going in or out, and the battery running low
+//!   - what other programs tell (`notify`)
 //! Rest the pointer on the pill (or tap it) and it opens, flush with the top of the screen:
 //! one page at a time (`pages`), changed with the arrows, the dots or the wheel.
 
@@ -20,7 +21,7 @@ use tiny_skia::Pixmap;
 use winit::keyboard::{Key, ModifiersState};
 
 use crate::battery::{Alert, Reading};
-use crate::draw::{hex_rgb, mmss, Align, Icon, NotchLook, NotchPart, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
+use crate::draw::{hex_rgb, mmss, pt, Align, Icon, NotchLook, NotchPart, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
 use crate::i18n::{duration, t, tf};
 use crate::idle::{Face, Glance, Idle, Times};
 use crate::model::{MediaInfo, Meeting};
@@ -36,8 +37,15 @@ const SLIM: (f32, f32) = (72.0, 8.0); // at rest for long
 const COMPACT: (f32, f32) = (232.0, 26.0); // something live
 const EVENT_W: f32 = 440.0; // the widest message
 const BELL_W: f32 = 460.0; // ... with buttons
+const RESULT_W: f32 = 620.0; // ... with our own title beside wide ones
 const BELL: Duration = Duration::from_secs(30);
 const BELL_LEFT: Duration = Duration::from_secs(3); // after the pointer was on it
+const NOTE: Duration = Duration::from_secs(6);
+const RESULT: Duration = Duration::from_secs(12);
+const NOTE_WAITS: Duration = Duration::from_secs(60); // later it is no news any more
+const NOTES: usize = 5; // so many wait
+const NOTE_LINE: f32 = 15.0; // a second line of text
+const LOW: f32 = 50.0; // what is no higher is a pill, not a page
 const CLOSED_WIN: (f32, f32) = (480.0, 60.0); // the window while closed, without the gap above
 const RADIUS: f32 = 40.0; // of the opened notch
 const SIDE: f32 = 44.0; // left and right of a page: the arrows
@@ -122,6 +130,23 @@ struct Announcement {
     until: Instant,
     /// A reminder's: what they say, how wide they are and what they do.
     buttons: Vec<(&'static str, f32, Action)>,
+    /// From another program.
+    note: Option<NoteLook>,
+}
+
+struct NoteLook {
+    /// Another program told it; otherwise it came of something one has just done here.
+    told: bool,
+    app: String,
+    art: Option<std::sync::Arc<Pixmap>>,
+    /// The text, as it fits.
+    lines: Vec<String>,
+}
+
+impl Announcement {
+    fn height(&self) -> f32 {
+        44.0 + if self.note.as_ref().is_some_and(|n| n.lines.len() > 1) { NOTE_LINE } else { 0.0 }
+    }
 }
 
 /// What the app should do after a step.
@@ -159,6 +184,8 @@ pub struct Island {
     hud: Option<Hud>,
     event: Option<Announcement>,
     waiting: VecDeque<Announcement>, // reminders, one after the other
+    notes: VecDeque<Announcement>, // from other programs; `until` is when they came
+    low: f32, // the height up to which it counts as a pill: more while a long note is there
     expanded: bool,
     was_open: bool, // at the last step
     inside: bool,
@@ -327,6 +354,8 @@ impl Island {
             open_on_hover: true,
             open_last_page: false,
             top: 3.0,
+            notes: VecDeque::new(),
+            low: LOW,
             win: CLOSED_WIN,
             max_w: f32::INFINITY,
             fixed_window: false,
@@ -391,8 +420,8 @@ impl Island {
     /// The window this needs now (points): room for any page while open or closing, a strip
     /// for the pill otherwise.
     pub fn window_size(&self) -> (f32, f32) {
-        let closed = (CLOSED_WIN.0, CLOSED_WIN.1 + self.top);
-        if !self.fixed_window && !self.expanded && self.cur[1] < 50.0 && self.cur[0] <= BELL_W {
+        let closed = (CLOSED_WIN.0, CLOSED_WIN.1 + self.top + self.low - LOW);
+        if !self.fixed_window && !self.expanded && self.cur[1] < self.low && self.cur[0] <= BELL_W {
             return closed;
         }
         // (the open page may grow at any moment)
@@ -432,6 +461,27 @@ impl Island {
         std::mem::take(&mut self.cx.asks)
     }
 
+    /// The camera is wanted: how large its picture is, in pixels.
+    pub fn wants_camera(&self, scale: f32) -> Option<(u32, u32)> {
+        let open = self.expanded && self.page == PageId::Mirror;
+        let (.., f) = self.fitted(self.current());
+        let px = |v: f32| (v * f * scale).round().max(1.0) as u32;
+        open.then(|| (px(pages::mirror::PICTURE.0), px(pages::mirror::PICTURE.1)))
+    }
+
+    /// What it shows now.
+    pub fn mirror(&mut self, v: crate::mirror::View) {
+        use crate::mirror::View::Picture;
+        if self.page != PageId::Mirror || !self.expanded {
+            return;
+        }
+        // one picture after the other: nothing else on the page has changed
+        let same = matches!((&self.cx.mirror, &v), (Picture(_), Picture(_)));
+        self.cx.mirror = v;
+        self.dirty |= !same;
+        self.next_frame = self.cx.now;
+    }
+
     /// Time to look how the Control Center's switches stand: while it is open, and once before,
     /// as soon as the notch is open.
     pub fn wants_control(&mut self) -> bool {
@@ -450,6 +500,22 @@ impl Island {
     pub fn ask_near(&mut self) -> Vec<crate::control::Near> {
         let shown = self.expanded && self.page == PageId::Control;
         self.cx.control.near(self.cx.now, shown)
+    }
+
+    /// The same for the outputs, the programs' volumes and the microphone, and once before, as
+    /// soon as the notch is open.
+    pub fn ask_sound(&mut self) -> Option<crate::control::Near> {
+        let (s, now) = (&mut self.cx.control.sound, self.cx.now);
+        let here = self.expanded && self.shown.contains(&PageId::Control);
+        let ask = if !here { None } else if self.page == PageId::Control { s.due(now) } else { s.first(now) };
+        ask.map(crate::control::Near::Sound)
+    }
+
+    /// News of the sound. Returns what went wrong with a change.
+    pub fn sound(&mut self, n: crate::control::sound::News) -> Option<String> {
+        let news = self.cx.control.sound.answer(self.cx.now, n.0);
+        self.dirty |= news && self.expanded && self.page == PageId::Control;
+        n.1
     }
 
     /// News of the Wi-Fi networks. Returns what went wrong when nobody is looking at them.
@@ -510,6 +576,18 @@ impl Island {
             self.summoned = true;
         }
         self.dirty = true;
+    }
+
+    /// Open it, if it is not.
+    pub fn show(&mut self) {
+        if !self.expanded {
+            self.toggle_open();
+        }
+    }
+
+    /// Out of the way.
+    pub fn close(&mut self) {
+        (self.expanded, self.summoned, self.dirty) = (false, false, true);
     }
 
     /// Open it on this page, or go there.
@@ -646,15 +724,16 @@ impl Island {
 
     fn go(&mut self, to: PageId) {
         let at = |p| self.shown.iter().position(|x| *x == p);
-        // (Ask has no place among them: it comes in from the right)
-        let to_ask = to == PageId::Ask && self.pages.iter().any(|p| p.id() == to);
+        // (Ask and Mirror have no place among them: they come in from the right)
+        let to_ask = to.apart() && self.pages.iter().any(|p| p.id() == to);
         let Some(i) = at(to).or(to_ask.then_some(usize::MAX)) else { return };
         let from = at(self.page).unwrap_or(usize::MAX);
-        if to_ask && from != i {
+        let other = self.page != to;
+        if to_ask && other && self.shown.contains(&self.page) {
             self.before = self.page;
         }
-        if from != i {
-            self.slide = if i > from { 1.0 } else { -1.0 };
+        if other {
+            self.slide = if i >= from { 1.0 } else { -1.0 };
             if let Some(at) = self.pointer.filter(|_| self.inside && self.expanded) {
                 let old = self.stay.as_ref().map_or((0.0, 0.0), |s| s.size);
                 self.stay = Some(Stay { size: (self.cur[0].max(old.0), self.cur[1].max(old.1)), at, by: None });
@@ -796,6 +875,7 @@ impl Island {
             width: width.max(COMPACT.0 + 40.0).min(EVENT_W),
             until: Instant::now() + EVENT,
             buttons: Vec::new(),
+            note: None,
         });
         self.dirty = true;
     }
@@ -807,9 +887,66 @@ impl Island {
         let room = buttons.iter().map(|(_, w, _)| w + 8.0).sum::<f32>();
         let width = 58.0 + text.width(&b.title, 10.0, true).max(text.width(&b.body, 9.0, false)) + 14.0 + room;
         self.waiting.push_back(Announcement {
-            icon: b.icon, colour: b.colour, title: b.title, body: b.body, width: width.min(BELL_W), until: Instant::now(), buttons,
+            icon: b.icon, colour: b.colour, title: b.title, body: b.body, width: width.min(BELL_W), until: Instant::now(), buttons, note: None,
         });
         self.dirty = true;
+    }
+
+    /// What another program tells. It waits for the ones before it and for an open page, and is
+    /// not shown over a full-screen program: the system keeps it anyway.
+    pub fn notify(&mut self, n: crate::notify::Note, text: &mut TextEngine) {
+        if self.fullscreen {
+            return;
+        }
+        let open = n.open.map(|id| (t("notify.open"), Action::OpenApp(id)));
+        let app = if n.app == n.title { String::new() } else { n.app };
+        let mut one = self.with_look((Icon::Bell, n.art), n.title, &n.body, app, open.into_iter().collect(), BELL_W, text);
+        if let Some(look) = &mut one.note {
+            look.told = true;
+        }
+        self.notes.push_back(one);
+        if self.notes.len() > NOTES {
+            self.notes.pop_front();
+        }
+        self.dirty = true;
+    }
+
+    /// What came of something one has just asked for: at once, whatever else is there.
+    pub fn result(
+        &mut self, look: (Icon, Option<std::sync::Arc<Pixmap>>), title: &str, body: &str, buttons: Vec<(&'static str, Action)>, text: &mut TextEngine,
+    ) {
+        let one = self.with_look(look, title.into(), body, String::new(), buttons, RESULT_W, text);
+        self.event = Some(Announcement { until: Instant::now() + RESULT, ..one });
+        self.dirty = true;
+    }
+
+    /// As wide as an ordinary message, or up to `most` where the title needs it.
+    #[allow(clippy::too_many_arguments)]
+    fn with_look(
+        &self, (icon, art): (Icon, Option<std::sync::Arc<Pixmap>>), title: String, body: &str, app: String, buttons: Vec<(&'static str, Action)>,
+        most: f32, text: &mut TextEngine,
+    ) -> Announcement {
+        let buttons: Vec<_> = buttons.into_iter().map(|(label, act)| (label, (text.width(label, 9.5, true) + 28.0).max(60.0), act)).collect();
+        let taken = 48.0 + 18.0 + buttons.iter().map(|(_, w, _)| w + 8.0).sum::<f32>();
+        let head = text.width(&title, 10.0, true) + if app.is_empty() { 0.0 } else { 8.0 + text.width(&app, 8.5, false) };
+        let widest = (taken + head + 2.0).clamp(BELL_W, most);
+        let room = widest - taken;
+        let lines: Vec<String> = if body.is_empty() { Vec::new() } else { text.split(body, pt(9.0), false, room - 4.0, 2) };
+        let wide = lines.iter().map(|l| text.width(l, 9.0, false)).fold(head, f32::max);
+        Announcement {
+            icon, colour: BLUE, title, body: String::new(),
+            width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, widest), until: self.cx.now, buttons,
+            note: Some(NoteLook { told: false, app, art, lines }),
+        }
+    }
+
+    /// They were turned off, or a program fills the screen: none any more.
+    pub fn no_notes(&mut self) {
+        self.notes.clear();
+        if self.event.as_ref().and_then(|e| e.note.as_ref()).is_some_and(|n| n.told) {
+            self.event = None;
+            self.dirty = true;
+        }
     }
 
     pub fn start_timer(&mut self, seconds: f64) {
@@ -852,7 +989,7 @@ impl Island {
             return (Some(Mode::Hud), ((COMPACT.0 + 60.0).max(290.0), 30.0));
         }
         if let Some(ev) = self.event.as_ref().filter(|e| e.until > now) {
-            return (Some(Mode::Event), (ev.width, 44.0));
+            return (Some(Mode::Event), (ev.width, ev.height()));
         }
         if self.expanded && !(self.pinned && self.fullscreen) {
             let (w, h, _) = self.fitted(self.current());
@@ -932,17 +1069,26 @@ impl Island {
             self.hud = None;
             self.dirty = true;
         }
-        if let Some(e) = self.event.as_mut().filter(|e| self.inside && !e.buttons.is_empty()) {
+        if let Some(e) = self.event.as_mut().filter(|e| self.inside && (!e.buttons.is_empty() || e.note.is_some())) {
             e.until = e.until.max(now + BELL_LEFT); // someone is reading it
         }
         if self.event.as_ref().is_some_and(|e| e.until <= now) {
             self.event = None;
             self.dirty = true;
         }
+        if self.fullscreen {
+            self.no_notes(); // (also those that came before it)
+        }
         if self.event.is_none() && !self.wants_keyboard() {
             if let Some(b) = self.waiting.pop_front() {
                 self.event = Some(Announcement { until: now + BELL, ..b });
                 self.dirty = true;
+            } else if !self.expanded && self.hud.is_none() {
+                self.notes.retain(|n| now < n.until + NOTE_WAITS);
+                if let Some(n) = self.notes.pop_front() {
+                    self.event = Some(Announcement { until: now + NOTE, ..n });
+                    self.dirty = true;
+                }
             }
         }
         let bells = remind::due(&mut self.cx);
@@ -1000,7 +1146,12 @@ impl Island {
             self.dirty = true;
         }
         self.mode = mode;
-        let (radius, gap) = if mode == Some(Mode::Open) { (RADIUS, 0.0) } else { (size.1 / 2.0, self.top) };
+        let (radius, gap) = if mode == Some(Mode::Open) { (RADIUS, 0.0) } else { ((size.1 / 2.0).min(24.0), self.top) };
+        if mode == Some(Mode::Event) && size.1 > 44.0 {
+            self.low = LOW + NOTE_LINE;
+        } else if self.expanded || self.cur[1] <= 44.0 {
+            self.low = LOW;
+        }
         self.target = [size.0, size.1, radius, gap];
         let ticks = self.shows_the_time();
         if ticks {
@@ -1458,6 +1609,8 @@ impl Island {
             Action::Turn(by) => self.turn(by),
             Action::Unpin => self.toggle_pin(),
             Action::Silence => return Some(Outcome::Silence),
+            Action::OpenApp(id) => return Some(Outcome::OpenApp(id)),
+            Action::After(a) => return Some(Outcome::After(a)),
             Action::Back => return self.done(Some(Outcome::Back)),
             a => {
                 let i = self.pages.iter().position(|p| p.id() == self.page)?;
@@ -1607,9 +1760,9 @@ impl Island {
         let cut = self.content == Some(Mode::Open) && a > 0.02 && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5);
         // from the black pill to the notch: how far it is open
         if self.mode == Some(Mode::Open) {
-            self.reach = (th - 50.0).clamp(10.0, 60.0); // (a low page is open sooner)
+            self.reach = (th - LOW).clamp(10.0, 60.0); // (a low page is open sooner)
         }
-        let open = ((h - 50.0) / self.reach).clamp(0.0, 1.0);
+        let open = ((h - self.low) / self.reach).clamp(0.0, 1.0);
         let tint = if open > 0.0 {
             let page = self.page;
             self.pages.iter_mut().find(|p| p.id() == page).and_then(|p| p.tint(&self.cx))
@@ -1845,10 +1998,37 @@ impl Island {
         }
         self.hits = std::mem::take(&mut ui.hits);
         let room = right - x - 48.0 - if ev.buttons.is_empty() { 10.0 } else { 6.0 };
+        if let Some(n) = &ev.note {
+            match &n.art {
+                Some(img) => p.image(img, x + 11.0, cy - 14.0, 28.0, 7.0, a),
+                None => {
+                    p.circle(x + 25.0, cy, 14.0, ev.colour, a);
+                    p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
+                }
+            }
+            let mut y = cy - 15.0 - NOTE_LINE / 2.0 * (n.lines.len() as f32 - 1.0);
+            // the program's name behind the title, as far as there is room
+            let app = if n.app.is_empty() { 0.0 } else { p.text_width(&n.app, 8.5, false).min(room * 0.4) };
+            let own = if app > 0.0 { room - app - 8.0 } else { room };
+            let used = p.text(&ev.title, x + 48.0, y, 10.0, true, th.text, a, Some(own), Align::Left);
+            if app > 0.0 {
+                p.text(&n.app, x + 48.0 + used + 8.0, y + 1.5, 8.5, false, th.pill_dim, a, Some(app + 1.0), Align::Left);
+            }
+            y += 1.0;
+            for line in &n.lines {
+                y += NOTE_LINE;
+                p.text(line, x + 48.0, y, 9.0, false, th.pill_dim, a, Some(room), Align::Left);
+            }
+            return;
+        }
         p.circle(x + 25.0, cy, 14.0, ev.colour, a);
         p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
         // a long title is a little smaller
         let size = (10.0 * (room - 1.0) / p.text_width(&ev.title, 10.0, true).max(1.0)).clamp(8.5, 10.0);
+        if ev.body.is_empty() {
+            Ui::<Action>::new(p, th, a, None).label(&ev.title, x + 48.0, cy, size, true, th.text, Some(room), Align::Left);
+            return;
+        }
         p.text(&ev.title, x + 48.0, cy - 15.0, size, true, th.text, a, Some(room), Align::Left);
         p.text(&ev.body, x + 48.0, cy + 1.0, 9.0, false, th.pill_dim, a, Some(room), Align::Left);
     }
@@ -1901,7 +2081,7 @@ impl Island {
         self.pages[i].draw(&mut ui, &self.cx, area);
 
         ui.a = a;
-        if self.shown.len() > 1 && !bare {
+        if self.shown.len() > 1 && !bare && self.shown.contains(&self.page) {
             let cy = page.y + page.h / 2.0;
             ui.icon_button(Icon::ChevronLeft, x + 22.0, cy, 24.0, None, t("shell.previous_page"), Some(Action::Turn(-1)));
             ui.icon_button(Icon::ChevronRight, x + pw - 22.0, cy, 24.0, None, t("shell.next_page"), Some(Action::Turn(1)));

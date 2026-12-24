@@ -438,6 +438,11 @@ fn control_open(r: &mut Run) {
     r.ms(500);
 }
 
+fn sound(r: &mut Run) {
+    r.i.sound(crate::control::sound::News(crate::control::sound::tests::state(), None));
+    r.ms(50);
+}
+
 fn labels(r: &Run) -> Vec<String> {
     r.i.hits.iter().map(|h| h.label.clone()).collect()
 }
@@ -458,6 +463,362 @@ fn esc(r: &mut Run) -> Option<Outcome> {
 
 fn enter(r: &mut Run) -> Option<Outcome> {
     r.i.key(&Key::Named(winit::keyboard::NamedKey::Enter), None, ModifiersState::empty(), &mut NoClip, &mut r.text)
+}
+
+fn note(title: &str, body: &str) -> crate::notify::Note {
+    crate::notify::Note { app: "Mail".into(), title: title.into(), body: body.into(), art: None, open: Some("mail".into()) }
+}
+
+const LONG_TEXT: &str = "The room on the second floor is free from three, so we can start earlier and go through all of the drafts before the others arrive";
+
+#[test]
+fn other_programs_speak_one_after_the_other() {
+    let mut r = Run::new(Island::new());
+    r.ms(500);
+    r.i.notify(note("Lunch", "At noon?"), &mut r.text);
+    r.i.notify(note("Tomorrow", LONG_TEXT), &mut r.text);
+    r.ms(700);
+    assert_eq!((r.i.mode, r.i.pill_rect().3), (Some(Mode::Event), 44.0));
+    assert_eq!(r.i.window_size(), (480.0, 63.0));
+    assert_eq!(r.press("Open"), Some(Outcome::OpenApp("mail".into())));
+    // the long one: two lines, in a window that is only as much larger
+    r.ms(700);
+    assert_eq!(r.i.event.as_ref().map(|e| (e.title.as_str(), e.note.as_ref().unwrap().lines.len())), Some(("Tomorrow", 2)));
+    assert_eq!(r.i.pill_rect().3, 59.0);
+    assert_eq!(r.i.window_size(), (480.0, 78.0));
+    // it stays while the pointer is on it, and leaves a little later
+    r.point(-120.0, 20.0);
+    r.ms(20_000);
+    assert_eq!(r.i.mode, Some(Mode::Event));
+    r.i.set_pointer(None, r.t);
+    for _ in 0..300 {
+        r.t += Duration::from_millis(16);
+        r.step();
+        assert!(r.i.window_size().1 < 80.0, "never as large as a page");
+    }
+    assert_ne!(r.i.mode, Some(Mode::Event));
+    assert_eq!(r.i.window_size(), (480.0, 63.0));
+    // a click beside the button only sends it away
+    r.i.notify(note("Again", ""), &mut r.text);
+    r.ms(700);
+    let (x, y, _, h, _) = r.i.pill_rect();
+    assert_eq!(r.i.click(x + 60.0, y + h / 2.0, false), None);
+    r.ms(700);
+    assert_ne!(r.i.mode, Some(Mode::Event));
+}
+
+/// The banner after a picture of the screen, and the one with its text.
+fn captured(r: &mut Run, text: &str) {
+    use crate::capture::After;
+    use crate::i18n::t;
+    let after = |label, a| (t(label), Action::After(a));
+    let (icon, title, body, buttons) = if text.is_empty() {
+        let p = std::path::PathBuf::from("a.png");
+        (Icon::Crop, t("capture"), t("capture.copied"), vec![after("capture.text", After::Read(p.clone())), after("capture.folder", After::Folder(p.clone())), after("notify.open", After::Open(p))])
+    } else {
+        let s = text.to_string();
+        (Icon::Translate, t("capture.text_title"), text, vec![after("capture.search", After::Search(s.clone())), after("capture.translate", After::Translate(s.clone())), after("ask.copy", After::Copy(s))])
+    };
+    r.i.result((icon, None), title, body, buttons, &mut r.text);
+    r.i.event.as_mut().unwrap().until = r.t + Duration::from_secs(12); // (tests have a clock of their own)
+    r.ms(700);
+}
+
+#[test]
+fn a_picture_can_be_opened_and_read() {
+    use crate::capture::After;
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    assert_eq!(r.press("Screenshot"), Some(Outcome::Capture));
+    r.i.close();
+    r.ms(600);
+    captured(&mut r, "");
+    assert_eq!(r.i.mode, Some(Mode::Event));
+    assert_eq!(r.press("Text"), Some(Outcome::After(After::Read("a.png".into()))));
+    r.ms(600);
+    captured(&mut r, LONG_TEXT);
+    assert_eq!(r.i.pill_rect().3, 59.0);
+    assert_eq!(r.press("Translate"), Some(Outcome::After(After::Translate(LONG_TEXT.into()))));
+}
+
+/// A picture as the camera's thread hands it over.
+fn seen(size: (u32, u32), shade: u8) -> crate::mirror::View {
+    let mut p = Pixmap::new(size.0, size.1).unwrap();
+    for (i, c) in p.data_mut().chunks_exact_mut(4).enumerate() {
+        c.copy_from_slice(&[(i as u32 % size.0 / 4) as u8, shade, 90, 255]);
+    }
+    crate::mirror::View::Picture(p.into())
+}
+
+#[test]
+fn the_camera_is_on_only_while_its_page_is_open() {
+    use crate::mirror::{Fault, View};
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    for _ in 0..r.i.shown.len() {
+        r.i.turn(1);
+        r.ms(300);
+        assert_eq!(r.i.wants_camera(1.0), None, "turning the pages does not turn it on");
+    }
+    assert_eq!(r.i.page, PageId::Control);
+    r.press("Mirror");
+    r.ms(600);
+    let size = r.i.wants_camera(1.5).unwrap();
+    assert_eq!(size, (903, 508));
+    assert!(!labels(&r).contains(&"Next page".into()));
+    r.i.mirror(seen(size, 1));
+    r.ms(50);
+    r.press("Back");
+    assert_eq!(r.i.wants_camera(1.0), None);
+    r.ms(600);
+    assert_eq!(r.i.page, PageId::Control);
+    // not even the last picture stays
+    assert!(matches!(r.i.cx.mirror, View::Starting));
+    r.press("Mirror");
+    r.ms(600);
+    r.i.mirror(View::Failed(Fault::Busy));
+    r.ms(50);
+    assert_eq!(r.press("Try again"), Some(Outcome::MirrorAgain));
+    r.i.mirror(View::Failed(Fault::NotAllowed));
+    r.ms(50);
+    if cfg!(windows) {
+        assert_eq!(r.press("Settings"), Some(Outcome::Panel(crate::sys::Panel::Camera)));
+        assert_eq!(r.i.wants_camera(1.0), None);
+    }
+    r.i.close();
+    r.i.set_pointer(None, r.t);
+    r.ms(600);
+    // Ask from there, and back
+    control_open(&mut r);
+    r.press("Mirror");
+    r.ms(600);
+    r.i.go(PageId::Ask);
+    r.ms(100);
+    assert_eq!((r.i.page, r.i.wants_camera(1.0)), (PageId::Ask, None));
+    // the pointer leaves: closed, and off
+    r.i.go(PageId::Mirror);
+    r.ms(300);
+    assert!(r.i.wants_camera(1.0).is_some());
+    r.i.set_pointer(None, r.t);
+    r.i.lost_keyboard();
+    r.i.summoned = false;
+    r.ms(2000);
+    assert_eq!(r.i.wants_camera(1.0), None);
+    r.open();
+    assert_ne!(r.i.page, PageId::Mirror, "never by itself");
+}
+
+/// Only the picture is painted again, and just as when all of it is.
+#[test]
+fn a_new_picture_paints_only_its_place() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    r.press("Mirror");
+    r.ms(900);
+    let size = r.i.wants_camera(1.0).unwrap();
+    r.i.mirror(seen(size, 10));
+    r.ms(100);
+    let (w, h) = r.i.win;
+    let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+    r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), true);
+    r.i.mirror(seen(size, 200));
+    r.t += Duration::from_millis(5);
+    assert!(r.step().redraw && r.i.only_moving);
+    let part = r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), false);
+    assert!(part.2 < 606.0 && part.3 < 344.0, "{part:?}");
+    let mut whole = Pixmap::new(pm.width(), pm.height()).unwrap();
+    r.i.draw(&mut Painter::new(whole.as_mut(), 1.0, &mut r.text), true);
+    assert!(whole.data() == pm.data());
+    r.t += Duration::from_millis(5);
+    assert!(!r.step().redraw, "nothing without a new one");
+}
+
+#[test]
+fn notifications_do_not_disturb() {
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.notify(note("One", ""), &mut r.text);
+    r.ms(3000);
+    assert_eq!(r.i.mode, Some(Mode::Open), "it waits for the page");
+    r.i.set_pointer(None, r.t);
+    r.ms(3000);
+    assert_eq!(r.i.event.as_ref().map(|e| e.title.as_str()), Some("One"));
+    r.ms(8000);
+    // too old by the time the page is closed
+    r.open();
+    r.i.notify(note("Old", ""), &mut r.text);
+    r.ms(61_000);
+    r.i.set_pointer(None, r.t);
+    r.ms(3000);
+    assert!(r.i.event.is_none() && r.i.notes.is_empty());
+    // not over a full-screen program, and only so many wait
+    r.i.fullscreen = true;
+    r.i.notify(note("Film", ""), &mut r.text);
+    assert!(r.i.notes.is_empty());
+    r.i.fullscreen = false;
+    // nor what came before it, but the answer to one's own doing
+    for title in ["First", "Second"] {
+        r.i.notify(note(title, ""), &mut r.text);
+    }
+    r.ms(500);
+    assert!(r.i.event.is_some() && r.i.notes.len() == 1);
+    r.i.fullscreen = true;
+    r.ms(500);
+    assert!(r.i.event.is_none() && r.i.notes.is_empty());
+    captured(&mut r, "");
+    r.ms(500);
+    r.i.no_notes();
+    assert!(r.i.event.is_some());
+    r.i.event = None;
+    r.i.fullscreen = false;
+    for i in 0..9 {
+        r.i.notify(note(&i.to_string(), ""), &mut r.text);
+    }
+    assert_eq!(r.i.notes.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["4", "5", "6", "7", "8"]);
+    // turned off: gone at once
+    r.ms(500);
+    r.i.no_notes();
+    r.ms(500);
+    assert!(r.i.event.is_none() && r.i.mode != Some(Mode::Event));
+    // the tile
+    control_open(&mut r);
+    assert_eq!(r.press("Notifications"), Some(Outcome::Notifications(false)));
+    r.ms(50);
+    assert_eq!(r.press("Quiet"), Some(Outcome::Notifications(true)));
+}
+
+/// UI_GALLERY=/some/folder cargo test mirror_gallery -- --ignored
+#[test]
+#[ignore]
+fn mirror_gallery() {
+    use crate::mirror::{Fault, View};
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    sound(&mut r);
+    let save = |r: &mut Run, name: &str| {
+        let (w, h) = r.i.win;
+        let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        image::save_buffer(dir.join(format!("mirror-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+    };
+    save(&mut r, "tiles");
+    r.press("Mirror");
+    r.ms(900);
+    save(&mut r, "starting");
+    r.i.mirror(View::Failed(Fault::NotAllowed));
+    r.ms(50);
+    save(&mut r, "not-allowed");
+    let size = r.i.wants_camera(2.0).unwrap();
+    r.i.mirror(seen(size, 120));
+    r.ms(50);
+    save(&mut r, "picture");
+}
+
+/// A message of one line stands beside its picture, not above the middle.
+#[test]
+fn one_line_in_the_middle() {
+    let mut r = Run::new(Island::new());
+    r.i.set_theme(crate::ui::theme::Theme::dark());
+    r.ms(300);
+    let mut middle = |title: &str, body: &str| {
+        r.i.announce(title, body, "clipboard", "", &mut r.text);
+        r.ms(900);
+        let (w, h) = r.i.window_size();
+        let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        if let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) {
+            image::save_buffer(dir.join(format!("message-{}.png", body.len())), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+        }
+        let (x, y, w, h, _) = r.i.pill_rect();
+        let ink = |py: &u32| (((x + 47.0) * 2.0) as u32..((x + w - 16.0) * 2.0) as u32).any(|px| pm.pixel(px, *py).is_some_and(|c| c.red() > 150));
+        let rows: Vec<u32> = (((y + 4.0) * 2.0) as u32..((y + h - 4.0) * 2.0) as u32).filter(ink).collect();
+        (rows[0] + rows[rows.len() - 1]) as f32 / 4.0 - (y + h / 2.0)
+    };
+    // (capitals only: nothing reaches below the line)
+    let off = middle("COPIED", "");
+    assert!(off.abs() < 1.5, "{off} points from the middle");
+    let off = middle("COPIED", "HELLO");
+    assert!(off.abs() < 2.5, "two lines: {off} points from the middle");
+}
+
+/// UI_GALLERY=/some/folder cargo test note_gallery -- --ignored
+#[test]
+#[ignore]
+fn note_gallery() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let mut all = Pixmap::new(960, 8 * 170).unwrap();
+    all.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
+    let mut art = Pixmap::new(64, 64).unwrap();
+    art.fill(tiny_skia::Color::from_rgba8(30, 160, 110, 255));
+    let art = Some(std::sync::Arc::new(art));
+    let notes = [
+        note("Lunch", "At noon?"),
+        note("Tomorrow", LONG_TEXT),
+        crate::notify::Note { art: art.clone(), ..note("A very long title that has no room beside the name of its program at all", "Short") },
+        crate::notify::Note { art, open: None, ..note("Mail", "New notification") },
+    ];
+    for (i, light) in [false, true].into_iter().enumerate() {
+        for (j, n) in notes.iter().enumerate() {
+            let mut r = Run::new(Island::new());
+            r.i.set_theme(if light { crate::ui::theme::Theme::light() } else { crate::ui::theme::Theme::dark() });
+            r.i.top = 0.0;
+            r.ms(300);
+            r.i.notify(n.clone(), &mut r.text);
+            r.ms(900);
+            let (w, h) = r.i.window_size();
+            let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+            r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+            all.draw_pixmap(0, (i * 4 + j) as i32 * 170, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+        }
+    }
+    for (name, text) in [("captured", ""), ("read", LONG_TEXT)] {
+        let mut r = Run::new(Island::new());
+        r.i.top = 0.0;
+        r.ms(300);
+        captured(&mut r, text);
+        let (w, h) = r.i.window_size();
+        let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        image::save_buffer(dir.join(format!("{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+    }
+    image::save_buffer(dir.join("notes.png"), all.data(), all.width(), all.height(), image::ColorType::Rgba8).unwrap();
+}
+
+#[test]
+fn outputs_and_programs_behind_the_volume() {
+    use crate::control::{sound::{Ask, Do, News, State}, Near};
+    let near = |d| Some(Outcome::Near(Near::Sound(Ask::Do(d))));
+    let mut r = Run::new(Island::new());
+    assert_eq!(r.i.ask_sound(), None, "closed");
+    control_open(&mut r);
+    assert_eq!(r.i.ask_sound(), Some(Near::Sound(Ask::Look)));
+    assert!(!labels(&r).iter().any(|l| l == "Microphone" || l == "Sound: show all"), "nothing is known yet");
+    sound(&mut r);
+    assert_eq!(r.press("Microphone"), near(Do::MuteMic(true)));
+    r.ms(50);
+    assert_eq!(r.press("Mic muted"), near(Do::MuteMic(false)));
+    r.ms(50);
+    assert_eq!(r.press("Sound: show all"), None);
+    r.ms(500);
+    assert_eq!(r.i.pill_rect().3, 392.0, "it has grown");
+    assert!(!labels(&r).contains(&"Speakers".into()), "in use already");
+    assert_eq!(r.press("Headphones"), near(Do::Output("2".into())));
+    r.ms(50);
+    assert!(labels(&r).contains(&"Speakers".into()) && !labels(&r).contains(&"Headphones".into()));
+    let at = r.i.hits.iter().find(|h| h.label == "Google Chrome").unwrap().rect;
+    let set = r.i.press(at.x + at.w / 2.0, at.y + at.h / 2.0, false, &mut r.text);
+    assert_eq!(set, near(Do::App("a".into(), 0.5)), "at once, not only when it is let go");
+    assert!(r.i.release(true).0);
+    r.ms(50);
+    assert_eq!(r.i.sound(News(State::default(), Some("no".into()))), Some("no".into()));
+    r.ms(50);
+    r.press("Back");
+    r.ms(600);
+    assert_eq!(r.i.pill_rect().3, 300.0);
+    r.i.go(PageId::Music);
+    r.ms(400);
+    assert_eq!(r.i.ask_sound(), None);
 }
 
 #[test]
@@ -1408,10 +1769,28 @@ fn control_gallery() {
         r.i.touch();
         r.ms(50);
         save(&mut r, "overview");
+        sound(&mut r);
+        save(&mut r, "overview-mic");
+        let two = r.i.cx.control.state.screens.clone();
+        r.i.cx.control.state.screens.push(crate::control::Screen { id: 9, ..two[1].clone() });
+        r.i.touch();
+        r.ms(50);
+        save(&mut r, "overview-three");
         r.i.cx.control.state.screens.truncate(1);
+        r.i.cx.control.sound.state.mic = Some(true);
         r.i.touch();
         r.ms(50);
         save(&mut r, "overview-one-screen");
+        r.press(&show("control.sound"));
+        r.ms(500);
+        r.point(0.0, 160.0);
+        r.ms(50);
+        save(&mut r, "sound");
+        r.i.roll(9.0, r.t);
+        r.ms(50);
+        save(&mut r, "sound-end");
+        r.press(i18n::t("control.back"));
+        r.ms(500);
         r.press(i18n::t("control.wifi"));
         r.ms(50);
         save(&mut r, "sure");
@@ -1556,6 +1935,23 @@ fn every_language_fits() {
         r.press(i18n::t("control.keep"));
         r.ms(50);
         every_list_fits(&mut r, l.code());
+        r.i.go(PageId::Mirror);
+        r.ms(600);
+        for f in [crate::mirror::Fault::None, crate::mirror::Fault::NotAllowed, crate::mirror::Fault::Busy, crate::mirror::Fault::NoReader, crate::mirror::Fault::Other(String::new())] {
+            r.i.mirror(crate::mirror::View::Starting);
+            r.ms(50);
+            r.i.mirror(crate::mirror::View::Failed(f.clone()));
+            r.ms(50);
+            assert!(r.text.cut.is_empty(), "{} {f:?}: {:?}", l.code(), r.text.cut);
+        }
+        r.i.go(PageId::Control);
+        r.ms(600);
+        captured(&mut r, "");
+        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+        captured(&mut r, "7");
+        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+        r.i.event = None;
+        r.ms(600);
         r.i.cx.work = true;
         look(&mut r, "work");
         r.i.cx.work = false;
@@ -1623,6 +2019,33 @@ fn every_list_fits(r: &mut Run, lang: &str) {
     };
     r.i.cx.control.state.radios.bluetooth = Some(true);
     fits(r, "not connected");
+    r.i.volume(40.0, false, false);
+    sound(r);
+    fits(r, "microphone");
+    let two = r.i.cx.control.state.screens.clone();
+    for n in 0..5 {
+        r.i.cx.control.state.screens = (0..n).map(|i| crate::control::Screen { id: i, ..two[(i as usize).min(1)].clone() }).collect();
+        r.i.touch();
+        r.ms(50);
+        r.text.cut.retain(|s| *s != two[1].name); // (not ours to shorten)
+        fits(r, &format!("{n} screens"));
+    }
+    r.i.cx.control.state.screens = two;
+    r.i.cx.control.sound.state.mic = Some(true);
+    fits(r, "muted");
+    r.i.cx.notifications = false;
+    fits(r, "quiet");
+    r.i.cx.notifications = true;
+    r.press(&tf("control.list", &[("name", t("control.sound"))]));
+    r.ms(500);
+    r.point(0.0, 160.0);
+    fits(r, "sound");
+    r.i.roll(9.0, r.t);
+    fits(r, "the end of it");
+    r.i.sound(crate::control::sound::News(crate::control::sound::State::default(), None));
+    fits(r, "no output");
+    r.press(t("control.back"));
+    r.ms(500);
     r.press(&tf("control.list", &[("name", t("control.wifi"))]));
     r.ms(500);
     fits(r, "loading");
@@ -1756,6 +2179,15 @@ fn frame_times() {
             r.i.page = page;
             time(page.key(), &mut |p| r.i.draw_open(p, 1.0));
         }
+        r.i.page = PageId::Mirror;
+        r.ms(600);
+        let size = r.i.wants_camera(scale).unwrap();
+        r.i.mirror(seen(size, 80));
+        r.ms(100);
+        time("mirror", &mut |p| {
+            r.i.only_moving = true;
+            r.i.draw(p, false);
+        });
         r.i.page = PageId::Control;
         r.i.cx.control.open = Some(crate::control::radio::Kind::Wifi);
         r.ms(500);

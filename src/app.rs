@@ -13,16 +13,17 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::window::WindowId;
 
-use crate::draw::TextEngine;
+use crate::capture::{self, select::{Done, Select}, After};
+use crate::draw::{Icon, TextEngine};
 use crate::hotkeys::{Fault, Hotkeys, Shortcut};
 use crate::i18n::{self, t};
 use crate::island::Island;
 use crate::model::{AppEvent, CalendarStatus, Command, MediaCmd, MediaInfo, Meeting, Tx};
-use crate::pages::Outcome;
+use crate::pages::{Action, Outcome, PageId};
 use crate::settings::{self, Settings};
 use crate::settings_window::{self, Ask, SettingsWindow, Shown};
 use crate::surface::{Kind, Place, Surface};
-use crate::tray::Tray;
+use crate::tray::{self, Item, Tray};
 use crate::ui::{textfield::Clip, theme};
 use crate::{battery, brightness, calendar, control, media, platform, sys, sysinfo, volume};
 
@@ -47,6 +48,9 @@ pub struct App {
     control_tx: Option<Sender<control::Ask>>,
     wifi_tx: Option<Sender<control::wifi::Ask>>,
     bluetooth_tx: Option<Sender<control::bluetooth::Ask>>,
+    sound_tx: Option<Sender<control::sound::Ask>>,
+    notify: Option<crate::notify::Watch>,
+    camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
@@ -62,6 +66,7 @@ pub struct App {
     keys_wait: bool, // off while a new one is chosen
     settings_window: Option<(WindowId, SettingsWindow)>,
     show_section: Option<settings_window::Section>, // open the Settings there
+    select: Option<(WindowId, Select)>, // someone chooses what to take a picture of
     settings_frame: Instant, // its next one, while the caret blinks
     autostart: bool,
     calendars: CalendarStatus,
@@ -105,6 +110,13 @@ impl Clip for Clipboard {
     }
 }
 
+impl Clipboard {
+    fn set_picture(&mut self, p: &tiny_skia::Pixmap) -> bool {
+        let img = arboard::ImageData { width: p.width() as usize, height: p.height() as usize, bytes: p.data().into() };
+        self.open().is_some_and(|c| c.set_image(img).is_ok())
+    }
+}
+
 #[derive(Default)]
 struct Stats {
     since: Option<Instant>,
@@ -145,6 +157,9 @@ impl App {
             control_tx: None,
             wifi_tx: None,
             bluetooth_tx: None,
+            sound_tx: None,
+            notify: None,
+            camera: None,
             tray: None,
             media: None,
             meetings: Vec::new(),
@@ -160,6 +175,7 @@ impl App {
             keys_wait: false,
             settings_window: None,
             show_section: None,
+            select: None,
             settings_frame: now,
             autostart: false,
             calendars: CalendarStatus::default(),
@@ -215,7 +231,7 @@ impl App {
         battery::start(self.tx.clone());
         self.cal_tx = Some(calendar::start(self.tx.clone(), self.settings.calendars.clone()));
         self.autostart = sys::autostart_enabled();
-        match Tray::new(self.tx.clone(), &self.settings, self.autostart) {
+        match Tray::new(self.tx.clone()) {
             Ok(t) => self.tray = Some(t),
             Err(e) => eprintln!("creative-island: no tray icon: {e}"),
         }
@@ -289,6 +305,7 @@ impl App {
         cx.remind.hours = s.hours();
         (cx.prayer.remind, cx.prayer.before) = (s.prayer_reminders, s.prayer_before.clamp(0.0, 120.0) * 60.0);
         cx.prayer.long_sound = s.prayer_file().is_some();
+        cx.notifications = s.show_notifications;
         self.island.top = s.top_gap.clamp(0.0, 60.0);
         self.island.set_media(if s.show_media { self.media.clone() } else { None });
         self.island.cx.meetings = if s.show_meetings { self.meetings.clone() } else { Vec::new() };
@@ -297,6 +314,12 @@ impl App {
             self.island.cx.calendar.events.clear();
         }
         self.month = None; // ask again
+        if s.show_notifications != self.notify.is_some() {
+            self.notify = s.show_notifications.then(|| crate::notify::Watch::start(self.tx.clone()));
+        }
+        if !s.show_notifications || old.is_some_and(|o| o.notification_text && !s.notification_text) {
+            self.island.no_notes();
+        }
         self.island.open_on_hover = s.open_on != "click";
         self.island.open_last_page = s.open_last_page;
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
@@ -311,13 +334,11 @@ impl App {
         }
         if i18n::choose(&s.language) {
             if let Some(t) = &mut self.tray {
-                t.rename(s, self.autostart, &self.calendars.text());
+                t.rename();
             }
             if let Some(w) = self.settings_window.as_ref().and_then(|(id, _)| self.surfaces.get(id)) {
                 w.window.set_title(t("settings.title"));
             }
-        } else if let Some(t) = &self.tray {
-            t.sync(s, self.autostart);
         }
         if old.is_none_or(|o| o.shortcuts != s.shortcuts) {
             self.apply_shortcuts();
@@ -418,10 +439,137 @@ impl App {
             self.announce(t("error.autostart"), &e, "", "");
         }
         self.autostart = sys::autostart_enabled();
-        if let Some(t) = &self.tray {
-            t.sync(&self.settings, self.autostart);
-        }
         self.refresh_settings_window();
+    }
+
+    // -- a picture of the screen ------------------------------------------
+
+    /// Lay a frozen picture over the screen the pointer is on, to choose from.
+    fn capture(&mut self, el: &ActiveEventLoop) {
+        if self.select.is_some() {
+            return;
+        }
+        self.island.close();
+        if capture::by_desktop() {
+            return capture::ask_desktop(self.tx.clone());
+        }
+        let pointer = platform::cursor_position(self.scale());
+        let on = |m: &winit::monitor::MonitorHandle| {
+            let (p, s) = (m.position(), m.size());
+            pointer.is_some_and(|(x, y)| (p.x..p.x + s.width as i32).contains(&(x as i32)) && (p.y..p.y + s.height as i32).contains(&(y as i32)))
+        };
+        let Some(mon) = el.available_monitors().find(on).or_else(|| el.primary_monitor()) else { return };
+        let (p, s) = (mon.position(), mon.size());
+        let at = Place { x: p.x, y: p.y, w: s.width, h: s.height };
+        // our own pill is not to be on it
+        let pill = self.notch().filter(|n| n.shown).map(|n| n.window.clone());
+        if let Some(w) = &pill {
+            platform::leave_out(w, true);
+        }
+        let shot = capture::take(at);
+        if let Some(w) = &pill {
+            platform::leave_out(w, false);
+        }
+        let made = shot.and_then(|shot| Surface::overlay(el, "creative-island", Some(at)).map(|s| (shot, s)));
+        match made {
+            Ok((shot, mut s)) => {
+                s.scale = mon.scale_factor();
+                s.keep_place();
+                let (sw, sh) = (at.w as f32 / s.scale as f32, at.h as f32 / s.scale as f32);
+                let from = pointer.map_or((0, 0), |(x, y)| (x as i32 - at.x, y as i32 - at.y));
+                self.select = Some((s.id(), Select::new(shot, s.scale as f32, from)));
+                let (window, id) = (s.window.clone(), s.id());
+                self.surfaces.insert(id, s);
+                self.paint_select(true);
+                window.set_visible(true);
+                platform::prepare_window(&window, Kind::Overlay);
+                if let Some(s) = self.surfaces.get_mut(&id) {
+                    s.shown = true;
+                    s.click_areas(&[crate::ui::Rect::new(0.0, 0.0, sw, sh)], false);
+                }
+                window.set_cursor(winit::window::CursorIcon::Crosshair);
+                platform::take_keyboard(&window);
+            }
+            Err(e) => self.announce(t("capture.failed"), &e, "crop", ""),
+        }
+    }
+
+    fn paint_select(&mut self, full: bool) {
+        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let Some((id, sel)) = &mut self.select else { return };
+        let Some(s) = self.surfaces.get_mut(id) else { return };
+        s.paint(full, &mut self.text, |p, full, _| sel.draw(p, &theme, full));
+    }
+
+    fn select_event(&mut self, ev: WindowEvent) {
+        let Some((id, sel)) = &mut self.select else { return };
+        let (mut done, mut again) = (None, false);
+        match ev {
+            WindowEvent::RedrawRequested => return self.paint_select(true),
+            WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
+                if let Some(s) = self.surfaces.get(id) {
+                    s.keep_place();
+                }
+                return self.paint_select(true);
+            }
+            WindowEvent::CursorMoved { position, .. } => again = sel.moved((position.x as i32, position.y as i32)),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                // (it may not have been given the keyboard at first)
+                if let Some(s) = self.surfaces.get(id).filter(|s| !platform::has_keyboard(&s.window)) {
+                    platform::take_keyboard(&s.window);
+                }
+                sel.press();
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => (done, again) = (sel.release(), true),
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } | WindowEvent::CloseRequested => done = Some(Done::Cancel),
+            WindowEvent::Touch(t) => {
+                again = sel.moved((t.location.x as i32, t.location.y as i32));
+                match t.phase {
+                    TouchPhase::Started => sel.press(),
+                    TouchPhase::Moved => {}
+                    TouchPhase::Ended => (done, again) = (sel.release(), true),
+                    TouchPhase::Cancelled => done = Some(Done::Cancel),
+                }
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => done = sel.key(&event.logical_key),
+            _ => {}
+        }
+        if again && done.is_none() {
+            self.paint_select(false);
+        }
+        let Some(done) = done else { return };
+        let Some((id, sel)) = self.select.take() else { return };
+        if let Some(s) = self.surfaces.remove(&id) {
+            platform::release_keyboard(&s.window);
+        }
+        if let Done::Take(area) = done {
+            capture::save(sel.into_image(), area, self.tx.clone());
+        }
+    }
+
+    fn captured(&mut self, p: capture::Picture) {
+        let copied = self.clipboard.set_picture(&p.image);
+        let buttons = vec![
+            (t("capture.text"), Action::After(After::Read(p.path.clone()))),
+            (t("capture.folder"), Action::After(After::Folder(p.path.clone()))),
+            (t("notify.open"), Action::After(After::Open(p.path))),
+        ];
+        let body = t(if copied { "capture.copied" } else { "capture.saved" });
+        self.island.result((Icon::Crop, Some(p.small)), t("capture"), body, buttons, &mut self.text);
+    }
+
+    fn after(&mut self, a: After) {
+        match a {
+            After::Open(p) => sys::open_file(&p),
+            After::Folder(p) => sys::show_in_folder(&p),
+            After::Read(p) => capture::read_text(p, self.tx.clone()),
+            After::Copy(text) => {
+                self.clipboard.set(text);
+                self.announce(t("clip.copied"), "", "clipboard", "");
+            }
+            After::Search(text) => sys::open_url(&capture::search_page(&text)),
+            After::Translate(text) => sys::open_url(&capture::translate_page(&text)),
+        }
     }
 
     // -- the Settings window ----------------------------------------------
@@ -658,6 +806,7 @@ impl App {
             Command::Announce { title, body, icon, colour } => self.announce(&title, &body, &icon, &colour),
             Command::OpenSettings => self.open_settings(el),
             Command::Ask => self.island.toggle_ask(),
+            Command::Capture => self.capture(el),
             Command::TogglePin => {
                 self.island.toggle_pin();
                 self.refresh_settings_window();
@@ -666,55 +815,34 @@ impl App {
         }
     }
 
-    fn menu(&mut self, id: &str, el: &ActiveEventLoop) {
-        if let Some(secs) = id.strip_prefix("timer:") {
-            match secs.parse::<f64>() {
-                Ok(s) => self.island.start_timer(s),
-                Err(_) if secs == "pause" => self.island.pause_timer(),
-                Err(_) => self.island.cancel_timer(),
-            }
-            return;
+    fn menu(&mut self, i: Item, el: &ActiveEventLoop) {
+        if let Some(t) = &mut self.tray {
+            t.clicked();
         }
-        if let Some(name) = id.strip_prefix("set:") {
-            let old = self.settings.clone();
-            let s = &mut self.settings;
-            if name == "always_show" {
-                s.idle_style = if s.shows_clock() { "hidden" } else { "clock" }.into();
-                self.save();
-                self.apply_settings(Some(&old));
-                return;
-            }
-            let flag = match name {
-                "show_media" => &mut s.show_media,
-                "show_volume" => &mut s.show_volume,
-                "show_brightness" => &mut s.show_brightness,
-                "show_battery" => &mut s.show_battery,
-                "show_meetings" => &mut s.show_meetings,
-                "hide_in_fullscreen" => &mut s.hide_in_fullscreen,
-                "timer_sound" => &mut s.timer_sound,
-                _ => return,
-            };
-            *flag = !*flag;
-            self.save();
-            self.apply_settings(Some(&old));
-            return;
+        let media = |cmd| Some(Outcome::Media(cmd));
+        match i {
+            Item::Open => self.island.show(),
+            Item::Previous => self.outcome(media(MediaCmd::Previous)),
+            Item::Play => self.outcome(media(MediaCmd::PlayPause)),
+            Item::Next => self.outcome(media(MediaCmd::Next)),
+            Item::Settings => self.command(Command::OpenSettings, el),
+            Item::Finance => self.island.open_on(PageId::Finance),
+            Item::Pomodoro if self.island.cx.timer.pomodoro().is_some() => self.island.cancel_timer(),
+            Item::Pomodoro => self.island.start_pomodoro(),
+            Item::Pin => self.command(Command::TogglePin, el),
+            Item::Quit => self.quit = true,
         }
-        match id {
-            "pomodoro:start" => self.island.start_pomodoro(),
-            "pomodoro:skip" => self.island.skip_phase(),
-            "cal:add" => {
-                let text = self.clipboard.get().unwrap_or_default();
-                self.add_calendar(&text);
-            }
-            "cal:refresh" => self.refresh_calendars(),
-            "cal:clear" => {
-                self.change_settings(Settings { calendars: Vec::new(), ..self.settings.clone() });
-            }
-            "autostart" => self.set_autostart(!sys::autostart_enabled()),
-            "settings" => self.command(Command::OpenSettings, el),
-            "quit" => self.quit = true,
-            _ => {}
-        }
+    }
+
+    /// How things stand, for the menu.
+    fn sync_tray(&mut self) {
+        let Some(t) = &mut self.tray else { return };
+        t.sync(tray::Now {
+            finance: self.island.cx.pages.contains(&PageId::Finance),
+            pomodoro: self.island.cx.timer.pomodoro().is_some(),
+            pinned: self.island.pinned(),
+            ..tray::Now::with(self.media.as_ref())
+        });
     }
 
     fn refresh_calendars(&self) {
@@ -808,6 +936,7 @@ impl App {
         match ask {
             control::Near::Wifi(a) => _ = self.wifi_tx.get_or_insert_with(|| control::wifi::start(self.tx.clone())).send(a),
             control::Near::Bluetooth(a) => _ = self.bluetooth_tx.get_or_insert_with(|| control::bluetooth::start(self.tx.clone())).send(a),
+            control::Near::Sound(a) => _ = self.sound_tx.get_or_insert_with(|| control::sound::start(self.tx.clone())).send(a),
         }
     }
 
@@ -842,6 +971,12 @@ impl App {
                 self.change_settings(Settings { home_layout, ..self.settings.clone() });
             }
             Some(Outcome::Silence) => self.play(None),
+            Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
+            Some(Outcome::OpenApp(id)) => crate::apps::open_id(&id),
+            // (as a command: it needs the event loop, for a new window)
+            Some(Outcome::Capture) => _ = self.tx.send_event(AppEvent::Command(Command::Capture)),
+            Some(Outcome::After(a)) => self.after(a),
+            Some(Outcome::MirrorAgain) => self.camera = None,
             Some(Outcome::Start(app)) => {
                 if let Err(e) = crate::apps::open(&app) {
                     self.announce(&app.name, &e, "", "");
@@ -989,6 +1124,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.notch_event(ev);
         } else if self.settings_window.as_ref().is_some_and(|(w, _)| *w == id) {
             self.settings_event(ev);
+        } else if self.select.as_ref().is_some_and(|(w, _)| *w == id) {
+            self.select_event(ev);
         }
     }
 
@@ -1057,6 +1194,35 @@ impl ApplicationHandler<AppEvent> for App {
                     self.announce(t("control.failed"), &e, "bluetooth", "");
                 }
             }
+            AppEvent::Mirror => {
+                if let Some(v) = self.camera.as_ref().and_then(|(_, c)| c.take()) {
+                    self.island.mirror(v);
+                }
+            }
+            AppEvent::Captured(Ok(p)) => self.captured(p),
+            AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),
+            AppEvent::TextRead(Ok(text)) if text.is_empty() => self.announce(t("capture.no_text"), "", "crop", ""),
+            AppEvent::TextRead(Ok(text)) => {
+                let buttons = vec![
+                    (t("capture.search"), Action::After(After::Search(text.clone()))),
+                    (t("capture.translate"), Action::After(After::Translate(text.clone()))),
+                    (t("ask.copy"), Action::After(After::Copy(text.clone()))),
+                ];
+                self.island.result((Icon::Translate, None), t("capture.text_title"), &text, buttons, &mut self.text);
+            }
+            AppEvent::TextRead(Err(e)) => self.announce(t("capture.no_text"), &e, "crop", ""),
+            // (one may still be on its way when they are turned off)
+            AppEvent::Notify(_) if !self.settings.show_notifications => {}
+            AppEvent::Notify(Ok(n)) => {
+                let n = if self.settings.notification_text { n } else { n.without_text() };
+                self.island.notify(n, &mut self.text);
+            }
+            AppEvent::Notify(Err(e)) => self.announce(t("control.notifications"), &e, "bell", ""),
+            AppEvent::Sound(n) => {
+                if let Some(e) = self.island.sound(n) {
+                    self.announce(t("control.failed"), &e, "volume", "");
+                }
+            }
             AppEvent::Battery(r) => {
                 self.island.set_battery(sysinfo::battery()); // the ring in the header, too
                 let alert = self.battery.update(r, self.settings.battery_low);
@@ -1093,9 +1259,6 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::CalendarFile(Ok(entry)) => self.new_calendar(entry),
             AppEvent::CalendarFile(Err(e)) => self.announce(t("pick.failed"), &e, "calendar", ""),
             AppEvent::CalendarStatus(s) => {
-                if let Some(t) = &self.tray {
-                    t.calendar_status(&s.text());
-                }
                 self.calendars = s;
                 self.refresh_settings_window();
             }
@@ -1105,11 +1268,16 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Picture(Err(e)) => self.announce(t("pick.failed"), &e, "", ""),
             AppEvent::SystemTheme { dark } => self.desktop_is(dark),
-            AppEvent::Menu(id) => self.menu(&id, el),
+            AppEvent::Menu(id) => {
+                if let Some(i) = Item::from_key(&id) {
+                    self.menu(i, el);
+                }
+            }
             AppEvent::Hotkey(id) => match self.hotkeys.as_ref().and_then(|h| h.what(id)) {
                 Some(Shortcut::TogglePin) => self.command(Command::TogglePin, el),
                 Some(Shortcut::OpenNotch) => self.island.toggle_open(),
                 Some(Shortcut::Ask) => self.island.toggle_ask(),
+                Some(Shortcut::Capture) => self.command(Command::Capture, el),
                 None => {}
             },
             AppEvent::Command(c) => self.command(c, el),
@@ -1187,10 +1355,15 @@ impl ApplicationHandler<AppEvent> for App {
             let tx = self.online_tx.get_or_insert_with(|| crate::online::start(self.tx.clone()));
             let _ = tx.send(ask);
         }
+        let size = self.island.wants_camera(self.scale() as f32);
+        if self.camera.as_ref().map(|(s, _)| *s) != size {
+            self.camera = None; // (off first: the new one waits for that)
+            self.camera = size.map(|s| (s, crate::mirror::Camera::start(s, self.tx.clone())));
+        }
         if self.island.wants_control() {
             self.ask_control(control::Ask::Look);
         }
-        for ask in self.island.ask_near() {
+        for ask in self.island.ask_near().into_iter().chain(self.island.ask_sound()) {
             self.ask_near(ask);
         }
         if let Some(ask) = self.island.cx.lyrics_ask.take() {
@@ -1228,6 +1401,7 @@ impl ApplicationHandler<AppEvent> for App {
             self.settings.last_page = self.island.page().key().into();
             self.save();
         }
+        self.sync_tray();
         self.place(el); // only does something when the size has to change
         let shown = self.notch().is_some_and(|n| n.shown);
         if step.visible != shown {
