@@ -128,6 +128,8 @@ pub enum Do {
     /// To the front, also when it was put away.
     Show(u64),
     Minimise(u64),
+    /// Ask it to close, as with its own button.
+    Close(u64),
 }
 
 /// Ends when it is dropped.
@@ -164,6 +166,14 @@ pub fn ask_background(open: Vec<String>, tx: Tx) {
     let _ = std::thread::Builder::new().name("background".into()).spawn(move || {
         crate::control::prepare_thread();
         let _ = tx.send_event(AppEvent::Background(imp::background(&open)));
+    });
+}
+
+/// Sends `AppEvent::Pinned` with what there is to know about these programs.
+pub fn ask_programs(keys: Vec<String>, tx: Tx) {
+    let _ = std::thread::Builder::new().name("pins".into()).spawn(move || {
+        crate::control::prepare_thread();
+        let _ = tx.send_event(AppEvent::Pinned(keys.iter().map(|k| imp::describe(k)).collect()));
     });
 }
 

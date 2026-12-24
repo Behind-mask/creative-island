@@ -1213,6 +1213,7 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Shell(s) => self.shell_is(s),
+            AppEvent::Pinned(all) => self.pinned_are(all),
             AppEvent::Background(all) => self.background_is(all),
             AppEvent::Captured(Ok(p)) => self.captured(p),
             AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),

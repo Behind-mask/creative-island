@@ -166,16 +166,20 @@ one in use.
 
 - **Click** a program to bring it to the front. In front already, it goes on to its next window, or
   puts its only one away.
+- **Right-click** a program to keep it in the Dock, or to take it out again. A pinned program stays
+  when you close it, and a click starts it. The same menu closes all its windows.
+- **Drag** an icon to give it another place.
 - When the window in use reaches the Dock's place, the Dock steps aside. Rest the pointer at the bottom
   edge of the screen to have it back.
-- **Right-click** the Dock for the Settings, where you can turn it off again.
+- **Settings…** is in the same menu; there you can turn the Dock off again.
 - **Background apps** (in the Settings, off at first; Windows 11) adds a folder with the programs that
   run without a window. A click opens one.
 - On Windows the system's own taskbar is hidden meanwhile. It comes back when you turn the Dock off
   or quit, and also after a crash: a second, sleeping `creative-island.exe` sees to that. Without the
   taskbar, the **Windows key** still opens the Start menu, **Win+A** the quick settings, **Win+N** the
   notifications and **Win+B** the tray icons.
-- On Linux it needs X11, and your desktop's own panel stays.
+- On Linux it needs X11, and your desktop's own panel stays. A pinned program has a letter instead of
+  its icon until it runs.
 
 ### Weather and prayer times
 

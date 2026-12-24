@@ -8,6 +8,7 @@ use winit::window::WindowId;
 
 use super::App;
 use crate::dock::{Act, Dock};
+use crate::settings::Settings;
 use crate::shell::{self, Area, Watch};
 use crate::surface::{Kind, Place, Surface};
 use crate::ui::theme;
@@ -27,6 +28,8 @@ pub struct Docked {
     alone: bool,
     /// It has a folder for programs without a window.
     folder: bool,
+    /// The pins it was given; None: none yet.
+    pins: Option<Vec<String>>,
 }
 
 impl App {
@@ -52,6 +55,10 @@ impl App {
         };
         let (at, r) = (place(&d.dock), d.dock.resting());
         d.dock.set_full(full);
+        if d.pins.as_ref() != Some(&self.settings.dock_pins) {
+            d.pins = Some(self.settings.dock_pins.clone());
+            shell::ask_programs(self.settings.dock_pins.clone(), self.tx.clone());
+        }
         if d.folder != self.settings.dock_background {
             d.folder = self.settings.dock_background;
             d.dock.set_folder(d.folder);
@@ -106,7 +113,7 @@ impl App {
                     eprintln!("creative-island: the task bar stays: {e}");
                 }
                 let watch = Watch::start(self.tx.clone());
-                self.dock = Some(Docked { id: s.id(), dock: Dock::new(), _watch: watch, next_look: Instant::now(), alone: alone.is_ok(), folder: false });
+                self.dock = Some(Docked { id: s.id(), dock: Dock::new(), _watch: watch, next_look: Instant::now(), alone: alone.is_ok(), folder: false, pins: None });
                 self.surfaces.insert(s.id(), s);
             }
             Err(e) => {
@@ -130,6 +137,16 @@ impl App {
         }
     }
 
+    pub(super) fn pinned_are(&mut self, all: Vec<shell::Program>) {
+        if let Some(d) = &mut self.dock {
+            // (they may have changed meanwhile)
+            if d.pins.as_ref().is_some_and(|p| p.iter().eq(all.iter().map(|a| &a.key))) {
+                d.dock.set_pins(all);
+                d.dock.warm_up(&mut self.text);
+            }
+        }
+    }
+
     pub(super) fn background_is(&mut self, all: Vec<shell::Program>) {
         if let Some(d) = &mut self.dock {
             d.dock.set_background(all);
@@ -140,6 +157,14 @@ impl App {
         match a {
             Act::Window(d) => shell::act(d),
             Act::Open(key) => shell::open(&key),
+            Act::Close(all) => all.into_iter().for_each(shell::act),
+            Act::Settings => self.show_section = Some(crate::settings_window::Section::General),
+            Act::Pins => {
+                let Some(d) = &mut self.dock else { return };
+                let pins = d.dock.pins();
+                d.pins = Some(pins.clone());
+                self.change_settings(Settings { dock_pins: pins, ..self.settings.clone() });
+            }
             Act::Look => {
                 let open = self.dock.as_ref().map(|d| d.dock.keys()).unwrap_or_default();
                 shell::ask_background(open, self.tx.clone());
@@ -183,9 +208,8 @@ impl App {
                 }
                 ElementState::Released => d.dock.release(),
             },
-            // (its own menu comes later; the tray icon is out of sight with the task bar)
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => {
-                self.show_section = Some(crate::settings_window::Section::General);
+                d.dock.menu();
                 None
             }
             WindowEvent::Touch(t) => {

@@ -32,10 +32,10 @@ struct X {
     names: HashMap<&'static str, u32>,
 }
 
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 14] = [
     "_NET_CLIENT_LIST_STACKING", "_NET_ACTIVE_WINDOW", "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_WINDOW_TYPE",
     "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG", "_NET_WM_ICON", "WM_CHANGE_STATE", "_NET_WM_DESKTOP", "_NET_CURRENT_DESKTOP",
-    "_NET_FRAME_EXTENTS",
+    "_NET_FRAME_EXTENTS", "_NET_CLOSE_WINDOW",
 ];
 
 impl X {
@@ -188,6 +188,11 @@ pub fn look_once() -> State {
     X::new().map(|x| x.look(&mut Known::default())).unwrap_or_default()
 }
 
+/// (its picture comes from its window, once it runs)
+pub fn describe(key: &str) -> Program {
+    Program { key: key.into(), name: name(key), icon: None }
+}
+
 /// There is no list of these here.
 pub fn background(_open: &[String]) -> Vec<Program> {
     Vec::new()
@@ -203,5 +208,6 @@ pub fn act(d: Do) {
         // (2: from a pager or task bar, so the window manager does it)
         Do::Show(id) => x.ask(id as Window, "_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0]),
         Do::Minimise(id) => x.ask(id as Window, "WM_CHANGE_STATE", [3, 0, 0, 0, 0]),
+        Do::Close(id) => x.ask(id as Window, "_NET_CLOSE_WINDOW", [0, 2, 0, 0, 0]),
     }
 }

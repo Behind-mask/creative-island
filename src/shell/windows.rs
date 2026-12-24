@@ -27,10 +27,10 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SHGetKnownFolderPath, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, SetForegroundWindow, SetTimer, ShowWindowAsync,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, PeekMessageW, PostMessageW, PostThreadMessageW, SetForegroundWindow, SetTimer, ShowWindowAsync,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_UNCLOAKED,
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GW_OWNER, MSG, OBJID_WINDOW, PM_NOREMOVE,
-    SW_MINIMIZE, SW_RESTORE, WINEVENT_OUTOFCONTEXT, WM_QUIT, WM_TIMER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SW_MINIMIZE, SW_RESTORE, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WM_QUIT, WM_TIMER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use super::{in_order, Area, Art, Do, Program, State, Win, ICON};
@@ -351,7 +351,7 @@ fn item(name: &str) -> Option<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(name), None) }.ok()
 }
 
-fn describe(key: &str) -> Program {
+pub fn describe(key: &str) -> Program {
     let (from_shell, place) = match key.split_once(':') {
         Some(("id", id)) => (true, crate::apps::shell_name(id)),
         Some((_, file)) => (false, file.to_string()),
@@ -367,7 +367,7 @@ fn describe(key: &str) -> Program {
     let stem = || std::path::Path::new(&place).file_stem().map(|n| n.to_string_lossy().into_owned());
     let name = if from_shell { shown() } else { description(&place).or_else(stem) };
     let icon = item.as_ref().and_then(|i| crate::notify::icon_of(i, ICON as i32)).and_then(Art::new).map(Arc::new);
-    Program { key: key.into(), name: name.unwrap_or_default(), icon }
+    Program { key: key.into(), name: name.unwrap_or_else(|| stem().unwrap_or_default()), icon }
 }
 
 /// What a program file calls itself.
@@ -409,6 +409,9 @@ pub fn act(d: Do) {
             }
             Do::Minimise(id) => {
                 let _ = ShowWindowAsync(HWND(id as *mut _), SW_MINIMIZE);
+            }
+            Do::Close(id) => {
+                let _ = PostMessageW(Some(HWND(id as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
     }

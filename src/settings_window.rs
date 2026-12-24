@@ -1047,8 +1047,8 @@ mod tests {
                 }
             }
         }
-        // by dragging: see below; by itself, when a page is left; in the file only
-        changed.extend(["page_order", "last_page", "ask_models"].map(String::from));
+        // by dragging: see below; by itself, when a page is left; in the file only; in the Dock's menu
+        changed.extend(["page_order", "last_page", "ask_models", "dock_pins"].map(String::from));
         // there is no such list of programs there
         if cfg!(unix) {
             changed.insert("dock_background".into());
