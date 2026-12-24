@@ -25,7 +25,7 @@ use crate::i18n::{duration, t, tf};
 use crate::idle::{Face, Glance, Idle, Times};
 use crate::model::{MediaInfo, Meeting};
 use crate::focus::{self, phase_word};
-use crate::pages::{self, clock_time, day, Action, Cx, Outcome, Page, PageId};
+use crate::pages::{self, clock_time, day, Action, Cx, Outcome, Page, PageId, SPINNER};
 use crate::remind::{self, Bell};
 use crate::timer::{Phase, Plan};
 use crate::ui::textfield::{Clip, TextField, Typed};
@@ -50,6 +50,9 @@ const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
 const SAME_SPOT: f32 = 12.0; // a hand at rest moves the pointer less than this
+const LINES: f32 = 48.0; // a list moves this far with one turn of the wheel
+const ROLL_REST: Duration = Duration::from_millis(500); // at its end the wheel stops this long
+const PULL: f32 = 6.0; // a finger that goes this far up or down moves a list
 const DRAG: f32 = 8.0; // a file moved this far is dragged out
 const SWIPE: f32 = 40.0; // a finger that goes this far turns the page
 const DONE_SHOWN: Duration = Duration::from_secs(60);
@@ -65,7 +68,9 @@ pub fn unix_now() -> f64 {
 struct Finger {
     id: u64,
     at: (f32, f32), // where it came down
-    opens: bool,    // it came down on the closed pill
+    last: (f32, f32),
+    opens: bool,   // it came down on the closed pill
+    scrolls: bool, // it moves a list
 }
 
 /// The page changed under the pointer. Pages differ in size, so the pointer may be beside the new
@@ -179,6 +184,7 @@ pub struct Island {
     slide: f32, // a page coming in: from 1 (right) or -1 (left) to 0
     wheel: f32,
     wheel_rest: Option<Instant>,
+    rolled: Option<Instant>, // the wheel last moved a list
     theme: Theme,
     pub cx: Cx,
     idle: Idle,
@@ -204,6 +210,9 @@ pub struct Island {
     drawn: Option<(f32, f32, f32, f32)>, // the area painted last time
     only_moving: bool, // the frame to draw now is only due to what moves by itself on a page
     parts: Vec<Pixmap>, // where that is painted
+    in_part: bool,      // only a part is painted now
+    under: Vec<Under>,  // the turning rings, with what is behind them
+    born: Instant,
 }
 
 /// Where a page draws, in a notch of (w, h) at (x, y).
@@ -218,6 +227,41 @@ fn union(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> (f32, f32, f32, f3
     let (x0, y0) = (a.0.min(b.0), a.1.min(b.1));
     let (x1, y1) = ((a.0 + a.2).max(b.0 + b.2), (a.1 + a.3).max(b.1 + b.3));
     (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// A turning ring's middle, in the page's own measures, and the picture behind it.
+struct Under {
+    middle: (f32, f32),
+    /// Its left upper pixel.
+    at: (usize, usize),
+    what: Pixmap,
+}
+
+impl Under {
+    fn keep(p: &Painter, f: f32, middle: (f32, f32), half: f32) -> Option<Under> {
+        let s = p.scale * f;
+        let (full, high) = (p.pm.width() as usize, p.pm.height() as usize);
+        let (x0, y0) = (((middle.0 - half) * s).floor().max(0.0) as usize, ((middle.1 - half) * s).floor().max(0.0) as usize);
+        let (x1, y1) = (((middle.0 + half) * s).ceil().max(0.0) as usize, ((middle.1 + half) * s).ceil().max(0.0) as usize);
+        let (x1, y1) = (x1.min(full), y1.min(high));
+        let mut what = Pixmap::new(x1.checked_sub(x0)? as u32, y1.checked_sub(y0)? as u32)?;
+        let w = (x1 - x0) * 4;
+        for (i, row) in what.data_mut().chunks_exact_mut(w).enumerate() {
+            let from = ((y0 + i) * full + x0) * 4;
+            row.copy_from_slice(&p.pm.as_ref().data()[from..from + w]);
+        }
+        Some(Under { middle, at: (x0, y0), what })
+    }
+
+    fn put_back(&self, p: &mut Painter) {
+        let (full, w) = (p.pm.width() as usize, self.what.width() as usize * 4);
+        for (i, row) in self.what.data().chunks_exact(w).enumerate() {
+            let to = ((self.at.1 + i) * full + self.at.0) * 4;
+            if let Some(there) = p.pm.data_mut().get_mut(to..to + w) {
+                there.copy_from_slice(row);
+            }
+        }
+    }
 }
 
 impl Island {
@@ -270,6 +314,7 @@ impl Island {
             slide: 0.0,
             wheel: 0.0,
             wheel_rest: None,
+            rolled: None,
             theme: Theme::dark(),
             cx,
             idle: Idle::new(now),
@@ -288,6 +333,9 @@ impl Island {
             drawn: None,
             only_moving: false,
             parts: Vec::new(),
+            in_part: false,
+            under: Vec::new(),
+            born: now,
         }
     }
 
@@ -295,7 +343,7 @@ impl Island {
     /// letters have to be made.
     pub fn warm_up(&mut self, scale: f32, text: &mut TextEngine) {
         let (page, win) = (self.page, self.win);
-        self.win = self.pages.iter().map(|p| self.fitted(p.as_ref())).fold((1.0, 1.0), |a, (w, h, _)| (w.max(a.0), h.max(a.1)));
+        self.win = self.pages.iter().map(|p| self.scaled(p.largest(&self.cx))).fold((1.0, 1.0), |a, (w, h, _)| (w.max(a.0), h.max(a.1)));
         let size = |v: f32| (v * scale).ceil() as u32;
         if let Some(mut pm) = Pixmap::new(size(self.win.0), size(self.win.1)) {
             for p in self.shown.clone() {
@@ -382,6 +430,60 @@ impl Island {
         }
         self.cx.refresh_prayer();
         std::mem::take(&mut self.cx.asks)
+    }
+
+    /// Time to look how the Control Center's switches stand: while it is open, and once before,
+    /// as soon as the notch is open.
+    pub fn wants_control(&mut self) -> bool {
+        let (c, now) = (&mut self.cx.control, self.cx.now);
+        self.expanded && self.shown.contains(&PageId::Control) && if self.page == PageId::Control { c.due(now) } else { c.first(now) }
+    }
+
+    /// How they stand.
+    pub fn control(&mut self, s: crate::control::State) {
+        self.cx.control.answer(self.cx.now, s);
+        self.dirty |= self.expanded && self.page == PageId::Control;
+    }
+
+    /// What to ask about networks and devices now: only while their list is open. Call it often:
+    /// it also says when to stop.
+    pub fn ask_near(&mut self) -> Vec<crate::control::Near> {
+        let shown = self.expanded && self.page == PageId::Control;
+        self.cx.control.near(self.cx.now, shown)
+    }
+
+    /// News of the Wi-Fi networks. Returns what went wrong when nobody is looking at them.
+    pub fn wifi(&mut self, n: crate::control::wifi::News) -> Option<String> {
+        use crate::control::{radio::Kind, wifi::News};
+        let looking = self.looking_at(Kind::Wifi);
+        let missed = match &n {
+            News::Joined(_, Err(f)) if !looking => Some(f.text().to_string()),
+            _ => None,
+        };
+        if matches!(n, News::Joined(..)) {
+            self.cx.control.hurry(); // the name on the overview
+        }
+        self.dirty |= self.cx.control.wifi.news(n) && looking;
+        missed
+    }
+
+    /// The same for Bluetooth.
+    pub fn bluetooth(&mut self, n: crate::control::bluetooth::News) -> Option<String> {
+        use crate::control::{bluetooth::News, fault::Fault, radio::Kind};
+        let looking = self.looking_at(Kind::Bluetooth);
+        let missed = match &n {
+            News::Done(_, Err(f)) if !looking && *f != Fault::Cancelled => Some(f.text().to_string()),
+            _ => None,
+        };
+        if matches!(n, News::Done(..)) {
+            self.cx.control.hurry();
+        }
+        self.dirty |= self.cx.control.bluetooth.news(n) && looking;
+        missed
+    }
+
+    fn looking_at(&self, list: crate::control::radio::Kind) -> bool {
+        self.expanded && self.page == PageId::Control && self.cx.control.open == Some(list)
     }
 
     /// The month the Calendar page (or Home) shows, while one of them is open.
@@ -645,6 +747,17 @@ impl Island {
         self.dirty = true;
     }
 
+    /// The built-in screen's brightness is now this (0..100): a level bar, unless the page
+    /// that is open shows it anyway.
+    pub fn brightness(&mut self, level: f64, news: bool) {
+        self.cx.control.brightness(self.cx.now, level);
+        if self.expanded && self.page == PageId::Control {
+            self.dirty = true;
+        } else if news {
+            self.level("brightness", level, false);
+        }
+    }
+
     /// The volume is now this (0..100). `news`: say so with a level bar, unless the page
     /// that is open shows it anyway.
     pub fn volume(&mut self, level: f64, muted: bool, news: bool) {
@@ -652,7 +765,7 @@ impl Island {
             // (while the slider is held it is ahead of the system)
             self.cx.volume = Some(((level / 100.0) as f32, muted));
         }
-        if self.expanded && self.page == PageId::Music {
+        if self.expanded && matches!(self.page, PageId::Music | PageId::Control) {
             self.dirty = true;
         } else if news {
             self.level("volume", level, muted);
@@ -955,11 +1068,19 @@ impl Island {
         // frames: 60 a second while moving, slower when only the bars or a countdown move,
         // and right away when something changed (whatever else wakes the app)
         let every = if moving { Some(Duration::from_millis(16)) } else { self.frame_every() };
+        if let Some(e) = every {
+            self.next_frame = self.next_frame.min(now + e); // (it may have begun to move with the last frame)
+        }
         let redraw = self.dirty || (every.is_some() && now >= self.next_frame);
         if redraw {
             self.only_moving = !self.dirty && !moving && self.mode == Some(Mode::Open);
             self.dirty = false;
-            self.next_frame = now + every.unwrap_or(Duration::from_secs(3600));
+            // (in step with the frame before, or waking up a little late adds up)
+            let due = self.next_frame;
+            self.next_frame = match every {
+                Some(e) if self.only_moving && now < due + e / 2 => due + e,
+                e => now + e.unwrap_or(Duration::from_secs(3600)),
+            };
         } else if every.is_none() {
             self.next_frame = now + Duration::from_secs(3600); // nothing moves: no frames due
         }
@@ -1166,13 +1287,37 @@ impl Island {
         if self.finger.is_some() {
             return None; // one at a time
         }
-        self.finger = Some(Finger { id, at, opens: self.content != Some(Mode::Open) });
+        self.finger = Some(Finger { id, at, last: at, scrolls: false, opens: self.content != Some(Mode::Open) });
         self.press(at.0, at.1, false, e)
     }
 
     pub fn finger_moves(&mut self, id: u64, at: (f32, f32), e: &mut TextEngine) -> Option<Outcome> {
-        self.finger.as_ref().filter(|f| f.id == id)?;
-        self.pull(at.0, at.1, e)
+        let f = self.finger.as_ref().filter(|f| f.id == id)?;
+        let (from, last, scrolls, opens) = (f.at, f.last, f.scrolls, f.opens);
+        if opens || self.holding() {
+            return self.pull(at.0, at.1, e);
+        }
+        let (dx, dy) = (at.0 - from.0, at.1 - from.1);
+        let begins = dy.abs() >= PULL && dy.abs() > dx.abs() && self.scroll(from, 0.0).is_some();
+        if scrolls || begins {
+            self.scroll(from, last.1 - at.1);
+            if let Some(f) = &mut self.finger {
+                (f.last, f.scrolls) = (at, true);
+            }
+        }
+        None
+    }
+
+    /// Move the list at this place, if the page has one there (see `Page::scroll`).
+    fn scroll(&mut self, at: (f32, f32), by: f32) -> Option<bool> {
+        if self.content != Some(Mode::Open) {
+            return None;
+        }
+        let f = self.fitted(self.current()).2;
+        let page = self.pages.iter_mut().find(|p| p.id() == self.page)?;
+        let moved = page.scroll((at.0 / f, at.1 / f), by / f)?;
+        self.dirty |= moved;
+        Some(moved)
     }
 
     /// Called off: the system took the touch for something else.
@@ -1187,7 +1332,7 @@ impl Island {
     pub fn finger_up(&mut self, id: u64, at: (f32, f32)) -> Option<Outcome> {
         let f = self.finger.take_if(|f| f.id == id)?;
         let (held, what) = self.release(true);
-        if held {
+        if held || f.scrolls {
             return what;
         }
         if f.opens && self.content == Some(Mode::Open) {
@@ -1212,6 +1357,21 @@ impl Island {
 
     pub fn holding(&self) -> bool {
         self.held.is_some() || self.selecting
+    }
+
+    /// The wheel turns up or down: a list under the pointer moves. At its end the wheel rests,
+    /// and only then turns the page.
+    pub fn roll(&mut self, turns: f32, now: Instant) {
+        let moved = match (self.mode, self.pointer) {
+            (Some(Mode::Open), Some(at)) if self.wheel_rest.is_none_or(|t| now >= t) => self.scroll(at, turns * LINES),
+            _ => None,
+        };
+        let resting = self.rolled.is_some_and(|t| now < t + ROLL_REST);
+        if moved == Some(true) || (moved == Some(false) && resting) {
+            self.rolled = Some(now);
+        } else {
+            self.wheel(turns, now);
+        }
     }
 
     /// The wheel, in turns of one notch each; forward is towards the next page.
@@ -1311,7 +1471,7 @@ impl Island {
     /// Do the shell's part of what a page asks for; the rest is for the app.
     fn done(&mut self, out: Option<Outcome>) -> Option<Outcome> {
         match out {
-            Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Pick(_) | Outcome::OpenPath(_) | Outcome::Start(_)) => self.expanded = false,
+            Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Panel(_) | Outcome::Pick(_) | Outcome::OpenPath(_) | Outcome::Start(_)) => self.expanded = false,
             Some(Outcome::GoTo(p)) => {
                 self.go(p);
                 return None;
@@ -1367,11 +1527,44 @@ impl Island {
         let (pw, ph) = self.current().size(&self.cx);
         let area = page_area(self.current(), (x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
         let rects = self.current().moving_parts(&self.cx, area);
+        // (one that began or ended needs the page around it, too)
+        if self.current().spinners(&self.cx).len() != self.under.len() {
+            return None;
+        }
         let mut all = std::mem::take(&mut self.parts);
         all.resize_with(rects.len(), || Pixmap::new(1, 1).expect("not empty"));
+        self.in_part = true;
         let done = rects.into_iter().zip(&mut all).map(|(r, to)| self.draw_rect(p, f, r, to)).collect::<Option<Vec<_>>>();
+        self.in_part = false;
         self.parts = all;
-        done?.into_iter().reduce(union)
+        let turned = self.turn_rings(p, f);
+        done?.into_iter().chain(turned).reduce(union)
+    }
+
+    /// Keep what is behind the page's rings, and draw them. After the rest of the page.
+    fn begin_turning(&mut self, p: &mut Painter, f: f32, a: f32) {
+        let half = SPINNER / 2.0;
+        self.under = self.current().spinners(&self.cx).into_iter().filter_map(|(x, y)| Under::keep(p, f, (x, y), half)).collect();
+        self.draw_rings(p, f, a);
+    }
+
+    /// The next place of the rings; everything else stays. Returns where, for each.
+    fn turn_rings(&mut self, p: &mut Painter, f: f32) -> Vec<(f32, f32, f32, f32)> {
+        for u in &self.under {
+            u.put_back(p);
+        }
+        self.draw_rings(p, f, 1.0);
+        let s = p.scale;
+        self.under.iter().map(|u| (u.at.0 as f32 / s, u.at.1 as f32 / s, u.what.width() as f32 / s, u.what.height() as f32 / s)).collect()
+    }
+
+    fn draw_rings(&self, p: &mut Painter, f: f32, a: f32) {
+        const TURNS: f64 = 1.1; // in a second
+        let angle = (self.last.saturating_duration_since(self.born).as_secs_f64() * TURNS).fract() as f32 * 360.0;
+        for u in &self.under {
+            let (x, y) = u.middle;
+            p.arc(x * f, y * f, 7.0 * f, angle, 270.0, 2.0 * f, self.theme.accents.control, a);
+        }
     }
 
     /// Paint what is inside `r`, in the page's own measures (`f` to a window point).
@@ -1723,6 +1916,9 @@ impl Island {
             h.rect = Rect::new(r.x * f, r.y * f, r.w * f, r.h * f);
         }
         p.scale /= f;
+        if !self.in_part {
+            self.begin_turning(p, f, a * (1.0 - self.slide.abs()));
+        }
         // it has grown or shrunk while it drew itself
         self.dirty |= self.current().size(&self.cx) != (pw, ph);
     }

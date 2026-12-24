@@ -63,6 +63,17 @@ pub enum Icon {
     Battery(bool), // charging
     Bluetooth,
     Wifi(bool), // connected
+    /// How strong it is: 1 to 3 waves.
+    Waves(u8),
+    Headphones,
+    Keyboard,
+    Mouse,
+    Gamepad,
+    Computer,
+    Watch,
+    Screen,
+    Eye(bool), // open
+    Again,
     Drop,
     Folder,
     Clipboard,
@@ -790,6 +801,66 @@ impl<'a> Painter<'a> {
                     self.stroke(pb.finish(), 1.6 * k, rgb, a);
                 }
             }
+            Icon::Waves(n) => {
+                let (cx, cy) = p(8.0, 13.0);
+                self.fill(PathBuilder::from_circle(cx, cy, 1.4 * k), rgb, a);
+                for (i, r) in [4.4, 7.8, 11.2].into_iter().enumerate() {
+                    self.stroke(lines(&[&arc_points(8.0, 13.0, r, -135.0, -45.0)]), 1.5 * k, rgb, if i < n as usize { a } else { a * 0.28 });
+                }
+            }
+            Icon::Headphones => {
+                let mut bow = vec![(2.6, 10.0)];
+                bow.extend(arc_points(8.0, 7.6, 5.4, 180.0, 360.0));
+                bow.push((13.4, 10.0));
+                self.stroke(lines(&[&bow]), 1.5 * k, rgb, a);
+                self.fill(rounded(x + 1.8 * k, y + 8.8 * k, 3.4 * k, 5.6 * k, 1.4 * k), rgb, a);
+                self.fill(rounded(x + 10.8 * k, y + 8.8 * k, 3.4 * k, 5.6 * k, 1.4 * k), rgb, a);
+            }
+            Icon::Keyboard => {
+                self.stroke(rounded(x + 1.2 * k, y + 3.8 * k, 13.6 * k, 8.6 * k, 1.8 * k), 1.4 * k, rgb, a);
+                self.stroke(lines(&[
+                    &[(4.0, 6.7), (4.1, 6.7)], &[(6.7, 6.7), (6.8, 6.7)], &[(9.3, 6.7), (9.4, 6.7)], &[(12.0, 6.7), (12.1, 6.7)],
+                    &[(5.2, 9.6), (10.8, 9.6)],
+                ]), 1.4 * k, rgb, a);
+            }
+            Icon::Mouse => {
+                self.stroke(rounded(x + 4.0 * k, y + 1.6 * k, 8.0 * k, 12.8 * k, 4.0 * k), 1.5 * k, rgb, a);
+                self.stroke(lines(&[&[(8.0, 4.6), (8.0, 6.6)]]), 1.5 * k, rgb, a);
+            }
+            Icon::Gamepad => {
+                self.stroke(rounded(x + 1.2 * k, y + 4.0 * k, 13.6 * k, 8.4 * k, 4.2 * k), 1.5 * k, rgb, a);
+                self.stroke(lines(&[&[(5.2, 6.8), (5.2, 9.6)], &[(3.8, 8.2), (6.6, 8.2)]]), 1.3 * k, rgb, a);
+                for (px, py) in [(10.0, 9.2), (11.8, 7.2)] {
+                    let (cx, cy) = p(px, py);
+                    self.fill(PathBuilder::from_circle(cx, cy, 0.9 * k), rgb, a);
+                }
+            }
+            Icon::Computer => {
+                self.stroke(rounded(x + 2.6 * k, y + 3.0 * k, 10.8 * k, 7.6 * k, 1.4 * k), 1.5 * k, rgb, a);
+                self.stroke(lines(&[&[(1.4, 13.0), (14.6, 13.0)]]), 1.5 * k, rgb, a);
+            }
+            Icon::Watch => {
+                self.stroke(rounded(x + 3.6 * k, y + 4.0 * k, 8.8 * k, 8.0 * k, 2.2 * k), 1.5 * k, rgb, a);
+                self.stroke(lines(&[&[(5.8, 1.6), (10.2, 1.6)], &[(5.8, 14.4), (10.2, 14.4)]]), 1.7 * k, rgb, a);
+            }
+            Icon::Screen => {
+                self.stroke(rounded(x + 1.4 * k, y + 2.6 * k, 13.2 * k, 8.6 * k, 1.4 * k), 1.5 * k, rgb, a);
+                self.stroke(lines(&[&[(5.4, 14.0), (10.6, 14.0)]]), 1.5 * k, rgb, a);
+            }
+            Icon::Eye(open) => {
+                self.stroke(curve((1.2, 8.0), &[
+                    [(3.6, 3.0), (12.4, 3.0), (14.8, 8.0)], [(12.4, 13.0), (3.6, 13.0), (1.2, 8.0)],
+                ]), 1.4 * k, rgb, a);
+                let (cx, cy) = p(8.0, 8.0);
+                self.fill(PathBuilder::from_circle(cx, cy, 2.2 * k), rgb, a);
+                if !open {
+                    self.stroke(lines(&[&[(2.6, 13.4), (13.4, 2.6)]]), 1.5 * k, rgb, a);
+                }
+            }
+            Icon::Again => {
+                self.stroke(lines(&[&arc_points(8.0, 8.0, 5.4, -20.0, 280.0)]), 1.5 * k, rgb, a);
+                self.fill(poly(&[(9.2, 0.4), (9.2, 5.2), (12.6, 2.8)]), rgb, a);
+            }
             Icon::Drop => self.fill(curve((8.0, 1.5), &[
                 [(11.0, 5.5), (13.0, 7.8), (13.0, 10.0)], [(13.0, 12.8), (10.8, 15.0), (8.0, 15.0)],
                 [(5.2, 15.0), (3.0, 12.8), (3.0, 10.0)], [(3.0, 7.8), (5.0, 5.5), (8.0, 1.5)],
@@ -1211,10 +1282,43 @@ impl Painter<'_> {
         step * lines.len() as f32 / sc
     }
 
+    /// The lines `text_block` would write.
+    pub fn wrapped(&mut self, s: &str, w: f32, max_lines: usize, size: f32) -> Vec<String> {
+        let sc = self.scale;
+        if s.is_empty() { Vec::new() } else { self.text.split(s, pt(size) * sc, false, w * sc, max_lines) }
+    }
+
+    /// Paint something in (x, y, w, h), but keep only what is below `from`. Much cheaper than a
+    /// clip, which is as large as the window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn below(&mut self, x: f32, y: f32, w: f32, h: f32, from: f32, f: impl FnOnce(&mut Painter)) {
+        let s = self.scale;
+        let (x0, y0) = ((x * s).floor() as i32, (y * s).floor() as i32);
+        let (pw, ph) = (((x + w) * s).ceil() as i32 - x0, ((y + h) * s).ceil() as i32 - y0);
+        let Some(mut pm) = Pixmap::new(pw.max(0) as u32, ph.max(0) as u32) else { return };
+        f(&mut Painter::part(pm.as_mut(), (x0, y0), s, self.text));
+        let (full, high) = (self.pm.width() as i32, self.pm.height() as i32);
+        let to = self.pm.data_mut();
+        for row in ((from * s).round() as i32 - y0).max(0)..ph {
+            let ty = y0 + row - self.origin.1;
+            if !(0..high).contains(&ty) {
+                continue;
+            }
+            for col in (self.origin.0 - x0).max(0)..pw.min(full + self.origin.0 - x0) {
+                let from = ((row * pw + col) * 4) as usize;
+                let at = ((ty * full + x0 + col - self.origin.0) * 4) as usize;
+                let c = &pm.data()[from..from + 4];
+                let rest = 255 - c[3] as u32;
+                for (t, c) in to[at..at + 4].iter_mut().zip(c) {
+                    *t = (*c as u32 + (*t as u32 * rest + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+
     /// The lines a text takes at this size and width.
     pub fn lines(&mut self, s: &str, w: f32, size: f32) -> Vec<String> {
-        let px = pt(size) * self.scale;
-        if s.is_empty() { Vec::new() } else { self.text.split(s, px, false, w * self.scale, usize::MAX) }
+        self.wrapped(s, w, usize::MAX, size)
     }
 
     /// Until `pop_clip`, paint only inside this rounded rectangle (and any clip around it).

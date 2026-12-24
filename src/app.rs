@@ -24,7 +24,7 @@ use crate::settings_window::{self, Ask, SettingsWindow, Shown};
 use crate::surface::{Kind, Place, Surface};
 use crate::tray::Tray;
 use crate::ui::{textfield::Clip, theme};
-use crate::{battery, brightness, calendar, media, platform, sys, sysinfo, volume};
+use crate::{battery, brightness, calendar, control, media, platform, sys, sysinfo, volume};
 
 const POLL: Duration = Duration::from_millis(33);
 const POLL_FAR: Duration = Duration::from_millis(150); // the pointer is well away from the pill
@@ -44,6 +44,9 @@ pub struct App {
     volume_tx: Option<Sender<volume::Set>>,
     cal_tx: Option<Sender<calendar::Ask>>,
     online_tx: Option<Sender<crate::online::Ask>>,
+    control_tx: Option<Sender<control::Ask>>,
+    wifi_tx: Option<Sender<control::wifi::Ask>>,
+    bluetooth_tx: Option<Sender<control::bluetooth::Ask>>,
     tray: Option<Tray>,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
@@ -139,6 +142,9 @@ impl App {
             volume_tx: None,
             cal_tx: None,
             online_tx: None,
+            control_tx: None,
+            wifi_tx: None,
+            bluetooth_tx: None,
             tray: None,
             media: None,
             meetings: Vec::new(),
@@ -793,6 +799,18 @@ impl App {
         self.outcome(what);
     }
 
+    fn ask_control(&mut self, ask: control::Ask) {
+        let tx = self.control_tx.get_or_insert_with(|| control::start(self.tx.clone()));
+        let _ = tx.send(ask);
+    }
+
+    fn ask_near(&mut self, ask: control::Near) {
+        match ask {
+            control::Near::Wifi(a) => _ = self.wifi_tx.get_or_insert_with(|| control::wifi::start(self.tx.clone())).send(a),
+            control::Near::Bluetooth(a) => _ = self.bluetooth_tx.get_or_insert_with(|| control::bluetooth::start(self.tx.clone())).send(a),
+        }
+    }
+
     fn outcome(&mut self, what: Option<Outcome>) {
         match what {
             Some(Outcome::Media(c)) => {
@@ -805,6 +823,9 @@ impl App {
                     let _ = tx.send(v);
                 }
             }
+            Some(Outcome::Control(d)) => self.ask_control(control::Ask::Do(d)),
+            Some(Outcome::Near(n)) => self.ask_near(n),
+            Some(Outcome::Panel(p)) => sys::open_panel(p),
             Some(Outcome::OpenUrl(u)) => sys::open_url(&u),
             Some(Outcome::PomodoroFocus(m)) => {
                 let new = Settings { pomodoro_focus: m, ..self.settings.clone() };
@@ -901,13 +922,15 @@ impl App {
                 Ime::Enabled | Ime::Disabled => {}
             },
             WindowEvent::MouseWheel { delta, .. } => {
-                // down and right are forward
-                let turns = |x: f32, y: f32| if x.abs() > y.abs() { -x } else { -y };
-                let turns = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => turns(x, y),
-                    MouseScrollDelta::PixelDelta(p) => turns(p.x as f32, p.y as f32) / self.scale() as f32 / 40.0,
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x, y),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        let one = self.scale() as f32 * 40.0;
+                        (p.x as f32 / one, p.y as f32 / one)
+                    }
                 };
-                self.island.wheel(turns, Instant::now());
+                // down and right are forward; to the side always turns the page
+                if x.abs() > y.abs() { self.island.wheel(-x, Instant::now()) } else { self.island.roll(-y, Instant::now()) }
             }
             WindowEvent::Touch(t) => {
                 let (x, y) = ((t.location.x / self.scale()) as f32, (t.location.y / self.scale()) as f32);
@@ -1013,9 +1036,25 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Brightness(level) => {
+                self.island.brightness(level, self.settings.show_brightness);
                 if self.settings.show_brightness {
-                    self.island.level("brightness", level, false);
                     platform::hide_level_popup();
+                }
+            }
+            AppEvent::Control(state, error) => {
+                self.island.control(state);
+                if let Some(e) = error {
+                    self.announce(t("control.failed"), &e, "", "");
+                }
+            }
+            AppEvent::Wifi(n) => {
+                if let Some(e) = self.island.wifi(n) {
+                    self.announce(t("control.failed"), &e, "wifi", "");
+                }
+            }
+            AppEvent::Bluetooth(n) => {
+                if let Some(e) = self.island.bluetooth(n) {
+                    self.announce(t("control.failed"), &e, "bluetooth", "");
                 }
             }
             AppEvent::Battery(r) => {
@@ -1147,6 +1186,12 @@ impl ApplicationHandler<AppEvent> for App {
         for ask in self.island.asks() {
             let tx = self.online_tx.get_or_insert_with(|| crate::online::start(self.tx.clone()));
             let _ = tx.send(ask);
+        }
+        if self.island.wants_control() {
+            self.ask_control(control::Ask::Look);
+        }
+        for ask in self.island.ask_near() {
+            self.ask_near(ask);
         }
         if let Some(ask) = self.island.cx.lyrics_ask.take() {
             let tx = self.lyrics_tx.get_or_insert_with(|| crate::lyrics::start(self.tx.clone()));

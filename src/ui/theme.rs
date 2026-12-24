@@ -34,6 +34,9 @@ pub struct Theme {
     pub faint: Rgb,
     pub control: Rgb,
     pub control_hover: Rgb,
+    /// The filling of a tall slider, and what is written on it.
+    pub level: Rgb,
+    pub on_level: Rgb,
     /// Text and icons on an accent colour.
     pub on_accent: Rgb,
     pub accents: Accents,
@@ -58,6 +61,8 @@ impl Theme {
             faint: rgb(0x44464E),
             control: rgb(0x33353C),
             control_hover: rgb(0x454851),
+            level: rgb(0xF2F3F7),
+            on_level: rgb(0x0B0C10),
             on_accent: rgb(0x0B0C10),
             accents: Accents {
                 music: rgb(0xF29BC0),
@@ -91,6 +96,8 @@ impl Theme {
             faint: rgb(0xC9CCD4),
             control: rgb(0xDDE0E7),
             control_hover: rgb(0xCDD1DA),
+            level: rgb(0x0A5FCC),
+            on_level: rgb(0xFFFFFF),
             on_accent: rgb(0xFFFFFF),
             accents: Accents {
                 music: rgb(0xB8326F),
@@ -162,6 +169,7 @@ mod tests {
             for bg in [t.control, t.control_hover] {
                 assert!(contrast(t.text, bg) >= 4.5, "{name} button text");
             }
+            assert!(contrast(t.on_level, t.level) >= 4.5 && contrast(t.level, t.control) >= 3.0, "{name} slider");
             for (i, a) in accents.iter().enumerate() {
                 assert!(contrast(t.on_accent, *a) >= 4.5, "{name} on accent {i}: {}", contrast(t.on_accent, *a));
             }

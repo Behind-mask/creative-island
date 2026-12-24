@@ -6,6 +6,7 @@
 pub mod ask;
 pub mod calendar;
 mod cassette;
+pub mod control;
 pub mod finance;
 mod focus;
 pub mod home;
@@ -49,6 +50,8 @@ use crate::ui::{Rect, Ui};
 use crate::water::Water;
 use crate::weather::Weather;
 
+/// A turning ring takes this much room, across.
+pub const SPINNER: f32 = 18.0;
 pub const PAGE: (f32, f32) = (690.0, 247.0);
 const MEETING_AHEAD: f64 = 12.0 * 3600.0; // meetings this far ahead are shown
 
@@ -167,6 +170,12 @@ pub enum Action {
     Prayer(prayer::Do),
     /// Home for work, or for every day.
     Work(bool),
+    /// Something in the Control Center.
+    Control(crate::control::Do),
+    /// Yes to what would cut the connection; None: no.
+    ControlSure(Option<crate::control::Do>),
+    /// In its lists of networks and devices.
+    Near(control::Step),
     /// Stop the sound of a reminder.
     Silence,
     Ask(ask::Do),
@@ -189,6 +198,11 @@ pub enum Outcome {
     On(PageId, Box<Action>),
     Media(MediaCmd),
     Volume(crate::volume::Set),
+    Control(crate::control::Do),
+    /// For a network or a device.
+    Near(crate::control::Near),
+    /// The system's own settings.
+    Panel(crate::sys::Panel),
     OpenUrl(String),
     /// A new length for the Pomodoro cycle's focus rounds, in minutes.
     PomodoroFocus(f64),
@@ -243,6 +257,7 @@ pub struct Cx {
     /// From 0 to 1 and whether it is muted; None when the system does not say.
     pub volume: Option<(f32, bool)>,
     pub load: crate::sysinfo::Load,
+    pub control: crate::control::Controls,
     /// Home shows what is for work.
     pub work: bool,
     /// Music shows a record, not only the cover.
@@ -268,7 +283,7 @@ impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
-            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, volume: None, load: crate::sysinfo::Load::default(), work: false, vinyl: true,
+            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
             transfer: None, dropping: false, listening: false,
         }
@@ -450,6 +465,12 @@ pub trait Page {
         None
     }
 
+    /// Move the list under `at` by so many points. None: there is none, or it is all in view.
+    /// Otherwise whether it moved: at its ends it does not.
+    fn scroll(&mut self, _at: (f32, f32), _by: f32) -> Option<bool> {
+        None
+    }
+
     /// The wheel was turned (one notch is 1, down is more). False: it turns the pages.
     fn wheel(&mut self, _turns: f32) -> bool {
         false
@@ -465,6 +486,12 @@ pub trait Page {
         Vec::new()
     }
 
+    /// The middles of the turning rings that say it is busy. The shell draws them on top, and
+    /// between two frames repaints nothing else.
+    fn spinners(&self, _cx: &Cx) -> Vec<(f32, f32)> {
+        Vec::new()
+    }
+
     /// How often it needs drawing on its own. None: nothing moves.
     fn frame_every(&self, _cx: &Cx) -> Option<Duration> {
         None
@@ -476,6 +503,7 @@ pub fn all() -> Vec<Box<dyn Page>> {
     vec![
         Box::new(home::Home), Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar::default()),
         Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()), Box::new(weather::Weather::new()), Box::new(prayer::Prayer::new()),
+        Box::new(control::Control::default()),
         Box::new(shelf::Shelf::default()), Box::new(finance::Finance::default()), Box::new(ask::Ask::new()),
     ]
 }
@@ -496,6 +524,24 @@ pub fn arrange(have: &[PageId], order: &[String], hidden: &[String]) -> Vec<Page
         return keep.into_iter().collect();
     }
     shown
+}
+
+/// The volume slider and the button that mutes, on whatever page they are.
+fn set_volume(a: Action, cx: &mut Cx) -> Option<Outcome> {
+    use crate::volume::Set;
+    let set = match a {
+        Action::Volume(v) => {
+            let muted = cx.volume.is_some_and(|v| v.1);
+            cx.volume = Some((v, false));
+            Set { level: Some(v as f64 * 100.0), muted: muted.then_some(false) }
+        }
+        Action::Mute(m) => {
+            cx.volume = cx.volume.map(|v| (v.0, m));
+            Set { level: None, muted: Some(m) }
+        }
+        _ => return None,
+    };
+    Some(Outcome::Volume(set))
 }
 
 /// A page with nothing to show: a picture and a line or two in the middle.

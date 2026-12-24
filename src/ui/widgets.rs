@@ -56,7 +56,20 @@ impl<A> Ui<'_, '_, A> {
         self.click(r, label, act);
     }
 
-    /// The same with an icon before its text, as wide as that. Returns the width.
+    /// A button filled with `accent`: the thing to do next. None as action: not yet.
+    pub fn filled_button(&mut self, r: Rect, label: &str, accent: Rgb, act: Option<A>) {
+        let (back, fg, a) = match &act {
+            Some(_) => (accent, self.theme.on_accent, if self.hovered(r) { 0.85 } else { 1.0 }),
+            None => (self.theme.faint, self.theme.dim, 0.6),
+        };
+        self.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, back, self.a * a);
+        self.label(label, r.x + r.w / 2.0, r.y + r.h / 2.0, 9.5, true, fg, Some(r.w - 12.0), Align::Center);
+        if let Some(act) = act {
+            self.click(r, label, act);
+        }
+    }
+
+    /// A button in a pale tone with an icon before its text, as wide as that. Returns the width.
     #[allow(clippy::too_many_arguments)]
     pub fn tint_icon_button(&mut self, x: f32, cy: f32, h: f32, icon: Icon, label: &str, accent: Rgb, act: A) -> f32 {
         let w = self.p.text_width(label, 10.0, true) + h + 14.0;

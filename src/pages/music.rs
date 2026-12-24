@@ -13,7 +13,6 @@ use crate::lyrics::{Lyrics, State};
 use crate::model::{MediaCmd, MediaInfo};
 use crate::ui::theme::rgb;
 use crate::ui::{Axis, Rect, Ui};
-use crate::volume::Set;
 
 const COVER: f32 = 132.0;
 /// The record, across, and the round cover in its middle.
@@ -298,16 +297,7 @@ impl Page for Music {
                 self.held = cx.media.as_ref().map(|m| (f, m.title.clone(), m.artist.clone()));
                 None
             }
-            Action::Volume(v) => {
-                let muted = cx.volume.is_some_and(|v| v.1);
-                cx.volume = Some((v, false));
-                Some(Outcome::Volume(Set { level: Some(v as f64 * 100.0), muted: muted.then_some(false) }))
-            }
-            Action::Mute(m) => {
-                cx.volume = cx.volume.map(|v| (v.0, m));
-                Some(Outcome::Volume(Set { level: None, muted: Some(m) }))
-            }
-            _ => None,
+            a => super::set_volume(a, cx),
         }
     }
 

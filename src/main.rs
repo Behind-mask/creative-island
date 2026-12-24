@@ -13,6 +13,7 @@ mod brightness;
 mod calendar;
 mod clipboard;
 mod commands;
+mod control;
 mod days;
 mod draw;
 mod finance;

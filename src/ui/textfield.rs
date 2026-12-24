@@ -49,6 +49,8 @@ pub struct TextField {
     multi: bool,
     /// It has the keyboard.
     pub focused: bool,
+    /// For a password: only dots are shown, and nothing is copied out of it.
+    pub hidden: bool,
     undo: Vec<Edited>,
     redo: Vec<Edited>,
     preedit: String,
@@ -70,6 +72,7 @@ impl TextField {
             placeholder: placeholder.into(),
             multi,
             focused: false,
+            hidden: false,
             undo: Vec::new(),
             redo: Vec::new(),
             preedit: String::new(),
@@ -300,6 +303,7 @@ impl TextField {
                         self.ed.set_selection(Selection::Normal(Cursor::new(0, 0)));
                         self.ed.set_cursor(self.end());
                     }
+                    ("c" | "x", _) if self.hidden => {}
                     ("c", _) => {
                         if let Some(t) = self.ed.copy_selection().filter(|t| !t.is_empty()) {
                             clip.set(t);
@@ -333,6 +337,8 @@ impl TextField {
                 None => Typed::No,
             };
         };
+        // (where the words end is part of the secret)
+        let ctrl = ctrl && !self.hidden;
         let motion = match named {
             NamedKey::ArrowLeft => if ctrl { Motion::LeftWord } else { Motion::Left },
             NamedKey::ArrowRight => if ctrl { Motion::RightWord } else { Motion::Right },
@@ -378,6 +384,9 @@ impl TextField {
         let lines: Vec<(usize, usize)> = self.ed.with_buffer(|b| {
             b.lines.iter().enumerate().map(|(i, l)| (i, marked(l.text()).len() - l.text().len())).filter(|(_, n)| *n > 0).collect()
         });
+        if self.hidden {
+            return self.with_dots(f);
+        }
         if lines.is_empty() {
             return f(self);
         }
@@ -412,6 +421,37 @@ impl TextField {
         }
     }
 
+    /// The same with a dot in place of every letter.
+    fn with_dots(&mut self, f: impl FnOnce(&mut Self)) {
+        const DOT: char = '•';
+        let text = self.line(0);
+        let starts: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).chain([text.len()]).collect();
+        let dot = |c: Cursor| Cursor::new(0, starts.partition_point(|s| *s < c.index) * DOT.len_utf8());
+        let letter = |c: Cursor| Cursor::new(0, starts[(c.index / DOT.len_utf8()).min(starts.len() - 1)]);
+        let place = |f: &mut Self, to: &dyn Fn(Cursor) -> Cursor| {
+            f.ed.set_cursor(to(f.ed.cursor()));
+            f.ed.set_selection(match f.ed.selection() {
+                Selection::None => Selection::None,
+                Selection::Normal(c) => Selection::Normal(to(c)),
+                Selection::Line(c) => Selection::Line(to(c)),
+                Selection::Word(c) => Selection::Word(to(c)),
+            });
+        };
+        let put = |f: &mut Self, s: &str| {
+            let (cursor, selection) = (f.ed.cursor(), f.ed.selection());
+            f.ed.set_selection(Selection::None);
+            f.ed.delete_range(Cursor::new(0, 0), f.end());
+            f.ed.insert_at(Cursor::new(0, 0), s, None);
+            f.ed.set_cursor(cursor);
+            f.ed.set_selection(selection);
+        };
+        put(self, &DOT.to_string().repeat(starts.len() - 1));
+        place(self, &dot);
+        f(self);
+        put(self, &text);
+        place(self, &letter);
+    }
+
     /// The button goes down on it: twice for a word, three times for a line.
     pub fn press(&mut self, x: f32, y: f32, shift: bool, now: Instant, e: &mut TextEngine) {
         self.ready(e);
@@ -422,6 +462,12 @@ impl TextField {
             _ => 1,
         };
         self.click = Some((now, x, y, count));
+        if self.hidden && count > 1 {
+            // (the dots have no words)
+            self.ed.set_selection(Selection::Normal(Cursor::new(0, 0)));
+            self.ed.set_cursor(self.end());
+            return;
+        }
         let (x, y) = self.inside(x, y);
         let act = match count {
             2 => Action::DoubleClick { x, y },
@@ -471,7 +517,8 @@ impl TextField {
             self.ed.set_cursor(end);
             end
         });
-        self.with_marks(|f| f.picture(ui, (x, y, w, h), now, composing.map(|_| real.0)));
+        let hidden = self.hidden;
+        self.with_marks(|f| f.picture(ui, (x, y, w, h), now, composing.map(|_| real.0).filter(|_| !hidden)));
         if let Some(end) = composing {
             self.ed.delete_range(real.0, end);
             self.ed.set_cursor(real.0);
@@ -664,6 +711,45 @@ mod tests {
         t.clip.0 = "a\r\nb\u{7}".into();
         t.main("a", NONE).main("v", NONE);
         assert_eq!(t.f.text(), "a b", "one line stays one line");
+    }
+
+    #[test]
+    fn a_password_is_dots_and_stays_in_the_field() {
+        let mut t = T::new(false);
+        t.f.hidden = true;
+        t.clip.0 = "before".into();
+        t.typed("sé👩‍👩‍👧 x");
+        let word = t.f.text();
+        t.main("a", NONE).main("c", NONE).main("x", NONE);
+        assert_eq!((t.clip.0.as_str(), t.f.text()), ("before", word.clone()));
+        let (mut pm, th) = (tiny_skia::Pixmap::new(300, 40).unwrap(), crate::ui::theme::Theme::dark());
+        let r = Rect::new(0.0, 0.0, 300.0, 40.0);
+        let mut picture = |t: &mut T| {
+            pm.fill(tiny_skia::Color::TRANSPARENT);
+            let mut p = crate::draw::Painter::new(pm.as_mut(), 1.0, &mut t.e);
+            t.f.draw(&mut Ui::<()>::new(&mut p, &th, 1.0, None), r, Instant::now());
+            pm.data().to_vec()
+        };
+        t.key(End, NONE);
+        let one = picture(&mut t);
+        assert_eq!((t.f.text(), t.index()), (word.clone(), word.len()), "unchanged");
+        let mut other = T::new(false);
+        other.f.hidden = true;
+        other.typed("12345");
+        assert!(one == picture(&mut other), "only their number can be seen");
+        t.f.hidden = false;
+        assert!(one != picture(&mut t));
+        // the pointer finds whole letters
+        t.f.hidden = true;
+        picture(&mut t);
+        t.f.press(PAD.0 + 1.0, 20.0, false, Instant::now(), &mut t.e);
+        assert_eq!(t.index(), 0);
+        t.key(End, SHIFT).key(Backspace, NONE);
+        assert_eq!(t.f.text(), "");
+        t.key(Left, WORD).main("z", NONE);
+        assert_eq!(t.f.text(), word);
+        t.key(End, NONE).key(Backspace, WORD);
+        assert_eq!(t.f.text(), "sé👩‍👩‍👧 ", "one letter, not a word");
     }
 
     #[test]
