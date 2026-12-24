@@ -156,6 +156,12 @@ pub enum AppEvent {
     Pinned(Vec<crate::shell::Program>),
     /// Programs that run without a window.
     Background(Vec<crate::shell::Program>),
+    /// What a right-click on this program (its key) offers.
+    Jumps(String, Vec<crate::jumps::Jump>),
+    /// How throwing files away went.
+    Binned(crate::drop::Binned),
+    /// A program could not open the files dropped on it, and why.
+    NotOpened(String),
     /// A picture of the screen was saved, or could not be.
     Captured(Result<crate::capture::Picture, String>),
     /// The text in one.

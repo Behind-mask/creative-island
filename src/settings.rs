@@ -56,6 +56,8 @@ pub struct Settings {
     pub top_gap: f32,
     /// Show the open programs at the bottom of the screen.
     pub dock: bool,
+    /// ... with the Recycle Bin at its end.
+    pub dock_bin: bool,
     /// How large its icons are (points).
     pub dock_size: f64,
     /// Where it is: "bottom", "left" or "right".
@@ -178,6 +180,7 @@ impl Default for Settings {
             theme: "dark".into(),
             top_gap: 0.0,
             dock: false,
+            dock_bin: false,
             dock_size: 46.0,
             dock_edge: "bottom".into(),
             dock_hide: "smart".into(),
