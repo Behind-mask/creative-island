@@ -149,7 +149,7 @@ impl X {
 }
 
 /// Its .desktop file: named like the class, but often without its capitals.
-fn entry(class: &str) -> Option<crate::apps::App> {
+pub(crate) fn entry(class: &str) -> Option<crate::apps::App> {
     [class.to_string(), class.to_lowercase()].iter().find_map(|id| crate::apps::by_id(id))
 }
 

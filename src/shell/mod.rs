@@ -4,7 +4,7 @@
 
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(unix, path = "linux.rs")]
-mod imp;
+pub(crate) mod imp;
 
 use std::sync::Arc;
 

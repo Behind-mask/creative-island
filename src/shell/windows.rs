@@ -316,7 +316,7 @@ fn had_an_icon() -> Vec<String> {
 }
 
 /// Some begin with the number of a folder Windows knows, instead of its place.
-fn in_full(file: &str) -> String {
+pub(crate) fn in_full(file: &str) -> String {
     let place = || {
         let (id, rest) = file.strip_prefix('{')?.split_once('}')?;
         let id = GUID::try_from(id).ok()?;
@@ -347,7 +347,28 @@ fn own_id(h: HWND) -> Option<String> {
     }
 }
 
-fn item(name: &str) -> Option<IShellItem> {
+/// The names that the windows of this program file give themselves for the task bar.
+pub(crate) fn own_ids(file: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for h in in_order_of_height() {
+        let Some(id) = own_id(h).filter(|i| !i.is_empty() && !all.contains(i)) else { continue };
+        let mut pid = 0;
+        let its = unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().and_then(|p| {
+                let f = file_of(p);
+                let _ = CloseHandle(p);
+                f
+            })
+        };
+        if its.is_some_and(|f| f.eq_ignore_ascii_case(file)) {
+            all.push(id);
+        }
+    }
+    all
+}
+
+pub(crate) fn item(name: &str) -> Option<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(name), None) }.ok()
 }
 
