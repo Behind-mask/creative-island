@@ -72,6 +72,7 @@ pub enum Panel {
     Location,
     Wifi,
     Bluetooth,
+    Sound,
 }
 
 /// Open it (on Windows; elsewhere each desktop has its own).
@@ -80,6 +81,7 @@ pub fn open_panel(p: Panel) {
         Panel::Location => "ms-settings:privacy-location",
         Panel::Wifi => "ms-settings:network-wifi",
         Panel::Bluetooth => "ms-settings:bluetooth",
+        Panel::Sound => "ms-settings:sound",
     };
     if cfg!(windows) {
         if let Err(e) = quiet("explorer").arg(page).spawn() {

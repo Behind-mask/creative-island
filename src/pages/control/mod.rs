@@ -1,15 +1,18 @@
 //! Control Center. First the overview: Wi-Fi and Bluetooth with what they are connected to,
 //! airplane mode, locking and sleeping, and a tall slider for each screen and the volume.
 //! Behind Wi-Fi and Bluetooth is a list each: what is connected, what is known, what is new.
+//! Behind the volume are the outputs and the volume of each program.
 
 mod bluetooth;
 mod list;
+mod sound;
 mod wifi;
 
 use std::time::Duration;
 
 use super::{Action, Cx, Outcome, Page, PageId};
 use crate::control::radio::Kind;
+use crate::control::sound as audio;
 use crate::control::wifi::Ssid;
 use crate::control::{Do, Near};
 use crate::draw::{Align, Icon, Rgb};
@@ -50,6 +53,9 @@ pub enum Step {
     /// The answer to a question while pairing.
     Say(bool),
     Panel(Panel),
+    /// The outputs and the programs' volumes.
+    OpenSound,
+    Sound(audio::Do),
 }
 
 /// Nothing to list: why, and what can be done about it.
@@ -138,6 +144,8 @@ struct Level {
     screen: Option<u32>,
     /// What a click on its picture does.
     tap: Option<(&'static str, Action)>,
+    /// There is a list behind it.
+    more: bool,
 }
 
 fn levels(cx: &Cx) -> Vec<Level> {
@@ -151,6 +159,7 @@ fn levels(cx: &Cx) -> Vec<Level> {
         value: s.level,
         screen: Some(s.id),
         tap: None,
+        more: false,
     });
     let volume = cx.volume.map(|(level, muted)| Level {
         icon: Icon::speaker(level as f64 * 100.0, muted),
@@ -158,6 +167,7 @@ fn levels(cx: &Cx) -> Vec<Level> {
         value: if muted { 0.0 } else { level },
         screen: None,
         tap: Some((t(if muted { "music.unmute" } else { "music.mute" }), Action::Mute(!muted))),
+        more: !cx.control.sound.state.outputs.is_empty(),
     });
     screens.chain(volume).collect()
 }
@@ -179,6 +189,10 @@ fn draw_level(ui: &mut Ui<Action>, r: Rect, l: &Level) {
         // (a monitor's own name may be cut off: it is not ours to shorten)
         ui.label(&l.name, cx, r.y + 40.0, size, false, fg, Some(r.w - 12.0), Align::Center);
         ui.p.icon(l.icon, cx - 11.0, r.y + r.h - 41.0, 22.0, fg, ui.a);
+        if l.more {
+            ui.p.circle(cx, r.y + 70.0, 13.0, fg, 0.14 * ui.a);
+            ui.p.icon(Icon::ChevronRight, cx - 6.0, r.y + 64.0, 12.0, fg, ui.a);
+        }
     };
     let back = if ui.hovered(r) { th.control_hover } else { th.control };
     ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, back, ui.a);
@@ -198,6 +212,9 @@ fn draw_level(ui: &mut Ui<Action>, r: Rect, l: &Level) {
     });
     if let Some((label, act)) = &l.tap {
         ui.click(Rect::new(r.x + r.w / 2.0 - 18.0, r.y + r.h - 48.0, 36.0, 36.0), label, act.clone());
+    }
+    if l.more {
+        ui.click(Rect::new(r.x + r.w / 2.0 - 18.0, r.y + 52.0, 36.0, 36.0), &tf("control.list", &[("name", t("control.sound"))]), Action::Near(Step::OpenSound));
     }
 }
 
@@ -228,7 +245,7 @@ impl Control {
         ui.label(&s.sub, r.x + 16.0, r.y + r.h - 20.0, 9.5, false, if s.on { th.text } else { th.dim }, Some(w), Align::Left);
     }
 
-    fn draw_small(&self, ui: &mut Ui<Action>, r: Rect, icon: Icon, name: &str, on: Option<bool>, d: Do) {
+    fn draw_small(&self, ui: &mut Ui<Action>, r: Rect, icon: Icon, name: &str, on: Option<bool>, act: Action) {
         let th = *ui.theme;
         ui.p.round_rect(r.x, r.y, r.w, r.h, 22.0, if ui.hovered(r) { th.control_hover } else { th.control }, ui.a);
         let (cx, cy) = (r.x + r.w / 2.0, r.y + 29.0);
@@ -236,7 +253,7 @@ impl Control {
         ui.p.circle(cx, cy, 17.0, back, ui.a);
         ui.p.icon(icon, cx - 9.0, cy - 9.0, 18.0, fg, ui.a);
         ui.small(name, cx, r.y + 62.0, 9.0, th.text, r.w - 12.0);
-        ui.click(r, name, Action::Control(d));
+        ui.click(r, name, act);
     }
 
     /// The overview before the first answer: everything has its place already, so that nothing
@@ -294,15 +311,19 @@ impl Control {
         let state = &cx.control.state;
         let plane = state.radios.airplane();
         let small = [
-            plane.map(|on| (Icon::Airplane, "control.airplane", plane, Do::Airplane(!on))),
-            Some((Icon::Lock, "control.lock", None, Do::Lock)),
-            state.can_sleep.then_some((Icon::Moon, "control.sleep", None, Do::Sleep)),
+            plane.map(|on| (Icon::Airplane, "control.airplane", plane, Action::Control(Do::Airplane(!on)))),
+            cx.control.sound.state.mic.map(|muted| {
+                let (icon, name) = if muted { (Icon::MicOff, "control.mic_muted") } else { (Icon::Mic, "control.mic") };
+                (icon, name, Some(muted), Action::Near(Step::Sound(audio::Do::MuteMic(!muted))))
+            }),
+            Some((Icon::Lock, "control.lock", None, Action::Control(Do::Lock))),
+            state.can_sleep.then_some((Icon::Moon, "control.sleep", None, Action::Control(Do::Sleep))),
         ];
         let small: Vec<_> = small.into_iter().flatten().collect();
         let w = across(small.len());
         let y = if big > 0.0 { left.y + big + GAP } else { left.y + (left.h - SMALL_H) / 2.0 };
-        for (i, (icon, name, on, d)) in small.iter().enumerate() {
-            self.draw_small(ui, Rect::new(left.x + i as f32 * (w + GAP), y, w, SMALL_H), *icon, t(name), *on, *d);
+        for (i, (icon, name, on, act)) in small.into_iter().enumerate() {
+            self.draw_small(ui, Rect::new(left.x + i as f32 * (w + GAP), y, w, SMALL_H), icon, t(name), on, act);
         }
     }
 
@@ -393,8 +414,36 @@ impl Control {
         (self.spins, self.typing, self.searching) = (spins, typing, searching);
     }
 
+    fn draw_sound(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
+        let th = *ui.theme;
+        let cy = area.y + 17.0;
+        ui.icon_button(Icon::ChevronLeft, area.x + 16.0, cy, 32.0, None, t("control.back"), Some(Action::Near(Step::Back)));
+        let end = area.x + 44.0 + ui.label(t("control.sound"), area.x + 44.0, cy, 14.0, true, th.text, None, Align::Left);
+        let mut right = area.x + area.w - 4.0;
+        if cfg!(windows) {
+            ui.icon_button(Icon::Gear, right - 14.0, cy, 28.0, None, t("control.settings"), Some(Action::Near(Step::Panel(Panel::Sound))));
+            right -= 40.0;
+        }
+        if let Some((level, muted)) = cx.volume {
+            let shown = if muted { 0.0 } else { level };
+            let word = t(if muted { "music.unmute" } else { "music.mute" });
+            ui.icon_button(Icon::speaker(level as f64 * 100.0, muted), end + 34.0, cy, 28.0, None, word, Some(Action::Mute(!muted)));
+            ui.label(&percent(shown), right, cy, 9.5, false, th.dim, None, Align::Right);
+            let x = end + 56.0;
+            ui.slider(Rect::new(x, cy - 10.0, right - 42.0 - x, 20.0), Axis::Horizontal, shown, None, th.level, t("music.volume"), Action::Volume);
+        }
+        let place = Rect::new(area.x, area.y + HEAD, area.w, area.h - HEAD);
+        let groups = sound::groups(cx);
+        if groups.is_empty() {
+            self.scroll.away();
+            draw_blank(ui, place, Icon::Speaker(0), t("control.no_output"), "", None);
+        } else {
+            list::draw(ui, &mut self.scroll, place, &groups, &mut |_, _| {}, &mut |_, _| {});
+        }
+    }
+
     fn close_list(&mut self, cx: &mut Cx) {
-        cx.control.open = None;
+        (cx.control.open, cx.control.sound.open) = (None, false);
         self.scroll = list::Scroll::default();
         (self.form, self.code, self.asked) = (None, None, None);
         self.spins.clear();
@@ -435,6 +484,15 @@ impl Control {
             Step::Device(id) => return bluetooth::choose(id, cx),
             Step::Say(yes) => return bluetooth::say(self, yes, cx),
             Step::Panel(p) => return Some(Outcome::Panel(p)),
+            Step::OpenSound => {
+                self.close_list(cx);
+                self.sure = None;
+                cx.control.sound.open = true;
+            }
+            Step::Sound(d) => {
+                cx.control.sound.expect(cx.now, &d);
+                return Some(Outcome::Near(Near::Sound(audio::Ask::Do(d))));
+            }
         }
         None
     }
@@ -472,7 +530,7 @@ impl Page for Control {
     }
 
     fn size(&self, cx: &Cx) -> (f32, f32) {
-        if cx.control.open.is_some() { DETAILS } else { OVERVIEW }
+        if cx.control.open.is_some() || cx.control.sound.open { DETAILS } else { OVERVIEW }
     }
 
     fn largest(&self, _cx: &Cx) -> (f32, f32) {
@@ -486,6 +544,7 @@ impl Page for Control {
         bluetooth::settle(self, cx);
         match cx.control.open.and_then(|k| side(cx, k)) {
             Some(s) => self.draw_details(ui, cx, area, &s),
+            None if cx.control.sound.open => self.draw_sound(ui, cx, area),
             None if !cx.control.known => self.draw_ghosts(ui, cx, area),
             None => self.draw_overview(ui, cx, area),
         }

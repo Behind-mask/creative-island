@@ -86,6 +86,8 @@ pub enum Icon {
     Gear,
     Search,
     Mic,
+    /// Muted.
+    MicOff,
     Lock,
     Power,
     Crop,
@@ -894,6 +896,10 @@ impl<'a> Painter<'a> {
                 let (cx, cy) = p(6.8, 6.8);
                 self.stroke(PathBuilder::from_circle(cx, cy, 4.6 * k), 1.6 * k, rgb, a);
                 self.stroke(lines(&[&[(10.3, 10.3), (14.0, 14.0)]]), 1.8 * k, rgb, a);
+            }
+            Icon::MicOff => {
+                self.icon(Icon::Mic, x, y, size, rgb, a);
+                self.stroke(lines(&[&[(2.2, 1.8), (13.8, 14.2)]]), 1.5 * k, rgb, a);
             }
             Icon::Mic => {
                 self.fill(rounded(x + 5.7 * k, y + 1.2 * k, 4.6 * k, 8.4 * k, 2.3 * k), rgb, a);

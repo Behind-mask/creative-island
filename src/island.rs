@@ -452,6 +452,22 @@ impl Island {
         self.cx.control.near(self.cx.now, shown)
     }
 
+    /// The same for the outputs, the programs' volumes and the microphone, and once before, as
+    /// soon as the notch is open.
+    pub fn ask_sound(&mut self) -> Option<crate::control::Near> {
+        let (s, now) = (&mut self.cx.control.sound, self.cx.now);
+        let here = self.expanded && self.shown.contains(&PageId::Control);
+        let ask = if !here { None } else if self.page == PageId::Control { s.due(now) } else { s.first(now) };
+        ask.map(crate::control::Near::Sound)
+    }
+
+    /// News of the sound. Returns what went wrong with a change.
+    pub fn sound(&mut self, n: crate::control::sound::News) -> Option<String> {
+        let news = self.cx.control.sound.answer(self.cx.now, n.0);
+        self.dirty |= news && self.expanded && self.page == PageId::Control;
+        n.1
+    }
+
     /// News of the Wi-Fi networks. Returns what went wrong when nobody is looking at them.
     pub fn wifi(&mut self, n: crate::control::wifi::News) -> Option<String> {
         use crate::control::{radio::Kind, wifi::News};

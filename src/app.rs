@@ -47,6 +47,7 @@ pub struct App {
     control_tx: Option<Sender<control::Ask>>,
     wifi_tx: Option<Sender<control::wifi::Ask>>,
     bluetooth_tx: Option<Sender<control::bluetooth::Ask>>,
+    sound_tx: Option<Sender<control::sound::Ask>>,
     tray: Option<Tray>,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
@@ -145,6 +146,7 @@ impl App {
             control_tx: None,
             wifi_tx: None,
             bluetooth_tx: None,
+            sound_tx: None,
             tray: None,
             media: None,
             meetings: Vec::new(),
@@ -808,6 +810,7 @@ impl App {
         match ask {
             control::Near::Wifi(a) => _ = self.wifi_tx.get_or_insert_with(|| control::wifi::start(self.tx.clone())).send(a),
             control::Near::Bluetooth(a) => _ = self.bluetooth_tx.get_or_insert_with(|| control::bluetooth::start(self.tx.clone())).send(a),
+            control::Near::Sound(a) => _ = self.sound_tx.get_or_insert_with(|| control::sound::start(self.tx.clone())).send(a),
         }
     }
 
@@ -1057,6 +1060,11 @@ impl ApplicationHandler<AppEvent> for App {
                     self.announce(t("control.failed"), &e, "bluetooth", "");
                 }
             }
+            AppEvent::Sound(n) => {
+                if let Some(e) = self.island.sound(n) {
+                    self.announce(t("control.failed"), &e, "volume", "");
+                }
+            }
             AppEvent::Battery(r) => {
                 self.island.set_battery(sysinfo::battery()); // the ring in the header, too
                 let alert = self.battery.update(r, self.settings.battery_low);
@@ -1190,7 +1198,7 @@ impl ApplicationHandler<AppEvent> for App {
         if self.island.wants_control() {
             self.ask_control(control::Ask::Look);
         }
-        for ask in self.island.ask_near() {
+        for ask in self.island.ask_near().into_iter().chain(self.island.ask_sound()) {
             self.ask_near(ask);
         }
         if let Some(ask) = self.island.cx.lyrics_ask.take() {

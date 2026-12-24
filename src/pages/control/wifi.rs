@@ -73,6 +73,7 @@ fn row(n: &Network, cx: &Cx, form: Option<&Form>) -> Row {
         },
         tap: (!n.connected && wifi.joining.is_none() && !typing).then(|| Step::Network(n.ssid.clone())),
         more: if typing { FORM } else { 0.0 },
+        level: None,
     }
 }
 
@@ -84,7 +85,7 @@ pub fn groups(cx: &Cx, form: Option<&Form>) -> (Vec<Group>, Option<Blank>) {
             // (the name in use is no secret, only the ones around)
             let used = cx.control.state.network.iter().map(|name| Row {
                 icon: Icon::Waves(3), on: true, title: name.clone(), sub: t("control.connected").into(), bad: false, lock: false, busy: false,
-                button: Some((t("control.disconnect"), Step::Leave)), tap: None, more: 0.0,
+                button: Some((t("control.disconnect"), Step::Leave)), tap: None, more: 0.0, level: None,
             }).collect::<Vec<_>>();
             let used = if used.is_empty() { Vec::new() } else { vec![Group { caption: t("control.connected"), rows: used }] };
             let blank = if *f == Fault::NotAllowed && cfg!(any(windows, test)) {

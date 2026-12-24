@@ -143,6 +143,7 @@ pub enum AppEvent {
     Control(crate::control::State, Option<String>),
     Wifi(crate::control::wifi::News),
     Bluetooth(crate::control::bluetooth::News),
+    Sound(crate::control::sound::News),
     Battery(crate::battery::Reading),
     Meetings(Vec<Meeting>),
     /// What is in the calendars in the weeks around this month.

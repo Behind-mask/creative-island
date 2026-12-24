@@ -438,6 +438,11 @@ fn control_open(r: &mut Run) {
     r.ms(500);
 }
 
+fn sound(r: &mut Run) {
+    r.i.sound(crate::control::sound::News(crate::control::sound::tests::state(), None));
+    r.ms(50);
+}
+
 fn labels(r: &Run) -> Vec<String> {
     r.i.hits.iter().map(|h| h.label.clone()).collect()
 }
@@ -458,6 +463,42 @@ fn esc(r: &mut Run) -> Option<Outcome> {
 
 fn enter(r: &mut Run) -> Option<Outcome> {
     r.i.key(&Key::Named(winit::keyboard::NamedKey::Enter), None, ModifiersState::empty(), &mut NoClip, &mut r.text)
+}
+
+#[test]
+fn outputs_and_programs_behind_the_volume() {
+    use crate::control::{sound::{Ask, Do, News, State}, Near};
+    let near = |d| Some(Outcome::Near(Near::Sound(Ask::Do(d))));
+    let mut r = Run::new(Island::new());
+    assert_eq!(r.i.ask_sound(), None, "closed");
+    control_open(&mut r);
+    assert_eq!(r.i.ask_sound(), Some(Near::Sound(Ask::Look)));
+    assert!(!labels(&r).iter().any(|l| l == "Microphone" || l == "Sound: show all"), "nothing is known yet");
+    sound(&mut r);
+    assert_eq!(r.press("Microphone"), near(Do::MuteMic(true)));
+    r.ms(50);
+    assert_eq!(r.press("Mic muted"), near(Do::MuteMic(false)));
+    r.ms(50);
+    assert_eq!(r.press("Sound: show all"), None);
+    r.ms(500);
+    assert_eq!(r.i.pill_rect().3, 392.0, "it has grown");
+    assert!(!labels(&r).contains(&"Speakers".into()), "in use already");
+    assert_eq!(r.press("Headphones"), near(Do::Output("2".into())));
+    r.ms(50);
+    assert!(labels(&r).contains(&"Speakers".into()) && !labels(&r).contains(&"Headphones".into()));
+    let at = r.i.hits.iter().find(|h| h.label == "Google Chrome").unwrap().rect;
+    let set = r.i.press(at.x + at.w / 2.0, at.y + at.h / 2.0, false, &mut r.text);
+    assert_eq!(set, near(Do::App("a".into(), 0.5)), "at once, not only when it is let go");
+    assert!(r.i.release(true).0);
+    r.ms(50);
+    assert_eq!(r.i.sound(News(State::default(), Some("no".into()))), Some("no".into()));
+    r.ms(50);
+    r.press("Back");
+    r.ms(600);
+    assert_eq!(r.i.pill_rect().3, 300.0);
+    r.i.go(PageId::Music);
+    r.ms(400);
+    assert_eq!(r.i.ask_sound(), None);
 }
 
 #[test]
@@ -1408,10 +1449,23 @@ fn control_gallery() {
         r.i.touch();
         r.ms(50);
         save(&mut r, "overview");
+        sound(&mut r);
+        save(&mut r, "overview-mic");
         r.i.cx.control.state.screens.truncate(1);
+        r.i.cx.control.sound.state.mic = Some(true);
         r.i.touch();
         r.ms(50);
         save(&mut r, "overview-one-screen");
+        r.press(&show("control.sound"));
+        r.ms(500);
+        r.point(0.0, 160.0);
+        r.ms(50);
+        save(&mut r, "sound");
+        r.i.roll(9.0, r.t);
+        r.ms(50);
+        save(&mut r, "sound-end");
+        r.press(i18n::t("control.back"));
+        r.ms(500);
         r.press(i18n::t("control.wifi"));
         r.ms(50);
         save(&mut r, "sure");
@@ -1623,6 +1677,21 @@ fn every_list_fits(r: &mut Run, lang: &str) {
     };
     r.i.cx.control.state.radios.bluetooth = Some(true);
     fits(r, "not connected");
+    r.i.volume(40.0, false, false);
+    sound(r);
+    fits(r, "microphone");
+    r.i.cx.control.sound.state.mic = Some(true);
+    fits(r, "muted");
+    r.press(&tf("control.list", &[("name", t("control.sound"))]));
+    r.ms(500);
+    r.point(0.0, 160.0);
+    fits(r, "sound");
+    r.i.roll(9.0, r.t);
+    fits(r, "the end of it");
+    r.i.sound(crate::control::sound::News(crate::control::sound::State::default(), None));
+    fits(r, "no output");
+    r.press(t("control.back"));
+    r.ms(500);
     r.press(&tf("control.list", &[("name", t("control.wifi"))]));
     r.ms(500);
     fits(r, "loading");

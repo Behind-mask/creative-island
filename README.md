@@ -28,7 +28,7 @@ arrows, the dots or the wheel. On a touch screen, swipe left or right to turn th
 | **Calendar** | a month and what is on each day, from calendar links and `.ics` files, with your tasks |
 | **Prayer** | the next of the five prayers with a countdown, and the day's times |
 | **Finance** | what you earned and spent this month; type "coffee 25k" and it's sorted in |
-| **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, lock, sleep, the brightness of your screens and the volume. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
+| **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, the microphone, lock, sleep, the brightness of your screens and the volume. The arrow on the volume opens the outputs and a slider for each program. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
 | **Reminder** | a note and a picture of your own that come back every so many minutes |
 | **Weather** | now and the next days, for your city and up to five more with a star |
 
@@ -358,7 +358,7 @@ src/online.rs, net.rs    questions for web services (curl)
 src/store.rs      files in the data folder
 src/calendar.rs   iCal links and files: events, repeats (rrule), Windows time zone names
 src/brightness.rs per system: backlight files / WMI
-src/control/      the Control Center: Radio API, WMI, DDC/CI / rfkill, logind
+src/control/      the Control Center: Radio API, WMI, DDC/CI, Core Audio / rfkill, logind, pactl
                     wifi       Native Wifi API / NetworkManager
                     bluetooth  Windows.Devices, audio drivers / BlueZ
 src/battery.rs    per system: power supply files / GetSystemPowerStatus

@@ -11,6 +11,7 @@ pub mod fault;
 pub mod power;
 pub mod radio;
 pub mod secret;
+pub mod sound;
 pub mod wifi;
 
 use std::sync::mpsc::{channel, Sender};
@@ -77,6 +78,7 @@ pub struct Lists {
 pub enum Near {
     Wifi(wifi::Ask),
     Bluetooth(bluetooth::Ask),
+    Sound(sound::Ask),
 }
 
 /// The state as the page shows it.
@@ -87,6 +89,7 @@ pub struct Controls {
     pub open: Option<Kind>,
     pub wifi: wifi::Nearby,
     pub bluetooth: bluetooth::Nearby,
+    pub sound: sound::Sound,
     /// There was an answer: `state` is not only the empty beginning.
     pub known: bool,
     asked: Option<Instant>,

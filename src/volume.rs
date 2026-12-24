@@ -39,6 +39,13 @@ pub fn look_now() {
     imp::look_now();
 }
 
+/// Another output is in use now: read that one's volume.
+#[cfg(windows)]
+pub fn new_output() {
+    imp::NEW.store(true, std::sync::atomic::Ordering::Relaxed);
+    imp::look_now();
+}
+
 /// Watch it, and set what comes in on the returned channel.
 pub fn start(tx: Tx) -> Sender<Set> {
     let _ = std::thread::Builder::new().name("volume".into()).spawn(move || imp::run(tx));
@@ -119,6 +126,7 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
     use std::thread::Thread;
     use std::time::{Duration, Instant};
@@ -144,6 +152,8 @@ mod imp {
 
     const EVERY: Duration = Duration::from_millis(250);
     const SOON: Duration = Duration::from_millis(20);
+
+    pub static NEW: AtomicBool = AtomicBool::new(false);
 
     /// The thread that reads the volume.
     static READER: OnceLock<Thread> = OnceLock::new();
@@ -173,7 +183,7 @@ mod imp {
         let mut n = 0u32;
         loop {
             // look for the default device again now and then (headphones plugged in...)
-            if ep.is_none() || n % 20 == 0 {
+            if NEW.swap(false, Ordering::Relaxed) || ep.is_none() || n % 20 == 0 {
                 ep = endpoint();
             }
             n = n.wrapping_add(1);
