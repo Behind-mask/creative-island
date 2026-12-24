@@ -17,14 +17,15 @@ pub enum Item {
     Finance,
     Pomodoro,
     Pin,
+    Dock,
     Quit,
 }
 
 impl Item {
     /// From the top; a line goes before those with `true`.
-    const ALL: [(Item, bool); 9] = [
+    const ALL: [(Item, bool); 10] = [
         (Item::Open, false), (Item::Previous, true), (Item::Play, false), (Item::Next, false), (Item::Settings, true), (Item::Finance, false),
-        (Item::Pomodoro, false), (Item::Pin, false), (Item::Quit, true),
+        (Item::Pomodoro, false), (Item::Pin, false), (Item::Dock, false), (Item::Quit, true),
     ];
 
     fn key(self) -> &'static str {
@@ -37,6 +38,7 @@ impl Item {
             Item::Finance => "finance",
             Item::Pomodoro => "pomodoro",
             Item::Pin => "pin",
+            Item::Dock => "dock",
             Item::Quit => "quit",
         }
     }
@@ -57,6 +59,7 @@ impl Item {
             Item::Finance => "page.finance",
             Item::Pomodoro => "pomodoro",
             Item::Pin => "pin",
+            Item::Dock => "dock",
             Item::Quit => "tray.quit",
         })
     }
@@ -77,6 +80,7 @@ impl Item {
         match self {
             Item::Pomodoro => Some(now.pomodoro),
             Item::Pin => Some(now.pinned),
+            Item::Dock => Some(now.dock),
             _ => None,
         }
     }
@@ -92,6 +96,7 @@ pub struct Now {
     pub finance: bool,
     pub pomodoro: bool,
     pub pinned: bool,
+    pub dock: bool,
 }
 
 impl Now {
@@ -206,7 +211,7 @@ mod tests {
         for (i, _) in Item::ALL {
             assert_eq!(Item::from_key(i.key()), Some(i));
         }
-        assert_eq!(Item::from_key("dock"), None);
+        assert_eq!(Item::from_key("timer"), None);
     }
 
     #[test]

@@ -466,7 +466,7 @@ fn connected_gallery() {
             let (w, h) = r.i.win;
             let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
             pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
-            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text));
+            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
             pm.save_png(dir.join(format!("new-{name}-{tone}.png"))).unwrap();
         });
     }

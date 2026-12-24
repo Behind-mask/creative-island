@@ -2,6 +2,8 @@
 //! the backends feeding the pill. Clicks pass through the window except on the pill itself:
 //! the pointer is looked at ~30 times a second while the pill is on screen.
 
+mod dock;
+
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -52,6 +54,10 @@ pub struct App {
     notify: Option<crate::notify::Watch>,
     camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
+    dock: Option<dock::Docked>,
+    no_dock: bool, // its window could not be made
+    /// The notch or the Dock has just been drawn while it moves.
+    moves: bool,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
     battery: battery::Watch,
@@ -132,6 +138,21 @@ struct Stats {
     draw_worst_ms: f64,
     draw_late: u32,
     late: u32, // frames that took over 8 ms
+    /// The frames while the pill moves: when each was on the screen, how long it took, the pill's width.
+    motion: Vec<(Instant, f64, f32)>,
+}
+
+/// One movement in numbers: how even its frames came, and how far the first ones went.
+fn motion(all: &[(Instant, f64, f32)]) -> String {
+    let gaps: Vec<f64> = all.windows(2).map(|w| (w[1].0 - w[0].0).as_secs_f64() * 1000.0).collect();
+    let most = |v: &mut dyn Iterator<Item = f64>| v.fold(0.0, f64::max);
+    let far = (all[all.len() - 1].2 - all[0].2).abs().max(1.0);
+    let steps: Vec<String> = all.windows(2).take(5).map(|w| format!("{:.0}", (w[1].2 - w[0].2).abs() / far * 100.0)).collect();
+    format!(
+        "{} frames, {:.1} ms apart, {:.1} ms the longest, {} over 20 ms; a frame took up to {:.1} ms; first steps {} % of the way",
+        all.len(), gaps.iter().sum::<f64>() / gaps.len().max(1) as f64, most(&mut gaps.iter().copied()), gaps.iter().filter(|g| **g > 20.0).count(),
+        most(&mut all.iter().map(|f| f.1)), steps.join(" ")
+    )
 }
 
 impl App {
@@ -161,6 +182,9 @@ impl App {
             notify: None,
             camera: None,
             tray: None,
+            dock: None,
+            no_dock: false,
+            moves: false,
             media: None,
             meetings: Vec::new(),
             battery: battery::Watch::default(),
@@ -830,6 +854,7 @@ impl App {
             Item::Pomodoro if self.island.cx.timer.pomodoro().is_some() => self.island.cancel_timer(),
             Item::Pomodoro => self.island.start_pomodoro(),
             Item::Pin => self.command(Command::TogglePin, el),
+            Item::Dock => self.change_settings(Settings { dock: !self.settings.dock, ..self.settings.clone() }),
             Item::Quit => self.quit = true,
         }
     }
@@ -841,6 +866,7 @@ impl App {
             finance: self.island.cx.pages.contains(&PageId::Finance),
             pomodoro: self.island.cx.timer.pomodoro().is_some(),
             pinned: self.island.pinned(),
+            dock: self.settings.dock,
             ..tray::Now::with(self.media.as_ref())
         });
     }
@@ -857,6 +883,10 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        // (something of the system's is hidden: never without it)
+        if self.dock.is_some() || self.notify.is_some() {
+            let _ = platform::guard::ensure();
+        }
         for w in self.island.cx.keep() {
             eprintln!("creative-island: {w}");
         }
@@ -909,7 +939,12 @@ impl App {
             island.win = size;
             island.draw(p, full)
         });
-        let Some(took) = took else { return };
+        if let Some(took) = took {
+            self.count_frame(took);
+        }
+    }
+
+    fn count_frame(&mut self, took: crate::surface::Took) {
         if let Some(st) = &mut self.stats {
             st.renders += 1;
             let (ms, drawn) = (took.all, took.drawing);
@@ -1082,6 +1117,9 @@ impl App {
             }
             WindowEvent::Resized(_) => {
                 if let Some(n) = self.notch() {
+                    if n.as_painted() {
+                        return;
+                    }
                     n.click_areas_again();
                     if n.shown {
                         self.render(true);
@@ -1126,6 +1164,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.settings_event(ev);
         } else if self.select.as_ref().is_some_and(|(w, _)| *w == id) {
             self.select_event(ev);
+        } else if self.dock.as_ref().is_some_and(|d| d.id == id) {
+            self.dock_event(ev);
         }
     }
 
@@ -1199,6 +1239,9 @@ impl ApplicationHandler<AppEvent> for App {
                     self.island.mirror(v);
                 }
             }
+            AppEvent::Shell(s) => self.shell_is(s),
+            AppEvent::Pinned(all) => self.pinned_are(all),
+            AppEvent::Background(all) => self.background_is(all),
             AppEvent::Captured(Ok(p)) => self.captured(p),
             AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),
             AppEvent::TextRead(Ok(text)) if text.is_empty() => self.announce(t("capture.no_text"), "", "crop", ""),
@@ -1309,7 +1352,7 @@ impl ApplicationHandler<AppEvent> for App {
                     st.wakes, st.polls, st.renders, st.moving, st.exposes, st.render_ms, st.worst_ms, st.late,
                     st.draw_ms, st.draw_worst_ms, st.draw_late, st.slow_ms
                 );
-                *st = Stats { since: Some(now), ..Stats::default() };
+                *st = Stats { since: Some(now), motion: std::mem::take(&mut st.motion), ..Stats::default() };
             }
         }
         if now >= self.next_slow {
@@ -1419,11 +1462,26 @@ impl ApplicationHandler<AppEvent> for App {
                     n.click_areas_again();
                 }
             }
-        } else if step.redraw && shown {
+        } else if shown && (step.redraw || self.notch().is_some_and(|n| n.is_due())) {
             self.render(false);
+        }
+        if let Some(st) = &mut self.stats {
+            if step.moving && step.redraw {
+                st.motion.push((Instant::now(), now.elapsed().as_secs_f64() * 1000.0, self.island.pill_rect().2));
+            } else if !step.moving {
+                let all = std::mem::take(&mut st.motion);
+                if all.len() > 3 {
+                    eprintln!("creative-island: moved: {}", motion(&all));
+                }
+            }
         }
         self.follow_keyboard(now);
         let mut wake = step.wake.min(self.next_slow);
+        platform::toast::pill_shows(self.island.shows_notes());
+        self.moves = step.moving && step.redraw;
+        if let Some(t) = self.run_dock(el, now) {
+            wake = wake.min(t);
+        }
         if let Some(every) = self.settings_window.as_ref().and_then(|(_, w)| w.frame_every()) {
             if now >= self.settings_frame {
                 self.refresh_settings_window();
@@ -1437,7 +1495,10 @@ impl ApplicationHandler<AppEvent> for App {
         if step.visible {
             wake = wake.min(self.next_poll);
         }
-        el.set_control_flow(ControlFlow::WaitUntil(wake.max(now + Duration::from_millis(4))));
+        // in step with the screen while something moves: the next picture is begun right after it
+        // has shown the last one
+        let earliest = if self.moves && platform::next_frame() { now } else { now + Duration::from_millis(4) };
+        el.set_control_flow(ControlFlow::WaitUntil(wake.max(earliest)));
     }
 }
 

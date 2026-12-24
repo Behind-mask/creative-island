@@ -133,8 +133,12 @@ program there are none.
 
 - The **Notifications** tile of the Control Center turns them off and on.
 - **Settings → Reminders → Show what they say**: off, the pill only tells who it is from.
-- The system still shows its own popup and keeps the list. On Windows, turn on *Do not disturb* to see
-  them only in the pill.
+- On Windows its own popup is out of sight meanwhile, so each one shows once. All of them stay in the
+  notification centre (**Win+N**), and nothing in Windows' settings is changed. A call, an alarm or a
+  reminder with buttons still shows there when it stays for more than a few seconds.
+- While you keep the notch open with the pin, or a program is full screen, Windows shows them as before;
+  also when you turn the pill's notifications off or quit, and after a crash.
+- On Linux the desktop's own popup still shows.
 - They are only read, never kept, written down or sent anywhere.
 
 ### Screenshots
@@ -154,6 +158,29 @@ to read the text in it.
 The **Mirror** tile of the Control Center shows the camera's picture, mirrored, for a quick look. The camera
 is on only while this page is open; its light goes off when you leave. Nothing is saved or sent.
 On Linux it needs `ffmpeg`.
+
+### Dock
+
+Turn on **Dock** in the tray menu or in the Settings, and your open programs are at the bottom of the
+screen. The icons grow under the pointer; the dots show how many windows a program has, blue for the
+one in use.
+
+- **Click** a program to bring it to the front. In front already, it goes on to its next window, or
+  puts its only one away.
+- **Right-click** a program to keep it in the Dock, or to take it out again. A pinned program stays
+  when you close it, and a click starts it. The same menu closes all its windows.
+- **Drag** an icon to give it another place.
+- When the window in use reaches the Dock's place, the Dock steps aside. Rest the pointer at the bottom
+  edge of the screen to have it back.
+- **Settings…** is in the same menu; there you can turn the Dock off again.
+- **Background apps** (in the Settings, off at first; Windows 11) adds a folder with the programs that
+  run without a window. A click opens one.
+- On Windows the system's own taskbar is hidden meanwhile. It comes back when you turn the Dock off
+  or quit, and also after a crash: a second, sleeping `creative-island.exe` sees to that. Without the
+  taskbar, the **Windows key** still opens the Start menu, **Win+A** the quick settings, **Win+N** the
+  notifications and **Win+B** the tray icons.
+- On Linux it needs X11, and your desktop's own panel stays. A pinned program has a letter instead of
+  its icon until it runs.
 
 ### Weather and prayer times
 
@@ -395,6 +422,8 @@ src/control/      the Control Center: Radio API, WMI, DDC/CI, Core Audio / rfkil
 src/battery.rs    per system: power supply files / GetSystemPowerStatus
 src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)
 src/tray.rs       the tray menu (tray-icon)
+src/shell/        the windows of other programs: Win32 / EWMH
+src/dock/         the Dock: where its icons are, how it moves and looks (no system code)
 src/ipc.rs        one copy at a time, commands from the command line (local port 48651)
 ```
 

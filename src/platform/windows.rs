@@ -18,6 +18,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, UpdateLayeredWindowIndirect, GWL_EXSTYLE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
+    SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use winit::event_loop::EventLoopBuilder;
@@ -50,9 +52,29 @@ static TYPING: AtomicBool = AtomicBool::new(false);
 /// Which window was in front before.
 static BEFORE: AtomicIsize = AtomicIsize::new(0);
 
+/// The parts of an ordinary window. winit leaves them on a window without a frame and only makes
+/// them take no room, so now and then Windows draws an old-fashioned frame over everything.
+const FRAME: u32 = WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
+
+fn without_frame(style: u32) -> u32 {
+    style & !FRAME | WS_POPUP.0
+}
+
+fn take_frame_off(h: HWND) {
+    unsafe {
+        let old = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+        let new = without_frame(old);
+        if new != old {
+            SetWindowLongPtrW(h, GWL_STYLE, new as isize);
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
 /// Returns whether the window was not a layered one any more: then its picture is lost, too.
 fn set_ex_style(window: &Window, click_through: Option<bool>) -> bool {
     let Some(h) = hwnd(window) else { return false };
+    take_frame_off(h);
     unsafe {
         let old = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let mut new = old | OURS;
@@ -144,6 +166,12 @@ pub fn fullscreen_app(_own: Option<&Window>) -> bool {
     }
 }
 
+/// Wait until the screen shows its next picture. False: it did not wait (there is no screen now).
+pub fn next_frame() -> bool {
+    let t = std::time::Instant::now();
+    unsafe { DwmFlush() }.is_ok() && t.elapsed().as_micros() > 200
+}
+
 pub struct Presenter {
     window: Arc<Window>,
     kind: Kind,
@@ -194,7 +222,8 @@ impl Presenter {
 
     /// Show a premultiplied RGBA picture the size of the window. `damage`: the part that
     /// changed (x, y, width, height); only that is handed on.
-    pub fn present(&mut self, pm: &Pixmap, damage: (u32, u32, u32, u32)) {
+    /// `at`: where the window is to be from now on; it also gets the picture's size.
+    pub fn present(&mut self, pm: &Pixmap, damage: (u32, u32, u32, u32), at: Option<(i32, i32)>) {
         let (w, h) = (pm.width(), pm.height());
         let mut damage = damage;
         if self.size != (w, h) {
@@ -218,10 +247,9 @@ impl Presenter {
         for row in y0..y1 {
             let part = (row * w as usize + x0) * 4..(row * w as usize + x1) * 4;
             for (d, s) in dst[part.clone()].chunks_exact_mut(4).zip(pm.data()[part].chunks_exact(4)) {
-                d[0] = s[2];
-                d[1] = s[1];
-                d[2] = s[0];
-                d[3] = s[3];
+                // (as one number, so that the compiler can do many at once)
+                let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+                d.copy_from_slice(&(v & 0xFF00_FF00 | v >> 16 & 0xFF | (v & 0xFF) << 16).to_le_bytes());
             }
         }
         if self.kind == Kind::Ordinary {
@@ -240,11 +268,13 @@ impl Presenter {
         };
         unsafe {
             let screen = GetDC(None);
+            let at = at.map(|(x, y)| POINT { x, y });
             let (size, from) = (SIZE { cx: w as i32, cy: h as i32 }, POINT { x: 0, y: 0 });
             let dirty = RECT { left: x0 as i32, top: y0 as i32, right: x1 as i32, bottom: y1 as i32 };
             let _ = UpdateLayeredWindowIndirect(hwnd, &UPDATELAYEREDWINDOWINFO {
                 cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
                 hdcDst: screen,
+                pptDst: at.as_ref().map_or(std::ptr::null(), |p| p as *const POINT),
                 psize: &size,
                 hdcSrc: self.dc,
                 pptSrc: &from,
@@ -268,4 +298,12 @@ impl Drop for Presenter {
             let _ = DeleteDC(self.dc);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn no_frame_is_left() {
+    // what winit gives the pill, on the screen; the rest stays
+    assert_eq!(without_frame(0x16CB_0000), 0x9600_0000 & !WS_CAPTION.0);
+    assert_eq!(without_frame(without_frame(0x16CB_0000)), without_frame(0x16CB_0000));
 }

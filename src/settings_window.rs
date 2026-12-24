@@ -700,6 +700,10 @@ fn general(rows: &mut Rows, shown: &Shown) {
     }
     rows.y += (36.0 + GAP) * 5.0 + 8.0;
     rows.switch("option.autostart", None, shown.autostart, Act::Ask(Ask::Autostart(!shown.autostart)));
+    rows.switch("dock", Some("option.dock_hint"), s.dock, Act::Flip(|s| &mut s.dock));
+    if cfg!(windows) {
+        rows.switch("dock.background", Some("option.dock_background_hint"), s.dock_background, Act::Flip(|s| &mut s.dock_background));
+    }
     rows.switch("option.hide_in_fullscreen", None, s.hide_in_fullscreen, Act::Flip(|s| &mut s.hide_in_fullscreen));
     rows.switch("option.glances", Some("option.glances_hint"), s.glances, Act::Flip(|s| &mut s.glances));
 }
@@ -764,7 +768,7 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
     rows.heading(t("control.notifications"));
     rows.switch("option.show_notifications", None, s.show_notifications, Act::Flip(|s| &mut s.show_notifications));
     rows.switch("option.notification_text", None, s.notification_text, Act::Flip(|s| &mut s.notification_text));
-    rows.note(t(if cfg!(windows) { "notify.windows_too" } else { "notify.desktop_too" }));
+    rows.note(t(if cfg!(windows) { "notify.windows_hidden" } else { "notify.desktop_too" }));
 }
 
 fn prayer(rows: &mut Rows, shown: &Shown) {
@@ -1043,8 +1047,12 @@ mod tests {
                 }
             }
         }
-        // by dragging: see below; by itself, when a page is left; in the file only
-        changed.extend(["page_order", "last_page", "ask_models"].map(String::from));
+        // by dragging: see below; by itself, when a page is left; in the file only; in the Dock's menu
+        changed.extend(["page_order", "last_page", "ask_models", "dock_pins"].map(String::from));
+        // there is no such list of programs there
+        if cfg!(unix) {
+            changed.insert("dock_background".into());
+        }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);
     }

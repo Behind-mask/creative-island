@@ -1,0 +1,213 @@
+//! Linux and BSD: what the window manager tells about windows (EWMH), on X11.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tiny_skia::{ColorU8, Pixmap};
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::{
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, EventMask, Window,
+};
+use x11rb::rust_connection::RustConnection;
+
+use super::{in_order, Area, Art, Do, Program, State, Win, ICON};
+
+/// Many events come at once: look this often, and only when there were any.
+const EVERY: Duration = Duration::from_millis(80);
+
+#[derive(Clone, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn now(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+struct X {
+    conn: RustConnection,
+    root: Window,
+    names: HashMap<&'static str, u32>,
+}
+
+const NAMES: [&str; 14] = [
+    "_NET_CLIENT_LIST_STACKING", "_NET_ACTIVE_WINDOW", "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_WINDOW_TYPE",
+    "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG", "_NET_WM_ICON", "WM_CHANGE_STATE", "_NET_WM_DESKTOP", "_NET_CURRENT_DESKTOP",
+    "_NET_FRAME_EXTENTS", "_NET_CLOSE_WINDOW",
+];
+
+impl X {
+    fn new() -> Option<X> {
+        std::env::var_os("DISPLAY")?;
+        let (conn, screen) = x11rb::connect(None).ok()?;
+        let root = conn.setup().roots.get(screen)?.root;
+        let mut names = HashMap::new();
+        for n in NAMES {
+            names.insert(n, conn.intern_atom(false, n.as_bytes()).ok()?.reply().ok()?.atom);
+        }
+        Some(X { conn, root, names })
+    }
+
+    /// The numbers in a property, at most `most` of them.
+    fn numbers(&self, w: Window, name: &str, most: u32) -> Vec<u32> {
+        let ask = self.conn.get_property(false, w, self.names[name], AtomEnum::ANY, 0, most);
+        let Some(r) = ask.ok().and_then(|c| c.reply().ok()) else { return Vec::new() };
+        r.value32().map(|v| v.collect()).unwrap_or_default()
+    }
+
+    /// "Class", the second of the two names a window has.
+    fn class(&self, w: Window) -> Option<String> {
+        let r = self.conn.get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::ANY, 0, 256).ok()?.reply().ok()?;
+        let all: Vec<String> = r.value.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+        all.last().cloned()
+    }
+
+    fn area(&self, w: Window) -> Option<Area> {
+        let g = self.conn.get_geometry(w).ok()?.reply().ok()?;
+        let at = self.conn.translate_coordinates(w, self.root, 0, 0).ok()?.reply().ok()?;
+        let f = self.numbers(w, "_NET_FRAME_EXTENTS", 4);
+        let edge = |i: usize| f.get(i).map_or(0, |v| *v as i32);
+        Some(Area {
+            x: at.dst_x as i32 - edge(0), y: at.dst_y as i32 - edge(2),
+            w: g.width as i32 + edge(0) + edge(1), h: g.height as i32 + edge(2) + edge(3),
+        })
+    }
+
+    /// The largest of a window's pictures that is not larger than needed, or the smallest.
+    fn icon(&self, w: Window) -> Option<Pixmap> {
+        let all = self.numbers(w, "_NET_WM_ICON", 1 << 20);
+        let (mut rest, mut found): (&[u32], Vec<(u32, u32, &[u32])>) = (&all, Vec::new());
+        while let [w, h, more @ ..] = rest {
+            let n = (*w as usize).saturating_mul(*h as usize);
+            if n == 0 || *w > 1024 || *h > 1024 || n > more.len() {
+                break;
+            }
+            found.push((*w, *h, &more[..n]));
+            rest = &more[n..];
+        }
+        let (w, h, data) = found.iter().filter(|(w, ..)| *w >= ICON).min_by_key(|(w, ..)| *w).or_else(|| found.iter().max_by_key(|(w, ..)| *w))?;
+        let mut pm = Pixmap::new(*w, *h)?;
+        for (to, c) in pm.pixels_mut().iter_mut().zip(*data) {
+            let [a, r, g, b] = c.to_be_bytes();
+            *to = ColorU8::from_rgba(r, g, b, a).premultiply();
+        }
+        Some(pm)
+    }
+
+    /// Whether a task bar would show it.
+    fn in_task_bar(&self, w: Window, state: &[u32]) -> bool {
+        let kinds = self.numbers(w, "_NET_WM_WINDOW_TYPE", 8);
+        let normal = kinds.is_empty() || kinds.iter().any(|k| [self.names["_NET_WM_WINDOW_TYPE_NORMAL"], self.names["_NET_WM_WINDOW_TYPE_DIALOG"]].contains(k));
+        let here = self.numbers(self.root, "_NET_CURRENT_DESKTOP", 1);
+        let its = self.numbers(w, "_NET_WM_DESKTOP", 1);
+        // (all ones: on every desktop)
+        let near = its.is_empty() || here.is_empty() || its[0] == u32::MAX || its == here;
+        normal && near && !state.contains(&self.names["_NET_WM_STATE_SKIP_TASKBAR"])
+    }
+
+    fn look(&self, known: &mut Known) -> State {
+        let mut windows = Vec::new();
+        let all = self.numbers(self.root, "_NET_CLIENT_LIST_STACKING", 4096);
+        for w in all.into_iter().rev() {
+            let state = self.numbers(w, "_NET_WM_STATE", 32);
+            if !self.in_task_bar(w, &state) {
+                continue;
+            }
+            // (ours is on the screen anyway)
+            let Some(class) = self.class(w).filter(|c| !c.eq_ignore_ascii_case("creative-island")) else { continue };
+            if !known.programs.contains_key(&class) {
+                known.programs.insert(class.clone(), Program { key: class.clone(), name: name(&class), icon: self.icon(w).and_then(Art::new).map(Arc::new) });
+            }
+            // (to hear when it is moved or put away)
+            if !known.heard.contains(&w) {
+                let on = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
+                let _ = self.conn.change_window_attributes(w, &ChangeWindowAttributesAux::new().event_mask(on));
+                known.heard.push(w);
+            }
+            windows.push(Win { id: w as u64, program: class, minimised: state.contains(&self.names["_NET_WM_STATE_HIDDEN"]), area: self.area(w).unwrap_or_default() });
+        }
+        known.heard.retain(|h| windows.iter().any(|w| w.id == *h as u64));
+        known.order = in_order(&known.order, &windows);
+        let front = self.numbers(self.root, "_NET_ACTIVE_WINDOW", 1).first().map(|w| *w as u64);
+        State {
+            programs: known.order.iter().filter_map(|k| known.programs.get(k)).cloned().collect(),
+            front: front.filter(|f| windows.iter().any(|w| w.id == *f)),
+            windows,
+        }
+    }
+
+    /// Ask the window manager for something.
+    fn ask(&self, w: Window, what: &str, data: [u32; 5]) {
+        let m = ClientMessageEvent::new(32, w, self.names[what], data);
+        let _ = self.conn.send_event(false, self.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, m);
+        let _ = self.conn.flush();
+    }
+}
+
+/// What its .desktop file calls it, or its class with a capital.
+fn name(class: &str) -> String {
+    let file = [class.to_string(), class.to_lowercase()].iter().find_map(|id| crate::apps::by_id(id));
+    file.map(|a| a.name).unwrap_or_else(|| {
+        let mut c = class.chars();
+        c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+    })
+}
+
+#[derive(Default)]
+struct Known {
+    programs: HashMap<String, Program>,
+    order: Vec<String>,
+    /// The windows that tell what happens to them.
+    heard: Vec<Window>,
+}
+
+pub fn watch(stop: &Stop, tell: &mut dyn FnMut(State) -> bool) {
+    let Some(x) = X::new() else { return };
+    let on = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+    let _ = x.conn.change_window_attributes(x.root, &on);
+    let (mut known, mut news) = (Known::default(), true);
+    while !stop.0.load(Ordering::Relaxed) {
+        loop {
+            match x.conn.poll_for_event() {
+                Ok(Some(_)) => news = true,
+                Ok(None) => break,
+                Err(_) => return,
+            }
+        }
+        if std::mem::take(&mut news) && !tell(x.look(&mut known)) {
+            return;
+        }
+        std::thread::sleep(EVERY);
+    }
+}
+
+#[cfg(test)]
+pub fn look_once() -> State {
+    X::new().map(|x| x.look(&mut Known::default())).unwrap_or_default()
+}
+
+/// (its picture comes from its window, once it runs)
+pub fn describe(key: &str) -> Program {
+    Program { key: key.into(), name: name(key), icon: None }
+}
+
+/// There is no list of these here.
+pub fn background(_open: &[String]) -> Vec<Program> {
+    Vec::new()
+}
+
+pub fn open(key: &str) {
+    crate::apps::open_id(key);
+}
+
+pub fn act(d: Do) {
+    let Some(x) = X::new() else { return };
+    match d {
+        // (2: from a pager or task bar, so the window manager does it)
+        Do::Show(id) => x.ask(id as Window, "_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0]),
+        Do::Minimise(id) => x.ask(id as Window, "WM_CHANGE_STATE", [3, 0, 0, 0, 0]),
+        Do::Close(id) => x.ask(id as Window, "_NET_CLOSE_WINDOW", [0, 2, 0, 0, 0]),
+    }
+}

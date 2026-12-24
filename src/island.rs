@@ -42,7 +42,7 @@ const BELL: Duration = Duration::from_secs(30);
 const BELL_LEFT: Duration = Duration::from_secs(3); // after the pointer was on it
 const NOTE: Duration = Duration::from_secs(6);
 const RESULT: Duration = Duration::from_secs(12);
-const NOTE_WAITS: Duration = Duration::from_secs(60); // later it is no news any more
+const NOTE_WAITS: Duration = Duration::from_secs(600); // for a page to close; later it is no news any more
 const NOTES: usize = 5; // so many wait
 const NOTE_LINE: f32 = 15.0; // a second line of text
 const LOW: f32 = 50.0; // what is no higher is a pill, not a page
@@ -58,6 +58,8 @@ const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
 const SAME_SPOT: f32 = 12.0; // a hand at rest moves the pointer less than this
+const BARS: Duration = Duration::from_millis(16);
+const BARS_END: f32 = 26.0; // from the pill's right end to their left one
 const LINES: f32 = 48.0; // a list moves this far with one turn of the wheel
 const ROLL_REST: Duration = Duration::from_millis(500); // at its end the wheel stops this long
 const PULL: f32 = 6.0; // a finger that goes this far up or down moves a list
@@ -204,6 +206,14 @@ pub struct Island {
     summoned: bool,            // opened by a shortcut: stays until the pointer has been here
     pointer: Option<(f32, f32)>,
     bars_phase: f32,
+    /// How fast the size changes, a second; and whether something moved with the last step.
+    speed: [f32; 4],
+    moving: bool,
+    /// The page as it is going to be, while the notch grows around it: drawing it again and again
+    /// takes too long for that.
+    still: Option<Still>,
+    /// Something on the page is different since it was made.
+    changed: bool,
     minute: i64, // the one on the header's clock
     pages: Vec<Box<dyn Page>>,
     shown: Vec<PageId>, // in order
@@ -240,6 +250,23 @@ pub struct Island {
     in_part: bool,      // only a part is painted now
     under: Vec<Under>,  // the turning rings, with what is behind them
     born: Instant,
+}
+
+/// A picture of a page, and what can be clicked on it.
+struct Still {
+    page: PageId,
+    scale: f32,
+    what: Pixmap,
+    hits: Vec<Hit<Action>>,
+}
+
+/// Where something is after `dt` seconds on its way to `to`, and how fast then: it starts and ends
+/// gently, and never goes too far.
+fn spring(at: f32, speed: f32, to: f32, dt: f32) -> (f32, f32) {
+    const STIFF: f32 = 24.0;
+    let (d, e) = (at - to, (-STIFF * dt).exp());
+    let more = (speed + STIFF * d) * dt;
+    (to + (d + more) * e, (speed - STIFF * more) * e)
 }
 
 /// Where a page draws, in a notch of (w, h) at (x, y).
@@ -334,6 +361,10 @@ impl Island {
             summoned: false,
             pointer: None,
             bars_phase: 0.0,
+            speed: [0.0; 4],
+            moving: false,
+            still: None,
+            changed: true,
             minute: 0,
             page: shown[0],
             shown,
@@ -421,7 +452,7 @@ impl Island {
     /// for the pill otherwise.
     pub fn window_size(&self) -> (f32, f32) {
         let closed = (CLOSED_WIN.0, CLOSED_WIN.1 + self.top + self.low - LOW);
-        if !self.fixed_window && !self.expanded && self.cur[1] < self.low && self.cur[0] <= BELL_W {
+        if !self.fixed_window && !self.expanded && self.hover_since.is_none() && self.cur[1] < self.low && self.cur[0] <= BELL_W {
             return closed;
         }
         // (the open page may grow at any moment)
@@ -892,10 +923,16 @@ impl Island {
         self.dirty = true;
     }
 
+    /// Whether the pill shows what other programs tell: the system's own popup does so meanwhile,
+    /// where a page is kept open or a program fills the screen.
+    pub fn shows_notes(&self) -> bool {
+        !self.pinned && !self.fullscreen
+    }
+
     /// What another program tells. It waits for the ones before it and for an open page, and is
-    /// not shown over a full-screen program: the system keeps it anyway.
+    /// not shown while the pill can't: the system does it then.
     pub fn notify(&mut self, n: crate::notify::Note, text: &mut TextEngine) {
-        if self.fullscreen {
+        if !self.shows_notes() {
             return;
         }
         let open = n.open.map(|id| (t("notify.open"), Action::OpenApp(id)));
@@ -1020,9 +1057,15 @@ impl Island {
             Some(Mode::Idle) => self.idle.frame_every(),
             _ if self.cx.timer.end().is_some() || self.cx.timer.stopwatch.running() => Some(focus::TICK),
             Some(Mode::Live) if self.meeting().is_some() => Some(MEETING_TICK),
-            Some(Mode::Live) if self.cx.playing() => Some(Duration::from_millis(100)),
+            Some(Mode::Live) if self.cx.playing() => Some(BARS),
             _ => None,
         }
+    }
+
+    /// Nothing but the bars moves on the pill.
+    fn only_bars(&self) -> bool {
+        let busy = self.meeting().is_some() || self.cx.timer.busy();
+        self.mode == Some(Mode::Live) && self.content == self.mode && self.cx.playing() && !busy && self.cx.timer.done.is_none() && self.alpha == 1.0
     }
 
     /// A clock is on it: it changes every minute.
@@ -1166,23 +1209,28 @@ impl Island {
         if mode.is_some() && was_hidden {
             // appearing: start small
             self.cur = [IDLE.0 * 0.6, IDLE.1 * 0.7, IDLE.1 * 0.35, self.top];
+            self.speed = [0.0; 4];
         }
 
         let dt = now.saturating_duration_since(self.last).as_secs_f32().min(0.05);
         self.last = now;
         let k = 1.0 - (-dt * 16.0).exp(); // quick spring-like ease
+        // (nothing moved yet: the time since the last look is not part of the movement)
+        let first = if self.moving { dt } else { dt.min(0.016) };
         let mut moving = false;
         // never larger than the window is by now
         let room = [self.win.0 - 8.0, self.win.1 - 2.0, f32::MAX, f32::MAX];
         for i in 0..4 {
             let to = self.target[i].min(room[i]);
-            let d = to - self.cur[i];
-            if d.abs() > 0.3 {
-                self.cur[i] += d * k;
+            if (to - self.cur[i]).abs() > 0.3 || self.speed[i].abs() > 20.0 {
+                (self.cur[i], self.speed[i]) = spring(self.cur[i], self.speed[i], to, first);
                 moving = true;
             } else {
-                self.cur[i] = to;
+                (self.cur[i], self.speed[i]) = (to, 0.0);
             }
+        }
+        if self.expanded && !self.was_open {
+            self.slide = 0.0; // there is no page yet that it could follow
         }
         if self.slide != 0.0 {
             self.slide -= self.slide * k;
@@ -1203,6 +1251,9 @@ impl Island {
             self.alpha = self.target_alpha;
         }
         self.bars_phase += dt;
+        // (at rest it is drawn once more: at its exact size, and itself instead of its picture)
+        self.dirty |= !moving && self.moving;
+        self.moving = moving;
         let visible = !(self.alpha == 0.0 && self.mode.is_none());
         if !visible {
             self.content = None;
@@ -1224,8 +1275,8 @@ impl Island {
         }
         let redraw = self.dirty || (every.is_some() && now >= self.next_frame);
         if redraw {
-            self.only_moving = !self.dirty && !moving && self.mode == Some(Mode::Open);
-            self.dirty = false;
+            self.only_moving = !self.dirty && !moving && (self.mode == Some(Mode::Open) || self.only_bars());
+            self.changed |= std::mem::take(&mut self.dirty);
             // (in step with the frame before, or waking up a little late adds up)
             let due = self.next_frame;
             self.next_frame = match every {
@@ -1669,12 +1720,35 @@ impl Island {
         };
         self.drawn = now;
         p.clear(damage);
-        self.paint(p);
+        self.paint(p, false);
         damage
+    }
+
+    /// Make the picture of the page as it will be, once.
+    fn keep_still(&mut self, p: &mut Painter) {
+        let changed = std::mem::take(&mut self.changed);
+        if !changed && self.still.as_ref().is_some_and(|s| s.page == self.page && s.scale == p.scale && (s.what.width(), s.what.height()) == (p.pm.width(), p.pm.height())) {
+            return;
+        }
+        let Some(mut what) = Pixmap::new(p.pm.width(), p.pm.height()) else { return };
+        let cur = std::mem::replace(&mut self.cur, self.target);
+        self.draw_open(&mut Painter::new(what.as_mut(), p.scale, p.text), 1.0);
+        self.cur = cur;
+        // (they belong to that picture)
+        self.under.clear();
+        self.still = Some(Still { page: self.page, scale: p.scale, what, hits: std::mem::take(&mut self.hits) });
     }
 
     /// Paint only what moves by itself on the page, when the page says where that is.
     fn draw_part(&mut self, p: &mut Painter) -> Option<(f32, f32, f32, f32)> {
+        if self.mode == Some(Mode::Live) {
+            // the pill has one colour behind them
+            let (x, y, w, h, _) = self.pill_rect();
+            let r = (x + w - 28.5, y + h / 2.0 - 8.0, 19.0, 16.0);
+            p.round_rect(r.0, r.1, r.2, r.3, 0.0, self.theme.pill, 1.0);
+            self.bars(p, x + w - BARS_END, y + h / 2.0 - 7.0, 14.0, 1.0, self.theme.good);
+            return Some(r);
+        }
         let (x, y, w, _, _) = self.pill_rect();
         let (_, _, f) = self.fitted(self.current());
         let (pw, ph) = self.current().size(&self.cx);
@@ -1736,7 +1810,7 @@ impl Island {
         } else {
             *part = Pixmap::new(w as u32, h as u32)?;
         }
-        self.paint(&mut Painter::part(part.as_mut(), (x0 as i32, y0 as i32), p.scale, p.text));
+        self.paint(&mut Painter::part(part.as_mut(), (x0 as i32, y0 as i32), p.scale, p.text), true);
         let to = p.pm.data_mut();
         for (i, row) in part.data().chunks_exact(w * 4).enumerate() {
             let at = ((y0 + i) * full + x0) * 4;
@@ -1746,7 +1820,7 @@ impl Island {
         Some((x0 as f32 / s, y0 as f32 / s, w as f32 / s, h as f32 / s))
     }
 
-    fn paint(&mut self, p: &mut Painter) {
+    fn paint(&mut self, p: &mut Painter, whole: bool) {
         self.hits.clear();
         if self.alpha <= 0.01 {
             return;
@@ -1797,6 +1871,13 @@ impl Island {
             p.round_rect(x, y, w, h, r, self.theme.pill, alpha);
         }
         let Some(content) = self.content else { return };
+        // while it grows: a picture of the page, made before anything has moved far
+        let grows = content == Mode::Open && self.mode == self.content && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5) && !whole;
+        if grows {
+            self.keep_still(p);
+        } else {
+            self.still = None;
+        }
         if a <= 0.02 {
             return;
         }
@@ -1808,7 +1889,14 @@ impl Island {
             Mode::Event => self.draw_event(p, x, y, w, h, a),
             Mode::Open => {
                 // the page has its final size at once: cut it off where the notch still grows
-                self.draw_open(p, a);
+                match &self.still {
+                    Some(s) => {
+                        self.hits.clone_from(&s.hits);
+                        let down = ((self.cur[3] - self.target[3]) * p.scale).round() as i32;
+                        p.lay(&s.what, (x, w, y + h), down, a);
+                    }
+                    None => self.draw_open(p, a),
+                }
                 if cut && open > 0.0 {
                     p.notch_shape(x, y, w, h, top_r, r, self.look(open, tint), NotchPart::Rim);
                 }
@@ -1951,7 +2039,7 @@ impl Island {
             p.text(&time, r, cy - 8.0, 10.5, true, th.alarm, a, None, Align::Right);
         } else {
             self.art(p, l - 2.0, cy - 9.0, 18.0, 5.0, a);
-            self.bars(p, r - 15.0, cy - 7.0, 14.0, a, th.good);
+            self.bars(p, x + w - BARS_END, cy - 7.0, 14.0, a, th.good);
         }
     }
 

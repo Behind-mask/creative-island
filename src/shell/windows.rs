@@ -1,0 +1,426 @@
+//! Windows: the windows a task bar would show, and the programs they belong to.
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use windows::core::{w, BOOL, GUID, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SHGetKnownFolderPath, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, PeekMessageW, PostMessageW, PostThreadMessageW, SetForegroundWindow, SetTimer, ShowWindowAsync,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_UNCLOAKED,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GW_OWNER, MSG, OBJID_WINDOW, PM_NOREMOVE,
+    SW_MINIMIZE, SW_RESTORE, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WM_QUIT, WM_TIMER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+
+use super::{in_order, Area, Art, Do, Program, State, Win, ICON};
+
+/// Many events come at once: look when they have been coming for so long (ms).
+const SETTLE: u32 = 60;
+
+/// The thread that waits for events; 0: not yet, 1: it is not to begin.
+#[derive(Clone, Default)]
+pub struct Stop(Arc<AtomicU32>);
+
+impl Stop {
+    pub fn now(&self) {
+        let thread = self.0.swap(1, Ordering::SeqCst);
+        if thread > 1 {
+            let _ = unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
+
+thread_local! {
+    /// Something has happened; the timer for the next look runs.
+    static NEWS: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "system" fn heard(_: HWINEVENTHOOK, event: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
+    // (the pointer, the caret and parts of windows are of no interest)
+    if object != OBJID_WINDOW.0 || child != 0 || h.is_invalid() {
+        return;
+    }
+    // things move all the time: only where the window in use goes
+    if event == EVENT_OBJECT_LOCATIONCHANGE && h != unsafe { GetForegroundWindow() } {
+        return;
+    }
+    if !NEWS.replace(true) {
+        unsafe { SetTimer(None, 0, SETTLE, None) };
+    }
+}
+
+struct Hooks(Vec<HWINEVENTHOOK>);
+
+impl Hooks {
+    fn new() -> Hooks {
+        let on = |from: u32, to: u32| unsafe { SetWinEventHook(from, to, None, Some(heard), 0, 0, WINEVENT_OUTOFCONTEXT) };
+        Hooks(vec![
+            on(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            on(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            on(EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY),
+            on(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
+            on(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            on(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ])
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        for h in self.0.iter().filter(|h| !h.is_invalid()) {
+            let _ = unsafe { UnhookWinEvent(*h) };
+        }
+    }
+}
+
+pub fn watch(stop: &Stop, tell: &mut dyn FnMut(State) -> bool) {
+    let mut m = MSG::default();
+    unsafe {
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE); // (from now on it can be sent messages)
+        if stop.0.compare_exchange(0, GetCurrentThreadId(), Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return;
+        }
+    }
+    let _hooks = Hooks::new();
+    let mut known = Known::default();
+    if !tell(known.look()) {
+        return;
+    }
+    // (the hooks are called while it waits here)
+    while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {
+        if m.message == WM_TIMER && m.hwnd.is_invalid() {
+            let _ = unsafe { KillTimer(None, m.wParam.0) };
+            NEWS.set(false);
+            if !tell(known.look()) {
+                return;
+            }
+        } else {
+            unsafe { DispatchMessageW(&m) };
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn look_once() -> State {
+    Known::default().look()
+}
+
+/// What was found out about programs already.
+#[derive(Default)]
+struct Known {
+    programs: HashMap<String, Program>,
+    order: Vec<String>,
+    /// Which program a window belongs to.
+    keys: HashMap<u64, String>,
+}
+
+impl Known {
+    fn look(&mut self) -> State {
+        let mut windows = Vec::new();
+        for h in in_order_of_height() {
+            let id = h.0 as u64;
+            if !self.keys.contains_key(&id) {
+                let Some(k) = key(h) else { continue };
+                self.keys.insert(id, k);
+            }
+            let program = self.keys[&id].clone();
+            windows.push(Win { id, program, minimised: unsafe { IsIconic(h) }.as_bool(), area: area(h).unwrap_or_default() });
+        }
+        // (the system gives a number again some day)
+        self.keys.retain(|id, _| windows.iter().any(|w| w.id == *id));
+        self.order = in_order(&self.order, &windows);
+        let programs = self.order.iter().map(|k| self.programs.entry(k.clone()).or_insert_with(|| describe(k)).clone()).collect();
+        let front = unsafe { GetForegroundWindow() }.0 as u64;
+        State { programs, front: windows.iter().any(|w| w.id == front).then_some(front), windows }
+    }
+}
+
+/// The windows the task bar would show, the topmost first.
+fn in_order_of_height() -> Vec<HWND> {
+    unsafe extern "system" fn one(h: HWND, all: LPARAM) -> BOOL {
+        // SAFETY: `all` is the list below, which outlives the call.
+        unsafe { &mut *(all.0 as *mut Vec<HWND>) }.push(h);
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    let _ = unsafe { EnumWindows(Some(one), LPARAM(&mut all as *mut _ as isize)) };
+    all.retain(|h| in_task_bar(*h));
+    all
+}
+
+/// Whether the task bar would show it.
+fn in_task_bar(h: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
+            return false;
+        }
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+        if style & WS_EX_APPWINDOW.0 == 0 && (owned || style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0) {
+            return false;
+        }
+        // ours is on the screen anyway
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == std::process::id() {
+            return false;
+        }
+        // on another desktop, or a program from the Store that sleeps
+        let mut hidden = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut c_void, 4);
+        let mut name = [0u16; 32];
+        let n = GetClassNameW(h, &mut name) as usize;
+        hidden == 0 && String::from_utf16_lossy(&name[..n]) != "Progman"
+    }
+}
+
+/// Its frame, without the shadow.
+fn area(h: HWND) -> Option<Area> {
+    let mut r = RECT::default();
+    unsafe { DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut c_void, size_of::<RECT>() as u32) }.ok()?;
+    Some(Area { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top })
+}
+
+/// "id:" and the name the shell knows the program by, or "file:" and where it is.
+fn key(h: HWND) -> Option<String> {
+    if let Some(id) = own_id(h).filter(known) {
+        return Some(format!("id:{id}"));
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    key_of(pid)
+}
+
+fn known(id: &String) -> bool {
+    !id.is_empty() && item(&crate::apps::shell_name(id)).is_some()
+}
+
+/// The same for a running program.
+fn key_of(pid: u32) -> Option<String> {
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut name = [0u16; 512];
+        let mut n = name.len() as u32;
+        let id = (GetApplicationUserModelId(p, &mut n, Some(PWSTR(name.as_mut_ptr()))).0 == 0)
+            .then(|| String::from_utf16_lossy(&name[..(n as usize).saturating_sub(1)]));
+        let file = file_of(p);
+        let _ = CloseHandle(p);
+        id.filter(known).map(|i| format!("id:{i}")).or(file.map(|f| format!("file:{f}")))
+    }
+}
+
+fn file_of(p: HANDLE) -> Option<String> {
+    let mut path = [0u16; 1024];
+    let mut n = path.len() as u32;
+    unsafe { QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut n) }.ok()?;
+    Some(String::from_utf16_lossy(&path[..n as usize]))
+}
+
+/// Programs that run with an icon beside the clock, but without a window: not those of `open`.
+/// Windows writes down who ever had such an icon; of these, the ones that run now.
+pub fn background(open: &[String]) -> Vec<Program> {
+    let had: HashSet<String> = had_an_icon().into_iter().map(|f| f.to_lowercase()).collect();
+    let short = |f: &str| f.rsplit('\\').next().unwrap_or_default().to_string();
+    let names: HashSet<String> = had.iter().map(|f| short(f)).collect();
+    let system = std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()).to_lowercase() + "\\";
+    let file = |pid: u32| unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let f = file_of(p);
+        let _ = CloseHandle(p);
+        Some(f?.to_lowercase())
+    };
+    // (a program may have one name for its windows and another one for itself)
+    let shown: HashSet<String> = in_order_of_height().into_iter().filter_map(|h| {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        file(pid)
+    }).collect();
+    let mut found: Vec<Program> = Vec::new();
+    for pid in running(&names) {
+        let Some(file) = file(pid) else { continue };
+        if !had.contains(&file) || shown.contains(&file) || file.starts_with(&system) || short(&file) == "creative-island.exe" {
+            continue;
+        }
+        if let Some(k) = key_of(pid).filter(|k| !open.contains(k) && !found.iter().any(|p| p.key == *k)) {
+            found.push(describe(&k));
+        }
+    }
+    found.sort_by_key(|p| p.name.to_lowercase());
+    found
+}
+
+/// The numbers of the running programs with one of these file names.
+fn running(names: &HashSet<String>) -> Vec<u32> {
+    let mut all = Vec::new();
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return all };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(list, &mut e).is_ok();
+        while more {
+            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            if e.th32ProcessID != std::process::id() && names.contains(&String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase()) {
+                all.push(e.th32ProcessID);
+            }
+            more = Process32NextW(list, &mut e).is_ok();
+        }
+        let _ = CloseHandle(list);
+    }
+    all
+}
+
+fn had_an_icon() -> Vec<String> {
+    let mut all = Vec::new();
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, w!(r"Control Panel\NotifyIconSettings"), None, KEY_READ, &mut key).is_err() {
+            return all; // Windows 10 has no such list
+        }
+        for i in 0.. {
+            let mut name = [0u16; 256];
+            let mut n = name.len() as u32;
+            if RegEnumKeyExW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None).is_err() {
+                break;
+            }
+            let mut file = [0u16; 1024];
+            let mut bytes = size_of_val(&file) as u32;
+            // (the name ends in a zero, as the call gives it)
+            let got = RegGetValueW(key, PCWSTR(name.as_ptr()), w!("ExecutablePath"), RRF_RT_REG_SZ, None, Some(file.as_mut_ptr() as *mut c_void), Some(&mut bytes));
+            if got.is_ok() {
+                all.push(in_full(&String::from_utf16_lossy(&file[..(bytes as usize / 2).saturating_sub(1)])));
+            }
+        }
+        let _ = RegCloseKey(key);
+    }
+    all
+}
+
+/// Some begin with the number of a folder Windows knows, instead of its place.
+fn in_full(file: &str) -> String {
+    let place = || {
+        let (id, rest) = file.strip_prefix('{')?.split_once('}')?;
+        let id = GUID::try_from(id).ok()?;
+        unsafe {
+            let dir = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None).ok()?;
+            let text = dir.to_string().ok();
+            CoTaskMemFree(Some(dir.0 as *const c_void));
+            Some(text? + rest)
+        }
+    };
+    place().unwrap_or_else(|| file.to_string())
+}
+
+pub fn open(key: &str) {
+    match key.split_once(':') {
+        Some(("id", id)) => crate::apps::open_id(id),
+        Some((_, file)) => crate::sys::open_file(std::path::Path::new(file)),
+        None => {}
+    }
+}
+
+/// The name a window gives itself for the task bar.
+fn own_id(h: HWND) -> Option<String> {
+    unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
+        let v = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        (!v.is_empty()).then(|| v.to_string())
+    }
+}
+
+fn item(name: &str) -> Option<IShellItem> {
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(name), None) }.ok()
+}
+
+pub fn describe(key: &str) -> Program {
+    let (from_shell, place) = match key.split_once(':') {
+        Some(("id", id)) => (true, crate::apps::shell_name(id)),
+        Some((_, file)) => (false, file.to_string()),
+        None => (false, String::new()),
+    };
+    let item = item(&place);
+    let shown = || {
+        let name = unsafe { item.as_ref()?.GetDisplayName(SIGDN_NORMALDISPLAY).ok()? };
+        let s = unsafe { name.to_string() }.ok();
+        unsafe { CoTaskMemFree(Some(name.0 as *const c_void)) };
+        s
+    };
+    let stem = || std::path::Path::new(&place).file_stem().map(|n| n.to_string_lossy().into_owned());
+    let name = if from_shell { shown() } else { description(&place).or_else(stem) };
+    let icon = item.as_ref().and_then(|i| crate::notify::icon_of(i, ICON as i32)).and_then(Art::new).map(Arc::new);
+    Program { key: key.into(), name: name.unwrap_or_else(|| stem().unwrap_or_default()), icon }
+}
+
+/// What a program file calls itself.
+fn description(file: &str) -> Option<String> {
+    let name = HSTRING::from(file);
+    unsafe {
+        let n = GetFileVersionInfoSizeW(&name, None);
+        if n == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; n as usize];
+        GetFileVersionInfoW(&name, None, n, data.as_mut_ptr() as *mut c_void).ok()?;
+        let ask = |what: &str| -> Option<(*const c_void, u32)> {
+            let (mut at, mut len) = (std::ptr::null_mut(), 0);
+            let what = HSTRING::from(what);
+            (VerQueryValueW(data.as_ptr() as *const c_void, PCWSTR(what.as_ptr()), &mut at, &mut len).as_bool() && len > 0).then_some((at as *const c_void, len))
+        };
+        let (langs, bytes) = ask(r"\VarFileInfo\Translation")?;
+        if bytes < 4 {
+            return None;
+        }
+        // SAFETY: `langs` points into `data`, at `bytes` bytes of pairs of numbers.
+        let (lang, page) = (std::ptr::read_unaligned(langs as *const u16), std::ptr::read_unaligned((langs as *const u16).add(1)));
+        let (text, len) = ask(&format!(r"\StringFileInfo\{lang:04x}{page:04x}\FileDescription"))?;
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(text as *const u16, len as usize));
+        Some(text.trim_end_matches('\0').trim().to_string()).filter(|t| !t.is_empty())
+    }
+}
+
+pub fn act(d: Do) {
+    unsafe {
+        match d {
+            Do::Show(id) => {
+                let h = HWND(id as *mut _);
+                if IsIconic(h).as_bool() {
+                    let _ = ShowWindowAsync(h, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(h);
+            }
+            Do::Minimise(id) => {
+                let _ = ShowWindowAsync(HWND(id as *mut _), SW_MINIMIZE);
+            }
+            Do::Close(id) => {
+                let _ = PostMessageW(Some(HWND(id as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn folders_with_a_number() {
+    assert!(in_full(r"{6D809377-6AF0-444B-8957-A3773F02200E}\x\y.exe").to_lowercase().ends_with(r"program files\x\y.exe"));
+    assert_eq!(in_full(r"C:\a\b.exe"), r"C:\a\b.exe");
+    assert_eq!(in_full(r"{nothing}\b.exe"), r"{nothing}\b.exe");
+}

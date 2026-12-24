@@ -54,6 +54,12 @@ pub struct Settings {
     pub theme: String,
     /// Gap in points between the top of the screen and the pill. 0: it hangs from the edge.
     pub top_gap: f32,
+    /// Show the open programs at the bottom of the screen.
+    pub dock: bool,
+    /// The programs that are always in it, in their order. The Dock's menu changes them.
+    pub dock_pins: Vec<String>,
+    /// ... with a folder of those that run without a window (Windows).
+    pub dock_background: bool,
     /// Hide the pill while a program is full screen.
     pub hide_in_fullscreen: bool,
     /// Play a sound when the timer ends.
@@ -160,6 +166,9 @@ impl Default for Settings {
             glances: true,
             theme: "dark".into(),
             top_gap: 0.0,
+            dock: false,
+            dock_pins: Vec::new(),
+            dock_background: false,
             hide_in_fullscreen: true,
             timer_sound: true,
             open_on: "hover".into(),

@@ -1,0 +1,121 @@
+//! Where the Dock's icons are. In points, along the Dock, from its middle at rest.
+
+/// An icon at rest, the gap between two, and between the first or last one and the edge.
+pub const ICON: f32 = 46.0;
+pub const GAP: f32 = 8.0;
+pub const EDGE: f32 = 10.0;
+/// How much larger the icon under the pointer gets.
+pub const GROWS: f32 = 0.6;
+/// Icons this far from the pointer grow, too.
+const REACH: f32 = 2.6 * (ICON + GAP);
+
+/// A place on the Dock: its middle and its icon's size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub x: f32,
+    pub size: f32,
+}
+
+/// `rooms`: how much room each icon has, from 0 (it comes or goes) to 1. `pointer`: where it is,
+/// and how far the icons have grown for it (0 to 1). Returns the icons, and the Dock's two ends.
+///
+/// What is under the pointer stays there while the rest makes way, so it never runs away from it.
+pub fn spots(rooms: &[f32], pointer: Option<(f32, f32)>) -> (Vec<Spot>, (f32, f32)) {
+    const CELL: f32 = ICON + GAP;
+    let all: f32 = rooms.iter().sum::<f32>() * CELL;
+    let (from, to) = (-all / 2.0, all / 2.0);
+    let (at, grown) = pointer.map_or((0.0, 0.0), |(x, g)| (x.clamp(from, to), g.clamp(0.0, 1.0)));
+    let mut x = from;
+    // (each cell's width now, and how much of that is left of the pointer)
+    let (mut cells, mut before) = (Vec::with_capacity(rooms.len()), 0.0);
+    for room in rooms {
+        let w = room * CELL;
+        let far = ((x + w / 2.0 - at) / REACH).clamp(-1.0, 1.0);
+        let k = 1.0 + GROWS * grown * (far * std::f32::consts::FRAC_PI_2).cos().powi(2);
+        if w > 0.0 {
+            before += ((at - x) / w).clamp(0.0, 1.0) * w * k;
+        }
+        cells.push((w * k, room * ICON * k));
+        x += w;
+    }
+    let start = at - before;
+    let mut x = start;
+    let icons = cells.iter().map(|(w, size)| {
+        x += w;
+        Spot { x: x - w / 2.0, size: *size }
+    }).collect();
+    (icons, (start - EDGE + GAP / 2.0, x + EDGE - GAP / 2.0))
+}
+
+/// The widest that `n` icons ever get, from end to end.
+pub fn widest(n: usize) -> f32 {
+    // (a pointer at one end pushes everything to the other side)
+    let rooms = vec![1.0; n];
+    let all = n as f32 * (ICON + GAP);
+    (0..=n * 4).map(|i| spots(&rooms, Some((-all / 2.0 + all * i as f32 / (n * 4).max(1) as f32, 1.0))).1)
+        .map(|(a, b)| a.abs().max(b.abs()) * 2.0).fold(0.0, f32::max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn places() -> impl Iterator<Item = (usize, f32)> {
+        (1..=14).flat_map(|n| (0..=60).map(move |i| (n, (i as f32 / 60.0 - 0.5) * (n as f32 * 54.0 + 40.0))))
+    }
+
+    #[test]
+    fn icons_never_overlap() {
+        for (n, x) in places() {
+            for grown in [0.0, 0.3, 1.0] {
+                let (all, (from, to)) = spots(&vec![1.0; n], Some((x, grown)));
+                for p in all.windows(2) {
+                    assert!(p[1].x - p[1].size / 2.0 - (p[0].x + p[0].size / 2.0) >= GAP - 0.01, "{n} icons, {x}");
+                }
+                assert!(all[0].x - all[0].size / 2.0 >= from + EDGE - 0.01 && all[n - 1].x + all[n - 1].size / 2.0 <= to - EDGE + 0.01);
+                assert!(to - from <= widest(n) + 0.1 && from.abs().max(to.abs()) <= widest(n) / 2.0 + 0.5, "{n} icons, {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_under_the_pointer_stays_there() {
+        for (n, x) in places().filter(|(n, x)| x.abs() < *n as f32 * 27.0 - 1.0) {
+            let which = |grown| {
+                let (all, _) = spots(&vec![1.0; n], Some((x, grown)));
+                (0..n).min_by(|a, b| {
+                    let far = |i: &usize| (all[*i].x - x).abs() / all[*i].size;
+                    far(a).total_cmp(&far(b))
+                })
+            };
+            // (between two icons it may be either)
+            let edge = ((x + n as f32 * 27.0) / 54.0).fract();
+            if (0.03..0.97).contains(&edge) {
+                assert_eq!([which(0.0), which(0.5)], [which(1.0); 2], "{n} icons, {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn moves_smoothly_and_rests_in_the_middle() {
+        let (rest, (a, b)) = spots(&[1.0; 5], None);
+        assert!((a + b).abs() < 0.01 && rest[2].x.abs() < 0.01 && rest.iter().all(|s| s.size == ICON));
+        // a small step of the pointer never makes a jump
+        let mut last: Option<Vec<Spot>> = None;
+        for i in 0..1000 {
+            let (now, _) = spots(&[1.0; 9], Some((i as f32 * 0.7 - 350.0, 1.0)));
+            if let Some(l) = &last {
+                assert!(l.iter().zip(&now).all(|(a, b)| (a.x - b.x).abs() < 2.0 && (a.size - b.size).abs() < 2.0), "step {i}");
+            }
+            last = Some(now);
+        }
+        // the largest is under the pointer
+        let (all, _) = spots(&[1.0; 7], Some((0.0, 1.0)));
+        assert!((all[3].size - ICON * (1.0 + GROWS)).abs() < 0.01 && all[3].x.abs() < 0.01);
+        assert!(all[2].size > all[1].size && all[1].size > all[0].size);
+        // one without room yet takes none
+        let (all, (a, b)) = spots(&[1.0, 0.0, 1.0], None);
+        assert_eq!((all.len(), all[1].size), (3, 0.0));
+        assert!((b - a - (spots(&[1.0; 2], None).1.1 * 2.0)).abs() < 0.01);
+    }
+}

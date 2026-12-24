@@ -563,6 +563,137 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Lay a picture as large as this one over it, `down` pixels lower and with the opacity `a`: the
+    /// part from `x` on, `w` wide and as far down as `bottom` (points).
+    pub fn lay(&mut self, img: &Pixmap, (x, w, bottom): (f32, f32, f32), down: i32, a: f32) {
+        let (pw, ph) = (self.pm.width() as usize, self.pm.height() as usize);
+        let a = (a.clamp(0.0, 1.0) * 256.0) as u32;
+        if a == 0 || (img.width() as usize, img.height() as usize) != (pw, ph) {
+            return;
+        }
+        let side = |v: f32| ((v * self.scale).max(0.0) as usize).min(pw);
+        let (from, to) = (side(x), side(x + w).max(side(x)));
+        let last = ((bottom * self.scale).ceil().max(0.0) as usize).min(ph);
+        let data = self.pm.data_mut();
+        for row in 0..last {
+            let Some(there) = row.checked_add_signed(-down as isize).filter(|r| *r < ph) else { continue };
+            let under = &mut data[(row * pw + from) * 4..(row * pw + to) * 4];
+            let over = &img.data()[(there * pw + from) * 4..(there * pw + to) * 4];
+            for (d, s) in under.chunks_exact_mut(4).zip(over.chunks_exact(4)) {
+                let c = u32::from_ne_bytes([s[0], s[1], s[2], s[3]]);
+                if c == 0 {
+                    continue;
+                }
+                let c = mix(0, c, a);
+                let below = u32::from_ne_bytes([d[0], d[1], d[2], d[3]]);
+                // (never more than 255 in all, so nothing runs over)
+                d.copy_from_slice(&(c + mix(0, below, 255 - c.to_ne_bytes()[3] as u32)).to_ne_bytes());
+            }
+        }
+    }
+
+    /// The Dock's plate: a rounded rectangle from `top` to `bottom`, with a thin edge and a soft
+    /// shadow, where nothing has been drawn yet. Whole rows are filled at once, so it takes a
+    /// fraction of the time of the shapes it is made of. It does not look at clips.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plate(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, (top, bottom): (Rgb, Rgb), a: f32, (edge, edge_a): (Rgb, f32)) {
+        const SHADOW: f32 = 4.0;
+        let s = self.scale;
+        let (x0, y0) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32);
+        let (w, h, r, soft, line) = (w * s, h * s, (r * s).min(w * s / 2.0).min(h * s / 2.0), SHADOW * s, 0.75 * s);
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let number = |c: [f32; 4]| u32::from_ne_bytes(c.map(|v| (v * 255.0 + 0.5) as u8));
+        let over = |c: Rgb, a: f32, on: [f32; 4]| [c.0 * a + on[0] * (1.0 - a), c.1 * a + on[1] * (1.0 - a), c.2 * a + on[2] * (1.0 - a), a + on[3] * (1.0 - a)];
+        // one pixel, `d` pixels outside the edge (inside: less than 0)
+        let pixel = |d: f32, fill: Rgb| {
+            let inside = (0.5 - d).clamp(0.0, 1.0);
+            let shade = if d > 0.0 { 0.13 * (1.0 - d / soft).max(0.0).powi(2) } else { 0.13 };
+            let deep = (0.5 - d - line).clamp(0.0, 1.0);
+            let below = [0.0, 0.0, 0.0, shade * (1.0 - inside)];
+            // (the edge shines through where it is thin)
+            number(over(fill, a * inside, over(edge, edge_a * inside * (1.0 - deep), below)))
+        };
+        let (left, right) = (((x0 - soft).floor() as i32).max(0), ((x0 + w + soft).ceil() as i32).min(pw));
+        // (between these a row has one colour)
+        let (from, to) = (((x0 + r + 1.0).ceil() as i32).clamp(left, right), ((x0 + w - r - 1.0).floor() as i32).clamp(left, right));
+        let to = to.max(from);
+        let data = self.pm.data_mut();
+        for py in ((y0 - soft).floor() as i32).max(0)..((y0 + h + soft).ceil() as i32).min(ph) {
+            let cy = py as f32 + 0.5 - y0;
+            let k = (cy / h).clamp(0.0, 1.0);
+            let fill = (top.0 + (bottom.0 - top.0) * k, top.1 + (bottom.1 - top.1) * k, top.2 + (bottom.2 - top.2) * k);
+            let qy = (cy - h / 2.0).abs() - h / 2.0 + r;
+            let far = |px: i32| {
+                let qx = (px as f32 + 0.5 - x0 - w / 2.0).abs() - w / 2.0 + r;
+                (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
+            };
+            let row = &mut data[(py * pw) as usize * 4..((py + 1) * pw) as usize * 4];
+            let mut put = |px: i32, c: u32| row[px as usize * 4..px as usize * 4 + 4].copy_from_slice(&c.to_ne_bytes());
+            for px in (left..from).chain(to..right) {
+                put(px, pixel(far(px), fill));
+            }
+            if to > from {
+                let c = pixel(qy - r, fill).to_ne_bytes();
+                row[from as usize * 4..to as usize * 4].chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&c));
+            }
+        }
+    }
+
+    /// A picture with see-through parts (an icon), upright, `size` wide. It is made of whole
+    /// numbers, which takes a fraction of the time of `picture`.
+    pub fn sticker(&mut self, img: &Pixmap, x: f32, y: f32, size: f32, a: f32) {
+        const ONE: f32 = 65536.0;
+        let (iw, ih) = (img.width() as i32, img.height() as i32);
+        let side = size * self.scale;
+        let a = (a.clamp(0.0, 1.0) * 256.0) as u32;
+        if a == 0 || side < 1.0 {
+            return;
+        }
+        // (its longer side fills the place, the other one is in the middle)
+        let k = iw.max(ih) as f32 / side;
+        let left = x * self.scale - self.origin.0 as f32 + (side - iw as f32 / k) / 2.0;
+        let top = y * self.scale - self.origin.1 as f32 + (side - ih as f32 / k) / 2.0;
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let reach = |from: f32, n: i32, most: i32| {
+            ((from - 1.0).floor() as i32).max(0)..((from + n as f32 / k + 1.0).ceil() as i32).min(most)
+        };
+        let at = |i: i32, from: f32| (((i as f32 + 0.5 - from) * k - 0.5) * ONE).floor() as i32;
+        let data = img.data();
+        // (nothing beside it: that makes its edges soft)
+        let from = |x: i32, y: i32| {
+            if x < 0 || y < 0 || x >= iw || y >= ih {
+                return 0;
+            }
+            let i = (y * iw + x) as usize * 4;
+            u32::from_ne_bytes(data[i..i + 4].try_into().expect("four bytes"))
+        };
+        let clip = self.clips.last().map(|m| m.data());
+        let to = self.pm.data_mut();
+        for py in reach(top, ih, ph) {
+            let sy = at(py, top);
+            let (iy, wy) = (sy >> 16, (sy >> 8 & 255) as u32);
+            for px in reach(left, iw, pw) {
+                let sx = at(px, left);
+                let (ix, wx) = (sx >> 16, (sx >> 8 & 255) as u32);
+                let mut c = mix(mix(from(ix, iy), from(ix + 1, iy), wx), mix(from(ix, iy + 1), from(ix + 1, iy + 1), wx), wy);
+                let i = (py * pw + px) as usize;
+                let a = clip.map_or(a, |m| a * m[i] as u32 / 255);
+                if a < 256 {
+                    c = mix(0, c, a);
+                }
+                let alpha = c.to_ne_bytes()[3] as u32;
+                if alpha == 0 {
+                    continue;
+                }
+                let to = &mut to[i * 4..i * 4 + 4];
+                if alpha < 255 {
+                    c += mix(0, u32::from_ne_bytes((&*to).try_into().expect("four bytes")), 255 - alpha);
+                }
+                to.copy_from_slice(&c.to_ne_bytes());
+            }
+        }
+    }
+
     /// One line of text with its top at y; `size` in points. Returns its width.
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, s: &str, x: f32, y: f32, size: f32, bold: bool, rgb: Rgb, a: f32,

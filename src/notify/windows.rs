@@ -31,6 +31,7 @@ pub struct Watch(Arc<AtomicBool>);
 impl Drop for Watch {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
+        crate::platform::toast::replace(false);
     }
 }
 
@@ -45,18 +46,43 @@ pub fn start(mut teller: Teller) -> Watch {
             Ok(l) => l,
             Err(why) => return drop(teller.tx.send_event(AppEvent::Notify(Err(why)))),
         };
+        // the pill shows them, so Windows need not
+        let guarded = match crate::platform::guard::ensure() {
+            _ if over.load(Ordering::Relaxed) => return,
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("creative-island: Windows' own notifications stay: {e}");
+                false
+            }
+        };
+        crate::platform::toast::replace(guarded);
+        let mut popup = crate::platform::toast::Popup::default();
         // what is there already is not news
         let mut known: Option<HashSet<u32>> = None;
         let (mut file, mut looked) = (None, None::<Instant>);
         while !over.load(Ordering::Relaxed) {
+            popup.look();
             let now = changed();
             if now != file || looked.is_none_or(|t| t.elapsed() >= LOOK_ANYWAY) {
                 // (it may be written once more while we look: `now` is from before)
                 (file, looked) = (now, Some(Instant::now()));
-                if let Some(all) = look(&listener) {
+                let all = look(&listener);
+                // (it may have been forbidden meanwhile: then Windows' own popup is needed again)
+                if !over.load(Ordering::Relaxed) && guarded {
+                    crate::platform::toast::replace(all.is_some());
+                }
+                if let Some(all) = all {
                     for n in fresh(&mut known, all.into_iter().map(|n| (n.Id().unwrap_or(0), n)).collect()) {
-                        if over.load(Ordering::Relaxed) || read(&n).is_some_and(|n| !teller.tell(n)) {
+                        if over.load(Ordering::Relaxed) {
                             return;
+                        }
+                        match read(&n) {
+                            Some(n) => {
+                                if !teller.tell(n) {
+                                    return;
+                                }
+                            }
+                            None => popup.let_through(),
                         }
                     }
                 }
@@ -118,7 +144,7 @@ fn read(n: &UserNotification) -> Option<Note> {
     let id = app.and_then(|a| a.AppUserModelId().ok()).map(|s| s.to_string_lossy()).unwrap_or_default();
     // (what the shell does not know can't be opened, either)
     if let Some(item) = (!id.is_empty()).then(|| item(&id)).flatten() {
-        note.art = picture(&item).map(Arc::new);
+        note.art = icon_of(&item, 64).map(Arc::new);
         note.open = Some(id);
     }
     Some(note)
@@ -129,9 +155,10 @@ fn item(id: &str) -> Option<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(crate::apps::shell_name(id)), None) }.ok()
 }
 
-fn picture(item: &IShellItem) -> Option<Pixmap> {
+/// The icon of something the shell knows, at least `size` pixels wide where there is one.
+pub fn icon_of(item: &IShellItem, size: i32) -> Option<Pixmap> {
     let make: IShellItemImageFactory = item.cast().ok()?;
-    let bitmap = unsafe { make.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) }.ok()?;
+    let bitmap = unsafe { make.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) }.ok()?;
     let out = pixels(bitmap);
     unsafe {
         let _ = DeleteObject(bitmap.into());
