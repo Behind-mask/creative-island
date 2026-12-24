@@ -228,9 +228,10 @@ impl Dock {
             let title = known.iter().find(|c| c.id == w.id).map(|c| c.title.clone()).unwrap_or_default();
             Card { id: w.id, title, minimised: w.minimised }
         }).collect();
+        all.sort_by_key(|c| (c.minimised, c.id));
+        all.truncate((((self.room - 60.0 - AROUND) / (CARD.0 + AROUND)) as usize).max(1));
         // (always in the same order: whichever is in front changes all the time)
         all.sort_by_key(|c| c.id);
-        all.truncate((((self.room - 60.0 - AROUND) / (CARD.0 + AROUND)) as usize).max(1));
         self.untitled = all.iter().any(|c| c.title.is_empty());
         self.cards = all;
         if self.cards.is_empty() {
@@ -539,8 +540,8 @@ impl Dock {
         }
         self.dirty |= self.pointer != on;
         self.pointer = on;
-        // (under the pointer in the panel the icons below rest)
-        self.above = on.is_some_and(|(x, y)| y < self.high() - BELOW - HEIGHT && self.at_panel(x, y));
+        // (under the pointer in the panel the icons below rest; one that reaches up there is still an icon)
+        self.above = on.is_some_and(|(x, y)| y < self.high() - BELOW - HEIGHT && self.at_panel(x, y) && self.icon_at(x, y).is_none());
         if let Some((x, _)) = on.filter(|_| !self.above) {
             self.along = x - self.window_size().0 / 2.0;
             self.drag();
@@ -549,14 +550,16 @@ impl Dock {
 
     /// Move the held icon to where the pointer is.
     fn drag(&mut self) {
-        let Some((key, from)) = &self.pressed else { return };
+        let Some((key, from)) = self.pressed.clone() else { return };
+        let Some(at) = self.entries.iter().position(|e| e.program.key == key && !e.is_folder()) else { return };
         if self.dragged.is_none() {
-            if (self.along - from).abs() < DRAG || self.panel != Panel::None || key == FOLDER {
+            // (a preview opens by itself: it makes way; what was opened with a click stays)
+            if (self.along - from).abs() < DRAG || !matches!(self.panel, Panel::None | Panel::Preview(_)) {
                 return;
             }
+            self.set_panel(Panel::None);
             self.dragged = Some(self.pins());
         }
-        let Some(at) = self.entries.iter().position(|e| e.program.key == *key) else { return };
         // (what is under the pointer is what would be there at rest)
         let last = self.entries.iter().filter(|e| !e.is_folder()).count() - 1;
         let first = -(self.entries.len() as f32) * (ICON + GAP) / 2.0;
@@ -1231,6 +1234,39 @@ mod tests {
         r.d.set_previews(false, 1280.0);
         r.point(0);
         assert!(r.ms(2000).wake.is_none() && r.d.panel == Panel::None);
+        // an icon can be dragged also while its windows are shown
+        let mut r = Run::new(three());
+        r.d.set_previews(true, 1280.0);
+        r.point(0);
+        r.ms(300);
+        assert_eq!(r.d.panel, Panel::Preview("c".into()));
+        let x = r.d.pointer.unwrap().0; // (the window is wider now)
+        r.d.press();
+        for i in 1..=20 {
+            r.d.set_pointer(Some((x + 2.0 * (ICON + GAP) * i as f32 / 20.0, r.d.high() - BELOW - HEIGHT / 2.0)), r.t);
+            r.ms(20);
+        }
+        assert_eq!((r.d.release(), r.d.panel.clone(), keys(&r)), (None, Panel::None, vec!["b", "a", "c"]));
+        // the pointer rests on the part of a grown icon that is above the Dock: its windows stay
+        let mut r = Run::new(three());
+        r.d.set_previews(true, 1280.0);
+        r.point(1);
+        let up = |r: &Run| r.d.high() - BELOW - HEIGHT - 8.0;
+        let at = |r: &Run| (r.d.pointer.unwrap().0, up(r));
+        r.d.set_pointer(Some(at(&r)), r.t);
+        for _ in 0..20 {
+            r.ms(100);
+            let p = at(&r);
+            r.d.set_pointer(Some(p), r.t);
+            assert!(r.d.pointer.is_some(), "still on the icon");
+        }
+        assert_eq!(r.d.panel, Panel::Preview("b".into()));
+        // when there are too many, those that were put away are left out first
+        let mut r = Run::new(state((1..=30).map(|i| win(i, "a", i <= 20)).collect(), None));
+        r.d.set_previews(true, 1280.0);
+        r.point(0);
+        r.ms(300);
+        assert!((21..=30).all(|i| r.d.cards.iter().any(|c| c.id == i)), "{:?}", r.d.cards);
         // more windows than there is room for: narrower ones, and never wider than the screen
         for (n, room) in [(5, 1280.0), (9, 1280.0), (40, 1280.0), (40, 640.0)] {
             let mut r = Run::new(state((1..=n).map(|i| win(i, "a", false)).collect(), None));

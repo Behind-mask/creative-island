@@ -103,6 +103,9 @@ impl App {
         if !ask.is_empty() {
             d.dock.set_titles(&ask.into_iter().map(|id| (id, shell::title(id))).collect::<Vec<_>>());
         }
+        // (before the window changes: a picture stays where it is on it)
+        let keep = d.dock.pictures();
+        d.pictures.retain(|(id, _)| keep.iter().any(|(i, _)| i == id));
         let at = place(&d.dock); // (it may have become wider)
         let id = d.id;
         let areas = d.dock.click_areas();
@@ -130,11 +133,10 @@ impl App {
         [wake, step.wake].into_iter().flatten().min()
     }
 
-    /// The live pictures of the windows in the preview: new ones, others' places, and none too many.
+    /// The live pictures of the windows in the preview: new ones, and the places of all.
     fn show_pictures(&mut self, scale: f64) {
         let Some(d) = &mut self.dock else { return };
         let all = d.dock.pictures();
-        d.pictures.retain(|(id, _)| all.iter().any(|(i, _)| i == id));
         let Some(w) = self.surfaces.get(&d.id) else { return };
         let px = |v: f32| (v as f64 * scale).round() as i32;
         for (id, r) in all {
