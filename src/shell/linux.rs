@@ -11,6 +11,7 @@ use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, EventMask, Window,
 };
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 
 use super::{in_order, Area, Art, Do, Program, State, Win, ICON};
 
@@ -142,14 +143,19 @@ impl X {
     fn ask(&self, w: Window, what: &str, data: [u32; 5]) {
         let m = ClientMessageEvent::new(32, w, self.names[what], data);
         let _ = self.conn.send_event(false, self.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, m);
-        let _ = self.conn.flush();
+        // (wait until it has arrived: the connection closes next, and what is still under way is lost)
+        let _ = self.conn.sync();
     }
+}
+
+/// Its .desktop file: named like the class, but often without its capitals.
+fn entry(class: &str) -> Option<crate::apps::App> {
+    [class.to_string(), class.to_lowercase()].iter().find_map(|id| crate::apps::by_id(id))
 }
 
 /// What its .desktop file calls it, or its class with a capital.
 fn name(class: &str) -> String {
-    let file = [class.to_string(), class.to_lowercase()].iter().find_map(|id| crate::apps::by_id(id));
-    file.map(|a| a.name).unwrap_or_else(|| {
+    entry(class).map(|a| a.name).unwrap_or_else(|| {
         let mut c = class.chars();
         c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
     })
@@ -199,7 +205,9 @@ pub fn background(_open: &[String]) -> Vec<Program> {
 }
 
 pub fn open(key: &str) {
-    crate::apps::open_id(key);
+    if let Some(Err(e)) = entry(key).map(|a| crate::apps::open(&a)) {
+        eprintln!("creative-island: could not open {key}: {e}");
+    }
 }
 
 pub fn act(d: Do) {
