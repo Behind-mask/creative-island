@@ -16,7 +16,7 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
-use x11rb::properties::WmHints;
+use x11rb::properties::{WmHints, WmSizeHints, WmSizeHintsSpecification};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -129,6 +129,14 @@ pub fn prepare_window(window: &Window, kind: Kind) {
     if let Some(mut h) = WmHints::get(&x.conn, id).ok().and_then(|c| c.reply().ok()).map(|h| h.unwrap_or_default()) {
         h.input = Some(false);
         let _ = h.set(&x.conn, id);
+    }
+    // it has the place we give it: without this, a window manager looks for one itself every time
+    // the window shows
+    if let Some(mut h) = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).map(|h| h.unwrap_or_default()) {
+        if h.position.is_none() {
+            h.position = Some((WmSizeHintsSpecification::UserSpecified, 0, 0)); // (only that there is one counts)
+            let _ = h.set_normal_hints(&x.conn, id);
+        }
     }
     // a new size leaves the picture where it was: in the middle, at the top
     let _ = x.conn.change_window_attributes(id, &ChangeWindowAttributesAux::new().bit_gravity(Gravity::NORTH));
