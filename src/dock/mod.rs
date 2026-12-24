@@ -310,6 +310,10 @@ pub struct Dock {
     above: bool,
     /// What the program whose menu is open offers.
     jumps: Vec<Jump>,
+    /// Where the open menu ends, from the middle of the Dock, when it became longer: what one was
+    /// about to choose stays under the pointer. Where that can't be, clicks wait until it moves.
+    menu_end: Option<f32>,
+    shifted: bool,
     /// Files are held over the Dock.
     files: bool,
     /// What is in the folder, once that is known.
@@ -641,7 +645,12 @@ impl Dock {
                 some.push(j);
             }
         }
-        self.resize(|d| d.jumps = some);
+        let half = self.size().0 / 2.0;
+        let end = self.panel_place().map(|r| r.x + r.w - half);
+        let under = |d: &Dock| d.pointer.and_then(|(x, y)| d.key_at(x, y));
+        let before = under(self);
+        self.resize(|d| (d.jumps, d.menu_end) = (some, end));
+        self.shifted = under(self) != before;
     }
 
     /// Files are held over the Dock at this place, or no longer.
@@ -671,7 +680,7 @@ impl Dock {
 
     fn set_panel(&mut self, p: Panel) {
         if self.panel != p {
-            self.resize(|d| (d.panel, d.jumps) = (p, Vec::new()));
+            self.resize(|d| (d.panel, d.jumps, d.menu_end, d.shifted) = (p, Vec::new(), None, false));
         }
     }
 
@@ -781,7 +790,8 @@ impl Dock {
             Some(k) => spots(&rooms, None).0[self.entries.iter().position(|e| e.program.key == k)?].x,
             None => self.menu_at,
         };
-        let x = (all / 2.0 + from - w / 2.0).clamp(6.0, (all - w - 6.0).max(6.0));
+        let from = self.menu_end.filter(|_| self.edge.stands()).map_or(from - w / 2.0, |end| end - w);
+        let x = (all / 2.0 + from).clamp(6.0, (all - w - 6.0).max(6.0));
         Some(Rect::new(x, self.high() - UNDER - h, w, h))
     }
 
@@ -886,6 +896,7 @@ impl Dock {
             self.left = Some(now);
         }
         self.dirty |= self.pointer != on;
+        self.shifted &= self.pointer == on;
         self.pointer = on;
         // (under the pointer in the panel the icons below rest; one that reaches up there is still an icon)
         self.above = on.is_some_and(|(x, y)| y < self.high() - BELOW - HEIGHT && self.at_panel(x, y) && self.icon_at(x, y).is_none());
@@ -899,7 +910,8 @@ impl Dock {
     fn drag_out(&mut self, at: Option<(f32, f32)>) -> Option<()> {
         let ((x, y), Panel::Group(group)) = (at?, self.panel.clone()) else { return None };
         let key = self.pressed.as_ref()?.0.strip_prefix(INSIDE)?.to_string();
-        if self.at_panel(x, y) {
+        // (also towards the Dock: there is some room between them)
+        if self.panel_place()?.contains(x, y) {
             return None;
         }
         let before = self.pins();
@@ -973,7 +985,7 @@ impl Dock {
     pub fn press(&mut self) {
         self.rests = None;
         (self.dragged, self.onto, self.joins) = (None, None, false); // (a release may have been lost)
-        self.pressed = self.pointer.and_then(|(x, y)| self.key_at(x, y)).map(|k| (k, self.along));
+        self.pressed = self.pointer.filter(|_| !self.shifted).and_then(|(x, y)| self.key_at(x, y)).map(|k| (k, self.along));
     }
 
     /// Let go: a click, when it is still the same thing, or the end of moving an icon.
@@ -1173,6 +1185,9 @@ impl Dock {
         // (a name may reach beyond the first or last icon)
         let name = if self.edge.stands() { 60.0 } else { NAME_W / self.zoom };
         let need = (layout::widest(self.entries.len()) - ICON + if self.panel != Panel::None { self.panel_room().0.max(name) + 20.0 } else { name + 8.0 }).ceil();
+        // (a menu that became longer reaches further on one side)
+        let longer = self.menu_end.filter(|_| self.edge.stands()).map_or(0.0, |end| 2.0 * (self.panel_room().0 - end).max(end) + 14.0);
+        let need = need.max(longer.ceil());
         // (never wider than the screen; the panel then moves a little to the side)
         let room = if self.edge.stands() { self.room.1 } else { self.room.0 } / self.zoom;
         let need = need.min(room.max(layout::widest(self.entries.len()) + 24.0));
@@ -1755,6 +1770,14 @@ mod tests {
         r.d.set_pointer(Some(middle(&r, 1.0)), r.t);
         r.ms(50);
         assert_eq!((r.d.release(), pins(&r)), (Some(Act::Pins), "group:y|a x".into()));
+        // ... also straight down
+        let at = inside(&mut r, 1);
+        r.d.set_pointer(Some((at.0, r.d.high() - UNDER + 4.0)), r.t);
+        assert!(r.d.dragged.is_some());
+        r.d.release();
+        r.ms(300);
+        r.d.set_pins(&["group:y|a", "x"].map(String::from), &known);
+        r.ms(600);
         // the same after a restart
         let mut new = Run::new(three());
         new.d.set_pins(&r.d.pins(), &known);
@@ -1867,6 +1890,33 @@ mod tests {
         assert_eq!(click(&mut r, 0), None);
         assert_eq!(click(&mut r, 8), Some(Act::Jump(all[9].clone())));
         assert_eq!((r.d.panel.clone(), r.d.jumps.len()), (Panel::None, 0));
+        // at the sides, too, what was under the pointer stays there
+        for edge in [Edge::Left, Edge::Right] {
+            let mut r = Run::new(three());
+            r.d.set_place(edge, 1.0, Hide::Smart, (1280.0, 800.0), SCREEN);
+            r.ms(600);
+            let p = centre(&r, edge, 1);
+            r.d.set_pointer(Some(p), r.t);
+            r.ms(300);
+            r.d.menu();
+            r.ms(200);
+            let l = Dock::line(r.d.panel().unwrap(), 2);
+            r.d.set_pointer(Some((l.x + 9.0, l.y + 9.0)), r.t);
+            r.ms(50);
+            let (what, was) = (r.d.items()[2], r.d.pointer.unwrap());
+            r.d.set_jumps("b", all.clone());
+            r.ms(300);
+            let (x, y) = r.d.pointer.unwrap();
+            assert_eq!(r.d.items()[r.d.part_at(x, y).unwrap()], what, "{edge:?} {was:?} {:?}", r.d.pointer);
+            // (no room there: a click has to wait for the pointer)
+            r.d.shifted = true;
+            r.d.press();
+            assert_eq!(r.d.release(), None);
+            let l = Dock::line(r.d.panel().unwrap(), 1);
+            r.d.set_pointer(Some((l.x + 9.0, l.y + 9.0)), r.t);
+            r.d.press();
+            assert_eq!(r.d.release(), Some(Act::Jump(all[0].clone())));
+        }
         // a small screen: as many as fit
         r.d.set_place(Edge::Bottom, 1.0, Hide::Smart, (1000.0, 500.0), SCREEN);
         open(&mut r, 1.0);
