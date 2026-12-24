@@ -1,12 +1,13 @@
 //! Windows: Media Foundation.
 
 use std::ffi::c_void;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFMediaSource, IMFMediaType, IMFSample, IMFSourceReader, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromMediaSource,
-    MFEnumDeviceSources, MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_RGB32, MFSTARTUP_LITE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+    MFEnumDeviceSources, MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_RGB32, MFSTARTUP_LITE, MF_E_END_OF_STREAM, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
     MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-    MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 
@@ -14,12 +15,32 @@ use super::{mirrored, Fault, Shared, View};
 
 type Result<T> = windows::core::Result<T>;
 
-/// The thread looks after each picture whether it should go on; that is soon enough.
+/// A camera that is on. Media Foundation's sources may be used from any thread.
+struct On(IMFMediaSource);
+unsafe impl Send for On {}
+
+/// One at a time: a new one waits until the one before it is off.
+static ONE: Mutex<()> = Mutex::new(());
+
+/// The thread looks after each picture whether it should go on, but a camera may never send one.
 #[derive(Clone, Default)]
-pub struct Stop;
+pub struct Stop(Arc<Mutex<Option<On>>>);
 
 impl Stop {
-    pub fn now(&self) {}
+    pub fn now(&self) {
+        let Some(on) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        // (it can take a while: not on the window's thread)
+        let _ = std::thread::Builder::new().name("mirror-off".into()).spawn(move || {
+            crate::control::prepare_thread();
+            let On(source) = { on };
+            let _started = Started::new();
+            let _ = unsafe { source.Shutdown() };
+        });
+    }
+
+    fn keep(&self, source: &IMFMediaSource) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(On(source.clone()));
+    }
 }
 
 /// Turned off when it goes, whatever happens.
@@ -101,8 +122,11 @@ fn open(camera: &IMFActivate, want: (u32, u32)) -> Result<Open> {
 }
 
 fn next(r: &IMFSourceReader) -> Result<Option<IMFSample>> {
-    let mut sample = None;
-    unsafe { r.ReadSample(FIRST, 0, None, Some(&mut 0), None, Some(&mut sample)) }?;
+    let (mut sample, mut flags) = (None, 0);
+    unsafe { r.ReadSample(FIRST, 0, None, Some(&mut flags), None, Some(&mut sample)) }?;
+    if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32 != 0 {
+        return Err(MF_E_END_OF_STREAM.into()); // no more will come
+    }
     Ok(sample)
 }
 
@@ -147,10 +171,15 @@ impl Drop for Started {
     }
 }
 
-pub(super) fn run(size: (u32, u32), to: &Shared, _stop: &Stop) -> std::result::Result<(), Fault> {
+pub(super) fn run(size: (u32, u32), to: &Shared, stop: &Stop) -> std::result::Result<(), Fault> {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    if to.over() {
+        return Ok(());
+    }
     let _started = Started::new().map_err(fault)?;
     let camera = first().map_err(fault)?.ok_or(Fault::None)?;
     let open = open(&camera, size).map_err(fault)?;
+    stop.keep(&open.source);
     while !to.over() {
         let Some(s) = next(&open.reader).map_err(fault)? else { continue };
         let picture = with_picture(&open.reader, &s, |data, of, stride| mirrored(data, of, stride, size)).map_err(fault)?;
@@ -182,7 +211,15 @@ pub(super) fn try_out(long: std::time::Duration, size: (u32, u32)) -> std::resul
         flat &= p.pixels().iter().all(|c| *c == p.pixels()[0]);
         n += 1;
     }
-    Ok(format!("{n} pictures of {of:?}, the first after {from:?}, {:.1} ms each, all of one colour: {flat}", took / n.max(1) as f64))
+    // turned off from another thread, while this one waits for pictures
+    let (stop, at) = (Stop::default(), std::time::Instant::now());
+    stop.keep(&open.source);
+    stop.now();
+    while next(&open.reader).is_ok() {
+        assert!(at.elapsed().as_secs() < 5, "it is still on");
+    }
+    let off = at.elapsed();
+    Ok(format!("{n} pictures of {of:?}, the first after {from:?}, {:.1} ms each, all of one colour: {flat}; off after {off:?}", took / n.max(1) as f64))
 }
 
 #[cfg(test)]

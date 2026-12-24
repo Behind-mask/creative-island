@@ -656,6 +656,21 @@ fn notifications_do_not_disturb() {
     r.i.notify(note("Film", ""), &mut r.text);
     assert!(r.i.notes.is_empty());
     r.i.fullscreen = false;
+    // nor what came before it, but the answer to one's own doing
+    for title in ["First", "Second"] {
+        r.i.notify(note(title, ""), &mut r.text);
+    }
+    r.ms(500);
+    assert!(r.i.event.is_some() && r.i.notes.len() == 1);
+    r.i.fullscreen = true;
+    r.ms(500);
+    assert!(r.i.event.is_none() && r.i.notes.is_empty());
+    captured(&mut r, "");
+    r.ms(500);
+    r.i.no_notes();
+    assert!(r.i.event.is_some());
+    r.i.event = None;
+    r.i.fullscreen = false;
     for i in 0..9 {
         r.i.notify(note(&i.to_string(), ""), &mut r.text);
     }
@@ -1983,6 +1998,9 @@ fn every_list_fits(r: &mut Run, lang: &str) {
     let two = r.i.cx.control.state.screens.clone();
     for n in 0..5 {
         r.i.cx.control.state.screens = (0..n).map(|i| crate::control::Screen { id: i, ..two[(i as usize).min(1)].clone() }).collect();
+        r.i.touch();
+        r.ms(50);
+        r.text.cut.retain(|s| *s != two[1].name); // (not ours to shorten)
         fits(r, &format!("{n} screens"));
     }
     r.i.cx.control.state.screens = two;

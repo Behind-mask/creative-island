@@ -134,6 +134,8 @@ struct Announcement {
 }
 
 struct NoteLook {
+    /// Another program told it; otherwise it came of something one has just done here.
+    told: bool,
     app: String,
     art: Option<std::sync::Arc<Pixmap>>,
     /// The text, as it fits.
@@ -897,7 +899,10 @@ impl Island {
         }
         let open = n.open.map(|id| (t("notify.open"), Action::OpenApp(id)));
         let app = if n.app == n.title { String::new() } else { n.app };
-        let one = self.with_look((Icon::Bell, n.art), n.title, &n.body, app, open.into_iter().collect(), text);
+        let mut one = self.with_look((Icon::Bell, n.art), n.title, &n.body, app, open.into_iter().collect(), text);
+        if let Some(look) = &mut one.note {
+            look.told = true;
+        }
         self.notes.push_back(one);
         if self.notes.len() > NOTES {
             self.notes.pop_front();
@@ -927,14 +932,14 @@ impl Island {
         Announcement {
             icon, colour: BLUE, title, body: String::new(),
             width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, BELL_W), until: self.cx.now, buttons,
-            note: Some(NoteLook { app, art, lines }),
+            note: Some(NoteLook { told: false, app, art, lines }),
         }
     }
 
-    /// They were turned off: none any more.
+    /// They were turned off, or a program fills the screen: none any more.
     pub fn no_notes(&mut self) {
         self.notes.clear();
-        if self.event.as_ref().is_some_and(|e| e.note.is_some()) {
+        if self.event.as_ref().and_then(|e| e.note.as_ref()).is_some_and(|n| n.told) {
             self.event = None;
             self.dirty = true;
         }
@@ -1066,6 +1071,9 @@ impl Island {
         if self.event.as_ref().is_some_and(|e| e.until <= now) {
             self.event = None;
             self.dirty = true;
+        }
+        if self.fullscreen {
+            self.no_notes(); // (also those that came before it)
         }
         if self.event.is_none() && !self.wants_keyboard() {
             if let Some(b) = self.waiting.pop_front() {

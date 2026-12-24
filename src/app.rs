@@ -317,7 +317,7 @@ impl App {
         if s.show_notifications != self.notify.is_some() {
             self.notify = s.show_notifications.then(|| crate::notify::Watch::start(self.tx.clone()));
         }
-        if !s.show_notifications {
+        if !s.show_notifications || old.is_some_and(|o| o.notification_text && !s.notification_text) {
             self.island.no_notes();
         }
         self.island.open_on_hover = s.open_on != "click";
@@ -474,6 +474,7 @@ impl App {
         match made {
             Ok((shot, mut s)) => {
                 s.scale = mon.scale_factor();
+                s.keep_place();
                 let (sw, sh) = (at.w as f32 / s.scale as f32, at.h as f32 / s.scale as f32);
                 let from = pointer.map_or((0, 0), |(x, y)| (x as i32 - at.x, y as i32 - at.y));
                 self.select = Some((s.id(), Select::new(shot, s.scale as f32, from)));
@@ -505,6 +506,12 @@ impl App {
         let (mut done, mut again) = (None, false);
         match ev {
             WindowEvent::RedrawRequested => return self.paint_select(true),
+            WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
+                if let Some(s) = self.surfaces.get(id) {
+                    s.keep_place();
+                }
+                return self.paint_select(true);
+            }
             WindowEvent::CursorMoved { position, .. } => again = sel.moved((position.x as i32, position.y as i32)),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 // (it may not have been given the keyboard at first)
@@ -1350,7 +1357,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         let size = self.island.wants_camera(self.scale() as f32);
         if self.camera.as_ref().map(|(s, _)| *s) != size {
-            self.camera = None; // (off first)
+            self.camera = None; // (off first: the new one waits for that)
             self.camera = size.map(|s| (s, crate::mirror::Camera::start(s, self.tx.clone())));
         }
         if self.island.wants_control() {

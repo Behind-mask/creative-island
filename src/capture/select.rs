@@ -118,7 +118,8 @@ impl Select {
         let (now, bar) = (self.area(), !self.dragging);
         let all = self.shot.all();
         // with its edge, and the words about its size
-        let near = |a: Area| Area { x: a.x - 110, y: a.y - 80, w: a.w + 220, h: a.h + 160 }.within(all);
+        let (mx, my) = ((110.0 * self.scale) as i32, (40.0 * self.scale) as i32);
+        let near = |a: Area| Area { x: a.x - mx, y: a.y - my, w: a.w + 2 * mx, h: a.h + 2 * my }.within(all);
         let part = match self.drawn {
             Some((old, was)) if !full && was == bar && !bar => {
                 let both = |a: Area, b: Area| Area::between((a.x.min(b.x), a.y.min(b.y)), ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h)));
