@@ -1,0 +1,60 @@
+//! What a right-click on a program's icon offers besides its windows: documents it had open, and
+//! things it can do at once.
+//!   Windows: the program's jump list, as the task bar shows it
+//!   Linux:   the actions of its .desktop file, and the desktop's list of recent files
+
+#[cfg(any(unix, test))]
+mod linux;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+use self::linux as imp;
+#[cfg(windows)]
+use self::windows as imp;
+
+use crate::model::{AppEvent, Tx};
+
+/// At most so many of each kind.
+const MOST: usize = 10;
+
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(unix, allow(dead_code))] // (only Windows has them all)
+pub enum Kind {
+    /// Someone pinned it to the program's list.
+    Pinned,
+    Recent,
+    /// Opened often: some programs show these instead of the recent ones.
+    Frequent,
+    /// A group of the program's own, by its name.
+    Own(String),
+    /// Something the program does, such as open a new window.
+    Task,
+}
+
+/// One line of the menu. They come in the order of the task bar: pinned, the program's groups,
+/// tasks.
+#[derive(Clone, Debug)]
+pub struct Jump {
+    pub title: String,
+    pub kind: Kind,
+    what: imp::What,
+}
+
+/// Sends `AppEvent::Jumps` with what there is for this program: nothing for many.
+pub fn ask(key: String, tx: Tx) {
+    let _ = std::thread::Builder::new().name("jumps".into()).spawn(move || {
+        let all = imp::ask(&key);
+        let _ = tx.send_event(AppEvent::Jumps(key, all));
+    });
+}
+
+/// Do it, on a thread of its own.
+pub fn run(j: &Jump) {
+    let what = j.what.clone();
+    let _ = std::thread::Builder::new().name("jump".into()).spawn(move || {
+        if let Err(e) = imp::run(&what) {
+            eprintln!("creative-island: could not open an entry of a program's list: {e}");
+        }
+    });
+}

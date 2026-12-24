@@ -62,11 +62,82 @@ pub fn open_id(id: &str) {
     }
 }
 
+/// Start a program with these words; it stays when this app ends.
+#[cfg(unix)]
+pub(crate) fn start(words: &[String]) -> Result<(), String> {
+    system::start(words)
+}
+
+/// What stands in .desktop files. (Tested on every system.)
+#[cfg(any(unix, test))]
+pub(crate) mod desktop {
+    /// The value of a key in the entry's main part.
+    pub fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+        value_in(text, "Desktop Entry", key)
+    }
+
+    /// The same in another part: `[part]`.
+    pub fn value_in<'a>(text: &'a str, part: &str, key: &str) -> Option<&'a str> {
+        let mut lines = text.lines().skip_while(|l| l.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')) != Some(part));
+        lines.next()?;
+        lines.take_while(|l| !l.starts_with('[')).find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('=')).map(str::trim)
+    }
+
+    /// The words of an Exec line. `fill` has the words for a mark such as %U, by its letter: none,
+    /// or as many as there are.
+    pub fn exec(line: &str, fill: &dyn Fn(char) -> Vec<String>) -> Vec<String> {
+        let (mut out, mut word, mut inside, mut any) = (Vec::new(), String::new(), false, false);
+        // (a backslash is written twice in these files)
+        let line = line.replace("\\\\", "\\");
+        let mut it = line.chars();
+        while let Some(c) = it.next() {
+            match c {
+                '"' => (inside, any) = (!inside, true),
+                '\\' if inside => word.extend(it.next()),
+                '%' => match it.next() {
+                    Some('%') => word.push('%'),
+                    Some(mark) => {
+                        for (i, w) in fill(mark).into_iter().enumerate() {
+                            if i > 0 {
+                                out.push(std::mem::take(&mut word));
+                            }
+                            word.push_str(&w);
+                        }
+                    }
+                    None => {}
+                },
+                ' ' | '\t' if !inside => {
+                    if any || !word.is_empty() {
+                        out.push(std::mem::take(&mut word));
+                    }
+                    any = false;
+                }
+                c => word.push(c),
+            }
+        }
+        if any || !word.is_empty() {
+            out.push(word);
+        }
+        out
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn marks_and_parts() {
+        let two = |c: char| if c == 'F' { vec!["/a b".to_string(), "/c%".into()] } else { Vec::new() };
+        assert_eq!(exec("x --files %F -y %i 5%%", &two), ["x", "--files", "/a b", "/c%", "-y", "5%"]);
+        let text = "[Desktop Entry]\nName=A\n\n[Desktop Action n]\nName = B\nExec=b\n[Other]\nIcon=c\n";
+        assert_eq!([value(text, "Name"), value(text, "Exec")], [Some("A"), None]);
+        assert_eq!([value_in(text, "Desktop Action n", "Name"), value_in(text, "Desktop Action n", "Icon"), value_in(text, "x", "Name")], [Some("B"), None, None]);
+    }
+}
+
 #[cfg(unix)]
 mod system {
     use std::path::{Path, PathBuf};
 
     use super::App;
+    use super::desktop::{exec, value};
 
     fn folders() -> Vec<PathBuf> {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -74,12 +145,6 @@ mod system {
         let dirs = std::env::var("XDG_DATA_DIRS").ok().filter(|v| !v.is_empty()).unwrap_or("/usr/local/share:/usr/share".into());
         let extra = [home.join(".local/share/flatpak/exports/share"), "/var/lib/flatpak/exports/share".into(), "/var/lib/snapd/desktop".into()];
         std::iter::once(own).chain(dirs.split(':').map(PathBuf::from)).chain(extra).map(|d| d.join("applications")).collect()
-    }
-
-    /// The value of a key in the entry's main part.
-    fn value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-        let main = text.split_once("[Desktop Entry]")?.1;
-        main.lines().take_while(|l| !l.starts_with('[')).find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('=')).map(str::trim)
     }
 
     pub(super) fn names(text: &str, file: &str) -> Vec<App> {
@@ -116,45 +181,19 @@ mod system {
         })
     }
 
-    /// The words of an Exec line, without the %-marks for files.
-    pub(super) fn exec(line: &str) -> Vec<String> {
-        let (mut out, mut word, mut inside, mut any) = (Vec::new(), String::new(), false, false);
-        // (a backslash is written twice in these files)
-        let line = line.replace("\\\\", "\\");
-        let mut it = line.chars();
-        while let Some(c) = it.next() {
-            match c {
-                '"' => (inside, any) = (!inside, true),
-                '\\' if inside => word.extend(it.next()),
-                '%' => {
-                    if it.next() == Some('%') {
-                        word.push('%');
-                    }
-                }
-                ' ' | '\t' if !inside => {
-                    if any || !word.is_empty() {
-                        out.push(std::mem::take(&mut word));
-                    }
-                    any = false;
-                }
-                c => word.push(c),
-            }
-        }
-        if any || !word.is_empty() {
-            out.push(word);
-        }
-        out
-    }
-
     pub fn open(a: &App) -> Result<(), String> {
-        use std::os::unix::process::CommandExt;
         let text = std::fs::read_to_string(&a.start).map_err(|e| e.to_string())?;
         // programs for a terminal, and those the desktop starts itself, are its business
-        let mut words = exec(value(&text, "Exec").unwrap_or(""));
+        let mut words = exec(value(&text, "Exec").unwrap_or(""), &|_| Vec::new());
         if value(&text, "Terminal") == Some("true") {
             let id = Path::new(&a.start).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             words = vec!["gtk-launch".into(), id];
         }
+        start(&words)
+    }
+
+    pub fn start(words: &[String]) -> Result<(), String> {
+        use std::os::unix::process::CommandExt;
         let (program, args) = words.split_first().ok_or("no program")?;
         // a group of its own: it stays when this app ends
         let mut child = crate::sys::quiet(program).args(args).process_group(0).spawn().map_err(|e| e.to_string())?;
@@ -170,7 +209,7 @@ mod system {
         let all: Vec<String> = names(text, "f").into_iter().map(|a| a.name).collect();
         crate::i18n::choose("en");
         assert_eq!(all, ["Files", "Berkas"]);
-        assert_eq!(exec(value(text, "Exec").unwrap()), ["/opt/my app/x", "--new", "a \"b\"", "50%"]);
+        assert_eq!(exec(value(text, "Exec").unwrap(), &|_| Vec::new()), ["/opt/my app/x", "--new", "a \"b\"", "50%"]);
         assert!(names(&text.replace("Type=Application\n", "Type=Application\nNoDisplay=true\n"), "f").is_empty());
     }
 }
