@@ -1,6 +1,6 @@
 //! Windows: a second, sleeping copy of the app. When the first one has ended without tidying up
 //! (it crashed or was killed), it gives back what was hidden: the task bar, the system's
-//! notification popup and its popup for the volume.
+//! notification popup and its popup for the volume, and its animation of windows.
 
 use std::process::Child;
 use std::sync::Mutex;
@@ -27,6 +27,7 @@ pub fn ensure() -> Result<(), String> {
 
 /// False: there is no task bar just now that could come back.
 pub fn give_everything_back() -> bool {
+    super::genie::restore();
     super::replace_level_popup(false);
     super::toast::replace(false);
     super::taskbar::restore()
@@ -34,6 +35,7 @@ pub fn give_everything_back() -> bool {
 
 /// The app ends as it should.
 pub fn end() {
+    super::genie::end();
     super::replace_level_popup(false);
     super::toast::replace(false);
     super::taskbar::end();

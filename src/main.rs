@@ -22,6 +22,7 @@ mod drop;
 mod finance;
 mod focus;
 mod glass;
+mod genie;
 mod note;
 mod notify;
 mod online;

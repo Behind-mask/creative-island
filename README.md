@@ -183,6 +183,8 @@ one in use.
 - The Dock is a plate of **glass** with your wallpaper behind it. While Windows saves power, or its transparency
   effects are off, it is a plain colour.
 - **Icons**: the programs' own, all in the same shape, or your own pictures from a folder.
+- **Genie effect** (Windows, off unless you turn it on): windows pour into their icon when they are put away, and
+  back out of it.
 - **Settings…** is in the same menu. There you choose the **icon size**, the **screen edge** (bottom, left or
   right), on **which screens** it is, and when it **hides**: when a window covers it, always, or never. With
   *never* windows leave room for it, and only one that is too large for the rest covers it.

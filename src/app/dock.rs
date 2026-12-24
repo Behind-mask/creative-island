@@ -12,12 +12,13 @@ use winit::window::WindowId;
 use super::App;
 use crate::dock::layout::{Edge, ICON};
 use crate::dock::{members, Act, Dock, Hide, Target};
+use crate::genie::{Layout, Spot};
 use crate::glass::{self, Behind};
 use crate::jumps::Jump;
 use crate::model::{AppEvent, Tx};
-use crate::platform::{self, reserve::Reserved, thumbs::Picture};
+use crate::platform::{self, genie::Genie, reserve::Reserved, thumbs::Picture};
 use crate::settings::Settings;
-use crate::shell::{self, Area, Art, Program, State, Watch};
+use crate::shell::{self, Area, Art, Do, Program, State, Watch};
 use crate::surface::{Kind, Place, Surface};
 use crate::ui::theme;
 
@@ -49,6 +50,13 @@ pub struct Docks {
     /// The battery is to last, or nothing is to be see-through: no glass.
     frugal: bool,
     pinned: Vec<Program>,
+    /// Windows pour into their icon; whether that could not be; whether there may be news
+    /// of where they are; and what it was told of that.
+    genie: Option<Genie>,
+    no_genie: bool,
+    news: bool,
+    told: Option<Layout>,
+    placed: Vec<(Area, i32, i32, f64)>,
     /// How icons look, counted; for which programs that was asked, by key and own icon; and what came.
     style: (u32, Style),
     asked: HashMap<String, usize>,
@@ -78,6 +86,9 @@ struct Docked {
     pictures: Vec<(u64, Picture)>,
     /// The room other windows leave for it, when it is always there.
     reserved: Option<Reserved>,
+    /// Where its window is, and how many pixels are in a point of its own.
+    at: Area,
+    own: f64,
     /// It has the Recycle Bin.
     bin: bool,
     /// It looks at what is behind it, this part of the desktop; what it saw; and whether that was
@@ -164,7 +175,7 @@ impl App {
             platform::taskbar::keep_hidden();
         }
         if d.looked.is_none_or(|t| now >= t + SCREENS) {
-            d.looked = Some(now);
+            (d.looked, d.news) = (Some(now), true);
             self.follow_screens(el, &mut d);
             d.frugal = self.settings.dock_glass && glass::saving_power();
         }
@@ -190,8 +201,54 @@ impl App {
             }
         }
         let wake = d.all.iter_mut().filter_map(|one| self.run_one(one, now)).min();
+        self.look_after_genie(&mut d);
         self.dock = Some(d);
         wake
+    }
+
+    /// Keep telling it where windows and icons are: a window's own button gives no time to ask.
+    fn look_after_genie(&self, d: &mut Docks) {
+        if !self.settings.dock_genie {
+            (d.genie, d.no_genie) = (None, false);
+            return;
+        }
+        if d.genie.is_none() && !d.no_genie {
+            match Genie::start() {
+                Ok(g) => (d.genie, d.told, d.news) = (Some(g), None, true),
+                Err(e) => {
+                    eprintln!("creative-island: no genie effect: {e}");
+                    d.no_genie = true;
+                }
+            }
+        }
+        let (Some(g), Some(s)) = (&d.genie, &d.state) else { return };
+        let places: Vec<(Area, i32, i32, f64)> = d.all.iter().map(|o| (o.screen.area, o.at.x, o.at.y, o.own)).collect();
+        if !d.news && d.placed == places {
+            return;
+        }
+        let icon = |w: &shell::Win| {
+            // (the Dock on its own screen, or the first)
+            let one = d.all.iter().find(|o| !w.minimised && o.screen.area.meets(&w.area)).or(d.all.first())?;
+            let r = one.dock.icon_at_rest(&w.program)?;
+            let px = |v: f32| (v as f64 * one.own).round() as i32;
+            Some(Area { x: one.at.x + px(r.x), y: one.at.y + px(r.y), w: px(r.w), h: px(r.h) })
+        };
+        let spots = s.windows.iter().filter_map(|w| Some(Spot { id: w.id, minimised: w.minimised, area: w.area, icon: icon(w)? })).collect();
+        let dock = d.all.first().and_then(|o| self.surfaces.get(&o.id)).map_or(0, |w| platform::genie::id(&w.window));
+        let new = Layout { spots, edge: Edge::named(&self.settings.dock_edge), dock };
+        if d.told.as_ref() != Some(&new) {
+            g.set(new.clone());
+        }
+        (d.told, d.news, d.placed) = (Some(new), false, places);
+    }
+
+    /// With the effect, when there is one.
+    fn window_act(&self, what: Do) {
+        match (self.dock.as_ref().and_then(|d| d.genie.as_ref()), what) {
+            (Some(g), Do::Minimise(id)) => g.minimise(id),
+            (Some(g), Do::Show(id)) => g.show(id),
+            _ => shell::act(what),
+        }
     }
 
     fn open_docks(&mut self) {
@@ -201,7 +258,7 @@ impl App {
         }
         self.dock = Some(Docks {
             all: Vec::new(), _watch: Watch::start(self.tx.clone()), alone: alone.is_ok(), state: None, background: None, folder: false,
-            screens: Vec::new(), looked: None, frugal: false, pinned: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(),
+            screens: Vec::new(), looked: None, frugal: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(),
         });
     }
 
@@ -256,7 +313,7 @@ impl App {
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new(), onto: None });
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new(), onto: None });
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
@@ -351,6 +408,7 @@ impl App {
         let keep = d.dock.pictures();
         d.pictures.retain(|(id, _)| keep.iter().any(|(i, _)| i == id));
         let at = place(&d.dock); // (it may have become wider)
+        (d.at, d.own) = (at, own);
         let areas = d.dock.click_areas();
         if let Some(g) = &d.glass {
             // (all along the edge: it stays the same whatever comes and goes)
@@ -417,7 +475,7 @@ impl App {
                 one.dock.set(s.clone());
                 one.dock.warm_up(&mut self.text);
             }
-            d.state = Some(s);
+            (d.state, d.news) = (Some(s), true);
         }
     }
 
@@ -494,7 +552,7 @@ impl App {
 
     pub(super) fn pinned_are(&mut self, all: Vec<Program>) {
         if let Some(d) = &mut self.dock {
-            d.pinned = all.clone();
+            (d.pinned, d.news) = (all.clone(), true);
         }
         for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
             // (they may have changed meanwhile)
@@ -527,7 +585,7 @@ impl App {
     /// `at`: which of the Docks it was.
     fn dock_act(&mut self, at: usize, a: Act) {
         match a {
-            Act::Window(d) => shell::act(d),
+            Act::Window(d) => self.window_act(d),
             Act::Open(key) => shell::open(&key),
             Act::Close(all) => all.into_iter().for_each(shell::act),
             Act::Settings => self.show_section = Some(crate::settings_window::Section::Dock),

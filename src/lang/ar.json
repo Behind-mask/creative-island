@@ -180,6 +180,8 @@
   "dock.unpin": "إزالة من الشريط",
   "dock.close": "إغلاق",
   "dock.apart": "فك المجموعة",
+  "dock.genie": "تأثير المارد",
+  "option.dock_genie_hint": "تنساب النوافذ إلى رموزها عند تصغيرها",
   "dock.glass": "زجاج",
   "option.dock_glass_hint": "تظهر خلفية الشاشة عبر الشريط",
   "dock.icons": "الرموز",

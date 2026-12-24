@@ -180,6 +180,8 @@
   "dock.unpin": "Remove from the Dock",
   "dock.close": "Close",
   "dock.apart": "Take apart",
+  "dock.genie": "Genie effect",
+  "option.dock_genie_hint": "Windows pour into their icon when they are put away",
   "dock.glass": "Glass",
   "option.dock_glass_hint": "Your wallpaper shines through the Dock",
   "dock.icons": "Icons",
