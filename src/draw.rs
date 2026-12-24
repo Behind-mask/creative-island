@@ -596,7 +596,19 @@ impl<'a> Painter<'a> {
     /// shadow, where nothing has been drawn yet. Whole rows are filled at once, so it takes a
     /// fraction of the time of the shapes it is made of. It does not look at clips.
     #[allow(clippy::too_many_arguments)]
-    pub fn plate(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, (top, bottom): (Rgb, Rgb), a: f32, (edge, edge_a): (Rgb, f32)) {
+    pub fn plate(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, fill: (Rgb, Rgb), a: f32, edge: (Rgb, f32)) {
+        self.plate_of(x, y, w, h, r, fill, a, edge, None);
+    }
+
+    /// The same, filled with a picture without anything see-through: its corner is at this pixel
+    /// of the window. Beyond its edges it goes on in the colours it has there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plate_with(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, picture: (&Pixmap, (i32, i32)), edge: (Rgb, f32)) {
+        self.plate_of(x, y, w, h, r, ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), 1.0, edge, Some(picture));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plate_of(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, (top, bottom): (Rgb, Rgb), a: f32, (edge, edge_a): (Rgb, f32), picture: Option<(&Pixmap, (i32, i32))>) {
         const SHADOW: f32 = 4.0;
         let s = self.scale;
         let (x0, y0) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32);
@@ -629,6 +641,23 @@ impl<'a> Painter<'a> {
             };
             let row = &mut data[(py * pw) as usize * 4..((py + 1) * pw) as usize * 4];
             let mut put = |px: i32, c: u32| row[px as usize * 4..px as usize * 4 + 4].copy_from_slice(&c.to_ne_bytes());
+            if let Some((pic, at)) = picture {
+                let (wide, x) = (pic.width() as i32, at.0 - self.origin.0);
+                let y = (py - at.1 + self.origin.1).clamp(0, pic.height() as i32 - 1) * wide;
+                let from_pic = &pic.data()[y as usize * 4..(y + wide) as usize * 4];
+                // (in the middle of the plate it is only copied)
+                let start = x.clamp(from, to);
+                let plain = start..if qy - r < -0.5 - line { (x + wide).clamp(start, to) } else { start };
+                for px in (left..plain.start).chain(plain.end..right) {
+                    let c = &from_pic[(px - x).clamp(0, wide - 1) as usize * 4..][..3];
+                    put(px, pixel(far(px), (c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0)));
+                }
+                if !plain.is_empty() {
+                    let at = (plain.start - x) as usize * 4;
+                    row[plain.start as usize * 4..plain.end as usize * 4].copy_from_slice(&from_pic[at..at + plain.len() * 4]);
+                }
+                continue;
+            }
             for px in (left..from).chain(to..right) {
                 put(px, pixel(far(px), fill));
             }
@@ -1569,6 +1598,38 @@ pub fn tray_icon_rgba(size: u32, rgb: Rgb) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plate of glass has the shape of the other one, and the picture where it belongs.
+    #[test]
+    fn a_plate_with_a_picture() {
+        let mut text = TextEngine::new();
+        let mut pic = Pixmap::new(60, 20).unwrap();
+        pic.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c.copy_from_slice(&[(i % 60) as u8 * 4, (i / 60) as u8 * 12, 7, 255]));
+        let edge = ((1.0, 1.0, 1.0), 0.1);
+        let mut draw = |with: Option<(i32, i32)>| {
+            let mut pm = Pixmap::new(100, 60).unwrap();
+            let mut p = Painter::new(pm.as_mut(), 1.0, &mut text);
+            match with {
+                Some(at) => p.plate_with(10.0, 10.0, 80.0, 40.0, 12.0, (&pic, at), edge),
+                None => p.plate(10.0, 10.0, 80.0, 40.0, 12.0, ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), 1.0, edge),
+            }
+            pm
+        };
+        let plain = draw(None);
+        for at in [(20, 20), (-30, 0), (70, 45), (200, 200), (-200, -200)] {
+            let pm = draw(Some(at));
+            for y in 0..60 {
+                for x in 0..100 {
+                    let (a, b) = (pm.pixel(x, y).unwrap(), plain.pixel(x, y).unwrap());
+                    assert!(a.alpha().abs_diff(b.alpha()) <= 1, "{at:?} {x} {y}");
+                    if (14..86).contains(&x) && (24..36).contains(&y) {
+                        let own = ((x as i32 - at.0).clamp(0, 59) as u8 * 4, (y as i32 - at.1).clamp(0, 19) as u8 * 12, 7);
+                        assert_eq!((a.red(), a.green(), a.blue()), own, "{at:?} {x} {y}");
+                    }
+                }
+            }
+        }
+    }
 
     const W: u32 = 120;
     const H: u32 = 80;

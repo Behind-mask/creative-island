@@ -56,6 +56,11 @@ pub struct Settings {
     pub top_gap: f32,
     /// Show the open programs at the bottom of the screen.
     pub dock: bool,
+    /// It looks like glass, with the wallpaper behind it.
+    pub dock_glass: bool,
+    /// Icons: "own" (as the programs have them), "even" (all on the same shape) or "folder"
+    /// (someone's own pictures, from the folder `icons` beside this file).
+    pub dock_icons: String,
     /// ... with the Recycle Bin at its end.
     pub dock_bin: bool,
     /// How large its icons are (points).
@@ -180,6 +185,8 @@ impl Default for Settings {
             theme: "dark".into(),
             top_gap: 0.0,
             dock: false,
+            dock_glass: true,
+            dock_icons: "own".into(),
             dock_bin: false,
             dock_size: 46.0,
             dock_edge: "bottom".into(),

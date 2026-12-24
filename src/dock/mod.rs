@@ -3,12 +3,16 @@
 
 pub mod layout;
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use tiny_skia::Pixmap;
 
 use crate::draw::{Painter, TextEngine};
 use crate::i18n::t;
 use crate::jumps::{Jump, Kind};
-use crate::shell::{Area, Do, Program, State};
+use crate::shell::{Area, Art, Do, Program, State};
 use crate::ui::{theme::Theme, Rect};
 use layout::{spots, Edge, Spot, EDGE, GAP, GROWS, ICON};
 
@@ -308,6 +312,11 @@ pub struct Dock {
     menu_at: f32,
     /// The pointer is in the panel.
     above: bool,
+    /// What it lies on, and which pixel of the window its corner is at; None: a plain colour.
+    glass: Option<Arc<Pixmap>>,
+    glass_at: (i32, i32),
+    /// Icons for programs instead of their own.
+    looks: HashMap<String, Arc<Art>>,
     /// What the program whose menu is open offers.
     jumps: Vec<Jump>,
     /// Where the open menu ends, from the middle of the Dock, when it became longer: what one was
@@ -617,6 +626,30 @@ impl Dock {
         if !on {
             self.set_panel(Panel::None);
         }
+    }
+
+    pub fn set_glass(&mut self, picture: Option<Arc<Pixmap>>) {
+        self.glass = picture;
+        self.dirty = true;
+    }
+
+    /// The pixel of the window at which the glass begins.
+    pub fn set_glass_at(&mut self, at: (i32, i32)) {
+        self.dirty |= self.glass_at != at && self.glass.is_some();
+        self.glass_at = at;
+    }
+
+    /// Icons for these programs instead of their own; `anew`: only these.
+    pub fn set_looks(&mut self, all: &[(String, Arc<Art>)], anew: bool) {
+        if anew {
+            self.looks.clear();
+        }
+        self.looks.extend(all.iter().cloned());
+        self.dirty = true;
+    }
+
+    fn icon_of<'a>(&'a self, p: &'a Program) -> Option<&'a Arc<Art>> {
+        self.looks.get(&p.key).or(p.icon.as_ref())
     }
 
     /// Whether the Recycle Bin is there.
@@ -1234,7 +1267,10 @@ impl Dock {
         let (down, w) = (self.down(), b - a);
         let top = h - BELOW - HEIGHT + down;
         let r = on(a, top, w, HEIGHT);
-        p.plate(r.x, r.y, r.w, r.h, ROUND, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha));
+        match &self.glass {
+            Some(g) => p.plate_with(r.x, r.y, r.w, r.h, ROUND, (g, self.glass_at), (th.edge, th.edge_alpha.max(0.16))),
+            None => p.plate(r.x, r.y, r.w, r.h, ROUND, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha)),
+        }
         let foot = h - BELOW - DOTS - 5.0 + down;
         let into = self.target();
         for (e, s) in self.entries.iter().zip(&icons).filter(|(_, s)| s.size > 1.0) {
@@ -1250,10 +1286,10 @@ impl Dock {
                 // (what is held goes into this one when it is let go)
                 p.round_rect(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, r.w * 0.28, th.accents.control, 0.55);
             }
-            match &e.program.icon {
-                _ if e.is_folder() => draw_small(p, th, r, seen, self.background.as_deref().unwrap_or_default(), 4),
+            match self.icon_of(&e.program) {
+                _ if e.is_folder() => self.draw_small(p, th, r, seen, self.background.as_deref().unwrap_or_default(), 4),
                 _ if e.is_bin() => draw_bin(p, th, r, seen),
-                _ if e.is_group() => draw_small(p, th, r, seen, &e.members, e.members.len()),
+                _ if e.is_group() => self.draw_small(p, th, r, seen, &e.members, e.members.len()),
                 Some(art) => p.sticker(art.at(s.size * p.scale), r.x, r.y, s.size, seen),
                 None => {
                     p.round_rect(r.x, r.y, s.size, s.size, s.size * 0.24, th.control, seen);
@@ -1294,6 +1330,21 @@ impl Dock {
         Some(at)
     }
 
+    /// The icon of a folder or group: what is in it, small. `n`: how many there are at least.
+    fn draw_small(&self, p: &mut Painter, th: &Theme, r: Rect, a: f32, all: &[Program], n: usize) {
+        p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, th.control, a);
+        let (one, gap) = (r.w * 0.32, r.w * 0.12);
+        // (two stand in the middle)
+        let down = if n <= 2 { (one + gap) / 2.0 } else { 0.0 };
+        for i in 0..n.min(4) {
+            let (x, y) = (r.x + gap + (i % 2) as f32 * (one + gap), r.y + gap + down + (i / 2) as f32 * (one + gap));
+            match all.get(i).and_then(|b| self.icon_of(b)) {
+                Some(art) => p.sticker(art.at(one * p.scale), x, y, one, a),
+                None => p.round_rect(x, y, one, one, one * 0.3, th.faint, 0.6 * a),
+            }
+        }
+    }
+
     fn draw_folder(&self, p: &mut Painter, th: &Theme, f: Rect) -> Rect {
         p.plate(f.x, f.y, f.w, f.h, 18.0, (th.bg_top, th.bg_bottom), 0.96, (th.edge, th.edge_alpha));
         let mid = crate::draw::Align::Center;
@@ -1308,7 +1359,7 @@ impl Dock {
                 p.round_rect(c.x + 2.0, c.y + 1.0, c.w - 4.0, c.h - 2.0, 12.0, th.control_hover, 0.7);
             }
             let (x, y) = (c.x + (c.w - 38.0) / 2.0, c.y + 8.0);
-            match &one.icon {
+            match self.icon_of(one) {
                 Some(art) => p.sticker(art.at(38.0 * p.scale), x, y, 38.0, 1.0),
                 None => p.round_rect(x, y, 38.0, 38.0, 9.0, th.control, 1.0),
             }
@@ -1405,21 +1456,6 @@ fn scaled(r: Rect, k: f32) -> Rect {
 /// From 0 to 1, slowly at both ends.
 fn smooth(v: f32) -> f32 {
     v * v * (3.0 - 2.0 * v)
-}
-
-/// The icon of a folder or group: what is in it, small. `n`: how many there are at least.
-fn draw_small(p: &mut Painter, th: &Theme, r: Rect, a: f32, all: &[Program], n: usize) {
-    p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, th.control, a);
-    let (one, gap) = (r.w * 0.32, r.w * 0.12);
-    // (two stand in the middle)
-    let down = if n <= 2 { (one + gap) / 2.0 } else { 0.0 };
-    for i in 0..n.min(4) {
-        let (x, y) = (r.x + gap + (i % 2) as f32 * (one + gap), r.y + gap + down + (i / 2) as f32 * (one + gap));
-        match all.get(i).and_then(|b| b.icon.as_ref()) {
-            Some(art) => p.sticker(art.at(one * p.scale), x, y, one, a),
-            None => p.round_rect(x, y, one, one, one * 0.3, th.faint, 0.6 * a),
-        }
-    }
 }
 
 fn draw_bin(p: &mut Painter, th: &Theme, r: Rect, a: f32) {
@@ -2303,6 +2339,40 @@ mod tests {
                 back.fill(tiny_skia::Color::from_rgba8(90, 130, 170, 255));
                 back.draw_pixmap(0, 0, pm.as_ref(), &Default::default(), Default::default(), None);
                 image::save_buffer(dir.join(format!("dock-{name}-{what}.png")), back.data(), back.width(), back.height(), image::ColorType::Rgba8).unwrap();
+            }
+            // glass, with the icons as they are and all in the same shape
+            for what in ["glass", "glass-even"] {
+                let mut r = Run::new(s.clone());
+                r.ms(600);
+                let p = middle(&r, 1.0);
+                r.d.set_pointer(Some(p), r.t);
+                r.ms(400);
+                if what == "glass-even" {
+                    let all: Vec<_> = s.programs.iter().filter_map(|p| Some((p.key.clone(), crate::icons::plate(p.icon.as_ref()?, name == "dark")))).collect();
+                    r.d.set_looks(&all, true);
+                }
+                let (w, h) = r.d.window_size();
+                let mut pm = Pixmap::new((w * 1.5) as u32, (h * 1.5) as u32).unwrap();
+                let (pw, ph) = (pm.width(), pm.height());
+                // (hills in the evening, or something like that)
+                let colour = |x: f32, y: f32| [230.0 - 150.0 * x + 40.0 * (x * 9.0).sin(), 120.0 + 60.0 * (x * 5.0).cos() - 40.0 * y, 90.0 + 140.0 * x].map(|v: f32| v.clamp(0.0, 255.0) as u8);
+                let fill = |w: u32, h: u32, y0: f32| {
+                    let mut p = Pixmap::new(w, h).unwrap();
+                    for (i, c) in p.data_mut().chunks_exact_mut(4).enumerate() {
+                        let v = colour((i as u32 % w) as f32 / w as f32, y0 + (1.0 - y0) * (i as u32 / w) as f32 / h as f32);
+                        c.copy_from_slice(&[v[0], v[1], v[2], 255]);
+                    }
+                    p
+                };
+                let part = Area { x: 0, y: ph as i32 - 110, w: pw as i32, h: 110 };
+                let b = crate::glass::Behind { part, picture: Arc::new(fill(pw.div_ceil(4), 28, 1.0 - 110.0 / ph as f32)) };
+                let over = ((th.bg_top.0 + th.bg_bottom.0) / 2.0, (th.bg_top.1 + th.bg_bottom.1) / 2.0, (th.bg_top.2 + th.bg_bottom.2) / 2.0);
+                r.d.set_glass(crate::glass::pane(&b, over, if name == "dark" { 0.52 } else { 0.58 }).map(Arc::new));
+                r.d.set_glass_at((part.x, part.y));
+                r.d.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut text), &th, true);
+                let mut back = fill(pw, ph, 0.0);
+                back.draw_pixmap(0, 0, pm.as_ref(), &Default::default(), Default::default(), None);
+                image::save_buffer(dir.join(format!("dock-{name}-{what}.png")), back.data(), pw, ph, image::ColorType::Rgba8).unwrap();
             }
             // a group: closed, open, and an icon held over another one
             for what in ["group", "group-open", "group-join"] {

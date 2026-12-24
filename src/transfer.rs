@@ -508,7 +508,7 @@ pub mod tests {
             c
         };
         let c = begin();
-        until(|| !s.status().moved.is_empty());
+        until(|| files(&d).len() == 2);
         assert_eq!(files(&d), [".half.bin.part", "half.bin"]);
         drop(c);
         until(|| s.status().moved[0].part == Part::Failed);

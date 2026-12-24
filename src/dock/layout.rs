@@ -1,5 +1,6 @@
 //! Where the Dock's icons are. In points, along the Dock, from its middle at rest.
 
+use crate::shell::Area;
 use crate::ui::Rect;
 
 /// Which edge of the screen the Dock is at. Everything is worked out as if it were at the bottom:
@@ -13,6 +14,15 @@ pub enum Edge {
 }
 
 impl Edge {
+    /// The outermost `thick` pixels of a screen at this edge.
+    pub fn strip(self, screen: Area, thick: i32) -> Area {
+        match self {
+            Edge::Bottom => Area { y: screen.y + screen.h - thick, h: thick, ..screen },
+            Edge::Left => Area { w: thick, ..screen },
+            Edge::Right => Area { x: screen.x + screen.w - thick, w: thick, ..screen },
+        }
+    }
+
     pub fn named(name: &str) -> Edge {
         match name {
             "left" => Edge::Left,
@@ -104,6 +114,14 @@ pub fn widest(n: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips() {
+        let s = Area { x: -100, y: 0, w: 1000, h: 800 };
+        assert_eq!(Edge::Bottom.strip(s, 90), Area { x: -100, y: 710, w: 1000, h: 90 });
+        assert_eq!(Edge::Left.strip(s, 90), Area { x: -100, y: 0, w: 90, h: 800 });
+        assert_eq!(Edge::Right.strip(s, 90), Area { x: 810, y: 0, w: 90, h: 800 });
+    }
 
     fn places() -> impl Iterator<Item = (usize, f32)> {
         (1..=14).flat_map(|n| (0..=60).map(move |i| (n, (i as f32 / 60.0 - 0.5) * (n as f32 * 54.0 + 40.0))))

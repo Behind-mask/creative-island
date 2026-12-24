@@ -9,15 +9,6 @@ use winit::window::Window;
 use crate::dock::layout::Edge;
 use crate::shell::Area;
 
-/// The outermost `thick` pixels of a screen at this edge.
-fn strip(screen: Area, edge: Edge, thick: i32) -> Area {
-    match edge {
-        Edge::Bottom => Area { y: screen.y + screen.h - thick, h: thick, ..screen },
-        Edge::Left => Area { w: thick, ..screen },
-        Edge::Right => Area { x: screen.x + screen.w - thick, w: thick, ..screen },
-    }
-}
-
 /// How often to look whether the system still keeps it.
 const LOOK: Duration = Duration::from_secs(1);
 
@@ -64,7 +55,7 @@ mod imp {
 
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
 
-    use super::{strip, Area, Edge, Window};
+    use super::{Area, Edge, Window};
 
     pub type Id = HWND;
     /// Explorer's task bar: another one when Explorer was started again, which knows no bars.
@@ -87,7 +78,7 @@ mod imp {
         if keeper == 0 {
             return; // (it is just starting)
         }
-        let r = strip(screen, edge, thick);
+        let r = edge.strip(screen, thick);
         unsafe { SHAppBarMessage(ABM_NEW, &mut data(h)) }; // (nothing happens when it is known)
         let mut d = data(h);
         d.rc = RECT { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h };
@@ -146,13 +137,4 @@ mod imp {
     pub fn end(id: Id) {
         super::super::linux::set_strut(id, None);
     }
-}
-
-#[cfg(test)]
-#[test]
-fn strips() {
-    let s = Area { x: -100, y: 0, w: 1000, h: 800 };
-    assert_eq!(strip(s, Edge::Bottom, 90), Area { x: -100, y: 710, w: 1000, h: 90 });
-    assert_eq!(strip(s, Edge::Left, 90), Area { x: -100, y: 0, w: 90, h: 800 });
-    assert_eq!(strip(s, Edge::Right, 90), Area { x: 810, y: 0, w: 90, h: 800 });
 }

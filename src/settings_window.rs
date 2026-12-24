@@ -106,6 +106,8 @@ pub enum Ask {
     TogglePin,
     AddCalendar(String),
     ImportCalendar,
+    /// Icons come from someone's own folder: show it.
+    IconFolder,
     ReadCalendars,
     ChooseSound,
     /// Play the prayer sound, or stop it.
@@ -758,6 +760,15 @@ fn dock(rows: &mut Rows, shown: &Shown) {
         ("dock.screens.all", Act::Change(|s| s.dock_screens = "all".into())),
         ("dock.screens.main", Act::Change(|s| s.dock_screens = "main".into())),
     ], one(&["all", "main"], &s.dock_screens));
+    rows.switch("dock.glass", Some("option.dock_glass_hint"), s.dock_glass, Act::Flip(|s| &mut s.dock_glass));
+    rows.choice("dock.icons", &[
+        ("dock.icons.own", Act::Change(|s| s.dock_icons = "own".into())),
+        ("dock.icons.even", Act::Change(|s| s.dock_icons = "even".into())),
+        ("dock.icons.folder", Act::Ask(Ask::IconFolder)),
+    ], one(&["own", "even", "folder"], &s.dock_icons));
+    if s.dock_icons == "folder" {
+        rows.note(t("dock.icons_hint"));
+    }
     rows.switch("dock.previews", Some("option.dock_previews_hint"), s.dock_previews, Act::Flip(|s| &mut s.dock_previews));
     rows.switch("dock.bin", Some("option.dock_bin_hint"), s.dock_bin, Act::Flip(|s| &mut s.dock_bin));
     if cfg!(windows) {

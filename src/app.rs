@@ -56,6 +56,8 @@ pub struct App {
     camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
     dock: Option<dock::Docks>,
+    /// When it was last looked whether the folder with icons has changed.
+    dock_looked: Option<Instant>,
     no_dock: bool, // its window could not be made
     /// The notch or the Dock has just been drawn while it moves.
     moves: bool,
@@ -186,6 +188,7 @@ impl App {
             camera: None,
             tray: None,
             dock: None,
+            dock_looked: None,
             no_dock: false,
             moves: false,
             media: None,
@@ -753,6 +756,14 @@ impl App {
                 }
             }
             Some(Ask::ImportCalendar) => crate::pick::start(crate::pick::What::Calendar, self.tx.clone()),
+            Some(Ask::IconFolder) => {
+                let folder = dock::icon_folder();
+                match std::fs::create_dir_all(&folder) {
+                    Ok(()) => sys::open_file(&folder),
+                    Err(e) => self.announce(t("drop.not_opened"), &e.to_string(), "info", ""),
+                }
+                self.change_settings(Settings { dock_icons: "folder".into(), ..self.settings.clone() });
+            }
             Some(Ask::ChooseSound) => crate::pick::start(crate::pick::What::Sound, self.tx.clone()),
             Some(Ask::TrySound) => {
                 let file = self.settings.prayer_file().filter(|_| self.sound.is_none()).map(str::to_string);
@@ -1259,6 +1270,8 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::NotOpened(why) => self.announce(t("drop.not_opened"), &why, "info", ""),
+            AppEvent::Behind(part, b) => self.behind_is(part, b),
+            AppEvent::Dressed(style, all) => self.dressed_are(style, all),
             AppEvent::Captured(Ok(p)) => self.captured(p),
             AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),
             AppEvent::TextRead(Ok(text)) if text.is_empty() => self.announce(t("capture.no_text"), "", "crop", ""),
