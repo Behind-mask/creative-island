@@ -160,6 +160,8 @@
   "pin": "Keep the notch open",
   "dock": "Dock",
   "option.dock_hint": "Your open programs at the bottom of the screen",
+  "dock.previews": "Window previews",
+  "option.dock_previews_hint": "Rest the pointer on an icon in the Dock to see its windows",
   "dock.again": "Open again",
   "dock.pin": "Keep in the Dock",
   "dock.unpin": "Remove from the Dock",

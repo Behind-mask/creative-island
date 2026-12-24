@@ -12,7 +12,7 @@ use crate::settings::Settings;
 use crate::shell::{self, Area, Watch};
 use crate::surface::{Kind, Place, Surface};
 use crate::ui::theme;
-use crate::platform;
+use crate::platform::{self, thumbs::Picture};
 
 /// How often to look whether the pointer is at the screen's edge, while the Dock is hidden.
 const LOOK: Duration = Duration::from_millis(100);
@@ -32,6 +32,8 @@ pub struct Docked {
     pins: Option<Vec<String>>,
     /// ... and they are in it: it takes a moment to look them up.
     ready: bool,
+    /// The live pictures that are shown, by window.
+    pictures: Vec<(u64, Picture)>,
 }
 
 /// The saved pins, and the new ones after them.
@@ -71,6 +73,7 @@ impl App {
         };
         let (at, r) = (place(&d.dock), d.dock.resting());
         d.dock.set_full(full);
+        d.dock.set_previews(self.settings.dock_previews, (room.w as f64 / scale) as f32);
         if d.pins.as_ref() != Some(&self.settings.dock_pins) {
             (d.pins, d.ready) = (Some(self.settings.dock_pins.clone()), false);
             shell::ask_programs(self.settings.dock_pins.clone(), self.tx.clone());
@@ -96,6 +99,10 @@ impl App {
             wake = Some(d.next_look);
         }
         let step = d.dock.step(now);
+        let ask = d.dock.untitled();
+        if !ask.is_empty() {
+            d.dock.set_titles(&ask.into_iter().map(|id| (id, shell::title(id))).collect::<Vec<_>>());
+        }
         let at = place(&d.dock); // (it may have become wider)
         let id = d.id;
         let areas = d.dock.click_areas();
@@ -119,7 +126,25 @@ impl App {
                 self.paint_dock(true);
             }
         }
+        self.show_pictures(scale);
         [wake, step.wake].into_iter().flatten().min()
+    }
+
+    /// The live pictures of the windows in the preview: new ones, others' places, and none too many.
+    fn show_pictures(&mut self, scale: f64) {
+        let Some(d) = &mut self.dock else { return };
+        let all = d.dock.pictures();
+        d.pictures.retain(|(id, _)| all.iter().any(|(i, _)| i == id));
+        let Some(w) = self.surfaces.get(&d.id) else { return };
+        let px = |v: f32| (v as f64 * scale).round() as i32;
+        for (id, r) in all {
+            if !d.pictures.iter().any(|(i, _)| *i == id) {
+                d.pictures.extend(Picture::new(&w.window, id).map(|p| (id, p)));
+            }
+            if let Some((_, p)) = d.pictures.iter_mut().find(|(i, _)| *i == id) {
+                p.place(px(r.x), px(r.y), px(r.w), px(r.h));
+            }
+        }
     }
 
     fn open_dock(&mut self, el: &ActiveEventLoop) {
@@ -130,7 +155,7 @@ impl App {
                     eprintln!("creative-island: the task bar stays: {e}");
                 }
                 let watch = Watch::start(self.tx.clone());
-                self.dock = Some(Docked { id: s.id(), dock: Dock::new(), _watch: watch, next_look: Instant::now(), alone: alone.is_ok(), folder: false, pins: None, ready: false });
+                self.dock = Some(Docked { id: s.id(), dock: Dock::new(), _watch: watch, next_look: Instant::now(), alone: alone.is_ok(), folder: false, pins: None, ready: false, pictures: Vec::new() });
                 self.surfaces.insert(s.id(), s);
             }
             Err(e) => {

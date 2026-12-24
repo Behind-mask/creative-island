@@ -160,6 +160,8 @@
   "pin": "Biarkan notch terbuka",
   "dock": "Dock",
   "option.dock_hint": "Program yang terbuka, di bagian bawah layar",
+  "dock.previews": "Pratinjau jendela",
+  "option.dock_previews_hint": "Arahkan penunjuk ke ikon di Dock untuk melihat jendelanya",
   "dock.again": "Buka lagi",
   "dock.pin": "Simpan di Dock",
   "dock.unpin": "Hapus dari Dock",

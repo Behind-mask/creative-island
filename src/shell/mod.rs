@@ -182,6 +182,11 @@ pub fn open(key: &str) {
     imp::open(key);
 }
 
+/// What stands in a window's title.
+pub fn title(id: u64) -> String {
+    imp::title(id)
+}
+
 /// Does not wait for the other program.
 pub fn act(d: Do) {
     imp::act(d);

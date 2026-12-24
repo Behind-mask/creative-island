@@ -38,7 +38,7 @@ pub fn window_attributes(a: WindowAttributes, kind: Kind) -> WindowAttributes {
     a.with_skip_taskbar(true).with_undecorated_shadow(false)
 }
 
-fn hwnd(window: &Window) -> Option<HWND> {
+pub(super) fn hwnd(window: &Window) -> Option<HWND> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
         _ => None,

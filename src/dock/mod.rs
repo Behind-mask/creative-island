@@ -37,6 +37,15 @@ const LINE: f32 = 30.0;
 const MENU_PAD: f32 = 6.0;
 /// The pointer moves this far before a held icon is dragged.
 const DRAG: f32 = 8.0;
+/// A window's card: its width, how much of that its picture is high, the line with its title, and
+/// the room around it.
+const CARD: (f32, f32) = (110.0, 204.0);
+const SHAPE: f32 = 0.6;
+const TITLE: f32 = 26.0;
+const AROUND: f32 = 8.0;
+/// So long the pointer rests on an icon until its windows show, and they stay when it has left.
+const LOOKS: Duration = Duration::from_millis(350);
+const LINGERS: Duration = Duration::from_millis(300);
 /// A program that starts hops: so high, one hop, and this long at most.
 const HOP: (f32, f32, f32) = (12.0, 0.45, 5.4);
 const FRAME: Duration = Duration::from_millis(16);
@@ -69,6 +78,16 @@ enum Panel {
     Folder,
     /// Of the program with this key, or of the Dock itself.
     Menu(Option<String>),
+    /// The windows of the program with this key.
+    Preview(String),
+}
+
+/// A window in the preview.
+#[derive(Clone, Debug, PartialEq)]
+struct Card {
+    id: u64,
+    title: String,
+    minimised: bool,
 }
 
 /// A line of the menu.
@@ -160,6 +179,15 @@ pub struct Dock {
     width: f32,
     dirty: bool,
     panel: Panel,
+    /// The windows that are shown there; some titles are not known yet.
+    cards: Vec<Card>,
+    untitled: bool,
+    previews: bool,
+    /// How wide the screen is (points).
+    room: f32,
+    /// The icon the pointer rests on, and since when; and the one that was just clicked.
+    rests: Option<(String, Instant)>,
+    quiet: Option<String>,
     /// Where the Dock's own menu was called, from the middle.
     menu_at: f32,
     /// The pointer is in the panel.
@@ -172,12 +200,125 @@ pub struct Dock {
 
 impl Dock {
     pub fn new() -> Dock {
-        Dock { away: 1.0, dirty: true, ..Dock::default() }
+        Dock { away: 1.0, dirty: true, room: 1280.0, ..Dock::default() }
     }
 
     pub fn set(&mut self, s: State) {
-        // (the open menu may have more lines, or fewer)
-        self.resize(|d| d.take(s));
+        // (the open menu may have more lines, or fewer; and the preview other windows)
+        self.resize(|d| {
+            d.take(s);
+            if let Panel::Preview(k) = d.panel.clone() {
+                d.fill(&k);
+            }
+        });
+    }
+
+    /// Whether resting on an icon shows its windows, and how wide the screen is (points).
+    pub fn set_previews(&mut self, on: bool, room: f32) {
+        (self.previews, self.room) = (on, room);
+        if !on && matches!(self.panel, Panel::Preview(_)) {
+            self.set_panel(Panel::None);
+        }
+    }
+
+    /// The windows of a program for the preview: the open ones first, as many as there is room for.
+    fn fill(&mut self, key: &str) {
+        let known = std::mem::take(&mut self.cards);
+        let mut all: Vec<Card> = self.state.of(key).map(|w| {
+            let title = known.iter().find(|c| c.id == w.id).map(|c| c.title.clone()).unwrap_or_default();
+            Card { id: w.id, title, minimised: w.minimised }
+        }).collect();
+        // (always in the same order: whichever is in front changes all the time)
+        all.sort_by_key(|c| c.id);
+        all.truncate((((self.room - 60.0 - AROUND) / (CARD.0 + AROUND)) as usize).max(1));
+        self.untitled = all.iter().any(|c| c.title.is_empty());
+        self.cards = all;
+        if self.cards.is_empty() {
+            self.panel = Panel::None;
+        }
+    }
+
+    /// The windows whose titles are asked for, once.
+    pub fn untitled(&mut self) -> Vec<u64> {
+        if !std::mem::take(&mut self.untitled) {
+            return Vec::new();
+        }
+        self.cards.iter().map(|c| c.id).collect()
+    }
+
+    pub fn set_titles(&mut self, all: &[(u64, String)]) {
+        for c in &mut self.cards {
+            if let Some((_, t)) = all.iter().find(|(id, _)| *id == c.id) {
+                c.title = t.clone();
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Where a live picture goes, and of which window.
+    pub fn pictures(&self) -> Vec<(u64, Rect)> {
+        let Some(p) = self.panel().filter(|_| matches!(self.panel, Panel::Preview(_)) && self.away == 0.0) else { return Vec::new() };
+        self.cards.iter().enumerate().filter(|(_, c)| !c.minimised).map(|(i, c)| (c.id, self.picture(self.card(p, i)))).collect()
+    }
+
+    fn card_width(&self) -> f32 {
+        let n = self.cards.len().max(1) as f32;
+        ((self.room - 60.0 - AROUND) / n - AROUND).clamp(CARD.0, CARD.1)
+    }
+
+    fn card(&self, panel: Rect, i: usize) -> Rect {
+        let w = self.card_width();
+        Rect::new(panel.x + AROUND + i as f32 * (w + AROUND), panel.y + AROUND, w, panel.h - 2.0 * AROUND)
+    }
+
+    fn picture(&self, card: Rect) -> Rect {
+        Rect::new(card.x + 4.0, card.y + TITLE, card.w - 8.0, card.h - TITLE - 4.0)
+    }
+
+    /// The button that closes a window.
+    fn cross(card: Rect) -> Rect {
+        Rect::new(card.x + card.w - 24.0, card.y + 3.0, 20.0, 20.0)
+    }
+
+    /// Show the windows of the icon the pointer rests on. Returns when to look again.
+    fn look_after_previews(&mut self, now: Instant) -> Option<Instant> {
+        let free = matches!(self.panel, Panel::None | Panel::Preview(_)) && self.pressed.is_none() && self.dragged.is_none();
+        let on = self.pointer.filter(|_| free && self.previews && !self.above).and_then(|(x, y)| self.icon_at(x, y));
+        let Some(e) = on.map(|i| &self.entries[i]) else {
+            self.rests = None;
+            return None;
+        };
+        let key = e.program.key.clone();
+        let has = e.windows > 0;
+        if self.quiet.as_ref() != Some(&key) {
+            self.quiet = None;
+        }
+        if !has || self.quiet.is_some() {
+            self.rests = None;
+            if self.panel != Panel::None {
+                self.set_panel(Panel::None);
+            }
+            return None;
+        }
+        let since = match &self.rests {
+            Some((k, t)) if *k == key => *t,
+            _ => now,
+        };
+        self.rests = Some((key.clone(), since));
+        // (from one to the next at once)
+        let open = matches!(self.panel, Panel::Preview(_));
+        if !open && now < since + LOOKS {
+            return Some(since + LOOKS);
+        }
+        let new = Panel::Preview(key.clone());
+        if self.panel != new {
+            self.resize(|d| {
+                d.cards.clear();
+                d.panel = new;
+                d.fill(&key);
+            });
+        }
+        None
     }
 
     fn take(&mut self, s: State) {
@@ -295,6 +436,10 @@ impl Dock {
         match (&self.panel, self.inside()) {
             (Panel::None, _) => (0.0, 0.0),
             (Panel::Menu(_), _) => (MENU_W, self.items().len() as f32 * LINE + 2.0 * MENU_PAD),
+            (Panel::Preview(_), _) => {
+                let (n, w) = (self.cards.len() as f32, self.card_width());
+                (n * (w + AROUND) + AROUND, TITLE + 4.0 + (w - 8.0) * SHAPE + 2.0 * AROUND)
+            }
             (Panel::Folder, 0) => (NAME_W - 20.0, 44.0),
             (Panel::Folder, n) => (n.min(COLUMNS) as f32 * CELL.0 + 2.0 * PAD, n.div_ceil(COLUMNS) as f32 * CELL.1 + 2.0 * PAD),
         }
@@ -311,6 +456,7 @@ impl Dock {
             Panel::None => return None,
             Panel::Folder => Some(FOLDER),
             Panel::Menu(key) => key.as_deref(),
+            Panel::Preview(key) => Some(key.as_str()),
         };
         if self.away >= 0.5 {
             return None;
@@ -336,11 +482,12 @@ impl Dock {
         Rect::new(menu.x + MENU_PAD, menu.y + MENU_PAD + i as f32 * LINE, menu.w - 2.0 * MENU_PAD, LINE)
     }
 
-    /// Which program of the open folder, or line of the menu, is at this place.
+    /// Which program of the open folder, line of the menu, or window is at this place.
     fn part_at(&self, x: f32, y: f32) -> Option<usize> {
         let r = self.panel()?;
         match self.panel {
             Panel::Folder => (0..self.inside()).find(|i| Dock::cell(r, *i).contains(x, y)),
+            Panel::Preview(_) => (0..self.cards.len()).find(|i| self.card(r, *i).contains(x, y)),
             _ => (0..self.items().len()).find(|i| Dock::line(r, *i).contains(x, y)),
         }
     }
@@ -432,13 +579,19 @@ impl Dock {
             // (by what it is: the list may change before the button is let go)
             return match self.panel {
                 Panel::Folder => Some(format!("in the folder: {}", self.background.as_ref()?.get(i)?.key)),
+                Panel::Preview(_) => Some(format!("window {} {}", self.cards.get(i)?.id, self.on_cross(i, x, y))),
                 _ => Some(format!("menu: {:?}", self.items().get(i)?)),
             };
         }
         self.icon_at(x, y).map(|i| self.entries[i].program.key.clone())
     }
 
+    fn on_cross(&self, i: usize, x: f32, y: f32) -> bool {
+        self.panel().is_some_and(|p| Dock::cross(self.card(p, i)).contains(x, y))
+    }
+
     pub fn press(&mut self) {
+        self.rests = None;
         self.dragged = None; // (a release may have been lost)
         self.pressed = self.pointer.and_then(|(x, y)| self.key_at(x, y)).map(|k| (k, self.along));
     }
@@ -472,6 +625,14 @@ impl Dock {
 
     fn click(&mut self, x: f32, y: f32) -> Option<Act> {
         if let Some(i) = self.part_at(x, y) {
+            if matches!(self.panel, Panel::Preview(_)) {
+                let id = self.cards.get(i)?.id;
+                if self.on_cross(i, x, y) {
+                    return Some(Act::Close(vec![Do::Close(id)])); // (the others stay in sight)
+                }
+                self.set_panel(Panel::None);
+                return Some(Act::Window(Do::Show(id)));
+            }
             return self.choose(i);
         }
         let key = self.icon_at(x, y).map(|i| self.entries[i].program.key.clone())?;
@@ -481,6 +642,7 @@ impl Dock {
             return open.then_some(Act::Look);
         }
         self.set_panel(Panel::None);
+        self.quiet = Some(key.clone());
         match self.state.click(&key) {
             Some(d) => Some(Act::Window(d)),
             None => self.start(key),
@@ -548,8 +710,13 @@ impl Dock {
             self.called = false;
         }
         // (a little longer than the Dock itself: one looks for something in it)
-        if self.panel != Panel::None && self.pointer.is_none() && self.left.is_none_or(|l| now >= l + 3 * STAYS) {
+        let lingers = if matches!(self.panel, Panel::Preview(_)) { LINGERS } else { 3 * STAYS };
+        if self.panel != Panel::None && self.pointer.is_none() && self.left.is_none_or(|l| now >= l + lingers) {
             self.set_panel(Panel::None);
+        }
+        let look = self.look_after_previews(now);
+        if self.pointer.is_none() {
+            self.quiet = None;
         }
         let shown = !self.full && !self.entries.is_empty() && (!self.covered || self.called || self.panel != Panel::None || self.pointer.is_some());
         let mut moving = false;
@@ -585,6 +752,8 @@ impl Dock {
         // (narrower only when nothing moves: a window that changes its size with every icon would shake)
         // (a name may reach beyond the first or last icon)
         let need = (layout::widest(self.entries.len()) - ICON + if self.panel != Panel::None { self.panel_size().0.max(NAME_W) + 20.0 } else { NAME_W + 8.0 }).ceil();
+        // (never wider than the screen; the panel then moves a little to the side)
+        let need = need.min(self.room.max(layout::widest(self.entries.len()) + 24.0));
         if need > self.width || (!moving && self.pointer.is_none() && need < self.width) {
             // (the window grows to both sides)
             if let Some((x, _)) = &mut self.pointer {
@@ -596,9 +765,9 @@ impl Dock {
         self.last = moving.then_some(now);
         let visible = self.away < 1.0;
         let redraw = (moving || std::mem::take(&mut self.dirty)) && visible;
-        let stays = if self.panel != Panel::None { Some(3 * STAYS) } else { self.called.then_some(STAYS) };
+        let stays = if self.panel != Panel::None { Some(lingers) } else { self.called.then_some(STAYS) };
         let ends = stays.filter(|_| self.pointer.is_none()).and_then(|s| Some(self.left? + s));
-        Step { redraw, visible, wake: if moving { Some(now + FRAME) } else { ends } }
+        Step { redraw, visible, wake: if moving { Some(now + FRAME) } else { [ends, look].into_iter().flatten().min() } }
     }
 
     /// Returns the part that is different now. `full`: all of the window is to be drawn.
@@ -661,7 +830,11 @@ impl Dock {
             also(Rect::new(s.x - s.size / 2.0 - 1.0, foot - s.size - HOP.0 - 1.0, s.size + 2.0, s.size + 2.0));
         }
         if let Some(r) = self.panel() {
-            also(if self.panel == Panel::Folder { self.draw_folder(p, th, r) } else { self.draw_menu(p, th, r) });
+            also(match self.panel {
+                Panel::Folder => self.draw_folder(p, th, r),
+                Panel::Preview(_) => self.draw_preview(p, th, r),
+                _ => self.draw_menu(p, th, r),
+            });
         } else if let Some(i) = self.pointer.filter(|_| self.dragged.is_none()).and_then(|(x, y)| self.icon_at(x, y)) {
             also(self.draw_name(p, th, i, &icons[i], foot));
         }
@@ -702,6 +875,41 @@ impl Dock {
             p.text(&one.name, c.x + c.w / 2.0, c.y + 51.0, 8.0, false, th.text, 1.0, Some(c.w - 10.0), mid);
         }
         Rect::new(f.x - 5.0, f.y - 5.0, f.w + 10.0, f.h + 10.0)
+    }
+
+    /// The windows of a program. The live pictures are laid over it by the system.
+    fn draw_preview(&self, p: &mut Painter, th: &Theme, r: Rect) -> Rect {
+        p.plate(r.x, r.y, r.w, r.h, 16.0, (th.bg_top, th.bg_bottom), 0.97, (th.edge, th.edge_alpha));
+        let icon = match &self.panel {
+            Panel::Preview(k) => self.entries.iter().find(|e| e.program.key == *k).and_then(|e| e.program.icon.as_ref()),
+            _ => None,
+        };
+        let at = self.pointer.and_then(|(x, y)| Some((self.part_at(x, y)?, x, y)));
+        for (i, card) in self.cards.iter().enumerate() {
+            let c = self.card(r, i);
+            let over = at.is_some_and(|(o, ..)| o == i);
+            if over {
+                p.round_rect(c.x, c.y, c.w, c.h, 10.0, th.control_hover, 0.8);
+            }
+            let room = c.w - 14.0 - if over { 22.0 } else { 0.0 };
+            p.text(&card.title, c.x + 7.0, c.y + 5.0, 8.5, false, th.text, 1.0, Some(room), crate::draw::Align::Left);
+            if over {
+                let x = Dock::cross(c);
+                let on = at.is_some_and(|(_, px, py)| x.contains(px, py));
+                p.circle(x.x + 10.0, x.y + 10.0, 10.0, if on { th.accents.calendar } else { th.faint }, 1.0);
+                p.icon(crate::draw::Icon::Close, x.x + 5.0, x.y + 5.0, 10.0, if on { th.on_accent } else { th.text }, 1.0);
+            }
+            let b = self.picture(c);
+            p.round_rect(b.x, b.y, b.w, b.h, 6.0, th.control, if over { 0.4 } else { 0.7 });
+            // (no picture of one that was put away, or on Linux)
+            if card.minimised || cfg!(unix) {
+                let size = (b.h * 0.55).min(48.0);
+                if let Some(art) = icon {
+                    p.sticker(art.at(size * p.scale), b.x + (b.w - size) / 2.0, b.y + (b.h - size) / 2.0, size, if card.minimised { 0.6 } else { 1.0 });
+                }
+            }
+        }
+        Rect::new(r.x - 5.0, r.y - 5.0, r.w + 10.0, r.h + 10.0)
     }
 
     fn draw_menu(&self, p: &mut Painter, th: &Theme, m: Rect) -> Rect {
@@ -943,6 +1151,97 @@ mod tests {
     }
 
     #[test]
+    fn windows_show_above_their_icon() {
+        let mut r = Run::new(three()); // c (two windows, 3 is put away), b, a
+        r.d.set_previews(true, 1280.0);
+        // only passing by
+        r.point(0);
+        assert_eq!(r.d.panel, Panel::None);
+        r.ms(200);
+        assert_eq!(r.d.panel, Panel::Preview("c".into()));
+        assert_eq!(r.d.untitled(), [3, 4]);
+        assert!(r.d.untitled().is_empty(), "asked once");
+        r.d.set_titles(&[(3, "Letter".into()), (4, "Report".into())]);
+        assert_eq!(r.d.pictures().iter().map(|p| p.0).collect::<Vec<_>>(), [4], "none of the one put away");
+        let (w, h) = r.d.window_size();
+        for (_, b) in r.d.pictures() {
+            assert!(b.x > 0.0 && b.y > 0.0 && b.x + b.w < w && b.y + b.h < h - HEIGHT, "{b:?} on {w} x {h}");
+        }
+        assert!(r.ms(500).wake.is_none(), "it sleeps while they are shown");
+        // to the next icon at once
+        r.point(1);
+        assert_eq!((r.d.panel.clone(), r.d.cards.len()), (Panel::Preview("b".into()), 1));
+        r.point(0);
+        // up to a window: the way there does not close it
+        let card = |r: &Run, i: usize| r.d.card(r.d.panel().unwrap(), i);
+        let (from, to) = (r.d.pointer.unwrap(), { let c = card(&r, 1); (c.x + 20.0, c.y + 60.0) });
+        for i in 1..=20 {
+            let k = i as f32 / 20.0;
+            r.d.set_pointer(Some((from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k)), r.t);
+            r.ms(20);
+        }
+        assert_eq!(r.d.panel, Panel::Preview("c".into()));
+        // its cross closes one, and the other stays
+        r.d.set_titles(&[(3, "Letter".into()), (4, "Report".into())]);
+        let x = Dock::cross(card(&r, 1));
+        r.d.set_pointer(Some((x.x + 5.0, x.y + 5.0)), r.t);
+        r.d.press();
+        assert_eq!(r.d.release(), Some(Act::Close(vec![Do::Close(4)])));
+        r.d.set(state(vec![win(1, "a", false), win(3, "c", true), win(2, "b", false)], Some(1)));
+        assert_eq!((r.d.cards.len(), r.d.cards[0].title.as_str()), (1, "Letter"));
+        // a click shows it
+        let c = card(&r, 0);
+        r.d.set_pointer(Some((c.x + 20.0, c.y + 60.0)), r.t);
+        r.d.press();
+        assert_eq!(r.d.release(), window(Do::Show(3)));
+        assert_eq!(r.d.panel, Panel::None);
+    }
+
+    #[test]
+    fn previews_do_not_get_in_the_way() {
+        let mut r = Run::new(three());
+        r.d.set_previews(true, 1280.0);
+        // a click on the icon: not again until the pointer was elsewhere
+        r.point(1);
+        r.d.press();
+        assert_eq!(r.d.release(), window(Do::Show(2)));
+        r.ms(1000);
+        assert_eq!(r.d.panel, Panel::None);
+        r.point(0);
+        r.point(1);
+        r.ms(300);
+        assert_eq!(r.d.panel, Panel::Preview("b".into()));
+        // the menu takes its place, and it goes with the pointer
+        r.d.menu();
+        assert_eq!(r.d.panel, Panel::Menu(Some("b".into())));
+        r.d.menu();
+        r.ms(500);
+        assert_eq!(r.d.panel, Panel::Preview("b".into()));
+        r.d.set_pointer(None, r.t);
+        r.ms(200);
+        assert_ne!(r.d.panel, Panel::None);
+        assert!(r.ms(300).wake.is_none() && r.d.panel == Panel::None);
+        // its last window closes
+        r.point(1);
+        r.ms(300);
+        r.d.set(state(vec![win(1, "a", false)], Some(1)));
+        r.ms(300);
+        assert_eq!(r.d.panel, Panel::None);
+        // turned off
+        r.d.set_previews(false, 1280.0);
+        r.point(0);
+        assert!(r.ms(2000).wake.is_none() && r.d.panel == Panel::None);
+        // more windows than there is room for: narrower ones, and never wider than the screen
+        for (n, room) in [(5, 1280.0), (9, 1280.0), (40, 1280.0), (40, 640.0)] {
+            let mut r = Run::new(state((1..=n).map(|i| win(i, "a", false)).collect(), None));
+            r.d.set_previews(true, room);
+            r.point(0);
+            r.ms(300);
+            assert!(r.d.cards.len() >= 4 && r.d.window_size().0 <= room, "{n} on {room}: {} cards, {:?}", r.d.cards.len(), r.d.window_size());
+        }
+    }
+
+    #[test]
     fn icons_can_be_moved() {
         let mut r = Run::new(three());
         r.d.set_folder(true);
@@ -1077,9 +1376,19 @@ mod tests {
             r.d.set_background(s.programs.iter().cycle().take(6).cloned().collect());
             r.ms(500);
             let last = r.d.entries.len() - 1;
-            for (what, i) in [("rest", None), ("grown", Some(1)), ("folder", Some(last)), ("menu", Some(1))] {
+            for (what, i) in [("rest", None), ("grown", Some(1)), ("folder", Some(last)), ("menu", Some(1)), ("preview", Some(last - 1))] {
                 if let Some(i) = i {
                     r.point(i);
+                }
+                if what == "preview" {
+                    r.d.set_panel(Panel::None);
+                    r.d.set_previews(true, 1280.0);
+                    r.point(last - 1);
+                    r.ms(400);
+                    r.d.set_titles(&[(1, "A letter with a long title".into()), (2, "Report".into())]);
+                    let c = r.d.card(r.d.panel().unwrap(), 0);
+                    r.d.set_pointer(Some((c.x + 30.0, c.y + 40.0)), r.t);
+                    r.ms(300);
                 }
                 if what == "menu" {
                     r.d.set_panel(Panel::None);
