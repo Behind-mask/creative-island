@@ -385,7 +385,7 @@
   "notify.open": "Abrir",
   "notify.new": "Nueva notificación",
   "notify.not_allowed": "Windows no permite que esta app las lea",
-  "notify.windows_too": "Windows también muestra su propio aviso. Para ver las notificaciones solo aquí, activa No molestar en Windows.",
+  "notify.windows_hidden": "El aviso propio de Windows se oculta mientras tanto. Las llamadas y alarmas aparecen allí tras unos segundos.",
   "notify.desktop_too": "Tu escritorio también muestra su propio aviso.",
   "option.show_notifications": "Mostrar notificaciones",
   "option.notification_text": "Mostrar su contenido",

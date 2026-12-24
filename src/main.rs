@@ -69,8 +69,8 @@ fn main() {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
-    if let [platform::taskbar::GUARD, pid] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        return platform::taskbar::guard(pid.parse().unwrap_or(0));
+    if let [platform::guard::ARGUMENT, pid] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        return platform::guard::run(pid.parse().unwrap_or(0));
     }
     let cmd = match ipc::parse(&args) {
         Ok(c) => c,
@@ -102,18 +102,16 @@ fn main() {
         ipc::serve(l, tx.clone());
     }
     let mut app = app::App::new(tx, cmd);
-    // (it is still hidden when neither this app nor its guard could bring it back)
-    platform::taskbar::restore();
-    // a crash must not leave the system's volume popup and task bar out of sight
+    // (still hidden when neither this app nor its guard could bring it back)
+    platform::guard::give_everything_back();
+    // a crash must not leave the system's popups and task bar out of sight
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        platform::replace_level_popup(false);
-        platform::taskbar::restore();
+        platform::guard::end();
         report(info);
     }));
     let end = event_loop.run_app(&mut app);
-    platform::replace_level_popup(false);
-    platform::taskbar::restore();
+    platform::guard::end();
     if let Err(e) = end {
         eprintln!("creative-island: {e}");
         std::process::exit(1);

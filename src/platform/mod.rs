@@ -89,3 +89,13 @@ pub mod taskbar {
     pub fn keep_hidden() {}
     pub fn restore() {}
 }
+#[cfg(windows)]
+pub mod toast;
+/// Gives back what is hidden of the system, whatever happens to the app.
+#[cfg(windows)]
+pub mod guard;
+#[cfg(unix)]
+pub mod guard {
+    pub fn give_everything_back() {}
+    pub fn end() {}
+}

@@ -385,7 +385,7 @@
   "notify.open": "Открыть",
   "notify.new": "Новое уведомление",
   "notify.not_allowed": "Windows не разрешает приложению их читать",
-  "notify.windows_too": "Windows показывает и своё окно. Чтобы видеть уведомления только здесь, включите в Windows режим «Не беспокоить».",
+  "notify.windows_hidden": "Собственное окно Windows при этом скрыто. Звонки и будильники появляются в нём через несколько секунд.",
   "notify.desktop_too": "Рабочий стол показывает и своё окно.",
   "option.show_notifications": "Показывать уведомления",
   "option.notification_text": "Показывать их текст",

@@ -768,7 +768,7 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
     rows.heading(t("control.notifications"));
     rows.switch("option.show_notifications", None, s.show_notifications, Act::Flip(|s| &mut s.show_notifications));
     rows.switch("option.notification_text", None, s.notification_text, Act::Flip(|s| &mut s.notification_text));
-    rows.note(t(if cfg!(windows) { "notify.windows_too" } else { "notify.desktop_too" }));
+    rows.note(t(if cfg!(windows) { "notify.windows_hidden" } else { "notify.desktop_too" }));
 }
 
 fn prayer(rows: &mut Rows, shown: &Shown) {

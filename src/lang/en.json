@@ -385,7 +385,7 @@
   "notify.open": "Open",
   "notify.new": "New notification",
   "notify.not_allowed": "Windows does not let this app read them",
-  "notify.windows_too": "Windows shows its own popup, too. To see notifications only here, turn on Do not disturb in Windows.",
+  "notify.windows_hidden": "Windows' own popup is hidden meanwhile. Calls and alarms still show there after a few seconds.",
   "notify.desktop_too": "Your desktop shows its own popup, too.",
   "option.show_notifications": "Show notifications",
   "option.notification_text": "Show what they say",

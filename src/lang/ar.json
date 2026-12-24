@@ -385,7 +385,7 @@
   "notify.open": "فتح",
   "notify.new": "إشعار جديد",
   "notify.not_allowed": "لا يسمح Windows لهذا التطبيق بقراءتها",
-  "notify.windows_too": "يعرض Windows نافذته الخاصة أيضًا. لرؤية الإشعارات هنا فقط، فعّل «عدم الإزعاج» في Windows.",
+  "notify.windows_hidden": "نافذة Windows الخاصة مخفية في هذه الأثناء. تظل المكالمات والمنبهات تظهر فيها بعد بضع ثوانٍ.",
   "notify.desktop_too": "يعرض سطح المكتب نافذته الخاصة أيضًا.",
   "option.show_notifications": "إظهار الإشعارات",
   "option.notification_text": "إظهار محتواها",

@@ -1,5 +1,5 @@
-//! What other programs tell: read along, and shown in the pill. The system still shows and keeps
-//! them itself. Nothing of it is written down or sent anywhere.
+//! What other programs tell: read along, and shown in the pill. The system keeps them, too; its
+//! own popup is out of sight meanwhile on Windows, and still shows on Linux. Nothing of it is written down or sent anywhere.
 //!   Windows: the notification listener. It can't tell when something new comes, and asking it
 //!            is slow, so that is only done when the file changes where Windows keeps them.
 //!   Linux:   a monitor on the session bus (org.freedesktop.Notifications)

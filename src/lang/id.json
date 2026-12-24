@@ -385,7 +385,7 @@
   "notify.open": "Buka",
   "notify.new": "Notifikasi baru",
   "notify.not_allowed": "Windows tidak mengizinkan aplikasi ini membacanya",
-  "notify.windows_too": "Windows juga menampilkan popupnya sendiri. Untuk melihat notifikasi hanya di sini, aktifkan Jangan ganggu di Windows.",
+  "notify.windows_hidden": "Popup milik Windows disembunyikan selama ini aktif. Panggilan dan alarm tetap muncul di sana setelah beberapa detik.",
   "notify.desktop_too": "Desktop Anda juga menampilkan popupnya sendiri.",
   "option.show_notifications": "Tampilkan notifikasi",
   "option.notification_text": "Tampilkan isinya",

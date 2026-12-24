@@ -133,8 +133,11 @@ program there are none.
 
 - The **Notifications** tile of the Control Center turns them off and on.
 - **Settings → Reminders → Show what they say**: off, the pill only tells who it is from.
-- The system still shows its own popup and keeps the list. On Windows, turn on *Do not disturb* to see
-  them only in the pill.
+- On Windows its own popup is out of sight meanwhile, so each one shows once. All of them stay in the
+  notification centre (**Win+N**), and nothing in Windows' settings is changed. A call, an alarm or a
+  reminder with buttons still shows there when it stays for more than a few seconds.
+- When you turn the pill's notifications off or quit, also after a crash, Windows shows them as before.
+- On Linux the desktop's own popup still shows.
 - They are only read, never kept, written down or sent anywhere.
 
 ### Screenshots

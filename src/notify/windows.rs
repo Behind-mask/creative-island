@@ -31,6 +31,7 @@ pub struct Watch(Arc<AtomicBool>);
 impl Drop for Watch {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
+        crate::platform::toast::replace(false);
     }
 }
 
@@ -45,10 +46,18 @@ pub fn start(mut teller: Teller) -> Watch {
             Ok(l) => l,
             Err(why) => return drop(teller.tx.send_event(AppEvent::Notify(Err(why)))),
         };
+        // the pill shows them, so Windows need not
+        match crate::platform::guard::ensure() {
+            _ if over.load(Ordering::Relaxed) => return,
+            Ok(()) => crate::platform::toast::replace(true),
+            Err(e) => eprintln!("creative-island: Windows' own notifications stay: {e}"),
+        }
+        let mut popup = crate::platform::toast::Popup::default();
         // what is there already is not news
         let mut known: Option<HashSet<u32>> = None;
         let (mut file, mut looked) = (None, None::<Instant>);
         while !over.load(Ordering::Relaxed) {
+            popup.look();
             let now = changed();
             if now != file || looked.is_none_or(|t| t.elapsed() >= LOOK_ANYWAY) {
                 // (it may be written once more while we look: `now` is from before)

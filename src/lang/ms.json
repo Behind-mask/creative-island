@@ -385,7 +385,7 @@
   "notify.open": "Buka",
   "notify.new": "Pemberitahuan baharu",
   "notify.not_allowed": "Windows tidak membenarkan aplikasi ini membacanya",
-  "notify.windows_too": "Windows juga memaparkan tetingkapnya sendiri. Untuk melihat pemberitahuan di sini sahaja, hidupkan Jangan ganggu dalam Windows.",
+  "notify.windows_hidden": "Tetingkap Windows sendiri disembunyikan semasa ini hidup. Panggilan dan penggera masih muncul di situ selepas beberapa saat.",
   "notify.desktop_too": "Desktop anda juga memaparkan tetingkapnya sendiri.",
   "option.show_notifications": "Tunjukkan pemberitahuan",
   "option.notification_text": "Tunjukkan kandungannya",
