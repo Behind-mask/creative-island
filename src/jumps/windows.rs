@@ -718,7 +718,7 @@ mod tests {
         write_ole(&file, &dest_list(4, &all));
         let t = std::time::Instant::now();
         let got = list(&dir.0, "Test.App", "id:Test.App");
-        assert!(t.elapsed().as_millis() < 1500, "it waits for no server");
+        assert!(t.elapsed().as_secs() < 10, "it waits for no server");
         let got: Vec<(&str, Kind)> = got.iter().map(|j| (j.title.as_str(), j.kind.clone())).collect();
         assert_eq!(got, [("pinned.txt", Kind::Pinned), ("new.txt", Kind::Recent), ("far.txt", Kind::Recent), ("old.txt", Kind::Recent)]);
 

@@ -48,7 +48,8 @@ impl Pack {
         Pack { files: best.into_iter().map(|(k, (.., f))| (k, f)).collect(), known: Mutex::default() }
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
         self.files.is_empty()
     }
 

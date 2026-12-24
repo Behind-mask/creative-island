@@ -89,6 +89,8 @@ struct Docked {
     /// Files are held over it; and these were let go.
     files: bool,
     dropped: Vec<PathBuf>,
+    /// ... on this one, which was the one that shone.
+    onto: Option<Target>,
 }
 
 /// All programs that are pinned, those in groups too.
@@ -254,7 +256,11 @@ impl App {
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
+<<<<<<< HEAD
                     d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new() });
+=======
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, bin: false, files: false, dropped: Vec::new(), onto: None });
+>>>>>>> feature/05-07-groups-files
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
@@ -320,13 +326,16 @@ impl App {
         if d.files {
             // (while something is dragged, no other movements are told)
             let on = |(x, y): (f64, f64)| (((x - at.x as f64) / own) as f32, ((y - at.y as f64) / own) as f32);
-            d.dock.files_at(platform::cursor_position(scale).map(on), now);
-            wake = Some(now + HELD);
+            let p = platform::cursor_position(scale);
+            let here = p.is_some_and(|(x, y)| at.meets(&Area { x: x as i32, y: y as i32, w: 1, h: 1 }));
             if !d.dropped.is_empty() {
-                deliver(std::mem::take(&mut d.dropped), d.dock.target(), self.tx.clone());
-                (d.files, wake) = (false, None);
-                d.dock.files_at(None, now);
+                deliver(std::mem::take(&mut d.dropped), d.onto.take(), self.tx.clone());
+                d.files = false;
             }
+            // (whoever drags them may have crashed: then nobody says that they are gone)
+            d.files &= here;
+            d.dock.files_at(p.filter(|_| d.files).map(on), now);
+            wake = d.files.then_some(now + HELD);
         }
         if d.dock.waits_at_edge() {
             if now >= d.next_look {
@@ -578,7 +587,10 @@ impl App {
                 s.click_areas_again();
                 self.paint_dock(d, true);
             }
-            WindowEvent::CursorMoved { position: p, .. } => d.dock.set_pointer(Some(points(p.x, p.y)), now),
+            WindowEvent::CursorMoved { position: p, .. } => {
+                d.files &= !d.dropped.is_empty(); // (it does not come while something is dragged)
+                d.dock.set_pointer(Some(points(p.x, p.y)), now);
+            }
             WindowEvent::CursorLeft { .. } => d.dock.set_pointer(None, now),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => d.dock.press(),
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => return d.dock.release(),
@@ -596,7 +608,13 @@ impl App {
                 }
             }
             WindowEvent::HoveredFile(_) => d.files = true,
-            WindowEvent::DroppedFile(f) => (d.files, _) = (true, d.dropped.push(f)),
+            WindowEvent::DroppedFile(f) => {
+                if d.dropped.is_empty() {
+                    d.onto = d.dock.target();
+                }
+                d.dropped.push(f);
+                d.files = true;
+            }
             WindowEvent::HoveredFileCancelled => {
                 d.files = false;
                 d.dock.files_at(None, now);

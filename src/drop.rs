@@ -161,8 +161,16 @@ mod windows {
         file.is_absolute() && file.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
     }
 
+    /// These take what they are given as commands: a file's name could hold one, or the file is one.
+    fn runs_commands(file: &Path) -> bool {
+        const SHELLS: [&str; 13] = [
+            "cmd", "powershell", "pwsh", "wsl", "wslhost", "bash", "sh", "wscript", "cscript", "mshta", "rundll32", "regsvr32", "conhost",
+        ];
+        file.file_stem().is_some_and(|s| SHELLS.iter().any(|n| s.eq_ignore_ascii_case(n)))
+    }
+
     fn start(program: &Path, args: &str, files: &[PathBuf]) -> Result<(), String> {
-        if !is_program(program) {
+        if !is_program(program) || runs_commands(program) {
             return Err(t(CANT_OPEN).into());
         }
         let mut c = Command::new(program);
@@ -435,6 +443,17 @@ mod windows {
         use super::*;
         use windows::core::PWSTR;
         use windows::Win32::UI::Shell::CommandLineToArgvW;
+
+        /// (nothing is started: they are refused by their names)
+        #[test]
+        fn no_commands_from_names() {
+            for p in ["cmd.exe", r"WindowsPowerShell\v1.0\PowerShell.exe", "wscript.EXE", "mshta.exe"] {
+                let p = format!(r"C:\Windows\System32\{p}");
+                assert!(runs_commands(Path::new(&p)) && is_program(Path::new(&p)));
+                assert_eq!(start(Path::new(&p), "/k x", &[PathBuf::from(r"C:\a&calc.txt")]), Err(t(CANT_OPEN).into()));
+            }
+            assert!(!runs_commands(Path::new(r"C:\Windows\notepad.exe")));
+        }
 
         #[test]
         fn quotes() {
