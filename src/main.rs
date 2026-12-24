@@ -18,7 +18,6 @@ mod control;
 mod days;
 mod dock;
 mod draw;
-#[allow(dead_code)] // (until the Dock uses it)
 mod drop;
 mod finance;
 mod focus;
@@ -35,7 +34,6 @@ mod i18n;
 mod idle;
 mod ipc;
 mod island;
-#[allow(dead_code)] // (until the Dock uses it)
 mod jumps;
 mod lyrics;
 mod media;

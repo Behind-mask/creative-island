@@ -34,11 +34,22 @@ pub enum Kind {
 
 /// One line of the menu. They come in the order of the task bar: pinned, the program's groups,
 /// tasks.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Jump {
     pub title: String,
     pub kind: Kind,
     what: imp::What,
+}
+
+#[cfg(test)]
+impl Jump {
+    pub fn test(title: &str, kind: Kind) -> Jump {
+        #[cfg(windows)]
+        let what = imp::What::Link(Vec::new());
+        #[cfg(unix)]
+        let what = imp::What::Words(Vec::new());
+        Jump { title: title.into(), kind, what }
+    }
 }
 
 /// Sends `AppEvent::Jumps` with what there is for this program: nothing for many.

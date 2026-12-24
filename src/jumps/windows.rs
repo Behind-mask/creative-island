@@ -48,7 +48,7 @@ const LONGEST: usize = 200;
 /// A program that was just installed may have to wait so long for its list.
 const KEEP: Duration = Duration::from_secs(600);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum What {
     /// A shortcut, as the shell writes it: it knows its program, arguments and folder.
     Link(Vec<u8>),

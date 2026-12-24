@@ -1,5 +1,6 @@
 //! The Dock's windows: one on each screen, at its edge, beside what the system keeps there.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
@@ -8,7 +9,9 @@ use winit::window::WindowId;
 
 use super::App;
 use crate::dock::layout::{Edge, ICON};
-use crate::dock::{members, Act, Dock, Hide};
+use crate::dock::{members, Act, Dock, Hide, Target};
+use crate::jumps::Jump;
+use crate::model::{AppEvent, Tx};
 use crate::platform::{self, reserve::Reserved, thumbs::Picture};
 use crate::settings::Settings;
 use crate::shell::{self, Area, Program, State, Watch};
@@ -22,6 +25,8 @@ const LOOK_FAR: Duration = Duration::from_millis(200);
 /// So near (points) is at the edge, and close to it.
 const EDGE: f64 = 3.0;
 const CLOSE: f64 = 160.0;
+/// How often to look where files are that are held over it.
+const HELD: Duration = Duration::from_millis(16);
 /// Screens come and go.
 const SCREENS: Duration = Duration::from_secs(1);
 
@@ -60,11 +65,31 @@ struct Docked {
     pictures: Vec<(u64, Picture)>,
     /// The room other windows leave for it, when it is always there.
     reserved: Option<Reserved>,
+    /// It has the Recycle Bin.
+    bin: bool,
+    /// Files are held over it; and these were let go.
+    files: bool,
+    dropped: Vec<PathBuf>,
 }
 
 /// All programs that are pinned, those in groups too.
 fn programs(pins: &[String]) -> Vec<String> {
     pins.iter().flat_map(|p| members(p)).map(String::from).collect()
+}
+
+/// What was let go over the Dock goes where it belongs, without holding up the windows.
+fn deliver(files: Vec<PathBuf>, to: Option<Target>, tx: Tx) {
+    match to {
+        Some(Target::Bin) => crate::drop::to_bin(&files, tx),
+        Some(Target::Program(key)) => {
+            let _ = std::thread::Builder::new().name("open with".into()).spawn(move || {
+                if let Err(e) = crate::drop::open_with(&key, &files) {
+                    let _ = tx.send_event(AppEvent::NotOpened(e));
+                }
+            });
+        }
+        None => {}
+    }
 }
 
 /// The saved pins, and the new ones after them.
@@ -185,7 +210,7 @@ impl App {
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None });
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, bin: false, files: false, dropped: Vec::new() });
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
@@ -219,6 +244,10 @@ impl App {
         let px = |v: f32| (v as f64 * own).ceil() as i32;
         d.dock.set_place(edge, zoom, hide, points, free);
         d.dock.set_previews(s.dock_previews, points.0);
+        if d.bin != s.dock_bin {
+            d.bin = s.dock_bin;
+            d.dock.set_bin(d.bin);
+        }
         d.dock.set_full(self.island.fullscreen);
         if d.pins.as_ref() != Some(&s.dock_pins) {
             (d.pins, d.ready) = (Some(s.dock_pins.clone()), false);
@@ -244,6 +273,17 @@ impl App {
         let rest = Area { x: at.x + px(r.x), y: at.y + px(r.y), w: px(r.w), h: px(r.h) };
         d.dock.covered_at(rest, d.screen.area);
         let mut wake = None;
+        if d.files {
+            // (while something is dragged, no other movements are told)
+            let on = |(x, y): (f64, f64)| (((x - at.x as f64) / own) as f32, ((y - at.y as f64) / own) as f32);
+            d.dock.files_at(platform::cursor_position(scale).map(on), now);
+            wake = Some(now + HELD);
+            if !d.dropped.is_empty() {
+                deliver(std::mem::take(&mut d.dropped), d.dock.target(), self.tx.clone());
+                (d.files, wake) = (false, None);
+                d.dock.files_at(None, now);
+            }
+        }
         if d.dock.waits_at_edge() {
             if now >= d.next_look {
                 let along = if edge.stands() { (rest.y, rest.y + rest.h) } else { (rest.x, rest.x + rest.w) };
@@ -251,7 +291,7 @@ impl App {
                 d.dock.at_edge(far.is_some_and(|f| f <= EDGE * scale), now);
                 d.next_look = now + if far.is_some_and(|f| f <= CLOSE * scale) { LOOK } else { LOOK_FAR };
             }
-            wake = Some(d.next_look);
+            wake = wake.min(Some(d.next_look)).or(Some(d.next_look));
         }
         let step = d.dock.step(now);
         let ask = d.dock.untitled();
@@ -327,6 +367,12 @@ impl App {
         }
     }
 
+    pub(super) fn jumps_are(&mut self, key: &str, all: Vec<Jump>) {
+        for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
+            one.dock.set_jumps(key, all.clone());
+        }
+    }
+
     pub(super) fn background_is(&mut self, all: Vec<Program>) {
         if let Some(d) = &mut self.dock {
             d.all.iter_mut().for_each(|o| o.dock.set_background(all.clone()));
@@ -357,6 +403,9 @@ impl App {
                 }
                 self.change_settings(Settings { dock_pins: pins, ..self.settings.clone() });
             }
+            Act::Jumps(key) => crate::jumps::ask(key, self.tx.clone()),
+            Act::Jump(j) => crate::jumps::run(&j),
+            Act::Bin => crate::drop::open_bin(),
             Act::Look => {
                 if let Some(d) = &self.dock {
                     self.ask_background(d);
@@ -399,7 +448,7 @@ impl App {
             WindowEvent::CursorLeft { .. } => d.dock.set_pointer(None, now),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => d.dock.press(),
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => return d.dock.release(),
-            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => d.dock.menu(),
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => return d.dock.menu(),
             WindowEvent::Touch(t) => {
                 d.dock.set_pointer(Some(points(t.location.x, t.location.y)), now);
                 match t.phase {
@@ -411,6 +460,12 @@ impl App {
                         return what;
                     }
                 }
+            }
+            WindowEvent::HoveredFile(_) => d.files = true,
+            WindowEvent::DroppedFile(f) => (d.files, _) = (true, d.dropped.push(f)),
+            WindowEvent::HoveredFileCancelled => {
+                d.files = false;
+                d.dock.files_at(None, now);
             }
             WindowEvent::Moved(p) => s.pos = (p.x as f64, p.y as f64),
             _ => {}

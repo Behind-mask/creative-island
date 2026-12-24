@@ -10,7 +10,7 @@ use crate::apps::desktop::{exec, value, value_in};
 const LARGEST: u64 = 8 << 20;
 
 #[cfg(unix)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum What {
     /// Start this.
     Words(Vec<String>),

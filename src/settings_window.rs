@@ -759,6 +759,7 @@ fn dock(rows: &mut Rows, shown: &Shown) {
         ("dock.screens.main", Act::Change(|s| s.dock_screens = "main".into())),
     ], one(&["all", "main"], &s.dock_screens));
     rows.switch("dock.previews", Some("option.dock_previews_hint"), s.dock_previews, Act::Flip(|s| &mut s.dock_previews));
+    rows.switch("dock.bin", Some("option.dock_bin_hint"), s.dock_bin, Act::Flip(|s| &mut s.dock_bin));
     if cfg!(windows) {
         rows.switch("dock.background", Some("option.dock_background_hint"), s.dock_background, Act::Flip(|s| &mut s.dock_background));
     }

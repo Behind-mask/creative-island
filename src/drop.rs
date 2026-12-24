@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::i18n::t;
 use crate::model::{AppEvent, Tx};
 
 #[cfg(unix)]
@@ -13,10 +14,10 @@ use self::linux as imp;
 #[cfg(windows)]
 use self::windows as imp;
 
-/// (for the languages, once the Dock shows them)
-const NO_FILES: &str = "There are no files to open";
-const CANT_OPEN: &str = "This program can't open files";
-const NO_BIN: &str = "It can't go to the Recycle Bin from where it is";
+/// What to tell, in one's language.
+const NO_FILES: &str = "drop.no_files";
+const CANT_OPEN: &str = "drop.cant_open";
+const NO_BIN: &str = "drop.no_bin";
 
 /// How throwing files away went.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -27,17 +28,11 @@ pub struct Binned {
     pub left: Vec<(PathBuf, String)>,
 }
 
-/// The Recycle Bin.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bin {
-    pub items: u64,
-}
-
 /// Open files with the program of this key (see `shell::Program`). Waits until the program has
 /// been told, which can take a moment: not for the thread that draws.
 pub fn open_with(key: &str, files: &[PathBuf]) -> Result<(), String> {
     if files.is_empty() {
-        return Err(NO_FILES.into());
+        return Err(t(NO_FILES).into());
     }
     let files = files.iter().map(std::path::absolute).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
     imp::open_with(key, &files)
@@ -58,12 +53,6 @@ fn throw_away(files: &[PathBuf]) -> Binned {
         Err(e) => all.left.push((file.to_path_buf(), e)),
     });
     all
-}
-
-/// How full it is; None when nobody knows. With thousands of files in it Windows counts for half a
-/// second, and longer the first time: not for the thread that draws.
-pub fn bin() -> Option<Bin> {
-    imp::bin()
 }
 
 /// Show what is in it.
@@ -93,12 +82,13 @@ mod windows {
     use windows::Win32::UI::Shell::{
         ApplicationActivationManager, FileOperation, IApplicationActivationManager, IFileOperation, IFileOperationProgressSink,
         IFileOperationProgressSink_Impl, IShellItem, IShellItem2, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHGetIDListFromObject,
-        SHQueryRecycleBinW, ShellExecuteExW, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
-        FOF_WANTNUKEWARNING, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHQUERYRBINFO, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+        ShellExecuteExW, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+        FOF_WANTNUKEWARNING, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL};
 
-    use super::{Bin, CANT_OPEN, NO_BIN};
+    use super::{CANT_OPEN, NO_BIN};
+    use crate::i18n::t;
 
     /// A program for the console gets a window of its own.
     const NEW_CONSOLE: u32 = 0x10;
@@ -143,7 +133,7 @@ mod windows {
                 None => activate(id, files),
             },
             Some(("file", file)) => start(Path::new(file), "", files),
-            _ => Err(CANT_OPEN.into()),
+            _ => Err(t(CANT_OPEN).into()),
         }
     }
 
@@ -173,7 +163,7 @@ mod windows {
 
     fn start(program: &Path, args: &str, files: &[PathBuf]) -> Result<(), String> {
         if !is_program(program) {
-            return Err(CANT_OPEN.into());
+            return Err(t(CANT_OPEN).into());
         }
         let mut c = Command::new(program);
         c.creation_flags(NEW_CONSOLE);
@@ -360,7 +350,7 @@ mod windows {
 
     fn to_bin(file: &Path) -> Result<(), String> {
         if !may_go(file) || !fits(file) {
-            return Err(NO_BIN.into());
+            return Err(t(NO_BIN).into());
         }
         let (refused, in_bin) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let go = || unsafe {
@@ -374,12 +364,12 @@ mod windows {
         };
         let done = go();
         if refused.load(Ordering::SeqCst) {
-            return Err(NO_BIN.into());
+            return Err(t(NO_BIN).into());
         }
         match done {
             _ if in_bin.load(Ordering::SeqCst) => Ok(()),
             Err(e) => Err(text(e)),
-            Ok(_) => Err(NO_BIN.into()),
+            Ok(_) => Err(t(NO_BIN).into()),
         }
     }
 
@@ -427,10 +417,13 @@ mod windows {
         std::fs::read_dir(file).into_iter().flatten().flatten().all(|f| takes(&f.path(), left, files))
     }
 
-    pub fn bin() -> Option<Bin> {
+    /// How many are in it. (With thousands Windows counts for half a second.)
+    #[cfg(test)]
+    fn bin() -> Option<u64> {
+        use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
         let mut b = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
         unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut b) }.ok()?;
-        Some(Bin { items: b.i64NumItems.max(0) as u64 })
+        Some(b.i64NumItems.max(0) as u64)
     }
 
     pub fn open_bin() {
@@ -464,7 +457,7 @@ mod windows {
         fn what_is_refused() {
             let f = [PathBuf::from(r"C:\x.txt")];
             for key in [r"file:C:\x.bat", r"file:C:\x.cmd", r"file:x.exe", "file:", "x", ""] {
-                assert_eq!(super::super::open_with(key, &f), Err(CANT_OPEN.into()), "{key}");
+                assert_eq!(super::super::open_with(key, &f), Err(t(CANT_OPEN).into()), "{key}");
             }
             assert!(super::super::open_with(r"file:C:\no\such\program.exe", &f).is_err());
             assert!(is_away(Path::new(r"\\server\share\a.txt")) && is_away(Path::new(r"\\?\UNC\server\share\a.txt")) && is_away(Path::new("a.txt")));
@@ -542,13 +535,13 @@ mod windows {
             std::fs::write(&open, "x").unwrap();
             // (nobody else may do anything with it)
             let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(&open).unwrap();
-            let before = bin().unwrap().items;
+            let before = bin().unwrap();
             let t = std::time::Instant::now();
             let all = super::super::throw_away(&[file.clone(), dir.join("missing"), open.clone()]);
-            println!("{} gone, {} left, {:?}; in the bin: {before}, then {}", all.gone, all.left.len(), t.elapsed(), bin().unwrap().items);
+            println!("{} gone, {} left, {:?}; in the bin: {before}, then {}", all.gone, all.left.len(), t.elapsed(), bin().unwrap());
             println!("{:?}", all.left.iter().map(|(_, e)| e).collect::<Vec<_>>());
             assert_eq!((all.gone, all.left.len()), (1, 2));
-            assert!(!file.exists() && open.exists() && bin().unwrap().items == before + 1);
+            assert!(!file.exists() && open.exists() && bin().unwrap() == before + 1);
             drop(held);
             std::fs::remove_dir_all(&dir).unwrap();
         }
@@ -561,6 +554,7 @@ mod linux {
     use std::path::{Path, PathBuf};
 
     use super::CANT_OPEN;
+    use crate::i18n::t;
     use crate::apps::desktop::{exec, value};
 
     /// A program that takes one file at a time is started at most so often.
@@ -568,14 +562,14 @@ mod linux {
 
     #[cfg(unix)]
     pub fn open_with(key: &str, files: &[PathBuf]) -> Result<(), String> {
-        let entry = crate::shell::imp::entry(key).ok_or(CANT_OPEN)?;
+        let entry = crate::shell::imp::entry(key).ok_or(t(CANT_OPEN))?;
         let text = std::fs::read_to_string(&entry.start).map_err(|e| e.to_string())?;
         commands(&text, &entry.start, files)?.iter().try_for_each(|c| crate::apps::start(c))
     }
 
     /// What to start so that a program opens these files.
     fn commands(text: &str, entry: &str, files: &[PathBuf]) -> Result<Vec<Vec<String>>, String> {
-        let line = value(text, "Exec").ok_or(CANT_OPEN)?;
+        let line = value(text, "Exec").ok_or(t(CANT_OPEN))?;
         let uris: Vec<String> = files.iter().map(|f| uri(f)).collect();
         if value(text, "Terminal") == Some("true") {
             // (which terminal is the desktop's business)
@@ -589,7 +583,7 @@ mod linux {
             }
             Vec::new()
         });
-        let paths = || files.iter().map(|f| f.to_str().map(String::from).ok_or_else(|| CANT_OPEN.to_string())).collect::<Result<Vec<_>, _>>();
+        let paths = || files.iter().map(|f| f.to_str().map(String::from).ok_or_else(|| t(CANT_OPEN).to_string())).collect::<Result<Vec<_>, _>>();
         let all = if matches!(takes.get(), Some('u' | 'U')) { uris } else { paths()? };
         let words = |some: &[String]| {
             let mut words = exec(line, &|mark| match mark {
@@ -634,19 +628,10 @@ mod linux {
                 let f = std::path::absolute(f).map_err(|e| e.to_string())?;
                 let o = crate::sys::quiet("gio").args(["trash", "--"]).arg(f).stderr(std::process::Stdio::piped()).output().map_err(|e| e.to_string())?;
                 let said = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                if o.status.success() { Ok(()) } else { Err(if said.is_empty() { super::NO_BIN.into() } else { said }) }
+                if o.status.success() { Ok(()) } else { Err(if said.is_empty() { t(super::NO_BIN).into() } else { said }) }
             };
             tell(f, run());
         }
-    }
-
-    /// (the one in the home folder; other drives may have their own)
-    #[cfg(unix)]
-    pub fn bin() -> Option<super::Bin> {
-        let home = std::env::var_os("HOME").map(PathBuf::from)?;
-        let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or(home.join(".local/share"));
-        // (nobody has thrown anything away yet: no folder)
-        Some(super::Bin { items: std::fs::read_dir(data.join("Trash/files")).map_or(0, |d| d.count() as u64) })
     }
 
     #[cfg(unix)]

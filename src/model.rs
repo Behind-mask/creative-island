@@ -157,11 +157,11 @@ pub enum AppEvent {
     /// Programs that run without a window.
     Background(Vec<crate::shell::Program>),
     /// What a right-click on this program (its key) offers.
-    #[allow(dead_code)] // (until the Dock uses it)
     Jumps(String, Vec<crate::jumps::Jump>),
     /// How throwing files away went.
-    #[allow(dead_code)] // (until the Dock uses it)
     Binned(crate::drop::Binned),
+    /// A program could not open the files dropped on it, and why.
+    NotOpened(String),
     /// A picture of the screen was saved, or could not be.
     Captured(Result<crate::capture::Picture, String>),
     /// The text in one.

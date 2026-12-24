@@ -1251,7 +1251,14 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Shell(s) => self.shell_is(s),
             AppEvent::Pinned(all) => self.pinned_are(all),
             AppEvent::Background(all) => self.background_is(all),
-            AppEvent::Jumps(..) | AppEvent::Binned(_) => {} // (until the Dock uses them)
+            AppEvent::Jumps(key, all) => self.jumps_are(&key, all),
+            AppEvent::Binned(b) => {
+                if let Some((file, why)) = b.left.first() {
+                    let name = file.file_name().unwrap_or(file.as_os_str()).to_string_lossy();
+                    self.announce(t("drop.not_binned"), &format!("{name}: {why}"), "info", "");
+                }
+            }
+            AppEvent::NotOpened(why) => self.announce(t("drop.not_opened"), &why, "info", ""),
             AppEvent::Captured(Ok(p)) => self.captured(p),
             AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),
             AppEvent::TextRead(Ok(text)) if text.is_empty() => self.announce(t("capture.no_text"), "", "crop", ""),

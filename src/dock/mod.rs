@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::draw::{Painter, TextEngine};
 use crate::i18n::t;
+use crate::jumps::{Jump, Kind};
 use crate::shell::{Area, Do, Program, State};
 use crate::ui::{theme::Theme, Rect};
 use layout::{spots, Edge, Spot, EDGE, GAP, GROWS, ICON};
@@ -24,6 +25,8 @@ const ROUND: f32 = 20.0;
 const WINDOW: f32 = 10.0 + ICON * GROWS + HEIGHT + BELOW;
 /// The key of the folder with programs that run without a window; no program has it.
 const FOLDER: &str = "folder:";
+/// ... and of the Recycle Bin.
+const BIN: &str = "bin:";
 /// The key of a group: this, and the keys of its programs with a line between them.
 const GROUP: &str = "group:";
 const BETWEEN: char = '|';
@@ -51,6 +54,9 @@ const UNDER: f32 = 8.0 + ICON * GROWS + HEIGHT + BELOW;
 /// The menu of an icon: its width, and the height of a line.
 const MENU_W: f32 = 176.0;
 const LINE: f32 = 30.0;
+/// ... when it has names of documents; and so many of them at most, of each kind and in all.
+const MENU_WIDE: f32 = 236.0;
+const JUMPS: (usize, usize) = (6, 12);
 const MENU_PAD: f32 = 6.0;
 /// The pointer moves this far before a held icon is dragged.
 const DRAG: f32 = 8.0;
@@ -83,6 +89,11 @@ pub enum Act {
     Settings,
     /// Close all windows of the program with this key.
     Close(Vec<Do>),
+    /// The menu of this program was opened: `set_jumps` with what it offers.
+    Jumps(String),
+    Jump(Jump),
+    /// Show what is in the Recycle Bin.
+    Bin,
     /// The folder was opened: `set_background` with what is in it now.
     Look,
 }
@@ -134,6 +145,9 @@ struct Card {
 /// A line of the menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Item {
+    /// What the program offers itself, by its place; and what the ones from there on are.
+    Jump(usize),
+    Head(usize),
     Open,
     /// It runs already.
     Again,
@@ -146,8 +160,16 @@ enum Item {
 }
 
 impl Item {
-    fn label(self) -> &'static str {
+    fn label(self, jumps: &[Jump]) -> &str {
         t(match self {
+            Item::Jump(i) => return jumps.get(i).map_or("", |j| &j.title),
+            Item::Head(i) => match jumps.get(i).map(|j| &j.kind) {
+                Some(Kind::Own(name)) => return name,
+                Some(Kind::Pinned) => "dock.jumps.pinned",
+                Some(Kind::Frequent) => "dock.jumps.often",
+                Some(Kind::Task) => "dock.jumps.tasks",
+                _ => "dock.jumps.recent",
+            },
             Item::Open => "notify.open",
             Item::Again => "dock.again",
             Item::Pin => "dock.pin",
@@ -157,6 +179,13 @@ impl Item {
             Item::Settings => "tray.settings",
         })
     }
+}
+
+/// What files can be dropped on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Program(String),
+    Bin,
 }
 
 /// One icon.
@@ -185,6 +214,15 @@ impl Entry {
 
     fn is_folder(&self) -> bool {
         self.program.key == FOLDER
+    }
+
+    fn is_bin(&self) -> bool {
+        self.program.key == BIN
+    }
+
+    /// It has its place at the end, and is no program.
+    fn is_fixed(&self) -> bool {
+        self.is_folder() || self.is_bin()
     }
 
     /// Several programs behind one icon. It is always pinned.
@@ -270,6 +308,10 @@ pub struct Dock {
     menu_at: f32,
     /// The pointer is in the panel.
     above: bool,
+    /// What the program whose menu is open offers.
+    jumps: Vec<Jump>,
+    /// Files are held over the Dock.
+    files: bool,
     /// What is in the folder, once that is known.
     background: Option<Vec<Program>>,
     /// Where something was drawn the last time.
@@ -376,6 +418,10 @@ impl Dock {
 
     /// Show the windows of the icon the pointer rests on. Returns when to look again.
     fn look_after_previews(&mut self, now: Instant) -> Option<Instant> {
+        if self.files {
+            self.rests = None;
+            return None;
+        }
         let free = matches!(self.panel, Panel::None | Panel::Preview(_)) && self.pressed.is_none() && self.dragged.is_none();
         let on = self.pointer.filter(|_| free && self.previews && !self.above).and_then(|(x, y)| self.icon_at(x, y));
         let Some(e) = on.map(|i| &self.entries[i]) else {
@@ -423,8 +469,8 @@ impl Dock {
                     None => (e.program, e.starts) = (p.clone(), false),
                 },
                 None => {
-                    // (the folder stays the last one)
-                    let at = self.entries.iter().position(Entry::is_folder).unwrap_or(self.entries.len());
+                    // (the folder and the bin stay the last ones)
+                    let at = self.entries.iter().position(Entry::is_fixed).unwrap_or(self.entries.len());
                     self.entries.insert(at, Entry::new(p.clone(), 0, false));
                 }
             }
@@ -436,7 +482,7 @@ impl Dock {
 
     /// Which entries have windows, and which of them is in use.
     fn count(&mut self) {
-        for e in self.entries.iter_mut().filter(|e| !e.is_folder()) {
+        for e in self.entries.iter_mut().filter(|e| !e.is_fixed()) {
             let mine: Vec<&crate::shell::Win> = self.state.windows.iter().filter(|w| e.has(&w.program)).collect();
             e.windows = mine.len();
             e.front = mine.iter().any(|w| Some(w.id) == self.state.front);
@@ -561,11 +607,61 @@ impl Dock {
     pub fn set_folder(&mut self, on: bool) {
         match self.entries.iter_mut().find(|e| e.is_folder()) {
             Some(e) => e.going = !on,
-            None if on => self.entries.push(Entry::new(Program { key: FOLDER.into(), name: t("dock.background").into(), icon: None }, 0, false)),
+            None if on => self.entries.insert(self.entries.iter().position(Entry::is_bin).unwrap_or(self.entries.len()), Entry::new(Program { key: FOLDER.into(), name: t("dock.background").into(), icon: None }, 0, false)),
             None => return,
         }
         if !on {
             self.set_panel(Panel::None);
+        }
+    }
+
+    /// Whether the Recycle Bin is there.
+    pub fn set_bin(&mut self, on: bool) {
+        match self.entries.iter_mut().find(|e| e.is_bin()) {
+            Some(e) => e.going = !on,
+            None if on => self.entries.push(Entry::new(Program { key: BIN.into(), name: t("dock.bin").into(), icon: None }, 0, false)),
+            None => return,
+        }
+        self.dirty = true;
+    }
+
+    /// What this program offers in its menu: as much as fits.
+    pub fn set_jumps(&mut self, key: &str, all: Vec<Jump>) {
+        if self.panel != Panel::Menu(Some(key.into())) {
+            return; // (another one was opened meanwhile)
+        }
+        let room = ((self.room.1 - 60.0 - if self.edge.stands() { 0.0 } else { UNDER * self.zoom }) / LINE).max(0.0) as usize;
+        let mut lines = 4; // (its own, below)
+        let mut some: Vec<Jump> = Vec::new();
+        for j in all {
+            let new = some.last().is_none_or(|l| l.kind != j.kind);
+            let more = if new { 2 } else { 1 };
+            if some.len() < JUMPS.1 && some.iter().filter(|o| o.kind == j.kind).count() < JUMPS.0 && lines + more <= room {
+                lines += more;
+                some.push(j);
+            }
+        }
+        self.resize(|d| d.jumps = some);
+    }
+
+    /// Files are held over the Dock at this place, or no longer.
+    pub fn files_at(&mut self, at: Option<(f32, f32)>, now: Instant) {
+        if at.is_some() {
+            self.set_panel(Panel::None);
+        }
+        self.dirty |= self.files != at.is_some();
+        self.files = at.is_some();
+        self.set_pointer(at, now);
+    }
+
+    /// Where files would go when they are let go now.
+    pub fn target(&self) -> Option<Target> {
+        let (x, y) = self.pointer.filter(|_| self.files)?;
+        let e = &self.entries[self.icon_at(x, y)?];
+        match () {
+            _ if e.is_bin() => Some(Target::Bin),
+            _ if e.is_fixed() || e.is_group() => None,
+            _ => Some(Target::Program(e.program.key.clone())),
         }
     }
 
@@ -575,7 +671,7 @@ impl Dock {
 
     fn set_panel(&mut self, p: Panel) {
         if self.panel != p {
-            self.resize(|d| d.panel = p);
+            self.resize(|d| (d.panel, d.jumps) = (p, Vec::new()));
         }
     }
 
@@ -608,7 +704,13 @@ impl Dock {
     fn items(&self) -> Vec<Item> {
         let Panel::Menu(key) = &self.panel else { return Vec::new() };
         let mut all = Vec::new();
-        if let Some(e) = self.entries.iter().find(|e| Some(&e.program.key) == key.as_ref() && !e.is_folder()) {
+        for (i, j) in self.jumps.iter().enumerate() {
+            if i == 0 || self.jumps[i - 1].kind != j.kind {
+                all.push(Item::Head(i));
+            }
+            all.push(Item::Jump(i));
+        }
+        if let Some(e) = self.entries.iter().find(|e| Some(&e.program.key) == key.as_ref() && !e.is_fixed()) {
             if e.is_group() {
                 return vec![Item::Apart, Item::Settings];
             }
@@ -625,7 +727,7 @@ impl Dock {
     fn panel_size(&self) -> (f32, f32) {
         match (&self.panel, self.inside()) {
             (Panel::None, _) => (0.0, 0.0),
-            (Panel::Menu(_), _) => (MENU_W, self.items().len() as f32 * LINE + 2.0 * MENU_PAD),
+            (Panel::Menu(_), _) => (if self.jumps.is_empty() { MENU_W } else { MENU_WIDE }, self.items().len() as f32 * LINE + 2.0 * MENU_PAD),
             (Panel::Preview(_), _) => {
                 let (n, w) = (self.cards.len() as f32, self.card_width());
                 (n * (w + AROUND) + AROUND, TITLE + 4.0 + (w - 8.0) * SHAPE + 2.0 * AROUND)
@@ -699,7 +801,7 @@ impl Dock {
         match self.panel {
             Panel::Folder | Panel::Group(_) => (0..self.inside()).find(|i| Dock::cell(r, *i).contains(x, y)),
             Panel::Preview(_) => (0..self.cards.len()).find(|i| self.card(r, *i).contains(x, y)),
-            _ => (0..self.items().len()).find(|i| Dock::line(r, *i).contains(x, y)),
+            _ => self.items().iter().enumerate().position(|(i, l)| Dock::line(r, i).contains(x, y) && !matches!(l, Item::Head(_))),
         }
     }
 
@@ -810,7 +912,7 @@ impl Dock {
     /// Move the held icon to where the pointer is.
     fn drag(&mut self, now: Instant) {
         let Some((key, from)) = self.pressed.clone() else { return };
-        let Some(at) = self.entries.iter().position(|e| e.program.key == key && !e.is_folder()) else { return };
+        let Some(at) = self.entries.iter().position(|e| e.program.key == key && !e.is_fixed()) else { return };
         if self.dragged.is_none() {
             // (a preview opens by itself: it makes way; what was opened with a click stays)
             if (self.along - from).abs() < DRAG || !matches!(self.panel, Panel::None | Panel::Preview(_)) {
@@ -820,7 +922,7 @@ impl Dock {
             self.dragged = Some(self.pins());
         }
         // (what is under the pointer is what would be there at rest)
-        let last = self.entries.iter().filter(|e| !e.is_folder()).count() - 1;
+        let last = self.entries.iter().filter(|e| !e.is_fixed()).count() - 1;
         let first = -(self.entries.len() as f32) * (ICON + GAP) / 2.0;
         let place = ((self.along - first) / (ICON + GAP)).max(0.0);
         let (over, part) = ((place as usize).min(last), place.fract());
@@ -831,8 +933,8 @@ impl Dock {
             _ => over,
         };
         let middle = over != to && (BESIDE..=1.0 - BESIDE).contains(&part);
-        let can = |e: &Entry| !e.is_group() && !e.is_folder();
-        let fits = |e: &Entry| !e.is_folder() && e.members.len() < COLUMNS * ROWS;
+        let can = |e: &Entry| !e.is_group() && !e.is_fixed();
+        let fits = |e: &Entry| !e.is_fixed() && e.members.len() < COLUMNS * ROWS;
         let onto = (middle && can(&self.entries[at]) && fits(&self.entries[over])).then(|| self.entries[over].program.key.clone());
         if self.onto.as_ref().map(|(k, _)| k) != onto.as_ref() {
             (self.onto, self.joins) = (onto.map(|k| (k, now)), false);
@@ -892,12 +994,17 @@ impl Dock {
     }
 
     /// The other button: the menu of what is there.
-    pub fn menu(&mut self) {
-        let Some((x, y)) = self.pointer.filter(|(x, y)| self.part_at(*x, *y).is_none()) else { return };
-        let key = self.icon_at(x, y).map(|i| self.entries[i].program.key.clone()).filter(|k| k != FOLDER);
+    pub fn menu(&mut self) -> Option<Act> {
+        let (x, y) = self.pointer.filter(|(x, y)| self.part_at(*x, *y).is_none())?;
+        let e = self.icon_at(x, y).map(|i| &self.entries[i]).filter(|e| !e.is_fixed());
+        let (key, asks) = (e.map(|e| e.program.key.clone()), e.is_some_and(|e| !e.is_group()));
         self.menu_at = self.along;
         let new = Panel::Menu(key);
         self.set_panel(if self.panel == new { Panel::None } else { new });
+        match &self.panel {
+            Panel::Menu(Some(k)) if asks => Some(Act::Jumps(k.clone())),
+            _ => None,
+        }
     }
 
     fn start(&mut self, key: String) -> Option<Act> {
@@ -920,6 +1027,10 @@ impl Dock {
             return self.choose(i);
         }
         let key = self.icon_at(x, y).map(|i| self.entries[i].program.key.clone())?;
+        if key == BIN {
+            self.set_panel(Panel::None);
+            return Some(Act::Bin);
+        }
         if key == FOLDER {
             let open = self.panel != Panel::Folder;
             self.set_panel(if open { Panel::Folder } else { Panel::None });
@@ -945,6 +1056,7 @@ impl Dock {
     /// Something in the panel was clicked.
     fn choose(&mut self, i: usize) -> Option<Act> {
         let (items, panel) = (self.items(), self.panel.clone());
+        let jumps = self.jumps.clone();
         let inside = self.contents().get(i).map(|p| p.key.clone());
         self.set_panel(Panel::None);
         let key = match panel {
@@ -953,6 +1065,8 @@ impl Dock {
             _ => return Some(Act::Open(inside?)),
         };
         match (items.get(i)?, key) {
+            (Item::Jump(i), _) => jumps.get(*i).cloned().map(Act::Jump),
+            (Item::Head(_), _) => None,
             (Item::Settings, _) => Some(Act::Settings),
             (Item::Open | Item::Again, Some(k)) => self.start(k),
             (Item::Close, Some(k)) => Some(Act::Close(self.state.of(&k).map(|w| Do::Close(w.id)).collect())),
@@ -1107,16 +1221,23 @@ impl Dock {
         let r = on(a, top, w, HEIGHT);
         p.plate(r.x, r.y, r.w, r.h, ROUND, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha));
         let foot = h - BELOW - DOTS - 5.0 + down;
+        let into = self.target();
         for (e, s) in self.entries.iter().zip(&icons).filter(|(_, s)| s.size > 1.0) {
             let held = self.dragged.is_some() && self.pressed.as_ref().is_some_and(|(k, _)| *k == e.program.key);
             let r = on(s.x - s.size / 2.0, foot - s.size - if held { 5.0 } else { e.lift }, s.size, s.size);
             let seen = smooth(e.room);
-            if self.joins && self.onto.as_ref().is_some_and(|(k, _)| *k == e.program.key) {
-                // (what is held joins this one when it is let go)
+            let takes = match &into {
+                Some(Target::Program(k)) => *k == e.program.key,
+                Some(Target::Bin) => e.is_bin(),
+                None => false,
+            };
+            if takes || self.joins && self.onto.as_ref().is_some_and(|(k, _)| *k == e.program.key) {
+                // (what is held goes into this one when it is let go)
                 p.round_rect(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, r.w * 0.28, th.accents.control, 0.55);
             }
             match &e.program.icon {
                 _ if e.is_folder() => draw_small(p, th, r, seen, self.background.as_deref().unwrap_or_default(), 4),
+                _ if e.is_bin() => draw_bin(p, th, r, seen),
                 _ if e.is_group() => draw_small(p, th, r, seen, &e.members, e.members.len()),
                 Some(art) => p.sticker(art.at(s.size * p.scale), r.x, r.y, s.size, seen),
                 None => {
@@ -1222,12 +1343,21 @@ impl Dock {
     fn draw_menu(&self, p: &mut Painter, th: &Theme, m: Rect) -> Rect {
         p.plate(m.x, m.y, m.w, m.h, 14.0, (th.bg_top, th.bg_bottom), 0.97, (th.edge, th.edge_alpha));
         let over = self.pointer.and_then(|(x, y)| self.part_at(x, y));
-        for (i, item) in self.items().into_iter().enumerate() {
+        let items = self.items();
+        for (i, item) in items.iter().enumerate() {
             let r = Dock::line(m, i);
             if over == Some(i) {
                 p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control_hover, 0.8);
             }
-            p.text(item.label(), r.x + 12.0, r.y + 7.0, 9.5, false, th.text, 1.0, Some(r.w - 24.0), crate::draw::Align::Left);
+            if matches!(item, Item::Head(_)) {
+                p.text(item.label(&self.jumps), r.x + 12.0, r.y + 11.0, 8.0, true, th.dim, 1.0, Some(r.w - 24.0), crate::draw::Align::Left);
+                continue;
+            }
+            // (a line between what the program offers and what the Dock does)
+            if i > 0 && matches!(items[i - 1], Item::Jump(_)) && !matches!(item, Item::Jump(_)) {
+                p.round_rect(r.x + 10.0, r.y - 0.5, r.w - 20.0, 1.0, 0.5, th.text, 0.12);
+            }
+            p.text(item.label(&self.jumps), r.x + 12.0, r.y + 7.0, 9.5, false, th.text, 1.0, Some(r.w - 24.0), crate::draw::Align::Left);
         }
         Rect::new(m.x - 5.0, m.y - 5.0, m.w + 10.0, m.h + 10.0)
     }
@@ -1274,6 +1404,19 @@ fn draw_small(p: &mut Painter, th: &Theme, r: Rect, a: f32, all: &[Program], n: 
             Some(art) => p.sticker(art.at(one * p.scale), x, y, one, a),
             None => p.round_rect(x, y, one, one, one * 0.3, th.faint, 0.6 * a),
         }
+    }
+}
+
+fn draw_bin(p: &mut Painter, th: &Theme, r: Rect, a: f32) {
+    p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, th.control, a);
+    // on a square of 16
+    let k = r.w / 16.0;
+    let mut part = |x: f32, y: f32, w: f32, h: f32, round: f32, colour, a: f32| p.round_rect(r.x + x * k, r.y + y * k, w * k, h * k, round * k, colour, a);
+    part(6.6, 3.0, 2.8, 1.6, 0.7, th.text, 0.85 * a);
+    part(3.6, 4.0, 8.8, 1.3, 0.6, th.text, 0.85 * a);
+    part(4.5, 5.9, 7.0, 7.2, 1.3, th.text, 0.85 * a);
+    for x in [6.2, 7.7, 9.2] {
+        part(x, 7.3, 0.6, 4.4, 0.3, th.control, a);
     }
 }
 
@@ -1691,6 +1834,85 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_with_what_the_program_offers() {
+        let mut r = Run::new(three());
+        r.ms(600);
+        let open = |r: &mut Run, i: f32| {
+            let p = middle(r, i);
+            r.d.set_pointer(Some(p), r.t);
+            r.ms(300);
+            r.d.menu()
+        };
+        assert_eq!(open(&mut r, 1.0), Some(Act::Jumps("b".into())));
+        let own = r.d.items();
+        r.d.set_jumps("c", vec![Jump::test("Not this one", Kind::Task)]);
+        assert_eq!(r.d.items(), own, "it came too late");
+        let mut all: Vec<Jump> = (0..9).map(|i| Jump::test(&format!("{i}.txt"), Kind::Recent)).collect();
+        all.push(Jump::test("New window", Kind::Task));
+        let low = |r: &Run| r.d.panel().map(|p| r.d.window_size().1 - p.y - p.h).unwrap();
+        let before = low(&r);
+        r.d.set_jumps("b", all.clone());
+        assert_eq!(low(&r), before, "it grows upwards");
+        let items = r.d.items();
+        assert_eq!(items[..2], [Item::Head(0), Item::Jump(0)]);
+        assert_eq!(items[7..10], [Item::Head(6), Item::Jump(6), own[0]], "not too many of one kind");
+        // a heading does nothing, an entry does what it says
+        let click = |r: &mut Run, i: usize| {
+            let l = Dock::line(r.d.panel().unwrap(), i);
+            r.d.set_pointer(Some((l.x + 9.0, l.y + 9.0)), r.t);
+            r.ms(50);
+            r.d.press();
+            r.d.release()
+        };
+        assert_eq!(click(&mut r, 0), None);
+        assert_eq!(click(&mut r, 8), Some(Act::Jump(all[9].clone())));
+        assert_eq!((r.d.panel.clone(), r.d.jumps.len()), (Panel::None, 0));
+        // a small screen: as many as fit
+        r.d.set_place(Edge::Bottom, 1.0, Hide::Smart, (1000.0, 500.0), SCREEN);
+        open(&mut r, 1.0);
+        r.d.set_jumps("b", all);
+        assert!(r.d.window_size().1 <= 500.0 && r.d.jumps.len() > 2, "{:?}", r.d.window_size());
+    }
+
+    #[test]
+    fn files_are_dropped() {
+        let mut r = Run::new(three());
+        r.d.set_folder(true);
+        r.d.set_bin(true);
+        r.d.set_previews(true, 1280.0);
+        r.d.set_pins(&["group:x|y".to_string()], &[program("x"), program("y")]);
+        r.ms(600);
+        assert_eq!(keys(&r), ["group:x|y", "c", "b", "a", FOLDER, BIN]);
+        let over = |r: &mut Run, i: f32| {
+            let p = middle(r, i);
+            r.d.files_at(Some(p), r.t);
+            r.ms(1000);
+            assert_eq!(r.d.panel, Panel::None, "nothing opens in the way");
+            r.d.target()
+        };
+        let all: Vec<_> = (0..6).map(|i| over(&mut r, i as f32)).collect();
+        let to = |k: &str| Some(Target::Program(k.into()));
+        assert_eq!(all, [None, to("c"), to("b"), to("a"), None, Some(Target::Bin)]);
+        r.d.files_at(None, r.t);
+        assert_eq!(r.d.target(), None);
+        // the bin opens with a click, and is not moved or pinned
+        assert_eq!((carry(&mut r, 5.0, 1.0, 400), keys(&r).last().copied()), (None, Some(BIN)));
+        let p = middle(&r, 5.0);
+        r.d.set_pointer(Some(p), r.t);
+        r.ms(300);
+        r.d.press();
+        assert_eq!(r.d.release(), Some(Act::Bin));
+        assert_eq!(r.d.menu(), None);
+        assert_eq!(r.d.items(), [Item::Settings]);
+        // a new program comes before both, and without them they go
+        r.d.set_folder(false);
+        r.d.set_bin(false);
+        r.d.set_pointer(None, r.t);
+        r.ms(2500);
+        assert_eq!(keys(&r), ["group:x|y", "c", "b", "a"]);
+    }
+
+    #[test]
     fn hides_as_one_likes() {
         let free = Area { h: 700, ..SCREEN };
         let place = Area { x: 300, y: 710, w: 400, h: 80 };
@@ -2002,6 +2224,31 @@ mod tests {
                 let t = Instant::now();
                 r.d.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th, true);
                 println!("{name} {what}: {:?}", t.elapsed());
+                let mut back = Pixmap::new(pm.width(), pm.height()).unwrap();
+                back.fill(tiny_skia::Color::from_rgba8(90, 130, 170, 255));
+                back.draw_pixmap(0, 0, pm.as_ref(), &Default::default(), Default::default(), None);
+                image::save_buffer(dir.join(format!("dock-{name}-{what}.png")), back.data(), back.width(), back.height(), image::ColorType::Rgba8).unwrap();
+            }
+            // what a program offers, and files held over the bin
+            for what in ["jumps", "drop"] {
+                let mut r = Run::new(s.clone());
+                r.d.set_folder(true);
+                r.d.set_bin(true);
+                r.ms(600);
+                let p = middle(&r, if what == "jumps" { 2.0 } else { 6.0 });
+                if what == "jumps" {
+                    r.d.set_pointer(Some(p), r.t);
+                    r.ms(400);
+                    let Some(Act::Jumps(key)) = r.d.menu() else { panic!() };
+                    let one = |t: &str, k| Jump::test(t, k);
+                    r.d.set_jumps(&key, vec![one("Plans.docx", Kind::Pinned), one("A very long name of a document that does not fit.pdf", Kind::Recent), one("Budget.xlsx", Kind::Recent), one("New window", Kind::Task)]);
+                } else {
+                    r.d.files_at(Some(p), r.t);
+                    r.ms(400);
+                }
+                let (w, h) = r.d.window_size();
+                let mut pm = Pixmap::new((w * 1.5) as u32, (h * 1.5) as u32).unwrap();
+                r.d.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut text), &th, true);
                 let mut back = Pixmap::new(pm.width(), pm.height()).unwrap();
                 back.fill(tiny_skia::Color::from_rgba8(90, 130, 170, 255));
                 back.draw_pixmap(0, 0, pm.as_ref(), &Default::default(), Default::default(), None);
