@@ -90,6 +90,20 @@ pub fn open_panel(p: Panel) {
     }
 }
 
+/// Open its folder, with the file chosen where the system can do that.
+pub fn show_in_folder(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // (explorer wants the quotes just there)
+        if let Err(e) = quiet("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn() {
+            eprintln!("creative-island: could not open the folder of {}: {e}", path.display());
+        }
+    }
+    #[cfg(unix)]
+    open_file(path.parent().unwrap_or(path));
+}
+
 /// Open a text file in a text editor.
 pub fn open_text_file(path: &Path) {
     let r = if cfg!(target_os = "windows") {

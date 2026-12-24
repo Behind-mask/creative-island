@@ -510,6 +510,7 @@ impl SettingsWindow {
             let title = t(match name {
                 "toggle_pin" => "shortcut.toggle_pin",
                 "ask" => "shortcut.ask",
+                "capture" => "capture",
                 _ => "shortcut.open_notch",
             });
             let keys = hotkeys::keys(&shown.settings.shortcuts, name);

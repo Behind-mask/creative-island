@@ -128,6 +128,8 @@ pub enum Command {
     OpenSettings,
     /// Open Ask, or close it.
     Ask,
+    /// Take a picture of the screen.
+    Capture,
     /// Keep the notch open, or no longer.
     TogglePin,
     Quit,
@@ -146,6 +148,10 @@ pub enum AppEvent {
     Sound(crate::control::sound::News),
     /// What another program tells, or why that can't be read.
     Notify(Result<crate::notify::Note, String>),
+    /// A picture of the screen was saved, or could not be.
+    Captured(Result<crate::capture::Picture, String>),
+    /// The text in one.
+    TextRead(Result<String, String>),
     Battery(crate::battery::Reading),
     Meetings(Vec<Meeting>),
     /// What is in the calendars in the weeks around this month.

@@ -7,6 +7,7 @@
 //!   creative-island --announce "Title" "Text" [--icon wifi] [--color "#0a84ff"]
 //!   creative-island --pin            keep the notch open, or no longer
 //!   creative-island --ask            open the line to ask something, or close it
+//!   creative-island --capture        take a picture of the screen
 //!   creative-island --settings       open the settings
 //!   creative-island --quit
 //! The first copy listens on a local-only TCP port (127.0.0.1); a second copy hands its
@@ -17,7 +18,7 @@
 //! "creative-island 1" (anything else: it is not running). The lines:
 //!   timer SECONDS | pause-timer | cancel-timer | pomodoro | pomodoro-skip
 //!   | level KIND VALUE | announce TITLE BODY [ICON [COLOUR]]
-//!   | pin | ask | settings | quit
+//!   | pin | ask | capture | settings | quit
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -43,6 +44,7 @@ Usage: creative-island [OPTION]
                            bluetooth, wifi, wifi-off, calendar, alarm, music, info)
   --pin                    keep the notch open, or no longer
   --ask                    open the line to ask something, or close it
+  --capture                take a picture of the screen
   --settings               open the settings
   --quit                   quit the running copy
   --help, --version
@@ -70,6 +72,7 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
         ["--announce", rest @ ..] if !rest.is_empty() => announce(rest)?,
         ["--pin"] => Command::TogglePin,
         ["--ask"] => Command::Ask,
+        ["--capture"] => Command::Capture,
         ["--settings"] => Command::OpenSettings,
         ["--quit"] => Command::Quit,
         _ => return Err(format!("unknown option\n\n{USAGE}")),
@@ -110,6 +113,7 @@ fn encode(c: &Command) -> String {
         }
         Command::TogglePin => "pin".into(),
         Command::Ask => "ask".into(),
+        Command::Capture => "capture".into(),
         Command::OpenSettings => "settings".into(),
         Command::Quit => "quit".into(),
     }
@@ -132,6 +136,7 @@ fn decode(line: &str) -> Option<Command> {
         },
         ["pin"] => Command::TogglePin,
         ["ask"] => Command::Ask,
+        ["capture"] => Command::Capture,
         ["settings"] => Command::OpenSettings,
         ["quit"] => Command::Quit,
         _ => return None,

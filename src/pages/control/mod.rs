@@ -323,6 +323,7 @@ impl Control {
                 true => (Icon::Bell, "control.notifications", Some(false), Action::Notifications(false)),
                 false => (Icon::BellOff, "control.quiet", Some(true), Action::Notifications(true)),
             }),
+            Some((Icon::Crop, "capture", None, Action::Capture)),
             Some((Icon::Lock, "control.lock", None, Action::Control(Do::Lock))),
             state.can_sleep.then_some((Icon::Moon, "control.sleep", None, Action::Control(Do::Sleep))),
         ];
@@ -595,6 +596,7 @@ impl Page for Control {
                 d?
             }
             Action::Near(s) => return self.step(s, cx),
+            Action::Capture => return Some(Outcome::Capture),
             Action::Notifications(on) => {
                 cx.notifications = on;
                 return Some(Outcome::Notifications(on));

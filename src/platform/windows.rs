@@ -12,11 +12,12 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
     HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowLongPtrW, UpdateLayeredWindowIndirect, GWL_EXSTYLE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
+    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, UpdateLayeredWindowIndirect, GWL_EXSTYLE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use winit::event_loop::EventLoopBuilder;
@@ -73,6 +74,19 @@ fn set_ex_style(window: &Window, click_through: Option<bool>) -> bool {
 pub fn prepare_window(window: &Window, kind: Kind) {
     if kind == Kind::Overlay {
         set_ex_style(window, Some(true));
+    }
+}
+
+/// Leave the window out of pictures of the screen, or no longer.
+pub fn leave_out(window: &Window, out: bool) {
+    let Some(h) = hwnd(window) else { return };
+    unsafe {
+        let _ = SetWindowDisplayAffinity(h, if out { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE });
+        if out {
+            // (it is gone with the next picture that Windows puts together)
+            let _ = DwmFlush();
+            let _ = DwmFlush();
+        }
     }
 }
 

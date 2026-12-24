@@ -28,7 +28,7 @@ arrows, the dots or the wheel. On a touch screen, swipe left or right to turn th
 | **Calendar** | a month and what is on each day, from calendar links and `.ics` files, with your tasks |
 | **Prayer** | the next of the five prayers with a countdown, and the day's times |
 | **Finance** | what you earned and spent this month; type "coffee 25k" and it's sorted in |
-| **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, the microphone, notifications, lock, sleep, the brightness of your screens and the volume. The arrow on the volume opens the outputs and a slider for each program. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
+| **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, the microphone, notifications, screenshots, lock, sleep, the brightness of your screens and the volume. The arrow on the volume opens the outputs and a slider for each program. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
 | **Reminder** | a note and a picture of your own that come back every so many minutes |
 | **Weather** | now and the next days, for your city and up to five more with a star |
 
@@ -136,6 +136,18 @@ program there are none.
 - The system still shows its own popup and keeps the list. On Windows, turn on *Do not disturb* to see
   them only in the pill.
 - They are only read, never kept, written down or sent anywhere.
+
+### Screenshots
+
+**Ctrl+Alt+P**, or the **Screenshot** tile of the Control Center, freezes the screen the pointer is on: drag an
+area, click a window, or take the whole screen (Enter). Esc or a right click calls it off. The picture is
+saved in *Pictures → Screenshots* and copied; the pill then offers to open it, to show its folder, or
+to read the text in it.
+
+- The text is read on your computer: by Windows itself, or on Linux by `tesseract`, if you install it.
+- **Search** and **Translate** open Google in your browser with the text, never with the picture, and only
+  when you click them.
+- The pill itself is not on the pictures. On Wayland the desktop's own dialog takes them.
 
 ### Weather and prayer times
 
@@ -261,7 +273,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "ask_models": {},
   "clipboard_history": false,
   "currency": "auto",
-  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "" }
+  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P" }
 }
 ```
 
@@ -315,7 +327,7 @@ Also `--pause-timer` (again to go on), `--cancel-timer`, `--pomodoro`, `--skip` 
 Pomodoro step), `--level volume 40` (or `brightness`), `--announce "Title" "Text"`
 (add `--icon wifi` and `--color "#30d158"` for a different icon and colour: `battery`,
 `battery-charging`, `bluetooth`, `wifi`, `wifi-off`, `calendar`, `alarm`, `music`),
-`--pin` (keep the notch open, or no longer), `--ask`, `--settings`, `--quit` and `--help`.
+`--pin` (keep the notch open, or no longer), `--ask`, `--capture`, `--settings`, `--quit` and `--help`.
 
 Other programs can skip starting a copy: they connect to `127.0.0.1:48651`, send one line of
 tab-separated fields (for example `announce`, title, text, icon, colour) and get the line

@@ -225,7 +225,7 @@ fn airplane(on: bool, now: &Radios, before: &mut Option<Radios>) -> Vec<(Kind, b
 }
 
 /// Windows wants this once on a thread that asks it for these things.
-fn prepare_thread() {
+pub fn prepare_thread() {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};

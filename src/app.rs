@@ -13,12 +13,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::window::WindowId;
 
-use crate::draw::TextEngine;
+use crate::capture::{self, select::{Done, Select}, After};
+use crate::draw::{Icon, TextEngine};
 use crate::hotkeys::{Fault, Hotkeys, Shortcut};
 use crate::i18n::{self, t};
 use crate::island::Island;
 use crate::model::{AppEvent, CalendarStatus, Command, MediaCmd, MediaInfo, Meeting, Tx};
-use crate::pages::Outcome;
+use crate::pages::{Action, Outcome};
 use crate::settings::{self, Settings};
 use crate::settings_window::{self, Ask, SettingsWindow, Shown};
 use crate::surface::{Kind, Place, Surface};
@@ -64,6 +65,7 @@ pub struct App {
     keys_wait: bool, // off while a new one is chosen
     settings_window: Option<(WindowId, SettingsWindow)>,
     show_section: Option<settings_window::Section>, // open the Settings there
+    select: Option<(WindowId, Select)>, // someone chooses what to take a picture of
     settings_frame: Instant, // its next one, while the caret blinks
     autostart: bool,
     calendars: CalendarStatus,
@@ -104,6 +106,13 @@ impl Clip for Clipboard {
         if let Some(c) = self.open() {
             let _ = c.set_text(text);
         }
+    }
+}
+
+impl Clipboard {
+    fn set_picture(&mut self, p: &tiny_skia::Pixmap) -> bool {
+        let img = arboard::ImageData { width: p.width() as usize, height: p.height() as usize, bytes: p.data().into() };
+        self.open().is_some_and(|c| c.set_image(img).is_ok())
     }
 }
 
@@ -164,6 +173,7 @@ impl App {
             keys_wait: false,
             settings_window: None,
             show_section: None,
+            select: None,
             settings_frame: now,
             autostart: false,
             calendars: CalendarStatus::default(),
@@ -435,6 +445,129 @@ impl App {
         self.refresh_settings_window();
     }
 
+    // -- a picture of the screen ------------------------------------------
+
+    /// Lay a frozen picture over the screen the pointer is on, to choose from.
+    fn capture(&mut self, el: &ActiveEventLoop) {
+        if self.select.is_some() {
+            return;
+        }
+        self.island.close();
+        if capture::by_desktop() {
+            return capture::ask_desktop(self.tx.clone());
+        }
+        let pointer = platform::cursor_position(self.scale());
+        let on = |m: &winit::monitor::MonitorHandle| {
+            let (p, s) = (m.position(), m.size());
+            pointer.is_some_and(|(x, y)| (p.x..p.x + s.width as i32).contains(&(x as i32)) && (p.y..p.y + s.height as i32).contains(&(y as i32)))
+        };
+        let Some(mon) = el.available_monitors().find(on).or_else(|| el.primary_monitor()) else { return };
+        let (p, s) = (mon.position(), mon.size());
+        let at = Place { x: p.x, y: p.y, w: s.width, h: s.height };
+        // our own pill is not to be on it
+        let pill = self.notch().filter(|n| n.shown).map(|n| n.window.clone());
+        if let Some(w) = &pill {
+            platform::leave_out(w, true);
+        }
+        let shot = capture::take(at);
+        if let Some(w) = &pill {
+            platform::leave_out(w, false);
+        }
+        let made = shot.and_then(|shot| Surface::overlay(el, "creative-island", Some(at)).map(|s| (shot, s)));
+        match made {
+            Ok((shot, mut s)) => {
+                s.scale = mon.scale_factor();
+                let (sw, sh) = (at.w as f32 / s.scale as f32, at.h as f32 / s.scale as f32);
+                let from = pointer.map_or((0, 0), |(x, y)| (x as i32 - at.x, y as i32 - at.y));
+                self.select = Some((s.id(), Select::new(shot, s.scale as f32, from)));
+                let (window, id) = (s.window.clone(), s.id());
+                self.surfaces.insert(id, s);
+                self.paint_select(true);
+                window.set_visible(true);
+                platform::prepare_window(&window, Kind::Overlay);
+                if let Some(s) = self.surfaces.get_mut(&id) {
+                    s.shown = true;
+                    s.click_areas(&[crate::ui::Rect::new(0.0, 0.0, sw, sh)], false);
+                }
+                window.set_cursor(winit::window::CursorIcon::Crosshair);
+                platform::take_keyboard(&window);
+            }
+            Err(e) => self.announce(t("capture.failed"), &e, "crop", ""),
+        }
+    }
+
+    fn paint_select(&mut self, full: bool) {
+        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let Some((id, sel)) = &mut self.select else { return };
+        let Some(s) = self.surfaces.get_mut(id) else { return };
+        s.paint(full, &mut self.text, |p, full, _| sel.draw(p, &theme, full));
+    }
+
+    fn select_event(&mut self, ev: WindowEvent) {
+        let Some((id, sel)) = &mut self.select else { return };
+        let (mut done, mut again) = (None, false);
+        match ev {
+            WindowEvent::RedrawRequested => return self.paint_select(true),
+            WindowEvent::CursorMoved { position, .. } => again = sel.moved((position.x as i32, position.y as i32)),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                // (it may not have been given the keyboard at first)
+                if let Some(s) = self.surfaces.get(id).filter(|s| !platform::has_keyboard(&s.window)) {
+                    platform::take_keyboard(&s.window);
+                }
+                sel.press();
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => (done, again) = (sel.release(), true),
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } | WindowEvent::CloseRequested => done = Some(Done::Cancel),
+            WindowEvent::Touch(t) => {
+                again = sel.moved((t.location.x as i32, t.location.y as i32));
+                match t.phase {
+                    TouchPhase::Started => sel.press(),
+                    TouchPhase::Moved => {}
+                    TouchPhase::Ended => (done, again) = (sel.release(), true),
+                    TouchPhase::Cancelled => done = Some(Done::Cancel),
+                }
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => done = sel.key(&event.logical_key),
+            _ => {}
+        }
+        if again && done.is_none() {
+            self.paint_select(false);
+        }
+        let Some(done) = done else { return };
+        let Some((id, sel)) = self.select.take() else { return };
+        if let Some(s) = self.surfaces.remove(&id) {
+            platform::release_keyboard(&s.window);
+        }
+        if let Done::Take(area) = done {
+            capture::save(sel.into_image(), area, self.tx.clone());
+        }
+    }
+
+    fn captured(&mut self, p: capture::Picture) {
+        let copied = self.clipboard.set_picture(&p.image);
+        let buttons = vec![
+            (t("capture.text"), Action::After(After::Read(p.path.clone()))),
+            (t("capture.folder"), Action::After(After::Folder(p.path.clone()))),
+            (t("notify.open"), Action::After(After::Open(p.path))),
+        ];
+        let body = t(if copied { "capture.copied" } else { "capture.saved" });
+        self.island.result((Icon::Crop, Some(p.small)), t("capture"), body, buttons, &mut self.text);
+    }
+
+    fn after(&mut self, a: After) {
+        match a {
+            After::Open(p) => sys::open_file(&p),
+            After::Folder(p) => sys::show_in_folder(&p),
+            After::Read(p) => capture::read_text(p, self.tx.clone()),
+            After::Copy(text) => {
+                self.clipboard.set(text);
+                self.announce(t("clip.copied"), "", "clipboard", "");
+            }
+            After::Search(text) => sys::open_url(&capture::search_page(&text)),
+            After::Translate(text) => sys::open_url(&capture::translate_page(&text)),
+        }
+    }
+
     // -- the Settings window ----------------------------------------------
 
     fn open_settings(&mut self, el: &ActiveEventLoop) {
@@ -669,6 +802,7 @@ impl App {
             Command::Announce { title, body, icon, colour } => self.announce(&title, &body, &icon, &colour),
             Command::OpenSettings => self.open_settings(el),
             Command::Ask => self.island.toggle_ask(),
+            Command::Capture => self.capture(el),
             Command::TogglePin => {
                 self.island.toggle_pin();
                 self.refresh_settings_window();
@@ -857,6 +991,9 @@ impl App {
             Some(Outcome::Silence) => self.play(None),
             Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
             Some(Outcome::OpenApp(id)) => crate::apps::open_id(&id),
+            // (as a command: it needs the event loop, for a new window)
+            Some(Outcome::Capture) => _ = self.tx.send_event(AppEvent::Command(Command::Capture)),
+            Some(Outcome::After(a)) => self.after(a),
             Some(Outcome::Start(app)) => {
                 if let Err(e) = crate::apps::open(&app) {
                     self.announce(&app.name, &e, "", "");
@@ -1004,6 +1141,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.notch_event(ev);
         } else if self.settings_window.as_ref().is_some_and(|(w, _)| *w == id) {
             self.settings_event(ev);
+        } else if self.select.as_ref().is_some_and(|(w, _)| *w == id) {
+            self.select_event(ev);
         }
     }
 
@@ -1072,6 +1211,18 @@ impl ApplicationHandler<AppEvent> for App {
                     self.announce(t("control.failed"), &e, "bluetooth", "");
                 }
             }
+            AppEvent::Captured(Ok(p)) => self.captured(p),
+            AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),
+            AppEvent::TextRead(Ok(text)) if text.is_empty() => self.announce(t("capture.no_text"), "", "crop", ""),
+            AppEvent::TextRead(Ok(text)) => {
+                let buttons = vec![
+                    (t("capture.search"), Action::After(After::Search(text.clone()))),
+                    (t("capture.translate"), Action::After(After::Translate(text.clone()))),
+                    (t("ask.copy"), Action::After(After::Copy(text.clone()))),
+                ];
+                self.island.result((Icon::Translate, None), t("capture.text_title"), &text, buttons, &mut self.text);
+            }
+            AppEvent::TextRead(Err(e)) => self.announce(t("capture.no_text"), &e, "crop", ""),
             // (one may still be on its way when they are turned off)
             AppEvent::Notify(_) if !self.settings.show_notifications => {}
             AppEvent::Notify(Ok(n)) => {
@@ -1137,6 +1288,7 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(Shortcut::TogglePin) => self.command(Command::TogglePin, el),
                 Some(Shortcut::OpenNotch) => self.island.toggle_open(),
                 Some(Shortcut::Ask) => self.island.toggle_ask(),
+                Some(Shortcut::Capture) => self.command(Command::Capture, el),
                 None => {}
             },
             AppEvent::Command(c) => self.command(c, el),

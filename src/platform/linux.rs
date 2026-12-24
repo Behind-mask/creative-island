@@ -135,6 +135,17 @@ pub fn prepare_window(window: &Window, kind: Kind) {
     let _ = x.conn.flush();
 }
 
+/// Leave the window out of pictures of the screen, or no longer.
+pub fn leave_out(window: &Window, out: bool) {
+    window.set_visible(!out);
+    if out {
+        if let Some(x) = x() {
+            let _ = x.conn.flush();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120)); // until the others have painted what was behind it
+    }
+}
+
 /// The window can be moved and resized in one step, without a flicker.
 pub const RESIZES: bool = true;
 

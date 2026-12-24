@@ -180,6 +180,10 @@ pub enum Action {
     Silence,
     /// Show what other programs tell, or be quiet.
     Notifications(bool),
+    /// Take a picture of the screen.
+    Capture,
+    /// With such a picture, or its text.
+    After(crate::capture::After),
     /// Open the program a notification came from.
     OpenApp(String),
     Ask(ask::Do),
@@ -218,6 +222,8 @@ pub enum Outcome {
     /// Stop the sound of a reminder.
     Silence,
     Notifications(bool),
+    Capture,
+    After(crate::capture::After),
     OpenApp(String),
     /// For the shell: as with Esc.
     Back,

@@ -11,6 +11,7 @@ mod ask;
 mod battery;
 mod brightness;
 mod calendar;
+mod capture;
 mod clipboard;
 mod commands;
 mod control;

@@ -40,6 +40,7 @@ const BELL_W: f32 = 460.0; // ... with buttons
 const BELL: Duration = Duration::from_secs(30);
 const BELL_LEFT: Duration = Duration::from_secs(3); // after the pointer was on it
 const NOTE: Duration = Duration::from_secs(6);
+const RESULT: Duration = Duration::from_secs(12);
 const NOTE_WAITS: Duration = Duration::from_secs(60); // later it is no news any more
 const NOTES: usize = 5; // so many wait
 const NOTE_LINE: f32 = 15.0; // a second line of text
@@ -553,6 +554,11 @@ impl Island {
         self.dirty = true;
     }
 
+    /// Out of the way.
+    pub fn close(&mut self) {
+        (self.expanded, self.summoned, self.dirty) = (false, false, true);
+    }
+
     /// Open it on this page, or go there.
     pub fn open_on(&mut self, to: PageId) {
         if !self.expanded {
@@ -860,22 +866,40 @@ impl Island {
         if self.fullscreen {
             return;
         }
-        let open = n.open.map(|id| (t("notify.open"), (text.width(t("notify.open"), 9.5, true) + 28.0).max(60.0), Action::OpenApp(id)));
-        let taken = 48.0 + 18.0 + open.as_ref().map_or(0.0, |(_, w, _)| w + 8.0);
+        let open = n.open.map(|id| (t("notify.open"), Action::OpenApp(id)));
         let app = if n.app == n.title { String::new() } else { n.app };
-        let head = text.width(&n.title, 10.0, true) + if app.is_empty() { 0.0 } else { 8.0 + text.width(&app, 8.5, false) };
-        let room = BELL_W - taken;
-        let lines: Vec<String> = if n.body.is_empty() { Vec::new() } else { text.split(&n.body, pt(9.0), false, room - 4.0, 2) };
-        let wide = lines.iter().map(|l| text.width(l, 9.0, false)).fold(head, f32::max);
-        self.notes.push_back(Announcement {
-            icon: Icon::Bell, colour: BLUE, title: n.title, body: String::new(),
-            width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, BELL_W), until: self.cx.now, buttons: open.into_iter().collect(),
-            note: Some(NoteLook { app, art: n.art, lines }),
-        });
+        let one = self.with_look((Icon::Bell, n.art), n.title, &n.body, app, open.into_iter().collect(), text);
+        self.notes.push_back(one);
         if self.notes.len() > NOTES {
             self.notes.pop_front();
         }
         self.dirty = true;
+    }
+
+    /// What came of something one has just asked for: at once, whatever else is there.
+    pub fn result(
+        &mut self, look: (Icon, Option<std::sync::Arc<Pixmap>>), title: &str, body: &str, buttons: Vec<(&'static str, Action)>, text: &mut TextEngine,
+    ) {
+        let one = self.with_look(look, title.into(), body, String::new(), buttons, text);
+        self.event = Some(Announcement { until: Instant::now() + RESULT, ..one });
+        self.dirty = true;
+    }
+
+    fn with_look(
+        &self, (icon, art): (Icon, Option<std::sync::Arc<Pixmap>>), title: String, body: &str, app: String, buttons: Vec<(&'static str, Action)>,
+        text: &mut TextEngine,
+    ) -> Announcement {
+        let buttons: Vec<_> = buttons.into_iter().map(|(label, act)| (label, (text.width(label, 9.5, true) + 28.0).max(60.0), act)).collect();
+        let taken = 48.0 + 18.0 + buttons.iter().map(|(_, w, _)| w + 8.0).sum::<f32>();
+        let head = text.width(&title, 10.0, true) + if app.is_empty() { 0.0 } else { 8.0 + text.width(&app, 8.5, false) };
+        let room = BELL_W - taken;
+        let lines: Vec<String> = if body.is_empty() { Vec::new() } else { text.split(body, pt(9.0), false, room - 4.0, 2) };
+        let wide = lines.iter().map(|l| text.width(l, 9.0, false)).fold(head, f32::max);
+        Announcement {
+            icon, colour: BLUE, title, body: String::new(),
+            width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, BELL_W), until: self.cx.now, buttons,
+            note: Some(NoteLook { app, art, lines }),
+        }
     }
 
     /// They were turned off: none any more.
@@ -1545,6 +1569,7 @@ impl Island {
             Action::Unpin => self.toggle_pin(),
             Action::Silence => return Some(Outcome::Silence),
             Action::OpenApp(id) => return Some(Outcome::OpenApp(id)),
+            Action::After(a) => return Some(Outcome::After(a)),
             Action::Back => return self.done(Some(Outcome::Back)),
             a => {
                 let i = self.pages.iter().position(|p| p.id() == self.page)?;

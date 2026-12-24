@@ -507,6 +507,40 @@ fn other_programs_speak_one_after_the_other() {
     assert_ne!(r.i.mode, Some(Mode::Event));
 }
 
+/// The banner after a picture of the screen, and the one with its text.
+fn captured(r: &mut Run, text: &str) {
+    use crate::capture::After;
+    use crate::i18n::t;
+    let after = |label, a| (t(label), Action::After(a));
+    let (icon, title, body, buttons) = if text.is_empty() {
+        let p = std::path::PathBuf::from("a.png");
+        (Icon::Crop, t("capture"), t("capture.copied"), vec![after("capture.text", After::Read(p.clone())), after("capture.folder", After::Folder(p.clone())), after("notify.open", After::Open(p))])
+    } else {
+        let s = text.to_string();
+        (Icon::Translate, t("capture.text_title"), text, vec![after("capture.search", After::Search(s.clone())), after("capture.translate", After::Translate(s.clone())), after("ask.copy", After::Copy(s))])
+    };
+    r.i.result((icon, None), title, body, buttons, &mut r.text);
+    r.i.event.as_mut().unwrap().until = r.t + Duration::from_secs(12); // (tests have a clock of their own)
+    r.ms(700);
+}
+
+#[test]
+fn a_picture_can_be_opened_and_read() {
+    use crate::capture::After;
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    assert_eq!(r.press("Screenshot"), Some(Outcome::Capture));
+    r.i.close();
+    r.ms(600);
+    captured(&mut r, "");
+    assert_eq!(r.i.mode, Some(Mode::Event));
+    assert_eq!(r.press("Text"), Some(Outcome::After(After::Read("a.png".into()))));
+    r.ms(600);
+    captured(&mut r, LONG_TEXT);
+    assert_eq!(r.i.pill_rect().3, 59.0);
+    assert_eq!(r.press("Translate"), Some(Outcome::After(After::Translate(LONG_TEXT.into()))));
+}
+
 #[test]
 fn notifications_do_not_disturb() {
     let mut r = Run::new(Island::new());
@@ -575,6 +609,16 @@ fn note_gallery() {
             r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
             all.draw_pixmap(0, (i * 4 + j) as i32 * 170, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
         }
+    }
+    for (name, text) in [("captured", ""), ("read", LONG_TEXT)] {
+        let mut r = Run::new(Island::new());
+        r.i.top = 0.0;
+        r.ms(300);
+        captured(&mut r, text);
+        let (w, h) = r.i.window_size();
+        let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        image::save_buffer(dir.join(format!("{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
     }
     image::save_buffer(dir.join("notes.png"), all.data(), all.width(), all.height(), image::ColorType::Rgba8).unwrap();
 }
@@ -1729,6 +1773,12 @@ fn every_language_fits() {
         r.press(i18n::t("control.keep"));
         r.ms(50);
         every_list_fits(&mut r, l.code());
+        captured(&mut r, "");
+        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+        captured(&mut r, "7");
+        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+        r.i.event = None;
+        r.ms(600);
         r.i.cx.work = true;
         look(&mut r, "work");
         r.i.cx.work = false;
