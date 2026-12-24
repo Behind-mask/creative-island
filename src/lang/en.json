@@ -159,7 +159,7 @@
   "open_on.click": "On click",
   "pin": "Keep the notch open",
   "dock": "Dock",
-  "option.dock_hint": "Your open programs at the bottom of the screen",
+  "option.dock_hint": "Your open programs at the edge of the screen",
   "dock.size": "Icon size",
   "dock.edge": "Screen edge",
   "dock.edge.left": "Left",

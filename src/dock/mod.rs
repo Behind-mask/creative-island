@@ -317,7 +317,7 @@ impl Dock {
             Card { id: w.id, title, minimised: w.minimised }
         }).collect();
         all.sort_by_key(|c| (c.minimised, c.id));
-        all.truncate((((self.room.0 - 60.0 - AROUND) / (CARD.0 + AROUND)) as usize).max(1));
+        all.truncate(((self.cards_room() / (CARD.0 + AROUND)) as usize).max(1));
         // (always in the same order: whichever is in front changes all the time)
         all.sort_by_key(|c| c.id);
         self.untitled = all.iter().any(|c| c.title.is_empty());
@@ -350,9 +350,14 @@ impl Dock {
         self.cards.iter().enumerate().filter(|(_, c)| !c.minimised).map(|(i, c)| (c.id, scaled(self.picture(self.card(p, i)), 1.0 / self.zoom))).collect()
     }
 
+    /// The room for all of them, side by side. (At the sides they begin beside the Dock.)
+    fn cards_room(&self) -> f32 {
+        self.room.0 - 60.0 - AROUND - if self.edge.stands() { UNDER * self.zoom } else { 0.0 }
+    }
+
     fn card_width(&self) -> f32 {
         let n = self.cards.len().max(1) as f32;
-        ((self.room.0 - 60.0 - AROUND) / n - AROUND).clamp(CARD.0, CARD.1)
+        (self.cards_room() / n - AROUND).clamp(CARD.0, CARD.1)
     }
 
     fn card(&self, panel: Rect, i: usize) -> Rect {
@@ -699,8 +704,14 @@ impl Dock {
     }
 
     /// Whether the window in use lies over the Dock's place (pixels of the whole desktop).
-    pub fn covered_at(&mut self, place: Area) {
-        let front = self.state.windows.iter().find(|w| Some(w.id) == self.state.front);
+    pub fn covered_at(&mut self, place: Area, screen: Area) {
+        let here = |w: &&crate::shell::Win| !w.minimised && w.area.meets(&screen);
+        let used = self.state.windows.iter().find(|w| Some(w.id) == self.state.front);
+        // (while another screen is used: what was used last on this one)
+        let front = match used {
+            Some(w) if !w.minimised && !here(&w) => self.state.windows.iter().find(here),
+            w => w,
+        };
         let over = front.is_some_and(|w| !w.minimised && w.area.meets(&place));
         let too_large = front.is_some_and(|w| if self.edge.stands() { w.area.w > self.free.w } else { w.area.h > self.free.h });
         self.covered = match self.hide {
@@ -736,6 +747,16 @@ impl Dock {
     /// How far it reaches from the screen's edge at rest (its own points).
     pub fn thickness() -> f32 {
         HEIGHT + 2.0 * BELOW
+    }
+
+    /// The size at which all icons fit: `zoom`, or less when there are too many for this length
+    /// of the screen's edge (points).
+    pub fn fits(&self, zoom: f32, along: f32) -> f32 {
+        zoom.min(along / (layout::widest(self.entries.len()) + 24.0))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Whether the pointer has to be looked for at the screen's edge.
@@ -1342,7 +1363,7 @@ mod tests {
     #[test]
     fn steps_aside_and_comes_when_called() {
         let mut r = Run::new(three());
-        r.d.covered_at(SCREEN);
+        r.d.covered_at(SCREEN, SCREEN);
         assert!(!r.ms(400).visible && r.d.waits_at_edge());
         // only passing by
         r.d.at_edge(true, r.t);
@@ -1362,10 +1383,10 @@ mod tests {
         assert!(s.visible && s.wake.is_some());
         assert!(!r.ms(700).visible);
         // the window moves away, or another one is in front
-        r.d.covered_at(Area { x: 0, y: 700, ..SCREEN });
+        r.d.covered_at(Area { x: 0, y: 700, ..SCREEN }, SCREEN);
         assert!(r.ms(400).visible);
         r.d.set_full(true);
-        r.d.covered_at(SCREEN);
+        r.d.covered_at(SCREEN, SCREEN);
         assert!(!r.ms(400).visible && !r.d.waits_at_edge());
     }
 
@@ -1617,6 +1638,58 @@ mod tests {
         assert_eq!(pins(&r), "x a");
     }
 
+    /// While another screen is used, a Dock looks at what is on its own.
+    #[test]
+    fn each_screen_for_itself() {
+        let other = Area { x: 1000, ..SCREEN };
+        let place = Area { x: 300, y: 710, w: 400, h: 80 };
+        let look = |all: Vec<(Area, bool)>, front: Option<u64>| {
+            let mut s = state((1..).zip(&all).map(|(i, (_, min))| win(i, "a", *min)).collect(), front);
+            s.windows.iter_mut().zip(&all).for_each(|(w, (a, _))| w.area = *a);
+            let mut r = Run::new(s);
+            r.d.covered_at(place, SCREEN);
+            r.ms(500).visible
+        };
+        assert!(!look(vec![(other, false), (SCREEN, false)], Some(1)), "a large one stays covered");
+        assert!(look(vec![(other, false), (SCREEN, true)], Some(1)), "it was put away");
+        assert!(look(vec![(other, false)], Some(1)));
+        assert!(look(vec![(SCREEN, false)], None), "the desktop is used");
+    }
+
+    #[test]
+    fn always_fits_on_the_screen() {
+        for (n, along) in [(12, 960.0), (18, 960.0), (17, 1536.0), (3, 960.0), (60, 700.0)] {
+            for edge in [Edge::Left, Edge::Bottom] {
+                let mut r = Run::new(state((0..n).map(|i| win(i, &format!("k{i}"), false)).collect(), None));
+                let zoom = r.d.fits(80.0 / ICON, along);
+                assert!(zoom > 0.1 && (n > 3 || zoom == 80.0 / ICON));
+                r.d.set_place(edge, zoom, Hide::Smart, (along, along), SCREEN);
+                r.ms(900);
+                let rest = centre(&r, edge, 0);
+                r.d.set_pointer(Some(rest), r.t);
+                r.ms(400);
+                assert!(r.d.size().0 * zoom <= along + 0.5, "{n} on {along}: {}", r.d.size().0 * zoom);
+            }
+        }
+        // the windows of a program beside a Dock at the side
+        for n in [3, 7, 12, 30] {
+            let mut r = Run::new(state((1..=n).map(|i| win(i, "a", false)).collect(), None));
+            r.d.set_place(Edge::Left, 80.0 / ICON, Hide::Smart, (1536.0, 960.0), SCREEN);
+            r.d.set_previews(true, 1536.0);
+            r.ms(600);
+            let at = centre(&r, Edge::Left, 0);
+            r.d.set_pointer(Some(at), r.t);
+            r.ms(1500);
+            let p = r.d.panel().unwrap();
+            assert!(matches!(r.d.panel, Panel::Preview(_)) && p.x + p.w <= 1536.0, "{n}: {p:?}");
+        }
+    }
+
+    fn centre(r: &Run, edge: Edge, i: usize) -> (f32, f32) {
+        let (rest, d) = (r.d.resting(), EDGE + ICON / 2.0 + i as f32 * (ICON + GAP));
+        if edge.stands() { (rest.x + rest.w / 2.0, rest.y + d) } else { (rest.x + d, rest.y + rest.h / 2.0) }
+    }
+
     #[test]
     fn hides_as_one_likes() {
         let free = Area { h: 700, ..SCREEN };
@@ -1626,7 +1699,7 @@ mod tests {
             s.windows[0].area = front;
             let mut r = Run::new(s);
             r.d.set_place(Edge::Bottom, 1.0, hide, (1000.0, 800.0), free);
-            r.d.covered_at(place);
+            r.d.covered_at(place, SCREEN);
             r.ms(500).visible
         };
         let (beside, over, tall) = (Area { w: 200, h: 200, ..SCREEN }, Area { x: 300, y: 300, w: 300, h: 460 }, SCREEN);
