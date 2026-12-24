@@ -256,11 +256,7 @@ impl App {
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
-<<<<<<< HEAD
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new() });
-=======
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, bin: false, files: false, dropped: Vec::new(), onto: None });
->>>>>>> feature/05-07-groups-files
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new(), onto: None });
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
