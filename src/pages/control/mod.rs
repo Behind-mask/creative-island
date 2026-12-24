@@ -26,8 +26,8 @@ const DETAILS: (f32, f32) = (690.0, 392.0);
 const GAP: f32 = 10.0;
 /// The lower row of the overview.
 const SMALL_H: f32 = 78.0;
-/// A small tile with a name on it is no narrower.
-const NAMED: f32 = 70.0;
+/// A small tile of its own is no narrower.
+const ALONE: f32 = 70.0;
 const HEAD: f32 = 46.0;
 /// More screens than this have no room side by side.
 const SCREENS: usize = 3;
@@ -141,6 +141,8 @@ fn searching(cx: &Cx, kind: Kind) -> bool {
 struct Level {
     icon: Icon,
     name: String,
+    /// Only where the pictures don't tell the sliders apart.
+    named: bool,
     value: f32,
     /// None: the volume.
     screen: Option<u32>,
@@ -151,6 +153,7 @@ struct Level {
 }
 
 fn levels(cx: &Cx) -> Vec<Level> {
+    let several = cx.control.state.screens.len() > 1;
     let screens = cx.control.state.screens.iter().take(SCREENS).enumerate().map(|(i, s)| Level {
         icon: Icon::Sun,
         name: match (s.built_in, s.name.as_str()) {
@@ -158,6 +161,7 @@ fn levels(cx: &Cx) -> Vec<Level> {
             (false, "") => tf("control.screen", &[("n", &(i + 1).to_string())]),
             (false, name) => name.to_string(),
         },
+        named: several,
         value: s.level,
         screen: Some(s.id),
         tap: None,
@@ -166,6 +170,7 @@ fn levels(cx: &Cx) -> Vec<Level> {
     let volume = cx.volume.map(|(level, muted)| Level {
         icon: Icon::speaker(level as f64 * 100.0, muted),
         name: t("music.volume").to_string(),
+        named: false,
         value: if muted { 0.0 } else { level },
         screen: None,
         tap: Some((t(if muted { "music.unmute" } else { "music.mute" }), Action::Mute(!muted))),
@@ -187,13 +192,15 @@ fn draw_level(ui: &mut Ui<Action>, r: Rect, l: &Level) {
     let words = |ui: &mut Ui<Action>, fg: Rgb| {
         let cx = r.x + r.w / 2.0;
         ui.small(&percent(v), cx, r.y + 22.0, 11.5, fg, r.w - 12.0);
-        let size = (8.0 * (r.w - 13.0) / ui.p.text_width(&l.name, 8.0, false).max(1.0)).clamp(6.5, 8.0);
-        // (a monitor's own name may be cut off: it is not ours to shorten)
-        ui.label(&l.name, cx, r.y + 40.0, size, false, fg, Some(r.w - 12.0), Align::Center);
+        if l.named {
+            let size = (8.0 * (r.w - 13.0) / ui.p.text_width(&l.name, 8.0, false).max(1.0)).clamp(6.5, 8.0);
+            // (a monitor's own name may be cut off: it is not ours to shorten)
+            ui.label(&l.name, cx, r.y + 40.0, size, false, fg, Some(r.w - 12.0), Align::Center);
+        }
         ui.p.icon(l.icon, cx - 11.0, r.y + r.h - 41.0, 22.0, fg, ui.a);
         if l.more {
-            ui.p.circle(cx, r.y + 70.0, 13.0, fg, 0.14 * ui.a);
-            ui.p.icon(Icon::ChevronRight, cx - 6.0, r.y + 64.0, 12.0, fg, ui.a);
+            ui.p.circle(cx, r.y + 54.0, 13.0, fg, 0.14 * ui.a);
+            ui.p.icon(Icon::ChevronRight, cx - 6.0, r.y + 48.0, 12.0, fg, ui.a);
         }
     };
     let back = if ui.hovered(r) { th.control_hover } else { th.control };
@@ -216,7 +223,7 @@ fn draw_level(ui: &mut Ui<Action>, r: Rect, l: &Level) {
         ui.click(Rect::new(r.x + r.w / 2.0 - 18.0, r.y + r.h - 48.0, 36.0, 36.0), label, act.clone());
     }
     if l.more {
-        ui.click(Rect::new(r.x + r.w / 2.0 - 18.0, r.y + 52.0, 36.0, 36.0), &tf("control.list", &[("name", t("control.sound"))]), Action::Near(Step::OpenSound));
+        ui.click(Rect::new(r.x + r.w / 2.0 - 18.0, r.y + 36.0, 36.0, 36.0), &tf("control.list", &[("name", t("control.sound"))]), Action::Near(Step::OpenSound));
     }
 }
 
@@ -248,14 +255,14 @@ impl Control {
         ui.label(&s.sub, r.x + 16.0, r.y + r.h - 20.0, size, false, if s.on { th.text } else { th.dim }, Some(w), Align::Left);
     }
 
+    /// Only the picture, on a round button.
     fn draw_small(&self, ui: &mut Ui<Action>, r: Rect, icon: Icon, name: &str, on: Option<bool>, act: Action) {
         let th = *ui.theme;
         ui.p.round_rect(r.x, r.y, r.w, r.h, 22.0, if ui.hovered(r) { th.control_hover } else { th.control }, ui.a);
-        let (cx, cy) = (r.x + r.w / 2.0, r.y + 29.0);
+        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         let (back, fg) = if on == Some(true) { (th.accents.focus, th.on_accent) } else { (th.faint, th.text) };
-        ui.p.circle(cx, cy, 17.0, back, ui.a);
-        ui.p.icon(icon, cx - 9.0, cy - 9.0, 18.0, fg, ui.a);
-        ui.small(name, cx, r.y + 62.0, 9.0, th.text, r.w - 12.0);
+        ui.p.circle(cx, cy, 22.0, back, ui.a);
+        ui.p.icon(icon, cx - 11.0, cy - 11.0, 22.0, fg, ui.a);
         ui.click(r, name, act);
     }
 
@@ -329,22 +336,22 @@ impl Control {
             state.can_sleep.then_some((Icon::Moon, "control.sleep", None, Action::Control(Do::Sleep))),
         ];
         let small: Vec<_> = small.into_iter().flatten().collect();
-        // too narrow for their names: the last ones share a place, two by two, without them
+        // too narrow: the last ones share a place, two by two
         let mut pairs = 0;
-        while across(small.len() - pairs) < NAMED && (pairs + 1) * 2 <= small.len() {
+        while across(small.len() - pairs) < ALONE && (pairs + 1) * 2 <= small.len() {
             pairs += 1;
         }
         let w = across(small.len() - pairs);
-        // (one that is left and still too narrow has no name either)
-        let named = if w < NAMED { 0 } else { small.len() - 2 * pairs };
-        let alone = if w < NAMED { small.len() - 2 * pairs } else { 0 };
+        // (one that is left and still too narrow has no round button)
+        let round = if w < ALONE { 0 } else { small.len() - 2 * pairs };
+        let alone = if w < ALONE { small.len() - 2 * pairs } else { 0 };
         let y = if big > 0.0 { left.y + big + GAP } else { left.y + (left.h - SMALL_H) / 2.0 };
         let half = (SMALL_H - 6.0) / 2.0;
         for (i, (icon, name, on, act)) in small.into_iter().enumerate() {
-            let first = named + alone;
+            let first = round + alone;
             let (column, below) = if i < first { (i, false) } else { (first + (i - first) / 2, (i - first) % 2 == 1) };
             let x = left.x + column as f32 * (w + GAP);
-            if i < named {
+            if i < round {
                 self.draw_small(ui, Rect::new(x, y, w, SMALL_H), icon, t(name), on, act);
             } else {
                 let h = if i < first { SMALL_H } else { half };
@@ -353,7 +360,7 @@ impl Control {
         }
     }
 
-    /// Only the picture.
+    /// Only the picture, on the tile itself.
     fn draw_half(&self, ui: &mut Ui<Action>, r: Rect, icon: Icon, name: &str, on: Option<bool>, act: Action) {
         let th = *ui.theme;
         let (back, fg) = match on {
