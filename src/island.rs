@@ -37,6 +37,7 @@ const SLIM: (f32, f32) = (72.0, 8.0); // at rest for long
 const COMPACT: (f32, f32) = (232.0, 26.0); // something live
 const EVENT_W: f32 = 440.0; // the widest message
 const BELL_W: f32 = 460.0; // ... with buttons
+const RESULT_W: f32 = 620.0; // ... with our own title beside wide ones
 const BELL: Duration = Duration::from_secs(30);
 const BELL_LEFT: Duration = Duration::from_secs(3); // after the pointer was on it
 const NOTE: Duration = Duration::from_secs(6);
@@ -899,7 +900,7 @@ impl Island {
         }
         let open = n.open.map(|id| (t("notify.open"), Action::OpenApp(id)));
         let app = if n.app == n.title { String::new() } else { n.app };
-        let mut one = self.with_look((Icon::Bell, n.art), n.title, &n.body, app, open.into_iter().collect(), text);
+        let mut one = self.with_look((Icon::Bell, n.art), n.title, &n.body, app, open.into_iter().collect(), BELL_W, text);
         if let Some(look) = &mut one.note {
             look.told = true;
         }
@@ -914,24 +915,27 @@ impl Island {
     pub fn result(
         &mut self, look: (Icon, Option<std::sync::Arc<Pixmap>>), title: &str, body: &str, buttons: Vec<(&'static str, Action)>, text: &mut TextEngine,
     ) {
-        let one = self.with_look(look, title.into(), body, String::new(), buttons, text);
+        let one = self.with_look(look, title.into(), body, String::new(), buttons, RESULT_W, text);
         self.event = Some(Announcement { until: Instant::now() + RESULT, ..one });
         self.dirty = true;
     }
 
+    /// As wide as an ordinary message, or up to `most` where the title needs it.
+    #[allow(clippy::too_many_arguments)]
     fn with_look(
         &self, (icon, art): (Icon, Option<std::sync::Arc<Pixmap>>), title: String, body: &str, app: String, buttons: Vec<(&'static str, Action)>,
-        text: &mut TextEngine,
+        most: f32, text: &mut TextEngine,
     ) -> Announcement {
         let buttons: Vec<_> = buttons.into_iter().map(|(label, act)| (label, (text.width(label, 9.5, true) + 28.0).max(60.0), act)).collect();
         let taken = 48.0 + 18.0 + buttons.iter().map(|(_, w, _)| w + 8.0).sum::<f32>();
         let head = text.width(&title, 10.0, true) + if app.is_empty() { 0.0 } else { 8.0 + text.width(&app, 8.5, false) };
-        let room = BELL_W - taken;
+        let widest = (taken + head + 2.0).clamp(BELL_W, most);
+        let room = widest - taken;
         let lines: Vec<String> = if body.is_empty() { Vec::new() } else { text.split(body, pt(9.0), false, room - 4.0, 2) };
         let wide = lines.iter().map(|l| text.width(l, 9.0, false)).fold(head, f32::max);
         Announcement {
             icon, colour: BLUE, title, body: String::new(),
-            width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, BELL_W), until: self.cx.now, buttons,
+            width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, widest), until: self.cx.now, buttons,
             note: Some(NoteLook { told: false, app, art, lines }),
         }
     }
@@ -2006,9 +2010,7 @@ impl Island {
             // the program's name behind the title, as far as there is room
             let app = if n.app.is_empty() { 0.0 } else { p.text_width(&n.app, 8.5, false).min(room * 0.4) };
             let own = if app > 0.0 { room - app - 8.0 } else { room };
-            // our own words are a little smaller beside wide buttons
-            let size = if n.told { 10.0 } else { (10.0 * (own - 1.0) / p.text_width(&ev.title, 10.0, true).max(1.0)).clamp(7.0, 10.0) };
-            let used = p.text(&ev.title, x + 48.0, y + (10.0 - size) * 0.7, size, true, th.text, a, Some(own), Align::Left);
+            let used = p.text(&ev.title, x + 48.0, y, 10.0, true, th.text, a, Some(own), Align::Left);
             if app > 0.0 {
                 p.text(&n.app, x + 48.0 + used + 8.0, y + 1.5, 8.5, false, th.pill_dim, a, Some(app + 1.0), Align::Left);
             }

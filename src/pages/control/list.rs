@@ -199,7 +199,7 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) 
     let room = right - x - 4.0;
     ui.label(&row.title, x, if sub { cy - 8.0 } else { cy }, 10.5, true, th.text, Some(room), Align::Left);
     if sub {
-        let size = (8.5 * (room - 1.0) / ui.p.text_width(&row.sub, 8.5, false).max(1.0)).clamp(7.0, 8.5);
+        let size = (8.5 * (room - 1.0) / ui.p.text_width(&row.sub, 8.5, false).max(1.0)).clamp(6.5, 8.5);
         ui.label(&row.sub, x, cy + 9.0, size, false, if row.bad { th.accents.calendar } else { th.dim }, Some(room), Align::Left);
     }
 }
