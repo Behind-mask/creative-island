@@ -91,6 +91,7 @@ pub mod taskbar {
         true
     }
 }
+pub mod reserve;
 #[cfg(windows)]
 pub mod toast;
 /// Live pictures of other windows. On Linux that would need a compositor's help: there are none.

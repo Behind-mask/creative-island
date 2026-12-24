@@ -35,12 +35,14 @@ const GOALS: [f64; 11] = [1000.0, 1250.0, 1500.0, 1750.0, 2000.0, 2250.0, 2500.0
 const GLASSES: [f64; 9] = [100.0, 150.0, 200.0, 250.0, 300.0, 330.0, 400.0, 500.0, 750.0];
 const BEFORE: [f64; 6] = [0.0, 5.0, 10.0, 15.0, 20.0, 30.0];
 const EVERY: [f64; 8] = [15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0];
+const DOCK_SIZES: [f64; 9] = [32.0, 36.0, 40.0, 46.0, 52.0, 58.0, 64.0, 72.0, 80.0];
 const GAPS: [f64; 13] = [0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 60.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
     General,
     Appearance,
+    Dock,
     Pages,
     Shortcuts,
     Music,
@@ -54,8 +56,8 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 12] = [
-        Section::General, Section::Appearance, Section::Pages, Section::Shortcuts, Section::Music, Section::Timer,
+    const ALL: [Section; 13] = [
+        Section::General, Section::Appearance, Section::Dock, Section::Pages, Section::Shortcuts, Section::Music, Section::Timer,
         Section::Reminders, Section::Prayer, Section::Calendar, Section::Ask, Section::Shelf, Section::About,
     ];
 
@@ -63,6 +65,7 @@ impl Section {
         match self {
             Section::General => ("settings.general", Icon::Gear),
             Section::Appearance => ("settings.appearance", Icon::Sun),
+            Section::Dock => ("dock", Icon::Computer),
             Section::Pages => ("settings.pages", Icon::Folder),
             Section::Shortcuts => ("settings.shortcuts", Icon::Sliders),
             Section::Music => ("settings.music", Icon::Note),
@@ -403,6 +406,7 @@ impl SettingsWindow {
         match self.section {
             Section::General => general(&mut rows, shown),
             Section::Appearance => appearance(&mut rows, shown),
+            Section::Dock => dock(&mut rows, shown),
             Section::Pages => self.pages(&mut rows, shown),
             Section::Shortcuts => self.shortcuts(&mut rows, shown),
             Section::Music => {
@@ -700,11 +704,6 @@ fn general(rows: &mut Rows, shown: &Shown) {
     }
     rows.y += (36.0 + GAP) * 5.0 + 8.0;
     rows.switch("option.autostart", None, shown.autostart, Act::Ask(Ask::Autostart(!shown.autostart)));
-    rows.switch("dock", Some("option.dock_hint"), s.dock, Act::Flip(|s| &mut s.dock));
-    rows.switch("dock.previews", Some("option.dock_previews_hint"), s.dock_previews, Act::Flip(|s| &mut s.dock_previews));
-    if cfg!(windows) {
-        rows.switch("dock.background", Some("option.dock_background_hint"), s.dock_background, Act::Flip(|s| &mut s.dock_background));
-    }
     rows.switch("option.hide_in_fullscreen", None, s.hide_in_fullscreen, Act::Flip(|s| &mut s.hide_in_fullscreen));
     rows.switch("option.glances", Some("option.glances_hint"), s.glances, Act::Flip(|s| &mut s.glances));
 }
@@ -737,6 +736,32 @@ fn appearance(rows: &mut Rows, shown: &Shown) {
     rows.time("idle.peek_for", s, |s| &mut s.idle.peek_for, &SHORT);
     rows.time("idle.glance_every", s, |s| &mut s.idle.glance_every, &LONG);
     rows.time("idle.glance_for", s, |s| &mut s.idle.glance_for, &SHORT);
+}
+
+fn dock(rows: &mut Rows, shown: &Shown) {
+    let s = shown.settings;
+    rows.switch("dock", Some("option.dock_hint"), s.dock, Act::Flip(|s| &mut s.dock));
+    rows.number("dock.size", s.dock_size, tn("points", s.dock_size.round().max(0.0) as u64), &DOCK_SIZES, |v| Act::Set(|s| &mut s.dock_size, v));
+    let one = |all: &[&str], now: &str| all.iter().position(|v| *v == now).unwrap_or(0);
+    rows.choice("dock.edge", &[
+        ("dock.edge.left", Act::Change(|s| s.dock_edge = "left".into())),
+        ("dock.edge.bottom", Act::Change(|s| s.dock_edge = "bottom".into())),
+        ("dock.edge.right", Act::Change(|s| s.dock_edge = "right".into())),
+    ], if s.dock_edge == "left" { 0 } else if s.dock_edge == "right" { 2 } else { 1 });
+    rows.choice("dock.hide", &[
+        ("dock.hide.smart", Act::Change(|s| s.dock_hide = "smart".into())),
+        ("dock.hide.auto", Act::Change(|s| s.dock_hide = "auto".into())),
+        ("dock.hide.never", Act::Change(|s| s.dock_hide = "never".into())),
+    ], one(&["smart", "auto", "never"], &s.dock_hide));
+    rows.note(t("dock.hide_hint"));
+    rows.choice("dock.screens", &[
+        ("dock.screens.all", Act::Change(|s| s.dock_screens = "all".into())),
+        ("dock.screens.main", Act::Change(|s| s.dock_screens = "main".into())),
+    ], one(&["all", "main"], &s.dock_screens));
+    rows.switch("dock.previews", Some("option.dock_previews_hint"), s.dock_previews, Act::Flip(|s| &mut s.dock_previews));
+    if cfg!(windows) {
+        rows.switch("dock.background", Some("option.dock_background_hint"), s.dock_background, Act::Flip(|s| &mut s.dock_background));
+    }
 }
 
 fn timer(rows: &mut Rows, shown: &Shown) {

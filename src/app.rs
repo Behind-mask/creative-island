@@ -55,7 +55,7 @@ pub struct App {
     notify: Option<crate::notify::Watch>,
     camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
-    dock: Option<dock::Docked>,
+    dock: Option<dock::Docks>,
     no_dock: bool, // its window could not be made
     /// The notch or the Dock has just been drawn while it moves.
     moves: bool,
@@ -1173,8 +1173,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.settings_event(ev);
         } else if self.select.as_ref().is_some_and(|(w, _)| *w == id) {
             self.select_event(ev);
-        } else if self.dock.as_ref().is_some_and(|d| d.id == id) {
-            self.dock_event(ev);
+        } else if self.is_dock(id) {
+            self.dock_event(id, ev);
         }
     }
 
