@@ -34,6 +34,7 @@ mod ipc;
 mod island;
 mod lyrics;
 mod media;
+mod mirror;
 mod model;
 mod net;
 mod pages;

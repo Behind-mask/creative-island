@@ -458,6 +458,27 @@ impl Island {
         std::mem::take(&mut self.cx.asks)
     }
 
+    /// The camera is wanted: how large its picture is, in pixels.
+    pub fn wants_camera(&self, scale: f32) -> Option<(u32, u32)> {
+        let open = self.expanded && self.page == PageId::Mirror;
+        let (.., f) = self.fitted(self.current());
+        let px = |v: f32| (v * f * scale).round().max(1.0) as u32;
+        open.then(|| (px(pages::mirror::PICTURE.0), px(pages::mirror::PICTURE.1)))
+    }
+
+    /// What it shows now.
+    pub fn mirror(&mut self, v: crate::mirror::View) {
+        use crate::mirror::View::Picture;
+        if self.page != PageId::Mirror || !self.expanded {
+            return;
+        }
+        // one picture after the other: nothing else on the page has changed
+        let same = matches!((&self.cx.mirror, &v), (Picture(_), Picture(_)));
+        self.cx.mirror = v;
+        self.dirty |= !same;
+        self.next_frame = self.cx.now;
+    }
+
     /// Time to look how the Control Center's switches stand: while it is open, and once before,
     /// as soon as the notch is open.
     pub fn wants_control(&mut self) -> bool {
@@ -693,15 +714,16 @@ impl Island {
 
     fn go(&mut self, to: PageId) {
         let at = |p| self.shown.iter().position(|x| *x == p);
-        // (Ask has no place among them: it comes in from the right)
-        let to_ask = to == PageId::Ask && self.pages.iter().any(|p| p.id() == to);
+        // (Ask and Mirror have no place among them: they come in from the right)
+        let to_ask = to.apart() && self.pages.iter().any(|p| p.id() == to);
         let Some(i) = at(to).or(to_ask.then_some(usize::MAX)) else { return };
         let from = at(self.page).unwrap_or(usize::MAX);
-        if to_ask && from != i {
+        let other = self.page != to;
+        if to_ask && other && self.shown.contains(&self.page) {
             self.before = self.page;
         }
-        if from != i {
-            self.slide = if i > from { 1.0 } else { -1.0 };
+        if other {
+            self.slide = if i >= from { 1.0 } else { -1.0 };
             if let Some(at) = self.pointer.filter(|_| self.inside && self.expanded) {
                 let old = self.stay.as_ref().map_or((0.0, 0.0), |s| s.size);
                 self.stay = Some(Stay { size: (self.cur[0].max(old.0), self.cur[1].max(old.1)), at, by: None });
@@ -2035,7 +2057,7 @@ impl Island {
         self.pages[i].draw(&mut ui, &self.cx, area);
 
         ui.a = a;
-        if self.shown.len() > 1 && !bare {
+        if self.shown.len() > 1 && !bare && self.shown.contains(&self.page) {
             let cy = page.y + page.h / 2.0;
             ui.icon_button(Icon::ChevronLeft, x + 22.0, cy, 24.0, None, t("shell.previous_page"), Some(Action::Turn(-1)));
             ui.icon_button(Icon::ChevronRight, x + pw - 22.0, cy, 24.0, None, t("shell.next_page"), Some(Action::Turn(1)));

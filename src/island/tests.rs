@@ -541,6 +541,98 @@ fn a_picture_can_be_opened_and_read() {
     assert_eq!(r.press("Translate"), Some(Outcome::After(After::Translate(LONG_TEXT.into()))));
 }
 
+/// A picture as the camera's thread hands it over.
+fn seen(size: (u32, u32), shade: u8) -> crate::mirror::View {
+    let mut p = Pixmap::new(size.0, size.1).unwrap();
+    for (i, c) in p.data_mut().chunks_exact_mut(4).enumerate() {
+        c.copy_from_slice(&[(i as u32 % size.0 / 4) as u8, shade, 90, 255]);
+    }
+    crate::mirror::View::Picture(p.into())
+}
+
+#[test]
+fn the_camera_is_on_only_while_its_page_is_open() {
+    use crate::mirror::{Fault, View};
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    for _ in 0..r.i.shown.len() {
+        r.i.turn(1);
+        r.ms(300);
+        assert_eq!(r.i.wants_camera(1.0), None, "turning the pages does not turn it on");
+    }
+    assert_eq!(r.i.page, PageId::Control);
+    r.press("Mirror");
+    r.ms(600);
+    let size = r.i.wants_camera(1.5).unwrap();
+    assert_eq!(size, (903, 508));
+    assert!(!labels(&r).contains(&"Next page".into()));
+    r.i.mirror(seen(size, 1));
+    r.ms(50);
+    r.press("Back");
+    assert_eq!(r.i.wants_camera(1.0), None);
+    r.ms(600);
+    assert_eq!(r.i.page, PageId::Control);
+    // not even the last picture stays
+    assert!(matches!(r.i.cx.mirror, View::Starting));
+    r.press("Mirror");
+    r.ms(600);
+    r.i.mirror(View::Failed(Fault::Busy));
+    r.ms(50);
+    assert_eq!(r.press("Try again"), Some(Outcome::MirrorAgain));
+    r.i.mirror(View::Failed(Fault::NotAllowed));
+    r.ms(50);
+    if cfg!(windows) {
+        assert_eq!(r.press("Settings"), Some(Outcome::Panel(crate::sys::Panel::Camera)));
+        assert_eq!(r.i.wants_camera(1.0), None);
+    }
+    r.i.close();
+    r.i.set_pointer(None, r.t);
+    r.ms(600);
+    // Ask from there, and back
+    control_open(&mut r);
+    r.press("Mirror");
+    r.ms(600);
+    r.i.go(PageId::Ask);
+    r.ms(100);
+    assert_eq!((r.i.page, r.i.wants_camera(1.0)), (PageId::Ask, None));
+    // the pointer leaves: closed, and off
+    r.i.go(PageId::Mirror);
+    r.ms(300);
+    assert!(r.i.wants_camera(1.0).is_some());
+    r.i.set_pointer(None, r.t);
+    r.i.lost_keyboard();
+    r.i.summoned = false;
+    r.ms(2000);
+    assert_eq!(r.i.wants_camera(1.0), None);
+    r.open();
+    assert_ne!(r.i.page, PageId::Mirror, "never by itself");
+}
+
+/// Only the picture is painted again, and just as when all of it is.
+#[test]
+fn a_new_picture_paints_only_its_place() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    r.press("Mirror");
+    r.ms(900);
+    let size = r.i.wants_camera(1.0).unwrap();
+    r.i.mirror(seen(size, 10));
+    r.ms(100);
+    let (w, h) = r.i.win;
+    let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+    r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), true);
+    r.i.mirror(seen(size, 200));
+    r.t += Duration::from_millis(5);
+    assert!(r.step().redraw && r.i.only_moving);
+    let part = r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), false);
+    assert!(part.2 < 606.0 && part.3 < 344.0, "{part:?}");
+    let mut whole = Pixmap::new(pm.width(), pm.height()).unwrap();
+    r.i.draw(&mut Painter::new(whole.as_mut(), 1.0, &mut r.text), true);
+    assert!(whole.data() == pm.data());
+    r.t += Duration::from_millis(5);
+    assert!(!r.step().redraw, "nothing without a new one");
+}
+
 #[test]
 fn notifications_do_not_disturb() {
     let mut r = Run::new(Island::new());
@@ -578,6 +670,34 @@ fn notifications_do_not_disturb() {
     assert_eq!(r.press("Notifications"), Some(Outcome::Notifications(false)));
     r.ms(50);
     assert_eq!(r.press("Quiet"), Some(Outcome::Notifications(true)));
+}
+
+/// UI_GALLERY=/some/folder cargo test mirror_gallery -- --ignored
+#[test]
+#[ignore]
+fn mirror_gallery() {
+    use crate::mirror::{Fault, View};
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    sound(&mut r);
+    let save = |r: &mut Run, name: &str| {
+        let (w, h) = r.i.win;
+        let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        image::save_buffer(dir.join(format!("mirror-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+    };
+    save(&mut r, "tiles");
+    r.press("Mirror");
+    r.ms(900);
+    save(&mut r, "starting");
+    r.i.mirror(View::Failed(Fault::NotAllowed));
+    r.ms(50);
+    save(&mut r, "not-allowed");
+    let size = r.i.wants_camera(2.0).unwrap();
+    r.i.mirror(seen(size, 120));
+    r.ms(50);
+    save(&mut r, "picture");
 }
 
 /// UI_GALLERY=/some/folder cargo test note_gallery -- --ignored
@@ -1773,6 +1893,17 @@ fn every_language_fits() {
         r.press(i18n::t("control.keep"));
         r.ms(50);
         every_list_fits(&mut r, l.code());
+        r.i.go(PageId::Mirror);
+        r.ms(600);
+        for f in [crate::mirror::Fault::None, crate::mirror::Fault::NotAllowed, crate::mirror::Fault::Busy, crate::mirror::Fault::NoReader, crate::mirror::Fault::Other(String::new())] {
+            r.i.mirror(crate::mirror::View::Starting);
+            r.ms(50);
+            r.i.mirror(crate::mirror::View::Failed(f.clone()));
+            r.ms(50);
+            assert!(r.text.cut.is_empty(), "{} {f:?}: {:?}", l.code(), r.text.cut);
+        }
+        r.i.go(PageId::Control);
+        r.ms(600);
         captured(&mut r, "");
         assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
         captured(&mut r, "7");
@@ -2003,6 +2134,15 @@ fn frame_times() {
             r.i.page = page;
             time(page.key(), &mut |p| r.i.draw_open(p, 1.0));
         }
+        r.i.page = PageId::Mirror;
+        r.ms(600);
+        let size = r.i.wants_camera(scale).unwrap();
+        r.i.mirror(seen(size, 80));
+        r.ms(100);
+        time("mirror", &mut |p| {
+            r.i.only_moving = true;
+            r.i.draw(p, false);
+        });
         r.i.page = PageId::Control;
         r.i.cx.control.open = Some(crate::control::radio::Kind::Wifi);
         r.ms(500);

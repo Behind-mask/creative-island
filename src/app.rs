@@ -50,6 +50,7 @@ pub struct App {
     bluetooth_tx: Option<Sender<control::bluetooth::Ask>>,
     sound_tx: Option<Sender<control::sound::Ask>>,
     notify: Option<crate::notify::Watch>,
+    camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
@@ -158,6 +159,7 @@ impl App {
             bluetooth_tx: None,
             sound_tx: None,
             notify: None,
+            camera: None,
             tray: None,
             media: None,
             meetings: Vec::new(),
@@ -994,6 +996,7 @@ impl App {
             // (as a command: it needs the event loop, for a new window)
             Some(Outcome::Capture) => _ = self.tx.send_event(AppEvent::Command(Command::Capture)),
             Some(Outcome::After(a)) => self.after(a),
+            Some(Outcome::MirrorAgain) => self.camera = None,
             Some(Outcome::Start(app)) => {
                 if let Err(e) = crate::apps::open(&app) {
                     self.announce(&app.name, &e, "", "");
@@ -1211,6 +1214,11 @@ impl ApplicationHandler<AppEvent> for App {
                     self.announce(t("control.failed"), &e, "bluetooth", "");
                 }
             }
+            AppEvent::Mirror => {
+                if let Some(v) = self.camera.as_ref().and_then(|(_, c)| c.take()) {
+                    self.island.mirror(v);
+                }
+            }
             AppEvent::Captured(Ok(p)) => self.captured(p),
             AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),
             AppEvent::TextRead(Ok(text)) if text.is_empty() => self.announce(t("capture.no_text"), "", "crop", ""),
@@ -1365,6 +1373,11 @@ impl ApplicationHandler<AppEvent> for App {
         for ask in self.island.asks() {
             let tx = self.online_tx.get_or_insert_with(|| crate::online::start(self.tx.clone()));
             let _ = tx.send(ask);
+        }
+        let size = self.island.wants_camera(self.scale() as f32);
+        if self.camera.as_ref().map(|(s, _)| *s) != size {
+            self.camera = None; // (off first)
+            self.camera = size.map(|s| (s, crate::mirror::Camera::start(s, self.tx.clone())));
         }
         if self.island.wants_control() {
             self.ask_control(control::Ask::Look);

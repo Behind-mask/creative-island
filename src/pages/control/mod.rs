@@ -324,6 +324,7 @@ impl Control {
                 false => (Icon::BellOff, "control.quiet", Some(true), Action::Notifications(true)),
             }),
             Some((Icon::Crop, "capture", None, Action::Capture)),
+            Some((Icon::Camera, "mirror", None, Action::GoTo(PageId::Mirror))),
             Some((Icon::Lock, "control.lock", None, Action::Control(Do::Lock))),
             state.can_sleep.then_some((Icon::Moon, "control.sleep", None, Action::Control(Do::Sleep))),
         ];
@@ -334,16 +335,20 @@ impl Control {
             pairs += 1;
         }
         let w = across(small.len() - pairs);
-        let named = small.len() - 2 * pairs;
+        // (one that is left and still too narrow has no name either)
+        let named = if w < NAMED { 0 } else { small.len() - 2 * pairs };
+        let alone = if w < NAMED { small.len() - 2 * pairs } else { 0 };
         let y = if big > 0.0 { left.y + big + GAP } else { left.y + (left.h - SMALL_H) / 2.0 };
         let half = (SMALL_H - 6.0) / 2.0;
         for (i, (icon, name, on, act)) in small.into_iter().enumerate() {
-            let (column, below) = if i < named { (i, false) } else { (named + (i - named) / 2, (i - named) % 2 == 1) };
+            let first = named + alone;
+            let (column, below) = if i < first { (i, false) } else { (first + (i - first) / 2, (i - first) % 2 == 1) };
             let x = left.x + column as f32 * (w + GAP);
             if i < named {
                 self.draw_small(ui, Rect::new(x, y, w, SMALL_H), icon, t(name), on, act);
             } else {
-                self.draw_half(ui, Rect::new(x, if below { y + half + 6.0 } else { y }, w, half), icon, t(name), on, act);
+                let h = if i < first { SMALL_H } else { half };
+                self.draw_half(ui, Rect::new(x, if below { y + half + 6.0 } else { y }, w, h), icon, t(name), on, act);
             }
         }
     }
@@ -355,7 +360,7 @@ impl Control {
             Some(true) => (th.accents.focus, th.on_accent),
             _ => (if ui.hovered(r) { th.control_hover } else { th.control }, th.text),
         };
-        ui.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, back, ui.a);
+        ui.p.round_rect(r.x, r.y, r.w, r.h, (r.h / 2.0).min(22.0), back, ui.a);
         ui.p.icon(icon, r.x + r.w / 2.0 - 8.0, r.y + r.h / 2.0 - 8.0, 16.0, fg, ui.a);
         ui.click(r, name, act);
     }

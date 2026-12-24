@@ -73,6 +73,8 @@ pub enum Panel {
     Wifi,
     Bluetooth,
     Sound,
+    /// Which programs may use the camera.
+    Camera,
 }
 
 /// Open it (on Windows; elsewhere each desktop has its own).
@@ -82,6 +84,7 @@ pub fn open_panel(p: Panel) {
         Panel::Wifi => "ms-settings:network-wifi",
         Panel::Bluetooth => "ms-settings:bluetooth",
         Panel::Sound => "ms-settings:sound",
+        Panel::Camera => "ms-settings:privacy-webcam",
     };
     if cfg!(windows) {
         if let Err(e) = quiet("explorer").arg(page).spawn() {

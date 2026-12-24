@@ -148,6 +148,8 @@ pub enum AppEvent {
     Sound(crate::control::sound::News),
     /// What another program tells, or why that can't be read.
     Notify(Result<crate::notify::Note, String>),
+    /// The camera has something new.
+    Mirror,
     /// A picture of the screen was saved, or could not be.
     Captured(Result<crate::capture::Picture, String>),
     /// The text in one.

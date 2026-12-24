@@ -28,7 +28,7 @@ arrows, the dots or the wheel. On a touch screen, swipe left or right to turn th
 | **Calendar** | a month and what is on each day, from calendar links and `.ics` files, with your tasks |
 | **Prayer** | the next of the five prayers with a countdown, and the day's times |
 | **Finance** | what you earned and spent this month; type "coffee 25k" and it's sorted in |
-| **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, the microphone, notifications, screenshots, lock, sleep, the brightness of your screens and the volume. The arrow on the volume opens the outputs and a slider for each program. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
+| **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, the microphone, notifications, screenshots, a camera mirror, lock, sleep, the brightness of your screens and the volume. The arrow on the volume opens the outputs and a slider for each program. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
 | **Reminder** | a note and a picture of your own that come back every so many minutes |
 | **Weather** | now and the next days, for your city and up to five more with a star |
 
@@ -148,6 +148,12 @@ to read the text in it.
 - **Search** and **Translate** open Google in your browser with the text, never with the picture, and only
   when you click them.
 - The pill itself is not on the pictures. On Wayland the desktop's own dialog takes them.
+
+### Mirror
+
+The **Mirror** tile of the Control Center shows the camera's picture, mirrored, for a quick look. The camera
+is on only while this page is open; its light goes off when you leave. Nothing is saved or sent.
+On Linux it needs `ffmpeg`.
 
 ### Weather and prayer times
 
