@@ -20,6 +20,8 @@ mod dock;
 mod draw;
 mod finance;
 mod focus;
+#[allow(dead_code)] // (until the Dock uses it)
+mod genie;
 mod note;
 mod notify;
 mod online;

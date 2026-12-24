@@ -123,3 +123,8 @@ pub mod guard {
 pub mod toast {
     pub fn pill_shows(_: bool) {}
 }
+/// Windows pour into their icon in the Dock when they are put away.
+#[cfg_attr(windows, path = "genie_windows.rs")]
+#[cfg_attr(unix, path = "genie_linux.rs")]
+#[allow(dead_code)] // (until the Dock uses it)
+pub mod genie;
