@@ -56,6 +56,15 @@ pub struct Settings {
     pub top_gap: f32,
     /// Show the open programs at the bottom of the screen.
     pub dock: bool,
+    /// How large its icons are (points).
+    pub dock_size: f64,
+    /// Where it is: "bottom", "left" or "right".
+    pub dock_edge: String,
+    /// When it hides: "smart" (the window in use covers its place), "auto" (always, until the
+    /// pointer is at the edge) or "never" (windows leave room for it).
+    pub dock_hide: String,
+    /// "all" screens or only the "main" one.
+    pub dock_screens: String,
     /// ... with pictures of a program's windows above its icon.
     pub dock_previews: bool,
     /// The programs that are always in it, in their order. The Dock's menu changes them.
@@ -169,6 +178,10 @@ impl Default for Settings {
             theme: "dark".into(),
             top_gap: 0.0,
             dock: false,
+            dock_size: 46.0,
+            dock_edge: "bottom".into(),
+            dock_hide: "smart".into(),
+            dock_screens: "all".into(),
             dock_previews: true,
             dock_pins: Vec::new(),
             dock_background: false,

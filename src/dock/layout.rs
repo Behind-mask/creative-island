@@ -1,5 +1,50 @@
 //! Where the Dock's icons are. In points, along the Dock, from its middle at rest.
 
+use crate::ui::Rect;
+
+/// Which edge of the screen the Dock is at. Everything is worked out as if it were at the bottom:
+/// along the Dock, and from the far side of its window towards the edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Edge {
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Edge {
+    pub fn named(name: &str) -> Edge {
+        match name {
+            "left" => Edge::Left,
+            "right" => Edge::Right,
+            _ => Edge::Bottom,
+        }
+    }
+
+    /// The Dock stands beside the screen, its icons above each other.
+    pub fn stands(self) -> bool {
+        self != Edge::Bottom
+    }
+
+    /// Where a part of it is on its window; `high`: from the far side to the edge.
+    pub fn out(self, r: Rect, high: f32) -> Rect {
+        match self {
+            Edge::Bottom => r,
+            Edge::Left => Rect::new(high - r.y - r.h, r.x, r.h, r.w),
+            Edge::Right => Rect::new(r.y, r.x, r.h, r.w),
+        }
+    }
+
+    /// The way back, for a point.
+    pub fn back(self, (x, y): (f32, f32), high: f32) -> (f32, f32) {
+        match self {
+            Edge::Bottom => (x, y),
+            Edge::Left => (y, high - x),
+            Edge::Right => (y, x),
+        }
+    }
+}
+
 /// An icon at rest, the gap between two, and between the first or last one and the edge.
 pub const ICON: f32 = 46.0;
 pub const GAP: f32 = 8.0;
@@ -62,6 +107,19 @@ mod tests {
 
     fn places() -> impl Iterator<Item = (usize, f32)> {
         (1..=14).flat_map(|n| (0..=60).map(move |i| (n, (i as f32 / 60.0 - 0.5) * (n as f32 * 54.0 + 40.0))))
+    }
+
+    #[test]
+    fn edges() {
+        let r = Rect::new(10.0, 90.0, 40.0, 5.0); // near the edge of a window 100 high
+        assert_eq!(Edge::Bottom.out(r, 100.0), r);
+        assert_eq!(Edge::Left.out(r, 100.0), Rect::new(5.0, 10.0, 5.0, 40.0));
+        assert_eq!(Edge::Right.out(r, 100.0), Rect::new(90.0, 10.0, 5.0, 40.0));
+        for e in [Edge::Bottom, Edge::Left, Edge::Right] {
+            let p = e.out(Rect::new(12.0, 34.0, 0.0, 0.0), 100.0);
+            assert_eq!(e.back((p.x, p.y), 100.0), (12.0, 34.0));
+        }
+        assert_eq!([Edge::named("left"), Edge::named("right"), Edge::named("up")], [Edge::Left, Edge::Right, Edge::Bottom]);
     }
 
     #[test]

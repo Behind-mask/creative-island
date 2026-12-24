@@ -102,7 +102,7 @@ pub fn window_attributes(a: WindowAttributes, kind: Kind) -> WindowAttributes {
         .with_name("creative-island", "creative-island")
 }
 
-fn xid(window: &Window) -> Option<XWindow> {
+pub(super) fn xid(window: &Window) -> Option<XWindow> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Xlib(h) => Some(h.window as XWindow),
         RawWindowHandle::Xcb(h) => Some(h.window.get()),
@@ -162,6 +162,29 @@ pub fn set_geometry(window: &Window, x: i32, y: i32, w: u32, h: u32) {
     let (Some(c), Some(id)) = (self::x(), xid(window)) else { return };
     let _ = c.conn.configure_window(id, &ConfigureWindowAux::new().x(x).y(y).width(w).height(h));
     let _ = c.conn.flush();
+}
+
+/// All screens together, in pixels.
+pub(super) fn desktop_size() -> Option<(i32, i32)> {
+    let x = x()?;
+    let g = x.conn.get_geometry(x.root).ok()?.reply().ok()?;
+    Some((g.width as i32, g.height as i32))
+}
+
+/// The room at the edges that windows leave free for this one; None: none.
+pub(super) fn set_strut(id: XWindow, all: Option<&[u32; 12]>) {
+    let (Some(x), Some(part), Some(old)) = (x(), atom("_NET_WM_STRUT_PARTIAL"), atom("_NET_WM_STRUT")) else { return };
+    let _ = match all {
+        Some(all) => {
+            let _ = x.conn.change_property32(PropMode::REPLACE, id, old, AtomEnum::CARDINAL, &all[..4]);
+            x.conn.change_property32(PropMode::REPLACE, id, part, AtomEnum::CARDINAL, all).map(|_| ())
+        }
+        None => {
+            let _ = x.conn.delete_property(id, old);
+            x.conn.delete_property(id, part).map(|_| ())
+        }
+    };
+    let _ = x.conn.flush();
 }
 
 /// The part of a screen (pixels) that panels leave free.

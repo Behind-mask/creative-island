@@ -9,7 +9,7 @@ use crate::draw::{Painter, TextEngine};
 use crate::i18n::t;
 use crate::shell::{Area, Do, Program, State};
 use crate::ui::{theme::Theme, Rect};
-use layout::{spots, Spot, EDGE, GAP, GROWS, ICON};
+use layout::{spots, Edge, Spot, EDGE, GAP, GROWS, ICON};
 
 /// Below the Dock, and above it, where a name stands over the largest icon.
 const BELOW: f32 = 6.0;
@@ -20,8 +20,8 @@ const DOTS: f32 = 7.0;
 /// The Dock at rest.
 const HEIGHT: f32 = EDGE + ICON + DOTS + 5.0;
 const ROUND: f32 = 20.0;
-/// The window: anything the Dock ever draws is on it.
-const WINDOW: f32 = NAME + 10.0 + ICON * GROWS + HEIGHT + BELOW;
+/// The window without the room for a name: anything the Dock ever draws is on it.
+const WINDOW: f32 = 10.0 + ICON * GROWS + HEIGHT + BELOW;
 /// The key of the folder with programs that run without a window; no program has it.
 const FOLDER: &str = "folder:";
 /// One of them in the open folder, and how many are side by side, and below each other.
@@ -68,6 +68,28 @@ pub enum Act {
     Close(Vec<Do>),
     /// The folder was opened: `set_background` with what is in it now.
     Look,
+}
+
+/// When the Dock is there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Hide {
+    /// It steps aside for the window in use.
+    #[default]
+    Smart,
+    /// Only when the pointer is at the screen's edge.
+    Auto,
+    /// Always: windows end before it. Only what does not fit into the rest covers it.
+    Never,
+}
+
+impl Hide {
+    pub fn named(name: &str) -> Hide {
+        match name {
+            "auto" => Hide::Auto,
+            "never" => Hide::Never,
+            _ => Hide::Smart,
+        }
+    }
 }
 
 /// What is open above the Dock.
@@ -171,7 +193,7 @@ pub struct Dock {
     covered: bool,
     full: bool,
     /// Since when the pointer is at the screen's edge, and until when the Dock stays after that.
-    edge: Option<Instant>,
+    waits: Option<Instant>,
     called: bool,
     left: Option<Instant>,
     last: Option<Instant>,
@@ -183,8 +205,14 @@ pub struct Dock {
     cards: Vec<Card>,
     untitled: bool,
     previews: bool,
-    /// How wide the screen is (points).
-    room: f32,
+    /// The free part of the screen (points), and in pixels of the whole desktop.
+    room: (f32, f32),
+    free: Area,
+    edge: Edge,
+    hide: Hide,
+    /// How much larger than usual the Dock is. What opens above it and the names are not: so there
+    /// are points of the Dock's own, and those of the screen (`zoom` of these are one of the Dock).
+    zoom: f32,
     /// The icon the pointer rests on, and since when; and the one that was just clicked.
     rests: Option<(String, Instant)>,
     quiet: Option<String>,
@@ -200,7 +228,7 @@ pub struct Dock {
 
 impl Dock {
     pub fn new() -> Dock {
-        Dock { away: 1.0, dirty: true, room: 1280.0, ..Dock::default() }
+        Dock { away: 1.0, dirty: true, room: (1280.0, 800.0), zoom: 1.0, ..Dock::default() }
     }
 
     pub fn set(&mut self, s: State) {
@@ -213,9 +241,19 @@ impl Dock {
         });
     }
 
+    /// Where and how it is: at an edge, larger or smaller, there or not; and the free part of its
+    /// screen in points, and in pixels of the whole desktop.
+    pub fn set_place(&mut self, edge: Edge, zoom: f32, hide: Hide, room: (f32, f32), free: Area) {
+        if (self.edge, self.zoom) != (edge, zoom) {
+            (self.pointer, self.width, self.panel) = (None, 0.0, Panel::None);
+            self.dirty = true;
+        }
+        (self.edge, self.zoom, self.hide, self.room, self.free) = (edge, zoom, hide, room, free);
+    }
+
     /// Whether resting on an icon shows its windows, and how wide the screen is (points).
     pub fn set_previews(&mut self, on: bool, room: f32) {
-        (self.previews, self.room) = (on, room);
+        (self.previews, self.room.0) = (on, room);
         if !on && matches!(self.panel, Panel::Preview(_)) {
             self.set_panel(Panel::None);
         }
@@ -229,7 +267,7 @@ impl Dock {
             Card { id: w.id, title, minimised: w.minimised }
         }).collect();
         all.sort_by_key(|c| (c.minimised, c.id));
-        all.truncate((((self.room - 60.0 - AROUND) / (CARD.0 + AROUND)) as usize).max(1));
+        all.truncate(((self.cards_room() / (CARD.0 + AROUND)) as usize).max(1));
         // (always in the same order: whichever is in front changes all the time)
         all.sort_by_key(|c| c.id);
         self.untitled = all.iter().any(|c| c.title.is_empty());
@@ -259,12 +297,17 @@ impl Dock {
     /// Where a live picture goes, and of which window.
     pub fn pictures(&self) -> Vec<(u64, Rect)> {
         let Some(p) = self.panel().filter(|_| matches!(self.panel, Panel::Preview(_)) && self.away == 0.0) else { return Vec::new() };
-        self.cards.iter().enumerate().filter(|(_, c)| !c.minimised).map(|(i, c)| (c.id, self.picture(self.card(p, i)))).collect()
+        self.cards.iter().enumerate().filter(|(_, c)| !c.minimised).map(|(i, c)| (c.id, scaled(self.picture(self.card(p, i)), 1.0 / self.zoom))).collect()
+    }
+
+    /// The room for all of them, side by side. (At the sides they begin beside the Dock.)
+    fn cards_room(&self) -> f32 {
+        self.room.0 - 60.0 - AROUND - if self.edge.stands() { UNDER * self.zoom } else { 0.0 }
     }
 
     fn card_width(&self) -> f32 {
         let n = self.cards.len().max(1) as f32;
-        ((self.room - 60.0 - AROUND) / n - AROUND).clamp(CARD.0, CARD.1)
+        (self.cards_room() / n - AROUND).clamp(CARD.0, CARD.1)
     }
 
     fn card(&self, panel: Rect, i: usize) -> Rect {
@@ -390,11 +433,6 @@ impl Dock {
         self.resize(|d| d.background = Some(all));
     }
 
-    /// The keys of the programs with a window.
-    pub fn keys(&self) -> Vec<String> {
-        self.state.programs.iter().map(|p| p.key.clone()).collect()
-    }
-
     fn set_panel(&mut self, p: Panel) {
         if self.panel != p {
             self.resize(|d| d.panel = p);
@@ -448,11 +486,31 @@ impl Dock {
 
     /// The window's height now.
     fn high(&self) -> f32 {
-        if self.panel == Panel::None { WINDOW } else { WINDOW.max(self.panel_size().1 + UNDER + 6.0) }
+        let name = if self.edge.stands() { NAME_W } else { NAME };
+        let least = WINDOW + name / self.zoom;
+        if self.panel == Panel::None { least } else { least.max(self.panel_room().1 + UNDER + 6.0) }
+    }
+
+    /// The panel's size along the Dock and away from it, in the Dock's own points.
+    fn panel_room(&self) -> (f32, f32) {
+        let (w, h) = self.panel_size();
+        let (w, h) = (w / self.zoom, h / self.zoom);
+        if self.edge.stands() { (h, w) } else { (w, h) }
+    }
+
+    /// What is open, on the window in the screen's points.
+    fn panel(&self) -> Option<Rect> {
+        Some(scaled(self.edge.out(self.panel_place()?, self.high()), self.zoom))
+    }
+
+    /// Where a place on the Dock is in a panel.
+    fn hand(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let p = self.edge.out(Rect::new(x, y, 0.0, 0.0), self.high());
+        (p.x * self.zoom, p.y * self.zoom)
     }
 
     /// What is open, above its icon.
-    fn panel(&self) -> Option<Rect> {
+    fn panel_place(&self) -> Option<Rect> {
         let key = match &self.panel {
             Panel::None => return None,
             Panel::Folder => Some(FOLDER),
@@ -462,7 +520,7 @@ impl Dock {
         if self.away >= 0.5 {
             return None;
         }
-        let ((w, h), all) = (self.panel_size(), self.window_size().0);
+        let ((w, h), all) = (self.panel_room(), self.size().0);
         // (where its icon is at rest: it stays there while the pointer moves)
         let rooms: Vec<f32> = self.entries.iter().map(|e| smooth(e.room)).collect();
         let from = match key {
@@ -485,7 +543,7 @@ impl Dock {
 
     /// Which program of the open folder, line of the menu, or window is at this place.
     fn part_at(&self, x: f32, y: f32) -> Option<usize> {
-        let r = self.panel()?;
+        let (r, (x, y)) = (self.panel()?, self.hand((x, y)));
         match self.panel {
             Panel::Folder => (0..self.inside()).find(|i| Dock::cell(r, *i).contains(x, y)),
             Panel::Preview(_) => (0..self.cards.len()).find(|i| self.card(r, *i).contains(x, y)),
@@ -494,9 +552,21 @@ impl Dock {
     }
 
     /// Whether the window in use lies over the Dock's place (pixels of the whole desktop).
-    pub fn covered_at(&mut self, place: Area) {
-        let front = self.state.windows.iter().find(|w| Some(w.id) == self.state.front);
-        self.covered = front.is_some_and(|w| !w.minimised && w.area.meets(&place));
+    pub fn covered_at(&mut self, place: Area, screen: Area) {
+        let here = |w: &&crate::shell::Win| !w.minimised && w.area.meets(&screen);
+        let used = self.state.windows.iter().find(|w| Some(w.id) == self.state.front);
+        // (while another screen is used: what was used last on this one)
+        let front = match used {
+            Some(w) if !w.minimised && !here(&w) => self.state.windows.iter().find(here),
+            w => w,
+        };
+        let over = front.is_some_and(|w| !w.minimised && w.area.meets(&place));
+        let too_large = front.is_some_and(|w| if self.edge.stands() { w.area.w > self.free.w } else { w.area.h > self.free.h });
+        self.covered = match self.hide {
+            Hide::Smart => over,
+            Hide::Auto => true,
+            Hide::Never => over && too_large,
+        };
     }
 
     /// A program fills the whole screen: not even the edge calls the Dock.
@@ -504,8 +574,14 @@ impl Dock {
         self.full = full;
     }
 
-    /// The window's size (points).
+    /// The window's size (the Dock's own points).
     pub fn window_size(&self) -> (f32, f32) {
+        let (w, h) = self.size();
+        if self.edge.stands() { (h, w) } else { (w, h) }
+    }
+
+    /// ... along the Dock and away from it.
+    fn size(&self) -> (f32, f32) {
         (self.width.max(200.0), self.high())
     }
 
@@ -513,7 +589,22 @@ impl Dock {
     pub fn resting(&self) -> Rect {
         let n = self.entries.iter().filter(|e| !e.going).count() as f32;
         let w = n * (ICON + GAP) - GAP + 2.0 * EDGE;
-        Rect::new((self.window_size().0 - w) / 2.0, self.high() - BELOW - HEIGHT, w, HEIGHT)
+        self.edge.out(Rect::new((self.size().0 - w) / 2.0, self.high() - BELOW - HEIGHT, w, HEIGHT), self.high())
+    }
+
+    /// How far it reaches from the screen's edge at rest (its own points).
+    pub fn thickness() -> f32 {
+        HEIGHT + 2.0 * BELOW
+    }
+
+    /// The size at which all icons fit: `zoom`, or less when there are too many for this length
+    /// of the screen's edge (points).
+    pub fn fits(&self, zoom: f32, along: f32) -> f32 {
+        zoom.min(along / (layout::widest(self.entries.len()) + 24.0))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Whether the pointer has to be looked for at the screen's edge.
@@ -522,15 +613,16 @@ impl Dock {
     }
 
     pub fn at_edge(&mut self, there: bool, now: Instant) {
-        match (there, self.edge) {
-            (true, None) => self.edge = Some(now),
-            (true, Some(since)) if now >= since + RESTS => (self.called, self.left, self.edge) = (true, Some(now), None),
+        match (there, self.waits) {
+            (true, None) => self.waits = Some(now),
+            (true, Some(since)) if now >= since + RESTS => (self.called, self.left, self.waits) = (true, Some(now), None),
             (true, _) => {}
-            (false, _) => self.edge = None,
+            (false, _) => self.waits = None,
         }
     }
 
     pub fn set_pointer(&mut self, at: Option<(f32, f32)>, now: Instant) {
+        let at = at.map(|p| self.edge.back(p, self.high()));
         // (the window reaches above the Dock: only what is on it counts)
         let on = at.filter(|(x, y)| self.shape().is_some_and(|r| r.contains(*x, *y)) || self.icon_at(*x, *y).is_some() || self.at_panel(*x, *y) || self.dragged.is_some());
         if on.is_some() {
@@ -543,7 +635,7 @@ impl Dock {
         // (under the pointer in the panel the icons below rest; one that reaches up there is still an icon)
         self.above = on.is_some_and(|(x, y)| y < self.high() - BELOW - HEIGHT && self.at_panel(x, y) && self.icon_at(x, y).is_none());
         if let Some((x, _)) = on.filter(|_| !self.above) {
-            self.along = x - self.window_size().0 / 2.0;
+            self.along = x - self.size().0 / 2.0;
             self.drag();
         }
     }
@@ -573,7 +665,7 @@ impl Dock {
 
     /// On the open panel, or on the way there from its icon.
     fn at_panel(&self, x: f32, y: f32) -> bool {
-        self.panel().is_some_and(|f| Rect { h: f.h + UNDER, ..f }.contains(x, y))
+        self.panel_place().is_some_and(|f| Rect { h: f.h + UNDER, ..f }.contains(x, y))
     }
 
     /// Something to tell from everything else that is at this place.
@@ -590,6 +682,7 @@ impl Dock {
     }
 
     fn on_cross(&self, i: usize, x: f32, y: f32) -> bool {
+        let (x, y) = self.hand((x, y));
         self.panel().is_some_and(|p| Dock::cross(self.card(p, i)).contains(x, y))
     }
 
@@ -675,7 +768,7 @@ impl Dock {
 
     fn all(&self) -> (Vec<Spot>, (f32, f32)) {
         let rooms: Vec<f32> = self.entries.iter().map(|e| smooth(e.room)).collect();
-        let mid = self.window_size().0 / 2.0;
+        let mid = self.size().0 / 2.0;
         let (mut icons, (a, b)) = spots(&rooms, Some((self.along, smooth(self.grown))));
         icons.iter_mut().for_each(|s| s.x += mid);
         (icons, (a + mid, b + mid))
@@ -704,7 +797,8 @@ impl Dock {
         let Some(r) = self.shape() else { return Vec::new() };
         let up = if self.grown > 0.0 { ICON * GROWS } else { 0.0 };
         let dock = Rect::new(r.x, r.y - up, r.w, r.h + up);
-        std::iter::once(dock).chain(self.panel().map(|f| Rect { h: f.h + 8.0, ..f })).collect()
+        let all = std::iter::once(dock).chain(self.panel_place().map(|f| Rect { h: f.h + 8.0, ..f }));
+        all.map(|r| self.edge.out(r, self.high())).collect()
     }
 
     pub fn step(&mut self, now: Instant) -> Step {
@@ -754,9 +848,11 @@ impl Dock {
         self.entries.retain(|e| !e.going || e.room > 0.0);
         // (narrower only when nothing moves: a window that changes its size with every icon would shake)
         // (a name may reach beyond the first or last icon)
-        let need = (layout::widest(self.entries.len()) - ICON + if self.panel != Panel::None { self.panel_size().0.max(NAME_W) + 20.0 } else { NAME_W + 8.0 }).ceil();
+        let name = if self.edge.stands() { 60.0 } else { NAME_W / self.zoom };
+        let need = (layout::widest(self.entries.len()) - ICON + if self.panel != Panel::None { self.panel_room().0.max(name) + 20.0 } else { name + 8.0 }).ceil();
         // (never wider than the screen; the panel then moves a little to the side)
-        let need = need.min(self.room.max(layout::widest(self.entries.len()) + 24.0));
+        let room = if self.edge.stands() { self.room.1 } else { self.room.0 } / self.zoom;
+        let need = need.min(room.max(layout::widest(self.entries.len()) + 24.0));
         if need > self.width || (!moving && self.pointer.is_none() && need < self.width) {
             // (the window grows to both sides)
             if let Some((x, _)) = &mut self.pointer {
@@ -791,56 +887,60 @@ impl Dock {
 
     /// Returns where something is now.
     fn draw_all(&self, p: &mut Painter, th: &Theme) -> Option<Rect> {
-        let h = self.window_size().1;
+        let h = self.high();
         let (icons, (a, b)) = self.all();
         if icons.is_empty() {
             return None;
         }
+        let on = |x: f32, y: f32, w: f32, h: f32| self.edge.out(Rect::new(x, y, w, h), self.high());
         let (down, w) = (self.down(), b - a);
         let top = h - BELOW - HEIGHT + down;
-        p.plate(a, top, w, HEIGHT, ROUND, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha));
+        let r = on(a, top, w, HEIGHT);
+        p.plate(r.x, r.y, r.w, r.h, ROUND, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha));
         let foot = h - BELOW - DOTS - 5.0 + down;
         for (e, s) in self.entries.iter().zip(&icons).filter(|(_, s)| s.size > 1.0) {
             let held = self.dragged.is_some() && self.pressed.as_ref().is_some_and(|(k, _)| *k == e.program.key);
-            let (x, y) = (s.x - s.size / 2.0, foot - s.size - if held { 5.0 } else { e.lift });
+            let r = on(s.x - s.size / 2.0, foot - s.size - if held { 5.0 } else { e.lift }, s.size, s.size);
             let seen = smooth(e.room);
             match &e.program.icon {
-                _ if e.is_folder() => self.draw_small(p, th, Rect::new(x, y, s.size, s.size), seen),
-                Some(art) => {
-                    let img = art.at(s.size * p.scale);
-                    p.sticker(img, x, y, s.size, seen);
-                }
+                _ if e.is_folder() => self.draw_small(p, th, r, seen),
+                Some(art) => p.sticker(art.at(s.size * p.scale), r.x, r.y, s.size, seen),
                 None => {
-                    p.round_rect(x, y, s.size, s.size, s.size * 0.24, th.control, seen);
+                    p.round_rect(r.x, r.y, s.size, s.size, s.size * 0.24, th.control, seen);
                     let first: String = e.program.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
                     let size = s.size * 0.36;
-                    p.text(&first, s.x, y + s.size / 2.0 - size * 0.8, size, true, th.text, seen, None, crate::draw::Align::Center);
+                    p.text(&first, r.x + s.size / 2.0, r.y + s.size / 2.0 - size * 0.8, size, true, th.text, seen, None, crate::draw::Align::Center);
                 }
             }
             // a dot for each window, up to three; bright for the program in use
             let n = e.windows.min(3);
-            let (colour, r) = if e.front { (th.accents.control, 2.2) } else { (th.dim, 1.8) };
+            let (colour, size) = if e.front { (th.accents.control, 2.2) } else { (th.dim, 1.8) };
             for i in 0..n {
-                p.circle(s.x + (i as f32 - (n as f32 - 1.0) / 2.0) * 6.0, foot + DOTS - 1.0, r, colour, seen);
+                let d = on(s.x + (i as f32 - (n as f32 - 1.0) / 2.0) * 6.0, foot + DOTS - 1.0, 0.0, 0.0);
+                p.circle(d.x, d.y, size, colour, seen);
             }
         }
-        let mut at = Rect::new(a - 5.0, top - 4.0, w + 10.0, h - top + 5.0);
+        let mut at = on(a - 5.0, top - 4.0, w + 10.0, h - top + 5.0);
         let mut also = |r: Rect| {
             let (x, y) = (at.x.min(r.x), at.y.min(r.y));
             at = Rect::new(x, y, (at.x + at.w).max(r.x + r.w) - x, (at.y + at.h).max(r.y + r.h) - y);
         };
         for s in &icons {
-            also(Rect::new(s.x - s.size / 2.0 - 1.0, foot - s.size - HOP.0 - 1.0, s.size + 2.0, s.size + 2.0));
+            also(on(s.x - s.size / 2.0 - 1.0, foot - s.size - HOP.0 - 1.0, s.size + 2.0, s.size + HOP.0 + 2.0));
         }
+        // (what is written is as large as elsewhere on the screen, whatever the Dock's size)
+        let z = self.zoom;
+        p.scale /= z;
         if let Some(r) = self.panel() {
-            also(match self.panel {
+            also(scaled(match self.panel {
                 Panel::Folder => self.draw_folder(p, th, r),
                 Panel::Preview(_) => self.draw_preview(p, th, r),
                 _ => self.draw_menu(p, th, r),
-            });
+            }, 1.0 / z));
         } else if let Some(i) = self.pointer.filter(|_| self.dragged.is_none()).and_then(|(x, y)| self.icon_at(x, y)) {
-            also(self.draw_name(p, th, i, &icons[i], foot));
+            also(scaled(self.draw_name(p, th, i, &icons[i], foot), 1.0 / z));
         }
+        p.scale *= z;
         Some(at)
     }
 
@@ -887,10 +987,10 @@ impl Dock {
             Panel::Preview(k) => self.entries.iter().find(|e| e.program.key == *k).and_then(|e| e.program.icon.as_ref()),
             _ => None,
         };
-        let at = self.pointer.and_then(|(x, y)| Some((self.part_at(x, y)?, x, y)));
+        let at = self.pointer.and_then(|(x, y)| Some((self.part_at(x, y)?, self.hand((x, y)))));
         for (i, card) in self.cards.iter().enumerate() {
             let c = self.card(r, i);
-            let over = at.is_some_and(|(o, ..)| o == i);
+            let over = at.is_some_and(|(o, _)| o == i);
             if over {
                 p.round_rect(c.x, c.y, c.w, c.h, 10.0, th.control_hover, 0.8);
             }
@@ -898,7 +998,7 @@ impl Dock {
             p.text(&card.title, c.x + 7.0, c.y + 5.0, 8.5, false, th.text, 1.0, Some(room), crate::draw::Align::Left);
             if over {
                 let x = Dock::cross(c);
-                let on = at.is_some_and(|(_, px, py)| x.contains(px, py));
+                let on = at.is_some_and(|(_, (px, py))| x.contains(px, py));
                 p.circle(x.x + 10.0, x.y + 10.0, 10.0, if on { th.accents.calendar } else { th.faint }, 1.0);
                 p.icon(crate::draw::Icon::Close, x.x + 5.0, x.y + 5.0, 10.0, if on { th.on_accent } else { th.text }, 1.0);
             }
@@ -929,15 +1029,16 @@ impl Dock {
     }
 
     fn draw_name(&self, p: &mut Painter, th: &Theme, i: usize, s: &Spot, foot: f32) -> Rect {
-        let (name, all) = (&self.entries[i].program.name, self.window_size().0);
+        let (name, z) = (&self.entries[i].program.name, self.zoom);
         let seen = smooth(self.grown);
-        let w = (p.text_width(name, 9.5, true) + 22.0).min(NAME_W);
-        let x = (s.x - w / 2.0).clamp(0.0, (all - w).max(0.0));
-        let y = foot - s.size - 6.0 - NAME;
-        p.round_rect(x, y, w, NAME - 2.0, 12.0, th.edge, th.edge_alpha * seen);
-        p.round_rect(x + 0.75, y + 0.75, w - 1.5, NAME - 3.5, 11.25, th.bg_bottom, 0.95 * seen);
-        p.text(name, x + w / 2.0, y + 4.0, 9.5, true, th.text, seen, Some(w - 16.0), crate::draw::Align::Center);
-        Rect::new(x - 1.0, y - 1.0, w + 2.0, NAME + 2.0)
+        let (w, h) = ((p.text_width(name, 9.5, true) + 22.0).min(NAME_W - 10.0), NAME - 2.0);
+        let (along, up) = if self.edge.stands() { (h / z, w / z) } else { (w / z, h / z) };
+        let x = (s.x - along / 2.0).clamp(0.0, (self.size().0 - along).max(0.0));
+        let r = scaled(self.edge.out(Rect::new(x, foot - s.size - 8.0 - up, along, up), self.high()), z);
+        p.round_rect(r.x, r.y, r.w, r.h, 12.0, th.edge, th.edge_alpha * seen);
+        p.round_rect(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, 11.25, th.bg_bottom, 0.95 * seen);
+        p.text(name, r.x + r.w / 2.0, r.y + 4.0, 9.5, true, th.text, seen, Some(r.w - 16.0), crate::draw::Align::Center);
+        Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0)
     }
 
     /// Get the letters of its names ready: the first time takes longer.
@@ -946,6 +1047,10 @@ impl Dock {
             text.width(&e.program.name, 9.5, true);
         }
     }
+}
+
+fn scaled(r: Rect, k: f32) -> Rect {
+    Rect::new(r.x * k, r.y * k, r.w * k, r.h * k)
 }
 
 /// From 0 to 1, slowly at both ends.
@@ -1023,7 +1128,7 @@ mod tests {
         let (x, y) = r.point(2);
         assert_eq!(r.d.click(x, y), window(Do::Minimise(1)));
         // the enlarged part above the Dock belongs to it, what is beside that doesn't
-        assert_eq!(r.d.click(x, WINDOW - BELOW - HEIGHT - 10.0), window(Do::Minimise(1)));
+        assert_eq!(r.d.click(x, r.d.high() - BELOW - HEIGHT - 10.0), window(Do::Minimise(1)));
         assert_eq!(r.d.click(2.0, 2.0), None);
         // pressed and let go on the same one
         r.d.press();
@@ -1038,7 +1143,7 @@ mod tests {
     #[test]
     fn steps_aside_and_comes_when_called() {
         let mut r = Run::new(three());
-        r.d.covered_at(SCREEN);
+        r.d.covered_at(SCREEN, SCREEN);
         assert!(!r.ms(400).visible && r.d.waits_at_edge());
         // only passing by
         r.d.at_edge(true, r.t);
@@ -1058,10 +1163,10 @@ mod tests {
         assert!(s.visible && s.wake.is_some());
         assert!(!r.ms(700).visible);
         // the window moves away, or another one is in front
-        r.d.covered_at(Area { x: 0, y: 700, ..SCREEN });
+        r.d.covered_at(Area { x: 0, y: 700, ..SCREEN }, SCREEN);
         assert!(r.ms(400).visible);
         r.d.set_full(true);
-        r.d.covered_at(SCREEN);
+        r.d.covered_at(SCREEN, SCREEN);
         assert!(!r.ms(400).visible && !r.d.waits_at_edge());
     }
 
@@ -1151,6 +1256,139 @@ mod tests {
         assert_eq!(choose(&mut r, 0, Item::Unpin), Some(Act::Pins));
         r.ms(600);
         assert_eq!((keys(&r), r.d.pins().len()), (vec!["b"], 0));
+    }
+
+    /// At the sides and in other sizes everything is where it is drawn.
+    #[test]
+    fn at_every_edge_and_size() {
+        let mut text = TextEngine::new();
+        for edge in [Edge::Bottom, Edge::Left, Edge::Right] {
+            for zoom in [0.7, 1.0, 1.7] {
+                let mut r = Run::new(three());
+                r.d.set_place(edge, zoom, Hide::Smart, (1280.0, 800.0), SCREEN);
+                r.d.set_folder(true);
+                r.d.set_background((0..5).map(|i| program(&format!("k{i}"))).collect());
+                r.ms(600);
+                let (w, h) = r.d.window_size();
+                let rest = r.d.resting();
+                // it is at its edge, with a little room behind it
+                let gap = match edge {
+                    Edge::Bottom => h - rest.y - rest.h,
+                    Edge::Left => rest.x,
+                    Edge::Right => w - rest.x - rest.w,
+                };
+                assert!((gap - BELOW).abs() < 0.01, "{edge:?} {zoom}: {gap}");
+                // the middle of each icon at rest, on the window
+                let icon = |r: &Run, i: usize| {
+                    let (rest, d) = (r.d.resting(), EDGE + ICON / 2.0 + i as f32 * (ICON + GAP));
+                    if edge.stands() { (rest.x + rest.w / 2.0, rest.y + d) } else { (rest.x + d, rest.y + rest.h / 2.0) }
+                };
+                let p = icon(&r, 1);
+                r.d.set_pointer(Some(p), r.t);
+                r.ms(300);
+                r.d.press();
+                assert_eq!(r.d.release(), window(Do::Show(2)), "{edge:?} {zoom}");
+                for panel in [Panel::Menu(Some("b".into())), Panel::Folder, Panel::None] {
+                    r.d.set_panel(panel.clone());
+                    r.ms(500);
+                    let (w, h) = r.d.window_size();
+                    if let Some(m) = r.d.panel() {
+                        // (in the screen's points, whatever the Dock's size)
+                        assert!(m.x >= 0.0 && m.y >= 0.0 && m.x + m.w <= w * zoom + 0.1 && m.y + m.h <= h * zoom + 0.1, "{edge:?} {zoom} {panel:?}: {m:?} on {w} x {h}");
+                        assert_eq!((m.w, m.h), r.d.panel_size());
+                    }
+                    let mut pm = Pixmap::new((w * 1.5 * zoom) as u32 + 1, (h * 1.5 * zoom) as u32 + 1).unwrap();
+                    let mut p = Painter::new(pm.as_mut(), 1.5 * zoom, &mut text);
+                    let r = r.d.draw(&mut p, &Theme::dark(), true);
+                    assert_eq!(p.scale, 1.5 * zoom);
+                    assert!(r.2 >= w && r.3 >= h);
+                    let (pw, ph) = (pm.width(), pm.height());
+                    let ink = |x: u32, y: u32| pm.pixel(x, y).unwrap().alpha() > 60;
+                    assert!((0..pw).any(|x| (0..ph).any(|y| ink(x, y))));
+                    let clean = (0..pw).all(|x| !ink(x, 0) && !ink(x, ph - 1)) && (0..ph).all(|y| !ink(0, y) && !ink(pw - 1, y));
+                    assert!(clean, "{edge:?} {zoom} {panel:?}: cut off");
+                }
+                // a line of the menu can be chosen
+                r.d.set_pointer(Some(icon(&r, 1)), r.t);
+                r.d.menu();
+                let l = Dock::line(r.d.panel().unwrap(), 1);
+                r.d.set_pointer(Some(((l.x + 6.0) / zoom, (l.y + 6.0) / zoom)), r.t);
+                r.ms(50);
+                r.d.press();
+                assert_eq!(r.d.release(), Some(Act::Pins), "{edge:?} {zoom}");
+            }
+        }
+    }
+
+    /// While another screen is used, a Dock looks at what is on its own.
+    #[test]
+    fn each_screen_for_itself() {
+        let other = Area { x: 1000, ..SCREEN };
+        let place = Area { x: 300, y: 710, w: 400, h: 80 };
+        let look = |all: Vec<(Area, bool)>, front: Option<u64>| {
+            let mut s = state((1..).zip(&all).map(|(i, (_, min))| win(i, "a", *min)).collect(), front);
+            s.windows.iter_mut().zip(&all).for_each(|(w, (a, _))| w.area = *a);
+            let mut r = Run::new(s);
+            r.d.covered_at(place, SCREEN);
+            r.ms(500).visible
+        };
+        assert!(!look(vec![(other, false), (SCREEN, false)], Some(1)), "a large one stays covered");
+        assert!(look(vec![(other, false), (SCREEN, true)], Some(1)), "it was put away");
+        assert!(look(vec![(other, false)], Some(1)));
+        assert!(look(vec![(SCREEN, false)], None), "the desktop is used");
+    }
+
+    #[test]
+    fn always_fits_on_the_screen() {
+        for (n, along) in [(12, 960.0), (18, 960.0), (17, 1536.0), (3, 960.0), (60, 700.0)] {
+            for edge in [Edge::Left, Edge::Bottom] {
+                let mut r = Run::new(state((0..n).map(|i| win(i, &format!("k{i}"), false)).collect(), None));
+                let zoom = r.d.fits(80.0 / ICON, along);
+                assert!(zoom > 0.1 && (n > 3 || zoom == 80.0 / ICON));
+                r.d.set_place(edge, zoom, Hide::Smart, (along, along), SCREEN);
+                r.ms(900);
+                let rest = middle(&r, edge, 0);
+                r.d.set_pointer(Some(rest), r.t);
+                r.ms(400);
+                assert!(r.d.size().0 * zoom <= along + 0.5, "{n} on {along}: {}", r.d.size().0 * zoom);
+            }
+        }
+        // the windows of a program beside a Dock at the side
+        for n in [3, 7, 12, 30] {
+            let mut r = Run::new(state((1..=n).map(|i| win(i, "a", false)).collect(), None));
+            r.d.set_place(Edge::Left, 80.0 / ICON, Hide::Smart, (1536.0, 960.0), SCREEN);
+            r.d.set_previews(true, 1536.0);
+            r.ms(600);
+            let at = middle(&r, Edge::Left, 0);
+            r.d.set_pointer(Some(at), r.t);
+            r.ms(1500);
+            let p = r.d.panel().unwrap();
+            assert!(matches!(r.d.panel, Panel::Preview(_)) && p.x + p.w <= 1536.0, "{n}: {p:?}");
+        }
+    }
+
+    fn middle(r: &Run, edge: Edge, i: usize) -> (f32, f32) {
+        let (rest, d) = (r.d.resting(), EDGE + ICON / 2.0 + i as f32 * (ICON + GAP));
+        if edge.stands() { (rest.x + rest.w / 2.0, rest.y + d) } else { (rest.x + d, rest.y + rest.h / 2.0) }
+    }
+
+    #[test]
+    fn hides_as_one_likes() {
+        let free = Area { h: 700, ..SCREEN };
+        let place = Area { x: 300, y: 710, w: 400, h: 80 };
+        let look = |hide: Hide, front: Area| {
+            let mut s = state(vec![win(1, "a", false)], Some(1));
+            s.windows[0].area = front;
+            let mut r = Run::new(s);
+            r.d.set_place(Edge::Bottom, 1.0, hide, (1000.0, 800.0), free);
+            r.d.covered_at(place, SCREEN);
+            r.ms(500).visible
+        };
+        let (beside, over, tall) = (Area { w: 200, h: 200, ..SCREEN }, Area { x: 300, y: 300, w: 300, h: 460 }, SCREEN);
+        assert_eq!([beside, over, tall].map(|a| look(Hide::Smart, a)), [true, false, false]);
+        assert_eq!([beside, over, tall].map(|a| look(Hide::Auto, a)), [false; 3]);
+        assert_eq!([beside, over, tall].map(|a| look(Hide::Never, a)), [true, true, false], "only for what does not fit");
+        assert_eq!([Hide::named("auto"), Hide::named("never"), Hide::named("?")], [Hide::Auto, Hide::Never, Hide::Smart]);
     }
 
     #[test]
@@ -1383,7 +1621,7 @@ mod tests {
         let mut pm = new();
         r.d.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut text), &Theme::light(), true);
         for x in [60.0, 0.0, -50.0, 400.0, 20.0] {
-            r.d.set_pointer(Some((w / 2.0 + x, WINDOW - 30.0)), r.t);
+            r.d.set_pointer(Some((w / 2.0 + x, h - 30.0)), r.t);
             for _ in 0..4 {
                 r.ms(40);
                 r.d.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut text), &Theme::light(), false);
@@ -1450,6 +1688,31 @@ mod tests {
                 back.fill(tiny_skia::Color::from_rgba8(90, 130, 170, 255));
                 back.draw_pixmap(0, 0, pm.as_ref(), &Default::default(), Default::default(), None);
                 image::save_buffer(dir.join(format!("dock-{name}-{what}.png")), back.data(), back.width(), back.height(), image::ColorType::Rgba8).unwrap();
+            }
+            // at the left edge, larger
+            for what in ["rest", "name", "preview", "menu"] {
+                let zoom = 1.3;
+                let mut r = Run::new(s.clone());
+                r.d.set_place(Edge::Left, zoom, Hide::Smart, (1280.0, 800.0), SCREEN);
+                r.ms(600);
+                let rest = r.d.resting();
+                let at = (rest.x + rest.w / 2.0, rest.y + EDGE + ICON / 2.0 + ICON + GAP);
+                if what != "rest" {
+                    r.d.set_previews(what == "preview", 1280.0);
+                    r.d.set_pointer(Some(at), r.t);
+                    r.ms(500);
+                    r.d.set_titles(&s.windows.iter().map(|w| (w.id, "A window".into())).collect::<Vec<_>>());
+                }
+                if what == "menu" {
+                    r.d.menu();
+                }
+                let (w, h) = r.d.window_size();
+                let mut pm = Pixmap::new((w * zoom * 1.5) as u32, (h * zoom * 1.5) as u32).unwrap();
+                r.d.draw(&mut Painter::new(pm.as_mut(), 1.5 * zoom, &mut text), &th, true);
+                let mut back = Pixmap::new(pm.width(), pm.height()).unwrap();
+                back.fill(tiny_skia::Color::from_rgba8(90, 130, 170, 255));
+                back.draw_pixmap(0, 0, pm.as_ref(), &Default::default(), Default::default(), None);
+                image::save_buffer(dir.join(format!("dock-{name}-left-{what}.png")), back.data(), back.width(), back.height(), image::ColorType::Rgba8).unwrap();
             }
         }
     }

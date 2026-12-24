@@ -175,7 +175,9 @@ one in use.
 - **Drag** an icon to give it another place.
 - When the window in use reaches the Dock's place, the Dock steps aside. Rest the pointer at the bottom
   edge of the screen to have it back.
-- **Settings…** is in the same menu; there you can turn the Dock off again.
+- **Settings…** is in the same menu. There you choose the **icon size**, the **screen edge** (bottom, left or
+  right), on **which screens** it is, and when it **hides**: when a window covers it, always, or never. With
+  *never* windows leave room for it, and only one that is too large for the rest covers it.
 - **Background apps** (in the Settings, off at first; Windows 11) adds a folder with the programs that
   run without a window. A click opens one.
 - On Windows the system's own taskbar is hidden meanwhile. It comes back when you turn the Dock off

@@ -91,6 +91,7 @@ pub mod taskbar {
         true
     }
 }
+pub mod reserve;
 #[cfg(windows)]
 pub mod toast;
 /// Live pictures of other windows. On Linux that would need a compositor's help: there are none.
@@ -122,4 +123,25 @@ pub mod guard {
 #[cfg(unix)]
 pub mod toast {
     pub fn pill_shows(_: bool) {}
+}
+
+/// What the app asks the system again and again: how long each takes, in microseconds.
+/// cargo test what_asking_costs -- --ignored --nocapture
+#[cfg(all(test, windows))]
+#[test]
+#[ignore]
+fn what_asking_costs() {
+    let time = |name: &str, f: &mut dyn FnMut()| {
+        f();
+        let t = std::time::Instant::now();
+        (0..50).for_each(|_| f());
+        println!("{name}: {:.0}", t.elapsed().as_secs_f64() * 1e6 / 50.0);
+    };
+    let screen = crate::shell::Area { x: 0, y: 0, w: 1920, h: 1200 };
+    time("full-screen program", &mut || { let _ = fullscreen_app(None); });
+    time("work area", &mut || { let _ = work_area(screen); });
+    time("pointer", &mut || { let _ = cursor_position(1.0); });
+    time("settings file", &mut || { let _ = crate::settings::modified(); });
+    time("task bar windows", &mut || { let _ = taskbar::windows_there(); });
+    time("battery", &mut || { let _ = crate::sysinfo::battery(); });
 }

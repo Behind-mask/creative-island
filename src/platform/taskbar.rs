@@ -82,6 +82,12 @@ fn hide_now() -> Result<(), String> {
     Ok(())
 }
 
+/// For measuring.
+#[cfg(test)]
+pub fn windows_there() -> usize {
+    bars().len()
+}
+
 /// The Explorer shows it again now and then, and makes a new one when it starts anew.
 pub fn keep_hidden() {
     if ENDS.load(Ordering::SeqCst) || STAYS.load(Ordering::SeqCst) || !bars().into_iter().any(|b| unsafe { IsWindowVisible(b) }.as_bool()) {

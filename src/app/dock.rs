@@ -1,4 +1,4 @@
-//! The Dock's window: at the bottom of the main screen, above what the system keeps there.
+//! The Dock's windows: one on each screen, at its edge, beside what the system keeps there.
 
 use std::time::{Duration, Instant};
 
@@ -7,33 +7,59 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
 use super::App;
-use crate::dock::{Act, Dock};
+use crate::dock::layout::{Edge, ICON};
+use crate::dock::{Act, Dock, Hide};
+use crate::platform::{self, reserve::Reserved, thumbs::Picture};
 use crate::settings::Settings;
-use crate::shell::{self, Area, Watch};
+use crate::shell::{self, Area, Program, State, Watch};
 use crate::surface::{Kind, Place, Surface};
 use crate::ui::theme;
-use crate::platform::{self, thumbs::Picture};
 
-/// How often to look whether the pointer is at the screen's edge, while the Dock is hidden.
-const LOOK: Duration = Duration::from_millis(100);
-/// So near (points) is at the edge.
+/// How often to look whether the pointer is at the screen's edge, while the Dock is hidden: when it
+/// is close, and when it is not.
+const LOOK: Duration = Duration::from_millis(60);
+const LOOK_FAR: Duration = Duration::from_millis(200);
+/// So near (points) is at the edge, and close to it.
 const EDGE: f64 = 3.0;
+const CLOSE: f64 = 160.0;
+/// Screens come and go.
+const SCREENS: Duration = Duration::from_secs(1);
 
-pub struct Docked {
-    pub id: WindowId,
-    dock: Dock,
+/// All of them, and what they share.
+pub struct Docks {
+    all: Vec<Docked>,
     _watch: Watch,
-    next_look: Instant,
-    /// The system's task bar makes way for it.
+    /// The system's task bar makes way for them.
     alone: bool,
-    /// It has a folder for programs without a window.
+    /// The last that was heard, for one that is new.
+    state: Option<State>,
+    background: Option<Vec<Program>>,
+    /// They have a folder for programs without a window.
     folder: bool,
+    screens: Vec<Screen>,
+    looked: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Screen {
+    area: Area,
+    scale: f64,
+}
+
+/// One of them.
+struct Docked {
+    id: WindowId,
+    dock: Dock,
+    screen: Screen,
+    next_look: Instant,
     /// The pins it was given; None: none yet.
     pins: Option<Vec<String>>,
     /// ... and they are in it: it takes a moment to look them up.
     ready: bool,
     /// The live pictures that are shown, by window.
     pictures: Vec<(u64, Picture)>,
+    /// The room other windows leave for it, when it is always there.
+    reserved: Option<Reserved>,
 }
 
 /// The saved pins, and the new ones after them.
@@ -42,59 +68,183 @@ fn with_saved(saved: &[String], new: Vec<String>) -> Vec<String> {
     saved.iter().cloned().chain(more).collect()
 }
 
-#[cfg(test)]
-#[test]
-fn saved_pins_are_kept() {
-    let all = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(with_saved(&all(&["a", "b"]), all(&["c", "a"])), all(&["a", "b", "c"]));
+/// The free part of a screen, when at `edge` the Dock may use all up to the edge itself: what it
+/// has reserved counts as taken there.
+fn with_own_room(free: Area, screen: Area, edge: Edge, own: i32) -> Area {
+    match edge {
+        Edge::Bottom => Area { h: (free.h + own).min(screen.y + screen.h - free.y), ..free },
+        Edge::Left => {
+            let x = (free.x - own).max(screen.x);
+            Area { x, w: free.w + free.x - x, ..free }
+        }
+        Edge::Right => Area { w: (free.w + own).min(screen.x + screen.w - free.x), ..free },
+    }
+}
+
+/// How far a point is from this edge of `room`, when it is beside `along` of the Dock (pixels).
+fn from_edge((x, y): (f64, f64), room: Area, edge: Edge, along: (i32, i32)) -> Option<f64> {
+    let (a, far) = match edge {
+        Edge::Bottom => (x, (room.y + room.h) as f64 - y),
+        Edge::Left => (y, x - room.x as f64 + 1.0),
+        Edge::Right => (y, (room.x + room.w) as f64 - x),
+    };
+    (a >= along.0 as f64 && a < along.1 as f64 && far > 0.0).then_some(far)
 }
 
 impl App {
-    /// Follow the setting, and let the Dock do what is due. Returns when it wants to be called
+    /// Follow the setting, and let the Docks do what is due. Returns when they want to be called
     /// again.
     pub(super) fn run_dock(&mut self, el: &ActiveEventLoop, now: Instant) -> Option<Instant> {
         let wanted = self.settings.dock && !self.no_dock;
         if wanted != self.dock.is_some() {
-            if wanted { self.open_dock(el) } else { self.close_dock() }
+            if wanted { self.open_docks() } else { self.close_docks() }
         }
-        let (d, full) = (self.dock.as_mut()?, self.island.fullscreen);
+        let mut d = self.dock.take()?;
         if d.alone {
             platform::taskbar::keep_hidden();
         }
-        let mon = el.primary_monitor().or_else(|| el.available_monitors().next())?;
-        let (p, s, scale) = (mon.position(), mon.size(), mon.scale_factor());
-        let room = platform::work_area(Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 });
-        let px = |v: f32| (v as f64 * scale).ceil() as i32;
-        let place = |dock: &Dock| {
-            let (w, h) = dock.window_size();
-            // an even difference, so that the middle stays the middle
-            let (w, h) = (px(w) + (px(w) + room.w) % 2, px(h));
-            Area { x: room.x + (room.w - w) / 2, y: room.y + room.h - h, w, h }
-        };
-        let (at, r) = (place(&d.dock), d.dock.resting());
-        d.dock.set_full(full);
-        d.dock.set_previews(self.settings.dock_previews, (room.w as f64 / scale) as f32);
-        if d.pins.as_ref() != Some(&self.settings.dock_pins) {
-            (d.pins, d.ready) = (Some(self.settings.dock_pins.clone()), false);
-            shell::ask_programs(self.settings.dock_pins.clone(), self.tx.clone());
+        if d.looked.is_none_or(|t| now >= t + SCREENS) {
+            d.looked = Some(now);
+            self.follow_screens(el, &mut d);
         }
         if d.folder != self.settings.dock_background {
             d.folder = self.settings.dock_background;
-            d.dock.set_folder(d.folder);
+            d.all.iter_mut().for_each(|o| o.dock.set_folder(self.settings.dock_background));
             if d.folder {
-                shell::ask_background(d.dock.keys(), self.tx.clone());
+                self.ask_background(&d);
             }
         }
-        d.dock.covered_at(Area { x: at.x + px(r.x), y: at.y + px(r.y), w: px(r.w), h: px(r.h) });
+        let wake = d.all.iter_mut().filter_map(|one| self.run_one(one, now)).min();
+        self.dock = Some(d);
+        wake
+    }
+
+    fn open_docks(&mut self) {
+        let alone = platform::taskbar::hide();
+        if let Err(e) = &alone {
+            eprintln!("creative-island: the task bar stays: {e}");
+        }
+        self.dock = Some(Docks {
+            all: Vec::new(), _watch: Watch::start(self.tx.clone()), alone: alone.is_ok(), state: None, background: None, folder: false,
+            screens: Vec::new(), looked: None,
+        });
+    }
+
+    fn close_docks(&mut self) {
+        if let Some(d) = self.dock.take() {
+            for one in d.all {
+                self.close_one(one);
+            }
+            platform::taskbar::restore();
+        }
+    }
+
+    /// (what belongs to its window goes before that)
+    fn close_one(&mut self, one: Docked) {
+        let id = one.id;
+        drop(one);
+        self.surfaces.remove(&id);
+    }
+
+    /// One on each screen, or only on the main one.
+    fn follow_screens(&mut self, el: &ActiveEventLoop, d: &mut Docks) {
+        let main = el.primary_monitor().or_else(|| el.available_monitors().next());
+        let screens: Vec<Screen> = if self.settings.dock_screens == "main" { main.into_iter().collect() } else { el.available_monitors().collect::<Vec<_>>() }
+            .into_iter().map(|m| {
+                let (p, s) = (m.position(), m.size());
+                Screen { area: Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 }, scale: m.scale_factor() }
+            })
+            // (two that show the same)
+            .fold(Vec::new(), |mut all, s| {
+                if s.area.w > 0 && !all.iter().any(|o: &Screen| o.area == s.area) {
+                    all.push(s);
+                }
+                all
+            });
+        if screens == d.screens || screens.is_empty() {
+            return;
+        }
+        d.screens = screens;
+        for one in std::mem::take(&mut d.all) {
+            if d.screens.contains(&one.screen) { d.all.push(one) } else { self.close_one(one) }
+        }
+        for s in d.screens.clone() {
+            if d.all.iter().any(|o| o.screen == s) {
+                continue;
+            }
+            match Surface::overlay(el, "creative-island dock", None) {
+                Ok(w) => {
+                    let mut dock = Dock::new();
+                    dock.set_folder(d.folder);
+                    d.state.iter().for_each(|s| dock.set(s.clone()));
+                    d.background.iter().for_each(|b| dock.set_background(b.clone()));
+                    let id = w.id();
+                    self.surfaces.insert(id, w);
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None });
+                }
+                Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
+            }
+        }
+        self.no_dock = d.all.is_empty(); // (not again and again)
+    }
+
+    fn run_one(&mut self, d: &mut Docked, now: Instant) -> Option<Instant> {
+        let s = &self.settings;
+        let (edge, hide) = (Edge::named(&s.dock_edge), Hide::named(&s.dock_hide));
+        let size = s.dock_size.clamp(24.0, 96.0) as f32 / ICON;
+        let scale = d.screen.scale;
+        // (as thick as with a few icons: windows must not change with each program that opens)
+        let thick = if hide == Hide::Never && !d.dock.is_empty() { (Dock::thickness() as f64 * size as f64 * scale).ceil() as i32 } else { 0 };
+        if thick == 0 {
+            d.reserved = None;
+        } else {
+            let w = self.surfaces.get(&d.id)?;
+            if d.reserved.is_none() {
+                d.reserved = Reserved::new(&w.window);
+            }
+            if let Some(r) = &mut d.reserved {
+                r.set(d.screen.area, edge, thick, now);
+            }
+        }
+        let free = platform::work_area(d.screen.area);
+        let room = with_own_room(free, d.screen.area, edge, if d.reserved.is_some() { thick } else { 0 });
+        let points = ((room.w as f64 / scale) as f32, (room.h as f64 / scale) as f32);
+        let zoom = d.dock.fits(size, if edge.stands() { points.1 } else { points.0 });
+        let own = scale * zoom as f64;
+        let px = |v: f32| (v as f64 * own).ceil() as i32;
+        d.dock.set_place(edge, zoom, hide, points, free);
+        d.dock.set_previews(s.dock_previews, points.0);
+        d.dock.set_full(self.island.fullscreen);
+        if d.pins.as_ref() != Some(&s.dock_pins) {
+            (d.pins, d.ready) = (Some(s.dock_pins.clone()), false);
+            shell::ask_programs(s.dock_pins.clone(), self.tx.clone());
+        }
+        let place = |dock: &Dock| {
+            let (w, h) = dock.window_size();
+            // an even difference, so that the middle stays the middle
+            let even = |v: i32, all: i32| v + (v + all) % 2;
+            match edge {
+                Edge::Bottom => {
+                    let (w, h) = (even(px(w), room.w), px(h));
+                    Area { x: room.x + (room.w - w) / 2, y: room.y + room.h - h, w, h }
+                }
+                _ => {
+                    let (w, h) = (px(w), even(px(h), room.h));
+                    let x = if edge == Edge::Left { room.x } else { room.x + room.w - w };
+                    Area { x, y: room.y + (room.h - h) / 2, w, h }
+                }
+            }
+        };
+        let (at, r) = (place(&d.dock), d.dock.resting());
+        let rest = Area { x: at.x + px(r.x), y: at.y + px(r.y), w: px(r.w), h: px(r.h) };
+        d.dock.covered_at(rest, d.screen.area);
         let mut wake = None;
         if d.dock.waits_at_edge() {
             if now >= d.next_look {
-                let edge = (room.y + room.h) as f64;
-                let on = |(x, y): (f64, f64)| {
-                    y >= edge - EDGE * scale && y < edge && x >= (at.x + px(r.x)) as f64 && x < (at.x + px(r.x + r.w)) as f64
-                };
-                d.dock.at_edge(platform::cursor_position(scale).is_some_and(on), now);
-                d.next_look = now + LOOK;
+                let along = if edge.stands() { (rest.y, rest.y + rest.h) } else { (rest.x, rest.x + rest.w) };
+                let far = platform::cursor_position(scale).and_then(|p| from_edge(p, room, edge, along));
+                d.dock.at_edge(far.is_some_and(|f| f <= EDGE * scale), now);
+                d.next_look = now + if far.is_some_and(|f| f <= CLOSE * scale) { LOOK } else { LOOK_FAR };
             }
             wake = Some(d.next_look);
         }
@@ -107,39 +257,36 @@ impl App {
         let keep = d.dock.pictures();
         d.pictures.retain(|(id, _)| keep.iter().any(|(i, _)| i == id));
         let at = place(&d.dock); // (it may have become wider)
-        let id = d.id;
         let areas = d.dock.click_areas();
-        let w = self.surfaces.get_mut(&id)?;
-        w.scale = scale;
+        let w = self.surfaces.get_mut(&d.id)?;
+        w.scale = own;
         w.place(Place { x: at.x, y: at.y, w: at.w as u32, h: at.h as u32 });
         w.keep_place();
         w.click_areas(&areas, false);
         let shown = w.shown;
         if step.redraw || (shown && w.is_due()) {
             self.moves |= step.redraw;
-            self.paint_dock(false);
+            self.paint_dock(d, false);
         }
         if step.visible != shown {
-            let w = self.surfaces.get_mut(&id)?;
+            let w = self.surfaces.get_mut(&d.id)?;
             w.shown = step.visible;
             w.window.set_visible(step.visible);
             if step.visible {
                 platform::prepare_window(&w.window, Kind::Overlay); // some systems reset these when showing
                 w.click_areas_again();
-                self.paint_dock(true);
+                self.paint_dock(d, true);
             }
         }
-        self.show_pictures(scale);
+        self.show_pictures(d, own);
         [wake, step.wake].into_iter().flatten().min()
     }
 
     /// The live pictures of the windows in the preview: new ones, and the places of all.
-    fn show_pictures(&mut self, scale: f64) {
-        let Some(d) = &mut self.dock else { return };
-        let all = d.dock.pictures();
+    fn show_pictures(&self, d: &mut Docked, own: f64) {
         let Some(w) = self.surfaces.get(&d.id) else { return };
-        let px = |v: f32| (v as f64 * scale).round() as i32;
-        for (id, r) in all {
+        let px = |v: f32| (v as f64 * own).round() as i32;
+        for (id, r) in d.dock.pictures() {
             if !d.pictures.iter().any(|(i, _)| *i == id) {
                 d.pictures.extend(Picture::new(&w.window, id).map(|p| (id, p)));
             }
@@ -149,66 +296,56 @@ impl App {
         }
     }
 
-    fn open_dock(&mut self, el: &ActiveEventLoop) {
-        match Surface::overlay(el, "creative-island dock", None) {
-            Ok(s) => {
-                let alone = platform::taskbar::hide();
-                if let Err(e) = &alone {
-                    eprintln!("creative-island: the task bar stays: {e}");
-                }
-                let watch = Watch::start(self.tx.clone());
-                self.dock = Some(Docked { id: s.id(), dock: Dock::new(), _watch: watch, next_look: Instant::now(), alone: alone.is_ok(), folder: false, pins: None, ready: false, pictures: Vec::new() });
-                self.surfaces.insert(s.id(), s);
-            }
-            Err(e) => {
-                eprintln!("creative-island: could not open the Dock: {e}");
-                self.no_dock = true; // (not again and again)
-            }
-        }
+    /// Whether this is the window of a Dock.
+    pub(super) fn is_dock(&self, id: WindowId) -> bool {
+        self.dock.as_ref().is_some_and(|d| d.all.iter().any(|o| o.id == id))
     }
 
-    fn close_dock(&mut self) {
-        if let Some(d) = self.dock.take() {
-            self.surfaces.remove(&d.id);
-            platform::taskbar::restore();
-        }
-    }
-
-    pub(super) fn shell_is(&mut self, s: shell::State) {
+    pub(super) fn shell_is(&mut self, s: State) {
         if let Some(d) = &mut self.dock {
-            d.dock.set(s);
-            d.dock.warm_up(&mut self.text);
+            for one in &mut d.all {
+                one.dock.set(s.clone());
+                one.dock.warm_up(&mut self.text);
+            }
+            d.state = Some(s);
         }
     }
 
-    pub(super) fn pinned_are(&mut self, all: Vec<shell::Program>) {
-        if let Some(d) = &mut self.dock {
+    pub(super) fn pinned_are(&mut self, all: Vec<Program>) {
+        for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
             // (they may have changed meanwhile)
-            if d.pins.as_ref().is_some_and(|p| p.iter().eq(all.iter().map(|a| &a.key))) {
-                d.dock.set_pins(all);
-                d.ready = true;
-                d.dock.warm_up(&mut self.text);
+            if !one.ready && one.pins.as_ref().is_some_and(|p| p.iter().eq(all.iter().map(|a| &a.key))) {
+                one.dock.set_pins(all.clone());
+                one.dock.warm_up(&mut self.text);
+                one.ready = true;
             }
         }
     }
 
-    pub(super) fn background_is(&mut self, all: Vec<shell::Program>) {
+    pub(super) fn background_is(&mut self, all: Vec<Program>) {
         if let Some(d) = &mut self.dock {
-            d.dock.set_background(all);
+            d.all.iter_mut().for_each(|o| o.dock.set_background(all.clone()));
+            d.background = Some(all);
         }
     }
 
-    fn dock_act(&mut self, a: Act) {
+    fn ask_background(&self, d: &Docks) {
+        let open = d.state.as_ref().map(|s| s.programs.iter().map(|p| p.key.clone()).collect()).unwrap_or_default();
+        shell::ask_background(open, self.tx.clone());
+    }
+
+    /// `at`: which of the Docks it was.
+    fn dock_act(&mut self, at: usize, a: Act) {
         match a {
             Act::Window(d) => shell::act(d),
             Act::Open(key) => shell::open(&key),
             Act::Close(all) => all.into_iter().for_each(shell::act),
-            Act::Settings => self.show_section = Some(crate::settings_window::Section::General),
+            Act::Settings => self.show_section = Some(crate::settings_window::Section::Dock),
             Act::Pins => {
-                let Some(d) = &mut self.dock else { return };
+                let Some(d) = self.dock.as_mut().and_then(|d| d.all.get_mut(at)) else { return };
                 let mut pins = d.dock.pins();
                 if d.ready {
-                    d.pins = Some(pins.clone());
+                    d.pins = Some(pins.clone()); // (the others look them up)
                 } else {
                     // (it does not know the saved ones yet: keep them, and look all of them up again)
                     pins = with_saved(&self.settings.dock_pins, pins);
@@ -216,16 +353,16 @@ impl App {
                 self.change_settings(Settings { dock_pins: pins, ..self.settings.clone() });
             }
             Act::Look => {
-                let open = self.dock.as_ref().map(|d| d.dock.keys()).unwrap_or_default();
-                shell::ask_background(open, self.tx.clone());
+                if let Some(d) = &self.dock {
+                    self.ask_background(d);
+                }
             }
         }
     }
 
     /// `full`: also what has not changed (it was just shown or exposed).
-    fn paint_dock(&mut self, full: bool) {
+    fn paint_dock(&mut self, d: &mut Docked, full: bool) {
         let theme = theme::choose(&self.settings.theme, self.system_dark);
-        let Some(d) = &mut self.dock else { return };
         let Some(s) = self.surfaces.get_mut(&d.id) else { return };
         let took = s.paint(full, &mut self.text, |p, full, _| d.dock.draw(p, &theme, full));
         if let Some(took) = took {
@@ -233,59 +370,80 @@ impl App {
         }
     }
 
-    pub(super) fn dock_event(&mut self, ev: WindowEvent) {
+    pub(super) fn dock_event(&mut self, id: WindowId, ev: WindowEvent) {
         let now = Instant::now();
-        let Some(d) = &mut self.dock else { return };
-        let Some(s) = self.surfaces.get_mut(&d.id) else { return };
+        let Some(mut all) = self.dock.take() else { return };
+        let at = all.all.iter().position(|o| o.id == id);
+        let what = at.and_then(|i| self.event_of_one(&mut all.all[i], ev, now));
+        self.dock = Some(all);
+        if let (Some(at), Some(what)) = (at, what) {
+            self.dock_act(at, what);
+        }
+    }
+
+    fn event_of_one(&mut self, d: &mut Docked, ev: WindowEvent, now: Instant) -> Option<Act> {
+        let s = self.surfaces.get_mut(&d.id)?;
         let points = |x: f64, y: f64| ((x / s.scale) as f32, (y / s.scale) as f32);
-        let what = match ev {
-            WindowEvent::Resized(_) if s.as_painted() => return,
+        match ev {
+            WindowEvent::Resized(_) if s.as_painted() => {}
             WindowEvent::RedrawRequested | WindowEvent::Resized(_) => {
                 s.click_areas_again();
-                return self.paint_dock(true);
+                self.paint_dock(d, true);
             }
-            WindowEvent::CursorMoved { position: p, .. } => {
-                d.dock.set_pointer(Some(points(p.x, p.y)), now);
-                None
-            }
-            WindowEvent::CursorLeft { .. } => {
-                d.dock.set_pointer(None, now);
-                None
-            }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => match state {
-                ElementState::Pressed => {
-                    d.dock.press();
-                    None
-                }
-                ElementState::Released => d.dock.release(),
-            },
-            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => {
-                d.dock.menu();
-                None
-            }
+            WindowEvent::CursorMoved { position: p, .. } => d.dock.set_pointer(Some(points(p.x, p.y)), now),
+            WindowEvent::CursorLeft { .. } => d.dock.set_pointer(None, now),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => d.dock.press(),
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => return d.dock.release(),
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => d.dock.menu(),
             WindowEvent::Touch(t) => {
                 d.dock.set_pointer(Some(points(t.location.x, t.location.y)), now);
                 match t.phase {
-                    TouchPhase::Started => {
-                        d.dock.press();
-                        None
-                    }
-                    TouchPhase::Moved => None,
+                    TouchPhase::Started => d.dock.press(),
+                    TouchPhase::Moved => {}
                     TouchPhase::Ended | TouchPhase::Cancelled => {
                         let what = d.dock.release().filter(|_| t.phase == TouchPhase::Ended);
                         d.dock.set_pointer(None, now);
-                        what
+                        return what;
                     }
                 }
             }
-            WindowEvent::Moved(p) => {
-                s.pos = (p.x as f64, p.y as f64);
-                None
-            }
-            _ => None,
-        };
-        if let Some(what) = what {
-            self.dock_act(what);
+            WindowEvent::Moved(p) => s.pos = (p.x as f64, p.y as f64),
+            _ => {}
         }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_pins_are_kept() {
+        let all = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(with_saved(&all(&["a", "b"]), all(&["c", "a"])), all(&["a", "b", "c"]));
+    }
+
+    #[test]
+    fn its_own_room_is_not_taken_twice() {
+        let screen = Area { x: 0, y: 0, w: 1000, h: 800 };
+        // 90 pixels are reserved: up to the edge again
+        assert_eq!(with_own_room(Area { h: 710, ..screen }, screen, Edge::Bottom, 90), screen);
+        assert_eq!(with_own_room(Area { x: 90, w: 910, ..screen }, screen, Edge::Left, 90), screen);
+        assert_eq!(with_own_room(Area { w: 910, ..screen }, screen, Edge::Right, 90), screen);
+        // a bar of the system's at the top stays free, and the system has not made room yet
+        let below = Area { y: 40, h: 760, ..screen };
+        assert_eq!(with_own_room(below, screen, Edge::Bottom, 90), below);
+        assert_eq!(with_own_room(screen, screen, Edge::Left, 90), screen);
+    }
+
+    #[test]
+    fn at_which_edge() {
+        let room = Area { x: 100, y: 0, w: 1000, h: 800 };
+        assert_eq!(from_edge((600.0, 798.0), room, Edge::Bottom, (400, 800)), Some(2.0));
+        assert_eq!(from_edge((300.0, 798.0), room, Edge::Bottom, (400, 800)), None, "beside it");
+        assert_eq!(from_edge((600.0, 805.0), room, Edge::Bottom, (400, 800)), None, "on the system's bar");
+        assert_eq!(from_edge((100.0, 300.0), room, Edge::Left, (200, 600)), Some(1.0));
+        assert_eq!(from_edge((1099.0, 300.0), room, Edge::Right, (200, 600)), Some(1.0));
     }
 }

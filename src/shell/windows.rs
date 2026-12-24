@@ -35,8 +35,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::{in_order, Area, Art, Do, Program, State, Win, ICON};
 
-/// Many events come at once: look when they have been coming for so long (ms).
+/// Many events come at once: look when they have been coming for so long (ms); a window that is
+/// moved or resized sends them all the time.
 const SETTLE: u32 = 60;
+const MOVES: u32 = 250;
 
 /// The thread that waits for events; 0: not yet, 1: it is not to begin.
 #[derive(Clone, Default)]
@@ -52,8 +54,8 @@ impl Stop {
 }
 
 thread_local! {
-    /// Something has happened; the timer for the next look runs.
-    static NEWS: Cell<bool> = const { Cell::new(false) };
+    /// Something has happened; the timer for the next look runs, and how long at most.
+    static NEWS: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 unsafe extern "system" fn heard(_: HWINEVENTHOOK, event: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
@@ -65,8 +67,10 @@ unsafe extern "system" fn heard(_: HWINEVENTHOOK, event: u32, h: HWND, object: i
     if event == EVENT_OBJECT_LOCATIONCHANGE && h != unsafe { GetForegroundWindow() } {
         return;
     }
-    if !NEWS.replace(true) {
-        unsafe { SetTimer(None, 0, SETTLE, None) };
+    let wait = if event == EVENT_OBJECT_LOCATIONCHANGE { MOVES } else { SETTLE };
+    if NEWS.get().is_none_or(|w| wait < w) {
+        NEWS.set(Some(wait));
+        unsafe { SetTimer(None, 0, wait, None) };
     }
 }
 
@@ -111,7 +115,7 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(State) -> bool) {
     while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {
         if m.message == WM_TIMER && m.hwnd.is_invalid() {
             let _ = unsafe { KillTimer(None, m.wParam.0) };
-            NEWS.set(false);
+            NEWS.set(None);
             if !tell(known.look()) {
                 return;
             }
