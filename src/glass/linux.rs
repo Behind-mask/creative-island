@@ -139,7 +139,7 @@ fn spread(data: &[u8], c: Area, part: Area) -> Option<Vec<u8>> {
 }
 
 /// (other windows can't be seen without a compositor's help)
-pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>) -> Told) {
+pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool) -> Told) {
     let mut x: Option<X> = None;
     while let Some((part, new)) = stop.wait() {
         if x.is_none() && new {
@@ -149,7 +149,7 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>) -> Told) {
         if news == Some(None) {
             x = None;
         }
-        if (new || news.flatten() == Some(true)) && tell(part, x.as_ref().and_then(|x| x.picture(part))) == Told::Over {
+        if (new || news.flatten() == Some(true)) && tell(part, x.as_ref().and_then(|x| x.picture(part)), new) == Told::Over {
             return;
         }
     }

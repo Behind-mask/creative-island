@@ -342,16 +342,6 @@ impl App {
             }
             wake = wake.min(Some(d.next_look)).or(Some(d.next_look));
         }
-        let step = d.dock.step(now);
-        let ask = d.dock.untitled();
-        if !ask.is_empty() {
-            d.dock.set_titles(&ask.into_iter().map(|id| (id, shell::title(id))).collect::<Vec<_>>());
-        }
-        // (before the window changes: a picture stays where it is on it)
-        let keep = d.dock.pictures();
-        d.pictures.retain(|(id, _)| keep.iter().any(|(i, _)| i == id));
-        let at = place(&d.dock); // (it may have become wider)
-        let areas = d.dock.click_areas();
         if let Some(g) = &d.glass {
             // (all along the edge: it stays the same whatever comes and goes)
             d.strip = edge.strip(room, px(Dock::thickness()));
@@ -364,9 +354,19 @@ impl App {
                 d.dock.set_glass(glass::pane(b, over, if dark { 0.52 } else { 0.58 }).map(Arc::new));
                 d.tinted = Some(dark);
             }
-            if let Some(b) = &d.behind {
-                d.dock.set_glass_at((b.part.x - at.x, b.part.y - at.y));
-            }
+        }
+        let step = d.dock.step(now);
+        let ask = d.dock.untitled();
+        if !ask.is_empty() {
+            d.dock.set_titles(&ask.into_iter().map(|id| (id, shell::title(id))).collect::<Vec<_>>());
+        }
+        // (before the window changes: a picture stays where it is on it)
+        let keep = d.dock.pictures();
+        d.pictures.retain(|(id, _)| keep.iter().any(|(i, _)| i == id));
+        let at = place(&d.dock); // (it may have become wider)
+        let areas = d.dock.click_areas();
+        if let Some(b) = &d.behind {
+            d.dock.set_glass_at((b.part.x - at.x, b.part.y - at.y));
         }
         let w = self.surfaces.get_mut(&d.id)?;
         w.scale = own;
@@ -422,15 +422,12 @@ impl App {
     }
 
     /// What is behind one of the Docks.
-    pub(super) fn behind_is(&mut self, b: Option<Behind>) {
-        for one in self.dock.iter_mut().flat_map(|d| &mut d.all).filter(|o| o.glass.is_some()) {
-            match &b {
-                Some(b) if b.part == one.strip => (one.behind, one.tinted) = (Some(b.clone()), None),
-                Some(_) => {}
-                None => {
-                    one.behind = None;
-                    one.dock.set_glass(None);
-                }
+    pub(super) fn behind_is(&mut self, part: Area, b: Option<Behind>) {
+        // (each has a watch of its own, and may have asked for something else meanwhile)
+        for one in self.dock.iter_mut().flat_map(|d| &mut d.all).filter(|o| o.glass.is_some() && o.strip == part) {
+            (one.behind, one.tinted) = (b.clone(), None);
+            if b.is_none() {
+                one.dock.set_glass(None);
             }
         }
     }
@@ -442,7 +439,7 @@ impl App {
         let folder = icon_folder();
         // (looked at once a second, with the screens)
         let changed = match how {
-            "folder" if d.looked == self.dock_looked => d.style.1.2,
+            "folder" if d.style.1.0 == how && d.looked == self.dock_looked => d.style.1.2,
             "folder" => std::fs::metadata(&folder).and_then(|m| m.modified()).ok(),
             _ => None,
         };
