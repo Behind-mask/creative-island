@@ -78,6 +78,23 @@ mod imp {
         read(&find(Path::new("/sys/class/backlight"))?)
     }
 
+    const LOGIND: &str = "org.freedesktop.login1";
+
+    /// Number, user, name, seat, path.
+    pub type Session = (String, u32, String, String, zbus::zvariant::OwnedObjectPath);
+
+    /// The session of this user that has a seat: a screen and a keyboard.
+    pub fn with_seat(all: Vec<Session>, user: u32) -> Option<zbus::zvariant::OwnedObjectPath> {
+        all.into_iter().find(|(_, u, _, seat, _)| *u == user && !seat.is_empty()).map(|(.., path)| path)
+    }
+
+    fn at_screen(bus: &zbus::blocking::Connection) -> Option<zbus::zvariant::OwnedObjectPath> {
+        use std::os::unix::fs::MetadataExt;
+        let user = std::fs::metadata("/proc/self").ok()?.uid();
+        let manager = zbus::blocking::Proxy::new(bus, LOGIND, "/org/freedesktop/login1", "org.freedesktop.login1.Manager").ok()?;
+        with_seat(manager.call("ListSessions", &()).ok()?, user)
+    }
+
     pub fn set(level: f64) -> Result<(), String> {
         let dev = find(Path::new("/sys/class/backlight")).ok_or("no backlight")?;
         let max = number(&dev.join("max_brightness")).ok_or("no range")?;
@@ -85,8 +102,14 @@ mod imp {
         let value = (level / 100.0 * max).round() as u32;
         let go = || -> zbus::Result<()> {
             let bus = zbus::blocking::Connection::system()?;
-            let session = zbus::blocking::Proxy::new(&bus, "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session")?;
-            session.call("SetBrightness", &("backlight", &*name, value))
+            let ask = |session: &str| -> zbus::Result<()> {
+                zbus::blocking::Proxy::new(&bus, LOGIND, session, "org.freedesktop.login1.Session")?.call("SetBrightness", &("backlight", &*name, value))
+            };
+            // "auto" can be another session of ours, without a screen: one for remote access, say
+            ask("/org/freedesktop/login1/session/auto").or_else(|e| match at_screen(&bus) {
+                Some(session) => ask(session.as_str()),
+                None => Err(e),
+            })
         };
         go().map_err(|e| e.to_string())
     }
@@ -270,5 +293,16 @@ mod tests {
         assert!(dev.ends_with("b_fw"));
         assert_eq!(imp::read(&dev), Some(75.0));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_session_at_the_screen() {
+        let one = |id: &str, user, seat: &str| -> imp::Session {
+            (id.into(), user, "me".into(), seat.into(), format!("/s/{id}").try_into().unwrap())
+        };
+        let all = || vec![one("c1", 1000, ""), one("4", 1001, "seat0"), one("2", 1000, "seat0")];
+        assert_eq!(imp::with_seat(all(), 1000).unwrap().as_str(), "/s/2");
+        assert!(imp::with_seat(all(), 1002).is_none());
     }
 }
