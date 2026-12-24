@@ -63,3 +63,29 @@ pub fn set_geometry(window: &winit::window::Window, x: i32, y: i32, w: u32, h: u
     }
     window.set_outer_position(PhysicalPosition::new(x, y));
 }
+
+/// The part of a screen (pixels) that the system's own bars leave free.
+#[cfg(windows)]
+pub fn work_area(screen: crate::shell::Area) -> crate::shell::Area {
+    use ::windows::Win32::Foundation::POINT;
+    use ::windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let there = unsafe {
+        let m = MonitorFromPoint(POINT { x: screen.x + screen.w / 2, y: screen.y + screen.h / 2 }, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(m, &mut info).as_bool()
+    };
+    let r = info.rcWork;
+    if there { crate::shell::Area { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top } } else { screen }
+}
+
+/// The system's own task bar. On Linux there are too many kinds of panels to hide them.
+#[cfg(windows)]
+pub mod taskbar;
+#[cfg(unix)]
+pub mod taskbar {
+    pub fn hide() -> Result<(), String> {
+        Ok(())
+    }
+    pub fn keep_hidden() {}
+    pub fn restore() {}
+}

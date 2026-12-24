@@ -2,6 +2,8 @@
 //! the backends feeding the pill. Clicks pass through the window except on the pill itself:
 //! the pointer is looked at ~30 times a second while the pill is on screen.
 
+mod dock;
+
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -52,6 +54,7 @@ pub struct App {
     notify: Option<crate::notify::Watch>,
     camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
+    dock: Option<dock::Docked>,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
     battery: battery::Watch,
@@ -161,6 +164,7 @@ impl App {
             notify: None,
             camera: None,
             tray: None,
+            dock: None,
             media: None,
             meetings: Vec::new(),
             battery: battery::Watch::default(),
@@ -830,6 +834,7 @@ impl App {
             Item::Pomodoro if self.island.cx.timer.pomodoro().is_some() => self.island.cancel_timer(),
             Item::Pomodoro => self.island.start_pomodoro(),
             Item::Pin => self.command(Command::TogglePin, el),
+            Item::Dock => self.change_settings(Settings { dock: !self.settings.dock, ..self.settings.clone() }),
             Item::Quit => self.quit = true,
         }
     }
@@ -841,6 +846,7 @@ impl App {
             finance: self.island.cx.pages.contains(&PageId::Finance),
             pomodoro: self.island.cx.timer.pomodoro().is_some(),
             pinned: self.island.pinned(),
+            dock: self.settings.dock,
             ..tray::Now::with(self.media.as_ref())
         });
     }
@@ -909,7 +915,12 @@ impl App {
             island.win = size;
             island.draw(p, full)
         });
-        let Some(took) = took else { return };
+        if let Some(took) = took {
+            self.count_frame(took);
+        }
+    }
+
+    fn count_frame(&mut self, took: crate::surface::Took) {
         if let Some(st) = &mut self.stats {
             st.renders += 1;
             let (ms, drawn) = (took.all, took.drawing);
@@ -1126,6 +1137,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.settings_event(ev);
         } else if self.select.as_ref().is_some_and(|(w, _)| *w == id) {
             self.select_event(ev);
+        } else if self.dock.as_ref().is_some_and(|d| d.id == id) {
+            self.dock_event(ev);
         }
     }
 
@@ -1199,6 +1212,8 @@ impl ApplicationHandler<AppEvent> for App {
                     self.island.mirror(v);
                 }
             }
+            AppEvent::Shell(s) => self.shell_is(s),
+            AppEvent::Background(all) => self.background_is(all),
             AppEvent::Captured(Ok(p)) => self.captured(p),
             AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),
             AppEvent::TextRead(Ok(text)) if text.is_empty() => self.announce(t("capture.no_text"), "", "crop", ""),
@@ -1424,6 +1439,9 @@ impl ApplicationHandler<AppEvent> for App {
         }
         self.follow_keyboard(now);
         let mut wake = step.wake.min(self.next_slow);
+        if let Some(t) = self.run_dock(el, now) {
+            wake = wake.min(t);
+        }
         if let Some(every) = self.settings_window.as_ref().and_then(|(_, w)| w.frame_every()) {
             if now >= self.settings_frame {
                 self.refresh_settings_window();

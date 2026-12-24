@@ -150,6 +150,10 @@ pub enum AppEvent {
     Notify(Result<crate::notify::Note, String>),
     /// The camera has something new.
     Mirror,
+    /// Which windows there are, and which is in use.
+    Shell(crate::shell::State),
+    /// Programs that run without a window.
+    Background(Vec<crate::shell::Program>),
     /// A picture of the screen was saved, or could not be.
     Captured(Result<crate::capture::Picture, String>),
     /// The text in one.

@@ -16,6 +16,7 @@ mod clipboard;
 mod commands;
 mod control;
 mod days;
+mod dock;
 mod draw;
 mod finance;
 mod focus;
@@ -43,6 +44,7 @@ mod secrets;
 mod settings;
 mod settings_window;
 mod shelf;
+mod shell;
 mod sound;
 mod speech;
 mod store;
@@ -66,6 +68,10 @@ fn main() {
     platform::name_the_charset();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if let [platform::taskbar::GUARD, pid] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        return platform::taskbar::guard(pid.parse().unwrap_or(0));
+    }
     let cmd = match ipc::parse(&args) {
         Ok(c) => c,
         Err(msg) => {
@@ -96,14 +102,18 @@ fn main() {
         ipc::serve(l, tx.clone());
     }
     let mut app = app::App::new(tx, cmd);
-    // a crash must not leave the system's volume popup out of sight
+    // (it is still hidden when neither this app nor its guard could bring it back)
+    platform::taskbar::restore();
+    // a crash must not leave the system's volume popup and task bar out of sight
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         platform::replace_level_popup(false);
+        platform::taskbar::restore();
         report(info);
     }));
     let end = event_loop.run_app(&mut app);
     platform::replace_level_popup(false);
+    platform::taskbar::restore();
     if let Err(e) = end {
         eprintln!("creative-island: {e}");
         std::process::exit(1);

@@ -156,6 +156,23 @@ pub fn set_geometry(window: &Window, x: i32, y: i32, w: u32, h: u32) {
     let _ = c.conn.flush();
 }
 
+/// The part of a screen (pixels) that panels leave free.
+pub fn work_area(screen: crate::shell::Area) -> crate::shell::Area {
+    static AREA: OnceLock<Option<u32>> = OnceLock::new();
+    let free = || {
+        let x = x()?;
+        let area = (*AREA.get_or_init(|| atom("_NET_WORKAREA")))?;
+        let r = x.conn.get_property(false, x.root, area, AtomEnum::CARDINAL, 0, 4).ok()?.reply().ok()?;
+        let v: Vec<i32> = r.value32()?.map(|v| v as i32).collect();
+        // (it is one for all screens together: the part on this one)
+        let [x, y, w, h] = v[..] else { return None };
+        let (left, top) = (x.max(screen.x), y.max(screen.y));
+        let (right, end) = ((x + w).min(screen.x + screen.w), (y + h).min(screen.y + screen.h));
+        (right > left && end > top).then_some(crate::shell::Area { x: left, y: top, w: right - left, h: end - top })
+    };
+    free().unwrap_or(screen)
+}
+
 /// How many pixels panels keep free at the top of the desktop.
 pub fn reserved_top() -> Option<i32> {
     static AREA: OnceLock<Option<u32>> = OnceLock::new();

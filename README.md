@@ -155,6 +155,25 @@ The **Mirror** tile of the Control Center shows the camera's picture, mirrored, 
 is on only while this page is open; its light goes off when you leave. Nothing is saved or sent.
 On Linux it needs `ffmpeg`.
 
+### Dock
+
+Turn on **Dock** in the tray menu or in the Settings, and your open programs are at the bottom of the
+screen. The icons grow under the pointer; the dots show how many windows a program has, blue for the
+one in use.
+
+- **Click** a program to bring it to the front. In front already, it goes on to its next window, or
+  puts its only one away.
+- When the window in use reaches the Dock's place, the Dock steps aside. Rest the pointer at the bottom
+  edge of the screen to have it back.
+- **Right-click** the Dock for the Settings, where you can turn it off again.
+- **Background apps** (in the Settings, off at first; Windows 11) adds a folder with the programs that
+  run without a window. A click opens one.
+- On Windows the system's own taskbar is hidden meanwhile. It comes back when you turn the Dock off
+  or quit, and also after a crash: a second, sleeping `creative-island.exe` sees to that. Without the
+  taskbar, the **Windows key** still opens the Start menu, **Win+A** the quick settings, **Win+N** the
+  notifications and **Win+B** the tray icons.
+- On Linux it needs X11, and your desktop's own panel stays.
+
 ### Weather and prayer times
 
 Both need your city: search for it, or press **Find my city**. Nothing is asked of any web
@@ -395,6 +414,8 @@ src/control/      the Control Center: Radio API, WMI, DDC/CI, Core Audio / rfkil
 src/battery.rs    per system: power supply files / GetSystemPowerStatus
 src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)
 src/tray.rs       the tray menu (tray-icon)
+src/shell/        the windows of other programs: Win32 / EWMH
+src/dock/         the Dock: where its icons are, how it moves and looks (no system code)
 src/ipc.rs        one copy at a time, commands from the command line (local port 48651)
 ```
 

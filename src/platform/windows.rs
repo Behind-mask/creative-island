@@ -218,10 +218,9 @@ impl Presenter {
         for row in y0..y1 {
             let part = (row * w as usize + x0) * 4..(row * w as usize + x1) * 4;
             for (d, s) in dst[part.clone()].chunks_exact_mut(4).zip(pm.data()[part].chunks_exact(4)) {
-                d[0] = s[2];
-                d[1] = s[1];
-                d[2] = s[0];
-                d[3] = s[3];
+                // (as one number, so that the compiler can do many at once)
+                let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+                d.copy_from_slice(&(v & 0xFF00_FF00 | v >> 16 & 0xFF | (v & 0xFF) << 16).to_le_bytes());
             }
         }
         if self.kind == Kind::Ordinary {

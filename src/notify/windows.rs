@@ -118,7 +118,7 @@ fn read(n: &UserNotification) -> Option<Note> {
     let id = app.and_then(|a| a.AppUserModelId().ok()).map(|s| s.to_string_lossy()).unwrap_or_default();
     // (what the shell does not know can't be opened, either)
     if let Some(item) = (!id.is_empty()).then(|| item(&id)).flatten() {
-        note.art = picture(&item).map(Arc::new);
+        note.art = icon_of(&item, 64).map(Arc::new);
         note.open = Some(id);
     }
     Some(note)
@@ -129,9 +129,10 @@ fn item(id: &str) -> Option<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(crate::apps::shell_name(id)), None) }.ok()
 }
 
-fn picture(item: &IShellItem) -> Option<Pixmap> {
+/// The icon of something the shell knows, at least `size` pixels wide where there is one.
+pub fn icon_of(item: &IShellItem, size: i32) -> Option<Pixmap> {
     let make: IShellItemImageFactory = item.cast().ok()?;
-    let bitmap = unsafe { make.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) }.ok()?;
+    let bitmap = unsafe { make.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) }.ok()?;
     let out = pixels(bitmap);
     unsafe {
         let _ = DeleteObject(bitmap.into());
