@@ -25,15 +25,18 @@ pub fn ensure() -> Result<(), String> {
     Ok(())
 }
 
-pub fn give_everything_back() {
+/// False: there is no task bar just now that could come back.
+pub fn give_everything_back() -> bool {
     super::replace_level_popup(false);
     super::toast::replace(false);
-    super::taskbar::restore();
+    super::taskbar::restore()
 }
 
 /// The app ends as it should.
 pub fn end() {
-    give_everything_back();
+    super::replace_level_popup(false);
+    super::toast::replace(false);
+    super::taskbar::end();
     // (in a crash another thread may hold it; then the guard finds nothing left to do)
     if let Some(mut c) = COPY.try_lock().ok().and_then(|mut c| c.take()) {
         let _ = c.kill();
@@ -49,5 +52,11 @@ pub fn run(pid: u32) {
             let _ = CloseHandle(p);
         }
     }
-    give_everything_back();
+    // (the Explorer may be starting anew as well: give it some time)
+    for _ in 0..120 {
+        if give_everything_back() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }

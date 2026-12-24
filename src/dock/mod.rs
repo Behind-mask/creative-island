@@ -176,6 +176,11 @@ impl Dock {
     }
 
     pub fn set(&mut self, s: State) {
+        // (the open menu may have more lines, or fewer)
+        self.resize(|d| d.take(s));
+    }
+
+    fn take(&mut self, s: State) {
         for e in self.entries.iter_mut().filter(|e| !e.is_folder()) {
             let runs = s.programs.iter().any(|p| p.key == e.program.key);
             e.going = !runs && !e.pinned;
@@ -424,12 +429,17 @@ impl Dock {
     /// Something to tell from everything else that is at this place.
     fn key_at(&self, x: f32, y: f32) -> Option<String> {
         if let Some(i) = self.part_at(x, y) {
-            return Some(format!("part {i}"));
+            // (by what it is: the list may change before the button is let go)
+            return match self.panel {
+                Panel::Folder => Some(format!("in the folder: {}", self.background.as_ref()?.get(i)?.key)),
+                _ => Some(format!("menu: {:?}", self.items().get(i)?)),
+            };
         }
         self.icon_at(x, y).map(|i| self.entries[i].program.key.clone())
     }
 
     pub fn press(&mut self) {
+        self.dragged = None; // (a release may have been lost)
         self.pressed = self.pointer.and_then(|(x, y)| self.key_at(x, y)).map(|k| (k, self.along));
     }
 

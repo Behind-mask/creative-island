@@ -42,7 +42,7 @@ const BELL: Duration = Duration::from_secs(30);
 const BELL_LEFT: Duration = Duration::from_secs(3); // after the pointer was on it
 const NOTE: Duration = Duration::from_secs(6);
 const RESULT: Duration = Duration::from_secs(12);
-const NOTE_WAITS: Duration = Duration::from_secs(60); // later it is no news any more
+const NOTE_WAITS: Duration = Duration::from_secs(600); // for a page to close; later it is no news any more
 const NOTES: usize = 5; // so many wait
 const NOTE_LINE: f32 = 15.0; // a second line of text
 const LOW: f32 = 50.0; // what is no higher is a pill, not a page
@@ -252,12 +252,12 @@ pub struct Island {
     born: Instant,
 }
 
-/// Where a page draws, in a notch of (w, h) at (x, y).
-/// A picture of a page.
+/// A picture of a page, and what can be clicked on it.
 struct Still {
     page: PageId,
     scale: f32,
     what: Pixmap,
+    hits: Vec<Hit<Action>>,
 }
 
 /// Where something is after `dt` seconds on its way to `to`, and how fast then: it starts and ends
@@ -269,6 +269,7 @@ fn spring(at: f32, speed: f32, to: f32, dt: f32) -> (f32, f32) {
     (to + (d + more) * e, (speed - STIFF * more) * e)
 }
 
+/// Where a page draws, in a notch of (w, h) at (x, y).
 fn page_area(page: &dyn Page, x: f32, y: f32, w: f32, h: f32) -> Rect {
     if page.bare() {
         return Rect::new(x + 24.0, y + 12.0, w - 48.0, h - 24.0);
@@ -922,10 +923,16 @@ impl Island {
         self.dirty = true;
     }
 
+    /// Whether the pill shows what other programs tell: the system's own popup does so meanwhile,
+    /// where a page is kept open or a program fills the screen.
+    pub fn shows_notes(&self) -> bool {
+        !self.pinned && !self.fullscreen
+    }
+
     /// What another program tells. It waits for the ones before it and for an open page, and is
-    /// not shown over a full-screen program: the system keeps it anyway.
+    /// not shown while the pill can't: the system does it then.
     pub fn notify(&mut self, n: crate::notify::Note, text: &mut TextEngine) {
-        if self.fullscreen {
+        if !self.shows_notes() {
             return;
         }
         let open = n.open.map(|id| (t("notify.open"), Action::OpenApp(id)));
@@ -1729,7 +1736,7 @@ impl Island {
         self.cur = cur;
         // (they belong to that picture)
         self.under.clear();
-        self.still = Some(Still { page: self.page, scale: p.scale, what });
+        self.still = Some(Still { page: self.page, scale: p.scale, what, hits: std::mem::take(&mut self.hits) });
     }
 
     /// Paint only what moves by itself on the page, when the page says where that is.
@@ -1884,6 +1891,7 @@ impl Island {
                 // the page has its final size at once: cut it off where the notch still grows
                 match &self.still {
                     Some(s) => {
+                        self.hits.clone_from(&s.hits);
                         let down = ((self.cur[3] - self.target[3]) * p.scale).round() as i32;
                         p.lay(&s.what, (x, w, y + h), down, a);
                     }

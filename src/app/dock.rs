@@ -30,14 +30,30 @@ pub struct Docked {
     folder: bool,
     /// The pins it was given; None: none yet.
     pins: Option<Vec<String>>,
+    /// ... and they are in it: it takes a moment to look them up.
+    ready: bool,
+}
+
+/// The saved pins, and the new ones after them.
+fn with_saved(saved: &[String], new: Vec<String>) -> Vec<String> {
+    let more: Vec<String> = new.into_iter().filter(|k| !saved.contains(k)).collect();
+    saved.iter().cloned().chain(more).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn saved_pins_are_kept() {
+    let all = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(with_saved(&all(&["a", "b"]), all(&["c", "a"])), all(&["a", "b", "c"]));
 }
 
 impl App {
     /// Follow the setting, and let the Dock do what is due. Returns when it wants to be called
     /// again.
     pub(super) fn run_dock(&mut self, el: &ActiveEventLoop, now: Instant) -> Option<Instant> {
-        if self.settings.dock != self.dock.is_some() {
-            if self.settings.dock { self.open_dock(el) } else { self.close_dock() }
+        let wanted = self.settings.dock && !self.no_dock;
+        if wanted != self.dock.is_some() {
+            if wanted { self.open_dock(el) } else { self.close_dock() }
         }
         let (d, full) = (self.dock.as_mut()?, self.island.fullscreen);
         if d.alone {
@@ -56,7 +72,7 @@ impl App {
         let (at, r) = (place(&d.dock), d.dock.resting());
         d.dock.set_full(full);
         if d.pins.as_ref() != Some(&self.settings.dock_pins) {
-            d.pins = Some(self.settings.dock_pins.clone());
+            (d.pins, d.ready) = (Some(self.settings.dock_pins.clone()), false);
             shell::ask_programs(self.settings.dock_pins.clone(), self.tx.clone());
         }
         if d.folder != self.settings.dock_background {
@@ -114,12 +130,12 @@ impl App {
                     eprintln!("creative-island: the task bar stays: {e}");
                 }
                 let watch = Watch::start(self.tx.clone());
-                self.dock = Some(Docked { id: s.id(), dock: Dock::new(), _watch: watch, next_look: Instant::now(), alone: alone.is_ok(), folder: false, pins: None });
+                self.dock = Some(Docked { id: s.id(), dock: Dock::new(), _watch: watch, next_look: Instant::now(), alone: alone.is_ok(), folder: false, pins: None, ready: false });
                 self.surfaces.insert(s.id(), s);
             }
             Err(e) => {
                 eprintln!("creative-island: could not open the Dock: {e}");
-                self.settings.dock = false; // (not again and again; the file keeps it)
+                self.no_dock = true; // (not again and again)
             }
         }
     }
@@ -143,6 +159,7 @@ impl App {
             // (they may have changed meanwhile)
             if d.pins.as_ref().is_some_and(|p| p.iter().eq(all.iter().map(|a| &a.key))) {
                 d.dock.set_pins(all);
+                d.ready = true;
                 d.dock.warm_up(&mut self.text);
             }
         }
@@ -162,8 +179,13 @@ impl App {
             Act::Settings => self.show_section = Some(crate::settings_window::Section::General),
             Act::Pins => {
                 let Some(d) = &mut self.dock else { return };
-                let pins = d.dock.pins();
-                d.pins = Some(pins.clone());
+                let mut pins = d.dock.pins();
+                if d.ready {
+                    d.pins = Some(pins.clone());
+                } else {
+                    // (it does not know the saved ones yet: keep them, and look all of them up again)
+                    pins = with_saved(&self.settings.dock_pins, pins);
+                }
                 self.change_settings(Settings { dock_pins: pins, ..self.settings.clone() });
             }
             Act::Look => {

@@ -6,6 +6,7 @@
 //! one be killed as well, the next start of the app does it.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
@@ -48,36 +49,67 @@ fn read(text: &str) -> u32 {
     text.trim().parse().unwrap_or(0)
 }
 
+/// The app ends: nothing is hidden any more, on whatever thread.
+static ENDS: AtomicBool = AtomicBool::new(false);
+/// It could not be hidden safely: then it stays.
+static STAYS: AtomicBool = AtomicBool::new(false);
+
+pub fn end() {
+    ENDS.store(true, Ordering::SeqCst);
+    restore();
+}
+
 pub fn hide() -> Result<(), String> {
+    STAYS.store(false, Ordering::SeqCst);
     if bars().is_empty() {
-        return Ok(()); // another shell
+        return Ok(()); // the Explorer is just starting (`keep_hidden` sees to it then), or another shell
     }
-    super::guard::ensure()?; // (nobody to bring it back after a crash: then rather leave it)
+    let done = hide_now();
+    STAYS.store(done.is_err(), Ordering::SeqCst);
+    done
+}
+
+/// Never without a guard and a note of how it was: otherwise nobody could bring it back.
+fn hide_now() -> Result<(), String> {
+    super::guard::ensure()?;
     if !note().exists() {
         std::fs::create_dir_all(crate::store::data_dir()).and_then(|_| std::fs::write(note(), state().to_string())).map_err(|e| e.to_string())?;
     }
     set_state(state() | ABS_AUTOHIDE);
-    keep_hidden();
+    for b in bars() {
+        let _ = unsafe { ShowWindowAsync(b, SW_HIDE) };
+    }
     Ok(())
 }
 
 /// The Explorer shows it again now and then, and makes a new one when it starts anew.
 pub fn keep_hidden() {
-    for b in bars() {
-        if unsafe { IsWindowVisible(b) }.as_bool() {
-            let _ = unsafe { ShowWindowAsync(b, SW_HIDE) };
-        }
+    if ENDS.load(Ordering::SeqCst) || STAYS.load(Ordering::SeqCst) || !bars().into_iter().any(|b| unsafe { IsWindowVisible(b) }.as_bool()) {
+        return;
+    }
+    if let Err(e) = hide_now() {
+        eprintln!("creative-island: the task bar stays: {e}");
+        STAYS.store(true, Ordering::SeqCst);
+    }
+    // (the app may have ended meanwhile)
+    if ENDS.load(Ordering::SeqCst) {
+        restore();
     }
 }
 
-/// As it was before. Does nothing when it is not hidden by us.
-pub fn restore() {
-    let Ok(text) = std::fs::read_to_string(note()) else { return };
+/// As it was before. Does nothing when it is not hidden by us. False: there is no task bar just now
+/// (the Explorer starts anew), so it is still to be done.
+pub fn restore() -> bool {
+    let Ok(text) = std::fs::read_to_string(note()) else { return true };
+    if bars().is_empty() {
+        return false;
+    }
     set_state(read(&text));
     for b in bars() {
         let _ = unsafe { ShowWindowAsync(b, SW_SHOWNA) };
     }
     let _ = std::fs::remove_file(note());
+    true
 }
 
 #[cfg(test)]

@@ -55,6 +55,7 @@ pub struct App {
     camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
     dock: Option<dock::Docked>,
+    no_dock: bool, // its window could not be made
     /// The notch or the Dock has just been drawn while it moves.
     moves: bool,
     media: Option<MediaInfo>,
@@ -182,6 +183,7 @@ impl App {
             camera: None,
             tray: None,
             dock: None,
+            no_dock: false,
             moves: false,
             media: None,
             meetings: Vec::new(),
@@ -881,6 +883,10 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        // (something of the system's is hidden: never without it)
+        if self.dock.is_some() || self.notify.is_some() {
+            let _ = platform::guard::ensure();
+        }
         for w in self.island.cx.keep() {
             eprintln!("creative-island: {w}");
         }
@@ -1471,6 +1477,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         self.follow_keyboard(now);
         let mut wake = step.wake.min(self.next_slow);
+        platform::toast::pill_shows(self.island.shows_notes());
         self.moves = step.moving && step.redraw;
         if let Some(t) = self.run_dock(el, now) {
             wake = wake.min(t);

@@ -27,10 +27,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const WIDTH: f32 = 396.0;
 /// So much longer than usual, and it is no ordinary one.
 const LONGER: Duration = Duration::from_secs(4);
+/// So long after its news a popup is taken for the one that came.
+const PASS: Duration = Duration::from_secs(3);
 const VEIL: u32 = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
 
 /// The pill shows notifications, so that Windows' popup is not needed.
 static USED: AtomicBool = AtomicBool::new(false);
+/// It can do so just now: not while a page is kept open, or over a full-screen program.
+static SHOWS: AtomicBool = AtomicBool::new(true);
+
+pub fn pill_shows(on: bool) {
+    SHOWS.store(on, Ordering::SeqCst);
+}
 
 /// Whether a window of this place is the popup, on a screen of that place.
 fn looks_like_it(r: RECT, screen: RECT, scale: f32) -> bool {
@@ -123,6 +131,8 @@ pub struct Popup {
     /// Since when it has been on the screen like this.
     since: Option<(Instant, WhichAndWhere)>,
     through: bool,
+    /// One came that the pill can't show: what appears until then is let through.
+    pass: Option<Instant>,
 }
 
 type WhichAndWhere = (isize, [i32; 4]);
@@ -133,8 +143,18 @@ fn is_no_ordinary_one(long: Duration, usual: Duration) -> bool {
 }
 
 impl Popup {
+    /// The pill can't show what has just come.
+    pub fn let_through(&mut self) {
+        self.pass = Some(Instant::now() + PASS);
+    }
+
     pub fn look(&mut self) {
         if !USED.load(Ordering::SeqCst) {
+            return;
+        }
+        if !SHOWS.load(Ordering::SeqCst) {
+            windows().filter(|h| style(*h) & VEIL == VEIL && of_the_shell(*h)).for_each(give_back);
+            (self.since, self.through) = (None, false);
             return;
         }
         // (cheap: there are a few dozen windows of this class at most)
@@ -152,6 +172,10 @@ impl Popup {
                 }
                 continue;
             };
+            if self.pass.is_some_and(|t| Instant::now() < t) && !self.through {
+                self.through = true;
+                give_back(h);
+            }
             let now = (h.0 as isize, [r.left, r.top, r.right, r.bottom]);
             match self.since {
                 Some((t, was)) if was == now => {

@@ -87,7 +87,9 @@ pub mod taskbar {
         Ok(())
     }
     pub fn keep_hidden() {}
-    pub fn restore() {}
+    pub fn restore() -> bool {
+        true
+    }
 }
 #[cfg(windows)]
 pub mod toast;
@@ -96,6 +98,15 @@ pub mod toast;
 pub mod guard;
 #[cfg(unix)]
 pub mod guard {
-    pub fn give_everything_back() {}
+    pub fn ensure() -> Result<(), String> {
+        Ok(())
+    }
+    pub fn give_everything_back() -> bool {
+        true
+    }
     pub fn end() {}
+}
+#[cfg(unix)]
+pub mod toast {
+    pub fn pill_shows(_: bool) {}
 }

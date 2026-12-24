@@ -136,7 +136,8 @@ program there are none.
 - On Windows its own popup is out of sight meanwhile, so each one shows once. All of them stay in the
   notification centre (**Win+N**), and nothing in Windows' settings is changed. A call, an alarm or a
   reminder with buttons still shows there when it stays for more than a few seconds.
-- When you turn the pill's notifications off or quit, also after a crash, Windows shows them as before.
+- While you keep the notch open with the pin, or a program is full screen, Windows shows them as before;
+  also when you turn the pill's notifications off or quit, and after a crash.
 - On Linux the desktop's own popup still shows.
 - They are only read, never kept, written down or sent anywhere.
 

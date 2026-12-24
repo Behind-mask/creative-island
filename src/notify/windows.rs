@@ -47,11 +47,15 @@ pub fn start(mut teller: Teller) -> Watch {
             Err(why) => return drop(teller.tx.send_event(AppEvent::Notify(Err(why)))),
         };
         // the pill shows them, so Windows need not
-        match crate::platform::guard::ensure() {
+        let guarded = match crate::platform::guard::ensure() {
             _ if over.load(Ordering::Relaxed) => return,
-            Ok(()) => crate::platform::toast::replace(true),
-            Err(e) => eprintln!("creative-island: Windows' own notifications stay: {e}"),
-        }
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("creative-island: Windows' own notifications stay: {e}");
+                false
+            }
+        };
+        crate::platform::toast::replace(guarded);
         let mut popup = crate::platform::toast::Popup::default();
         // what is there already is not news
         let mut known: Option<HashSet<u32>> = None;
@@ -62,10 +66,23 @@ pub fn start(mut teller: Teller) -> Watch {
             if now != file || looked.is_none_or(|t| t.elapsed() >= LOOK_ANYWAY) {
                 // (it may be written once more while we look: `now` is from before)
                 (file, looked) = (now, Some(Instant::now()));
-                if let Some(all) = look(&listener) {
+                let all = look(&listener);
+                // (it may have been forbidden meanwhile: then Windows' own popup is needed again)
+                if !over.load(Ordering::Relaxed) && guarded {
+                    crate::platform::toast::replace(all.is_some());
+                }
+                if let Some(all) = all {
                     for n in fresh(&mut known, all.into_iter().map(|n| (n.Id().unwrap_or(0), n)).collect()) {
-                        if over.load(Ordering::Relaxed) || read(&n).is_some_and(|n| !teller.tell(n)) {
+                        if over.load(Ordering::Relaxed) {
                             return;
+                        }
+                        match read(&n) {
+                            Some(n) => {
+                                if !teller.tell(n) {
+                                    return;
+                                }
+                            }
+                            None => popup.let_through(),
                         }
                     }
                 }

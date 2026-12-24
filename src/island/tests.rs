@@ -647,10 +647,17 @@ fn notifications_do_not_disturb() {
     // too old by the time the page is closed
     r.open();
     r.i.notify(note("Old", ""), &mut r.text);
-    r.ms(61_000);
+    r.ms(601_000);
     r.i.set_pointer(None, r.t);
     r.ms(3000);
     assert!(r.i.event.is_none() && r.i.notes.is_empty());
+    // with a page that is kept open the system shows them itself
+    r.i.toggle_pin();
+    r.i.notify(note("Pinned", ""), &mut r.text);
+    assert!(r.i.notes.is_empty() && !r.i.shows_notes());
+    r.i.toggle_pin();
+    r.ms(3000);
+    assert!(r.i.shows_notes());
     // not over a full-screen program, and only so many wait
     r.i.fullscreen = true;
     r.i.notify(note("Film", ""), &mut r.text);
@@ -716,7 +723,7 @@ fn the_picture_of_a_page_makes_way_for_it() {
     r.i.cx.battery = Some((0.84, false));
     r.i.open_on(PageId::Calendar);
     let mut pm = Pixmap::new(1, 1).unwrap();
-    let (mut seen, mut made) = (false, 0);
+    let (mut seen, mut made, mut clicks) = (false, 0, 0);
     for _ in 0..80 {
         r.t += Duration::from_millis(16);
         let step = r.i.step(r.t);
@@ -731,9 +738,15 @@ fn the_picture_of_a_page_makes_way_for_it() {
             r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), false);
         }
         seen |= r.i.still.is_some();
+        // (what is seen can be clicked, also on the way)
+        let (_, _, w, _, _) = r.i.pill_rect();
+        if r.i.still.is_some() && w > r.i.target[0] * 0.9 {
+            clicks += 1;
+            assert!(r.i.hits.len() > 5, "{} at {w}", r.i.hits.len());
+        }
     }
     assert!(seen && r.i.still.is_none(), "there on the way, gone at rest");
-    assert!(made <= 2, "made {made} times");
+    assert!(made <= 2 && clicks > 3, "made {made} times, {clicks} looks");
     let mut whole = Pixmap::new(pm.width(), pm.height()).unwrap();
     r.i.draw(&mut Painter::new(whole.as_mut(), 1.0, &mut r.text), true);
     assert!(whole.data() == pm.data());
