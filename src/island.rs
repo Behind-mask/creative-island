@@ -2025,6 +2025,10 @@ impl Island {
         p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
         // a long title is a little smaller
         let size = (10.0 * (room - 1.0) / p.text_width(&ev.title, 10.0, true).max(1.0)).clamp(8.5, 10.0);
+        if ev.body.is_empty() {
+            Ui::<Action>::new(p, th, a, None).label(&ev.title, x + 48.0, cy, size, true, th.text, Some(room), Align::Left);
+            return;
+        }
         p.text(&ev.title, x + 48.0, cy - 15.0, size, true, th.text, a, Some(room), Align::Left);
         p.text(&ev.body, x + 48.0, cy + 1.0, 9.0, false, th.pill_dim, a, Some(room), Align::Left);
     }

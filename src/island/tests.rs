@@ -715,6 +715,33 @@ fn mirror_gallery() {
     save(&mut r, "picture");
 }
 
+/// A message of one line stands beside its picture, not above the middle.
+#[test]
+fn one_line_in_the_middle() {
+    let mut r = Run::new(Island::new());
+    r.i.set_theme(crate::ui::theme::Theme::dark());
+    r.ms(300);
+    let mut middle = |title: &str, body: &str| {
+        r.i.announce(title, body, "clipboard", "", &mut r.text);
+        r.ms(900);
+        let (w, h) = r.i.window_size();
+        let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        if let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) {
+            image::save_buffer(dir.join(format!("message-{}.png", body.len())), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+        }
+        let (x, y, w, h, _) = r.i.pill_rect();
+        let ink = |py: &u32| (((x + 47.0) * 2.0) as u32..((x + w - 16.0) * 2.0) as u32).any(|px| pm.pixel(px, *py).is_some_and(|c| c.red() > 150));
+        let rows: Vec<u32> = (((y + 4.0) * 2.0) as u32..((y + h - 4.0) * 2.0) as u32).filter(ink).collect();
+        (rows[0] + rows[rows.len() - 1]) as f32 / 4.0 - (y + h / 2.0)
+    };
+    // (capitals only: nothing reaches below the line)
+    let off = middle("COPIED", "");
+    assert!(off.abs() < 1.5, "{off} points from the middle");
+    let off = middle("COPIED", "HELLO");
+    assert!(off.abs() < 2.5, "two lines: {off} points from the middle");
+}
+
 /// UI_GALLERY=/some/folder cargo test note_gallery -- --ignored
 #[test]
 #[ignore]

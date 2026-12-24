@@ -86,6 +86,8 @@ pub enum Icon {
     Gear,
     Search,
     Camera,
+    /// A round one on its stand.
+    Mirror,
     Mic,
     /// Muted.
     MicOff,
@@ -941,6 +943,11 @@ impl<'a> Painter<'a> {
             Icon::Camera => {
                 self.fill(rounded(x + 1.2 * k, y + 3.6 * k, 9.4 * k, 8.8 * k, 2.2 * k), rgb, a);
                 self.fill(poly(&[(11.4, 7.0), (14.8, 4.8), (14.8, 11.2), (11.4, 9.0)]), rgb, a);
+            }
+            Icon::Mirror => {
+                self.stroke(PathBuilder::from_circle(x + 8.0 * k, y + 6.3 * k, 5.2 * k), 1.5 * k, rgb, a);
+                self.stroke(lines(&[&[(5.9, 6.7), (8.4, 4.2)], &[(7.7, 8.3), (10.1, 5.9)]]), 1.1 * k, rgb, a);
+                self.stroke(lines(&[&[(8.0, 11.5), (8.0, 14.4)], &[(4.8, 14.6), (11.2, 14.6)]]), 1.5 * k, rgb, a);
             }
             Icon::MicOff => {
                 self.icon(Icon::Mic, x, y, size, rgb, a);

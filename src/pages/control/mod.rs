@@ -191,17 +191,22 @@ fn draw_level(ui: &mut Ui<Action>, r: Rect, l: &Level) {
     let v = l.value.clamp(0.0, 1.0);
     let words = |ui: &mut Ui<Action>, fg: Rgb| {
         let cx = r.x + r.w / 2.0;
-        ui.small(&percent(v), cx, r.y + 22.0, 11.5, fg, r.w - 12.0);
+        if l.more {
+            // the arrow beside it, both in the middle together
+            let (n, arrow) = (percent(v), 11.0);
+            let w = ui.p.text_width(&n, 11.5, false);
+            let x = cx - (w + 3.0 + arrow) / 2.0;
+            ui.label(&n, x, r.y + 22.0, 11.5, false, fg, None, Align::Left);
+            ui.p.icon(Icon::ChevronRight, x + w + 3.0, r.y + 22.0 - arrow / 2.0, arrow, fg, ui.a);
+        } else {
+            ui.small(&percent(v), cx, r.y + 22.0, 11.5, fg, r.w - 12.0);
+        }
         if l.named {
             let size = (8.0 * (r.w - 13.0) / ui.p.text_width(&l.name, 8.0, false).max(1.0)).clamp(6.5, 8.0);
             // (a monitor's own name may be cut off: it is not ours to shorten)
             ui.label(&l.name, cx, r.y + 40.0, size, false, fg, Some(r.w - 12.0), Align::Center);
         }
         ui.p.icon(l.icon, cx - 11.0, r.y + r.h - 41.0, 22.0, fg, ui.a);
-        if l.more {
-            ui.p.circle(cx, r.y + 54.0, 13.0, fg, 0.14 * ui.a);
-            ui.p.icon(Icon::ChevronRight, cx - 6.0, r.y + 48.0, 12.0, fg, ui.a);
-        }
     };
     let back = if ui.hovered(r) { th.control_hover } else { th.control };
     ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, back, ui.a);
@@ -223,7 +228,7 @@ fn draw_level(ui: &mut Ui<Action>, r: Rect, l: &Level) {
         ui.click(Rect::new(r.x + r.w / 2.0 - 18.0, r.y + r.h - 48.0, 36.0, 36.0), label, act.clone());
     }
     if l.more {
-        ui.click(Rect::new(r.x + r.w / 2.0 - 18.0, r.y + 36.0, 36.0, 36.0), &tf("control.list", &[("name", t("control.sound"))]), Action::Near(Step::OpenSound));
+        ui.click(Rect::new(r.x + 8.0, r.y + 4.0, r.w - 16.0, 36.0), &tf("control.list", &[("name", t("control.sound"))]), Action::Near(Step::OpenSound));
     }
 }
 
@@ -331,7 +336,7 @@ impl Control {
                 false => (Icon::BellOff, "control.quiet", Some(true), Action::Notifications(true)),
             }),
             Some((Icon::Crop, "capture", None, Action::Capture)),
-            Some((Icon::Camera, "mirror", None, Action::GoTo(PageId::Mirror))),
+            Some((Icon::Mirror, "mirror", None, Action::GoTo(PageId::Mirror))),
             Some((Icon::Lock, "control.lock", None, Action::Control(Do::Lock))),
             state.can_sleep.then_some((Icon::Moon, "control.sleep", None, Action::Control(Do::Sleep))),
         ];
