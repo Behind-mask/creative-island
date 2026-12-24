@@ -156,6 +156,9 @@ pub enum AppEvent {
     Pinned(Vec<crate::shell::Program>),
     /// Programs that run without a window.
     Background(Vec<crate::shell::Program>),
+    /// What is behind the part of the screen that `glass::Watch` was asked for; None: nobody knows.
+    #[allow(dead_code)] // (the Dock does not use it yet)
+    Behind(Option<crate::glass::Behind>),
     /// A picture of the screen was saved, or could not be.
     Captured(Result<crate::capture::Picture, String>),
     /// The text in one.

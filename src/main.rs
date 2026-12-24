@@ -20,6 +20,8 @@ mod dock;
 mod draw;
 mod finance;
 mod focus;
+#[allow(dead_code)] // (the Dock does not use it yet)
+mod glass;
 mod note;
 mod notify;
 mod online;
@@ -30,6 +32,8 @@ mod remind;
 mod water;
 mod hotkeys;
 mod i18n;
+#[allow(dead_code)] // (the same)
+mod icons;
 mod idle;
 mod ipc;
 mod island;

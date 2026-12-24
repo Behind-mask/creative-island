@@ -1,0 +1,323 @@
+//! What is behind a part of the screen, blurred: for a Dock that looks like glass.
+//!   Windows: the wallpaper; or the screen without our own windows, by the magnifier
+//!   Linux:   the wallpaper, if whoever painted it left word where it is (X11)
+
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(unix, path = "linux.rs")]
+mod imp;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tiny_skia::Pixmap;
+
+use crate::model::{AppEvent, Tx};
+use crate::shell::Area;
+
+/// The picture is this much smaller than the part, each way: nobody sees it in a blur.
+pub const SMALLER: u32 = 4;
+/// How far the blur goes, in pixels of the small picture; three times over.
+const SOFT: usize = 5;
+/// The least time between two looks, and the most while something there might be moving.
+const EVERY: Duration = Duration::from_millis(500);
+const SLOWEST: Duration = Duration::from_secs(8);
+
+/// Blurred, and without anything see-through.
+#[derive(Clone, Debug)]
+pub struct Behind {
+    /// What was asked for; the Dock may have moved on since.
+    pub part: Area,
+    /// `SMALLER` times smaller, rounded up: to be drawn `SMALLER` times larger from the part's corner.
+    pub picture: Arc<Pixmap>,
+}
+
+/// What it is to show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum See {
+    /// The wallpaper, whatever is in front of it. Costs next to nothing.
+    Wallpaper,
+    /// The windows of others, too. Costs some 40 MB of memory while something is asked for, and up
+    /// to two looks a second while something moves there. (On Linux the same as `Wallpaper`.)
+    Windows,
+}
+
+/// Ends when it is dropped. It sleeps until it is asked for something.
+pub struct Watch(imp::Stop);
+
+impl Watch {
+    /// Sends `AppEvent::Behind` with a new picture when there is something else to see; None:
+    /// nobody knows what is there.
+    pub fn start(see: See, tx: Tx) -> Watch {
+        let stop = imp::Stop::default();
+        let handle = stop.clone();
+        let _ = std::thread::Builder::new().name("glass".into()).spawn(move || {
+            crate::control::prepare_thread();
+            let mut news = News::default();
+            imp::watch(&handle, see, &mut |part, small| news.tell(part, small, &mut |b| tx.send_event(AppEvent::Behind(b)).is_ok()));
+        });
+        Watch(stop)
+    }
+
+    /// Which part of the screen; an empty one: none, and it sleeps. Asking for the same costs nothing.
+    pub fn ask(&self, part: Area) {
+        self.0.ask(part);
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.now();
+    }
+}
+
+/// Whether to do without: the battery is to last, or someone wants nothing see-through. Asks the
+/// system each time, which takes some microseconds.
+pub fn saving_power() -> bool {
+    imp::saving_power()
+}
+
+/// What came of a look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Told {
+    New,
+    Same,
+    /// Nobody listens any more.
+    Over,
+}
+
+/// What was sent last.
+#[derive(Default)]
+struct News(Option<Option<Behind>>);
+
+impl News {
+    /// `small`: sharp, as `shrink` makes it.
+    fn tell(&mut self, part: Area, small: Option<Pixmap>, send: &mut dyn FnMut(Option<Behind>) -> bool) -> Told {
+        let new = small.map(|mut p| {
+            blur(&mut p, SOFT);
+            p
+        });
+        let same = match (&self.0, &new) {
+            (Some(None), None) => true,
+            (Some(Some(old)), Some(new)) => old.part == part && alike(&old.picture, new),
+            _ => false,
+        };
+        if same {
+            return Told::Same;
+        }
+        let new = new.map(|p| Behind { part, picture: Arc::new(p) });
+        self.0 = Some(new.clone());
+        if send(new) { Told::New } else { Told::Over }
+    }
+}
+
+/// How long until the next look: at first often, and less and less while nothing changes.
+#[cfg_attr(unix, allow(dead_code))] // (there the wallpaper itself tells)
+struct Pace(Duration);
+
+#[cfg_attr(unix, allow(dead_code))]
+impl Pace {
+    fn next(&mut self, changed: bool) -> Duration {
+        let now = if changed { EVERY } else { self.0 };
+        self.0 = (now * 2).min(SLOWEST);
+        now
+    }
+}
+
+fn is_empty(a: &Area) -> bool {
+    a.w <= 0 || a.h <= 0
+}
+
+/// Nobody would see the difference.
+fn alike(a: &Pixmap, b: &Pixmap) -> bool {
+    (a.width(), a.height()) == (b.width(), b.height()) && a.data().iter().zip(b.data()).all(|(a, b)| a.abs_diff(*b) <= 2)
+}
+
+/// `SMALLER` times smaller, each pixel the middle of those it stands for. `data`: four bytes a
+/// pixel, a line every `stride` bytes; `blue_first`: as Windows has it. None: less than it says.
+fn shrink(data: &[u8], (w, h): (u32, u32), stride: usize, blue_first: bool) -> Option<Pixmap> {
+    let (wide, step) = (w as usize * 4, SMALLER as usize);
+    if w == 0 || h == 0 || stride < wide || data.len() < stride.checked_mul(h as usize - 1)?.checked_add(wide)? {
+        return None;
+    }
+    let mut to = Pixmap::new(w.div_ceil(SMALLER), h.div_ceil(SMALLER))?;
+    let mut sums = vec![[0u32; 3]; to.width() as usize];
+    for (i, out) in to.data_mut().chunks_exact_mut(sums.len() * 4).enumerate() {
+        sums.fill([0; 3]);
+        let lines = i * step..(i * step + step).min(h as usize);
+        for y in lines.clone() {
+            for (sum, some) in sums.iter_mut().zip(data[y * stride..][..wide].chunks(step * 4)) {
+                for c in some.chunks_exact(4) {
+                    *sum = [sum[0] + c[0] as u32, sum[1] + c[1] as u32, sum[2] + c[2] as u32];
+                }
+            }
+        }
+        for (x, (c, sum)) in out.chunks_exact_mut(4).zip(&sums).enumerate() {
+            let n = (lines.len() * step.min(w as usize - x * step)) as u32;
+            let [a, b, d] = sum.map(|s| ((s + n / 2) / n) as u8);
+            c.copy_from_slice(&if blue_first { [d, b, a, 255] } else { [a, b, d, 255] });
+        }
+    }
+    Some(to)
+}
+
+/// Three box blurs each way, close to a real one. At the edges the picture goes on as in a
+/// mirror: so they get no darker, and no light is lost.
+fn blur(pm: &mut Pixmap, radius: usize) {
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    // (in 256ths: rounding six times would show as steps)
+    let mut all: Vec<[u32; 3]> = pm.data().chunks_exact(4).map(|c| [c[0], c[1], c[2]].map(|v| (v as u32) << 8)).collect();
+    let mut room = Vec::with_capacity(w.max(h) + 2 * radius);
+    let mut line = vec![[0; 3]; w.max(h)];
+    for y in 0..h {
+        soften(&mut all[y * w..(y + 1) * w], radius, &mut room);
+    }
+    for x in 0..w {
+        for (l, row) in line.iter_mut().zip(all.chunks_exact(w)) {
+            *l = row[x];
+        }
+        soften(&mut line[..h], radius, &mut room);
+        for (l, row) in line.iter().zip(all.chunks_exact_mut(w)) {
+            row[x] = *l;
+        }
+    }
+    for (c, v) in pm.data_mut().chunks_exact_mut(4).zip(&all) {
+        c[..3].copy_from_slice(&v.map(|v| ((v + 128) >> 8) as u8));
+    }
+}
+
+/// `room`: only so that it is not made anew for each line.
+fn soften(line: &mut [[u32; 3]], radius: usize, room: &mut Vec<[u32; 3]>) {
+    let (n, many) = (line.len(), 2 * radius + 1);
+    let mirrored = |i: isize| {
+        let i = i.rem_euclid(2 * n as isize) as usize;
+        if i < n { i } else { 2 * n - 1 - i }
+    };
+    for _ in 0..3 {
+        room.clear();
+        room.extend((0..radius).map(|i| line[mirrored(i as isize - radius as isize)]));
+        room.extend_from_slice(line);
+        room.extend((n..n + radius).map(|i| line[mirrored(i as isize)]));
+        let mut sum = [0u32; 3];
+        for v in &room[..many - 1] {
+            (0..3).for_each(|i| sum[i] += v[i]);
+        }
+        for (to, x) in line.iter_mut().zip(0..) {
+            (0..3).for_each(|i| sum[i] += room[x + many - 1][i]);
+            *to = sum.map(|s| (s + radius as u32) / many as u32);
+            (0..3).for_each(|i| sum[i] -= room[x][i]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PART: Area = Area { x: 0, y: 0, w: 1100, h: 110 };
+
+    /// Any picture, blue first; the same each time.
+    fn noise(w: u32, h: u32) -> Vec<u8> {
+        let mut n = 7u32;
+        (0..w * h * 4).map(|_| { n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (n >> 24) as u8 }).collect()
+    }
+
+    fn plain(w: u32, h: u32, c: (u8, u8, u8)) -> Pixmap {
+        let mut p = Pixmap::new(w, h).unwrap();
+        p.fill(tiny_skia::Color::from_rgba8(c.0, c.1, c.2, 255));
+        p
+    }
+
+    fn sum(p: &Pixmap) -> f64 {
+        p.data().chunks_exact(4).map(|c| c[0] as f64 + c[1] as f64 + c[2] as f64).sum()
+    }
+
+    #[test]
+    fn one_colour_stays_that_colour() {
+        for (w, h) in [(275, 28), (3, 2), (1, 1)] {
+            let mut p = plain(w, h, (201, 7, 255));
+            blur(&mut p, SOFT);
+            assert!(p.data() == plain(w, h, (201, 7, 255)).data(), "also at the edges, {w} x {h}");
+        }
+    }
+
+    #[test]
+    fn no_light_is_lost() {
+        // a light in the middle, one in the corner, and anything
+        let mut p = plain(120, 40, (0, 0, 0));
+        for at in [0, (20 * 120 + 60) * 4] {
+            for y in 0..6 {
+                p.data_mut()[at + y * 480..at + y * 480 + 24].fill(255);
+            }
+        }
+        let any = shrink(&noise(480, 160), (480, 160), 1920, true).unwrap();
+        for mut p in [p, any] {
+            let before = sum(&p);
+            blur(&mut p, SOFT);
+            assert!((sum(&p) / before - 1.0).abs() < 0.02, "{} of {before}", sum(&p));
+            assert!(p.data().chunks_exact(4).all(|c| c[3] == 255));
+        }
+    }
+
+    #[test]
+    fn it_gets_soft() {
+        let mut p = plain(100, 30, (0, 0, 0));
+        for line in p.data_mut().chunks_exact_mut(400) {
+            line[200..].fill(255);
+        }
+        blur(&mut p, SOFT);
+        let row: Vec<u8> = (0..100).map(|x| p.pixel(x, 15).unwrap().red()).collect();
+        assert!(row.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] < 24), "{row:?}");
+        assert!(row[0] == 0 && row[99] == 255 && (110..146).contains(&row[50]), "{row:?}");
+    }
+
+    #[test]
+    fn smaller() {
+        // two pixels at the end stand alone; the bytes after each line do not count
+        let mut d = vec![99; 6 * 28];
+        for line in d.chunks_exact_mut(28) {
+            line[..16].copy_from_slice(&[10, 20, 30, 0].repeat(4));
+            line[16..24].copy_from_slice(&[0, 0, 100, 0, 0, 0, 200, 0]);
+        }
+        let p = shrink(&d, (6, 6), 28, true).unwrap();
+        let at = |x, y| { let c = p.pixel(x, y).unwrap(); (c.red(), c.green(), c.blue(), c.alpha()) };
+        assert_eq!((p.width(), p.height()), (2, 2));
+        assert_eq!([at(0, 0), at(0, 1), at(1, 1)], [(30, 20, 10, 255), (30, 20, 10, 255), (150, 0, 0, 255)]);
+        assert_eq!(shrink(&d, (6, 6), 28, false).unwrap().pixel(0, 0).unwrap().red(), 10);
+        assert!(shrink(&d, (6, 7), 28, true).is_none() && shrink(&d, (8, 6), 28, true).is_none() && shrink(&d, (0, 6), 28, true).is_none());
+    }
+
+    #[test]
+    fn told_only_what_is_new() {
+        let (mut news, mut sent) = (News::default(), Vec::new());
+        let mut tell = |part, p| news.tell(part, p, &mut |b| { sent.push(b.map(|b| b.part)); sent.len() < 6 });
+        let grey = |v| Some(plain(20, 10, (v, v, v)));
+        assert_eq!([tell(PART, None), tell(PART, None)], [Told::New, Told::Same]);
+        assert_eq!([tell(PART, grey(9)), tell(PART, grey(10)), tell(PART, grey(40))], [Told::New, Told::Same, Told::New]);
+        let moved = Area { x: 4, ..PART };
+        assert_eq!([tell(moved, grey(40)), tell(moved, None), tell(PART, grey(1))], [Told::New, Told::New, Told::Over]);
+        assert_eq!(sent, [None, Some(PART), Some(PART), Some(moved), None, Some(PART)]);
+    }
+
+    #[test]
+    fn looks_less_often_when_nothing_happens() {
+        let mut p = Pace(EVERY);
+        let s: Vec<f32> = [false, false, false, false, false, false, true, false].map(|c| p.next(c).as_secs_f32()).into();
+        assert_eq!(s, [0.5, 1.0, 2.0, 4.0, 8.0, 8.0, 0.5, 1.0]);
+    }
+
+    /// Prints how long it takes for a Dock on a large screen.
+    #[test]
+    #[ignore]
+    fn blur_time() {
+        let d = noise(1100, 110);
+        let mut all: Vec<_> = (0..200).map(|_| {
+            let t = std::time::Instant::now();
+            let mut p = shrink(&d, (1100, 110), 4400, true).unwrap();
+            let small = t.elapsed();
+            blur(&mut p, SOFT);
+            (t.elapsed(), small)
+        }).collect();
+        all.sort();
+        println!("1100 x 110: {:?}, {:?} of it to make it smaller; worst {:?}", all[100].0, all[100].1, all[199].0);
+    }
+}

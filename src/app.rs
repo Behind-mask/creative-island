@@ -1242,6 +1242,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Shell(s) => self.shell_is(s),
             AppEvent::Pinned(all) => self.pinned_are(all),
             AppEvent::Background(all) => self.background_is(all),
+            AppEvent::Behind(_) => {} // (the Dock does not ask for it yet)
             AppEvent::Captured(Ok(p)) => self.captured(p),
             AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),
             AppEvent::TextRead(Ok(text)) if text.is_empty() => self.announce(t("capture.no_text"), "", "crop", ""),

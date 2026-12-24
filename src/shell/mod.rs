@@ -23,13 +23,18 @@ pub struct Art {
 }
 
 impl Art {
-    fn new(large: Pixmap) -> Option<Art> {
+    pub fn new(large: Pixmap) -> Option<Art> {
         let img = image::RgbaImage::from_raw(large.width(), large.height(), large.data().to_vec())?;
         // (the colours are multiplied already, so nothing see-through bleeds in)
         let half = |v: u32| (v / 2).max(1);
         let small = image::imageops::resize(&img, half(large.width()), half(large.height()), image::imageops::FilterType::Triangle);
         let size = tiny_skia::IntSize::from_wh(small.width(), small.height())?;
         Some(Art { small: Pixmap::from_vec(small.into_raw(), size)?, large })
+    }
+
+    /// As it was given.
+    pub fn large(&self) -> &Pixmap {
+        &self.large
     }
 
     /// The one to draw `pixels` wide.
