@@ -166,6 +166,12 @@ pub fn fullscreen_app(_own: Option<&Window>) -> bool {
     }
 }
 
+/// Wait until the screen shows its next picture. False: it did not wait (there is no screen now).
+pub fn next_frame() -> bool {
+    let t = std::time::Instant::now();
+    unsafe { DwmFlush() }.is_ok() && t.elapsed().as_micros() > 200
+}
+
 pub struct Presenter {
     window: Arc<Window>,
     kind: Kind,
@@ -216,7 +222,8 @@ impl Presenter {
 
     /// Show a premultiplied RGBA picture the size of the window. `damage`: the part that
     /// changed (x, y, width, height); only that is handed on.
-    pub fn present(&mut self, pm: &Pixmap, damage: (u32, u32, u32, u32)) {
+    /// `at`: where the window is to be from now on; it also gets the picture's size.
+    pub fn present(&mut self, pm: &Pixmap, damage: (u32, u32, u32, u32), at: Option<(i32, i32)>) {
         let (w, h) = (pm.width(), pm.height());
         let mut damage = damage;
         if self.size != (w, h) {
@@ -261,11 +268,13 @@ impl Presenter {
         };
         unsafe {
             let screen = GetDC(None);
+            let at = at.map(|(x, y)| POINT { x, y });
             let (size, from) = (SIZE { cx: w as i32, cy: h as i32 }, POINT { x: 0, y: 0 });
             let dirty = RECT { left: x0 as i32, top: y0 as i32, right: x1 as i32, bottom: y1 as i32 };
             let _ = UpdateLayeredWindowIndirect(hwnd, &UPDATELAYEREDWINDOWINFO {
                 cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
                 hdcDst: screen,
+                pptDst: at.as_ref().map_or(std::ptr::null(), |p| p as *const POINT),
                 psize: &size,
                 hdcSrc: self.dc,
                 pptSrc: &from,

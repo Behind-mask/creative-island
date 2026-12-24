@@ -43,6 +43,10 @@ pub struct Surface {
     /// Top-left corner, in pixels.
     pub pos: (f64, f64),
     placed: Option<Place>, // where we last asked it to be
+    /// It gets its place and size together with its next picture, so that both change at once.
+    at_once: bool,
+    /// ... and that is due.
+    due: bool,
     /// How much was reserved at the top when `go_back` last looked.
     tried: Option<i32>,
     pub shown: bool,
@@ -106,6 +110,8 @@ impl Surface {
             pixmap: None,
             pos: (0.0, 0.0),
             placed: None,
+            at_once: cfg!(windows) && kind == Kind::Overlay,
+            due: false,
             tried: None,
             shown: false,
             areas: Vec::new(),
@@ -115,7 +121,7 @@ impl Surface {
 
     /// Moving to a screen with another scale, Windows gives it another size too: ask again.
     pub fn keep_place(&self) {
-        if let Some(at) = self.placed.filter(|a| cfg!(windows) && self.window.inner_size() != PhysicalSize::new(a.w, a.h)) {
+        if let Some(at) = self.placed.filter(|a| cfg!(windows) && !self.due && self.window.inner_size() != PhysicalSize::new(a.w, a.h)) {
             platform::set_geometry(&self.window, at.x, at.y, at.w, at.h);
         }
     }
@@ -128,7 +134,11 @@ impl Surface {
     /// somewhere else (below a top panel, say); `go_back` ends that.
     pub fn place(&mut self, at: Place) {
         if Some(at) != self.placed {
-            platform::set_geometry(&self.window, at.x, at.y, at.w, at.h);
+            if self.at_once {
+                self.due = true;
+            } else {
+                platform::set_geometry(&self.window, at.x, at.y, at.w, at.h);
+            }
             // with only a new size, no event would correct a wrong guess
             if self.placed.is_none_or(|p| (p.x, p.y) != (at.x, at.y)) {
                 self.pos = (at.x as f64, at.y as f64);
@@ -136,6 +146,16 @@ impl Surface {
             self.placed = Some(at);
             self.tried = None;
         }
+    }
+
+    /// It has a new place or size, which it gets when it is painted.
+    pub fn is_due(&self) -> bool {
+        self.due
+    }
+
+    /// Whether a new size is only what we asked for with its last picture.
+    pub fn as_painted(&self) -> bool {
+        self.at_once && !self.due && self.placed.is_some_and(|a| self.window.inner_size() == PhysicalSize::new(a.w, a.h))
     }
 
     /// A panel that was showing pushed the window down: back to its place once that is free.
@@ -174,7 +194,9 @@ impl Surface {
         draw: impl FnOnce(&mut Painter, bool, (f32, f32)) -> (f32, f32, f32, f32),
     ) -> Option<Took> {
         let presenter = self.presenter.as_mut()?;
-        let size = self.window.inner_size();
+        let at = self.placed.filter(|_| self.at_once);
+        let size = at.map_or_else(|| self.window.inner_size(), |a| PhysicalSize::new(a.w, a.h));
+        full |= std::mem::take(&mut self.due);
         if size.width == 0 || size.height == 0 {
             return None;
         }
@@ -195,7 +217,7 @@ impl Surface {
             (px(x).floor() as u32, px(y).floor() as u32, px(w).ceil() as u32 + 2, px(h).ceil() as u32 + 2)
         };
         let drawing = ms(t);
-        presenter.present(pm, damage);
+        presenter.present(pm, damage, at.map(|a| (a.x, a.y)));
         Some(Took { drawing, all: ms(t) })
     }
 }

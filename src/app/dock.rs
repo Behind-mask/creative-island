@@ -89,7 +89,8 @@ impl App {
         w.keep_place();
         w.click_areas(&areas, false);
         let shown = w.shown;
-        if step.redraw {
+        if step.redraw || (shown && w.is_due()) {
+            self.moves |= step.redraw;
             self.paint_dock(false);
         }
         if step.visible != shown {
@@ -189,6 +190,7 @@ impl App {
         let Some(s) = self.surfaces.get_mut(&d.id) else { return };
         let points = |x: f64, y: f64| ((x / s.scale) as f32, (y / s.scale) as f32);
         let what = match ev {
+            WindowEvent::Resized(_) if s.as_painted() => return,
             WindowEvent::RedrawRequested | WindowEvent::Resized(_) => {
                 s.click_areas_again();
                 return self.paint_dock(true);

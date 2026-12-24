@@ -687,6 +687,117 @@ fn notifications_do_not_disturb() {
     assert_eq!(r.press("Quiet"), Some(Outcome::Notifications(true)));
 }
 
+/// It starts gently, never jumps back, and is there in good time.
+#[test]
+fn opens_without_a_jump() {
+    for (from, to) in [(126.0, 690.0), (690.0, 126.0)] {
+        for ms in [7.0f32, 16.0, 33.0] {
+            let (mut at, mut speed, mut t, mut last) = (from, 0.0, 0.0, 0.0f32);
+            let far: f32 = to - from;
+            let mut first = None;
+            while t < 0.4 {
+                (at, speed) = spring(at, speed, to, ms / 1000.0);
+                t += ms / 1000.0;
+                let part = (at - from) / far;
+                assert!(part >= last && part <= 1.0001, "{part} after {last}");
+                first.get_or_insert(part);
+                last = part;
+            }
+            assert!(ms > 16.0 || first.unwrap() < 0.07, "{first:?} of the way in the first {ms} ms");
+            assert!(last > 0.995, "{last} after 0.4 s in steps of {ms} ms");
+        }
+    }
+}
+
+/// While the notch grows its page is a picture; at rest nothing tells that from the page itself.
+#[test]
+fn the_picture_of_a_page_makes_way_for_it() {
+    let mut r = Run::new(Island::new());
+    r.i.cx.battery = Some((0.84, false));
+    r.i.open_on(PageId::Calendar);
+    let mut pm = Pixmap::new(1, 1).unwrap();
+    let (mut seen, mut made) = (false, 0);
+    for _ in 0..80 {
+        r.t += Duration::from_millis(16);
+        let step = r.i.step(r.t);
+        let (w, h) = r.i.window_size();
+        if (pm.width(), pm.height()) != (w as u32, h as u32) {
+            pm = Pixmap::new(w as u32, h as u32).unwrap();
+            r.i.win = (w, h);
+            r.i.touch();
+        }
+        made += (step.redraw && step.moving && r.i.changed) as u32;
+        if step.redraw {
+            r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), false);
+        }
+        seen |= r.i.still.is_some();
+    }
+    assert!(seen && r.i.still.is_none(), "there on the way, gone at rest");
+    assert!(made <= 2, "made {made} times");
+    let mut whole = Pixmap::new(pm.width(), pm.height()).unwrap();
+    r.i.draw(&mut Painter::new(whole.as_mut(), 1.0, &mut r.text), true);
+    assert!(whole.data() == pm.data());
+}
+
+/// How long each frame of opening takes: cargo test --release opening_times -- --ignored --nocapture
+#[test]
+#[ignore]
+fn opening_times() {
+    for page in [PageId::Home, PageId::Music, PageId::Control, PageId::Calendar] {
+        let mut r = Run::new(Island::new());
+        r.i.cx.battery = Some((0.84, false));
+        r.i.set_media(Some(media(true)));
+        r.i.control(crate::control::tests::state());
+        r.ms(500);
+        r.i.warm_up(1.5, &mut r.text);
+        r.i.open_on(page);
+        let (mut pm, mut all) = (Pixmap::new(1, 1).unwrap(), Vec::new());
+        for _ in 0..34 {
+            r.t += Duration::from_millis(16);
+            let step = r.i.step(r.t);
+            let (w, h) = r.i.window_size();
+            let size = ((w * 1.5) as u32, (h * 1.5) as u32);
+            let t = Instant::now();
+            if (pm.width(), pm.height()) != size {
+                pm = Pixmap::new(size.0, size.1).unwrap();
+                r.i.win = (w, h);
+            }
+            let changed = r.i.changed;
+            if step.redraw {
+                r.i.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut r.text), false);
+            }
+            all.push(format!("{:.1}{}{}", t.elapsed().as_secs_f64() * 1000.0, if changed { "c" } else { "" }, if r.i.still.is_some() { "" } else { "-" }));
+        }
+        println!("{page:?}: {}", all.join(" "));
+    }
+}
+
+/// Only the bars are painted while music plays, and they look the same as with all the rest.
+#[test]
+fn bars_alone_are_enough() {
+    let mut r = Run::new(Island::new());
+    r.i.set_media(Some(media(true)));
+    r.ms(900);
+    assert_eq!(r.i.mode, Some(Mode::Live));
+    let (w, h) = r.i.win;
+    let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+    r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+    let mut alone = 0;
+    for _ in 0..40 {
+        r.t += Duration::from_millis(17);
+        if !r.i.step(r.t).redraw {
+            continue;
+        }
+        let part = r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), false);
+        alone += (part.2 < 30.0) as u32;
+        let mut whole = Pixmap::new(pm.width(), pm.height()).unwrap();
+        r.i.paint(&mut Painter::new(whole.as_mut(), 2.0, &mut r.text), true);
+        let off = whole.data().iter().zip(pm.data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(off <= 2, "{off}");
+    }
+    assert!(alone > 30, "{alone} of 40");
+}
+
 /// UI_GALLERY=/some/folder cargo test mirror_gallery -- --ignored
 #[test]
 #[ignore]
@@ -1526,7 +1637,7 @@ fn page_gallery() {
         let (w, h) = r.i.win;
         let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
         pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
-        r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text));
+        r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
         image::save_buffer(dir.join(format!("page-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
     };
     r.open();
@@ -1752,7 +1863,7 @@ fn control_gallery() {
             let (w, h) = r.i.win;
             let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
             pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
-            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text));
+            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
             // (only the notch: the window is wider)
             let (x, y, w, h, _) = r.i.pill_rect();
             let part = tiny_skia::IntRect::from_xywh((x * 2.0) as i32 - 20, y as i32, w as u32 * 2 + 40, h as u32 * 2 + 20).unwrap();

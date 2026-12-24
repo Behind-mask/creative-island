@@ -563,6 +563,35 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Lay a picture as large as this one over it, `down` pixels lower and with the opacity `a`: the
+    /// part from `x` on, `w` wide and as far down as `bottom` (points).
+    pub fn lay(&mut self, img: &Pixmap, (x, w, bottom): (f32, f32, f32), down: i32, a: f32) {
+        let (pw, ph) = (self.pm.width() as usize, self.pm.height() as usize);
+        let a = (a.clamp(0.0, 1.0) * 256.0) as u32;
+        if a == 0 || (img.width() as usize, img.height() as usize) != (pw, ph) {
+            return;
+        }
+        let side = |v: f32| ((v * self.scale).max(0.0) as usize).min(pw);
+        let (from, to) = (side(x), side(x + w).max(side(x)));
+        let last = ((bottom * self.scale).ceil().max(0.0) as usize).min(ph);
+        let data = self.pm.data_mut();
+        for row in 0..last {
+            let Some(there) = row.checked_add_signed(-down as isize).filter(|r| *r < ph) else { continue };
+            let under = &mut data[(row * pw + from) * 4..(row * pw + to) * 4];
+            let over = &img.data()[(there * pw + from) * 4..(there * pw + to) * 4];
+            for (d, s) in under.chunks_exact_mut(4).zip(over.chunks_exact(4)) {
+                let c = u32::from_ne_bytes([s[0], s[1], s[2], s[3]]);
+                if c == 0 {
+                    continue;
+                }
+                let c = mix(0, c, a);
+                let below = u32::from_ne_bytes([d[0], d[1], d[2], d[3]]);
+                // (never more than 255 in all, so nothing runs over)
+                d.copy_from_slice(&(c + mix(0, below, 255 - c.to_ne_bytes()[3] as u32)).to_ne_bytes());
+            }
+        }
+    }
+
     /// The Dock's plate: a rounded rectangle from `top` to `bottom`, with a thin edge and a soft
     /// shadow, where nothing has been drawn yet. Whole rows are filled at once, so it takes a
     /// fraction of the time of the shapes it is made of. It does not look at clips.

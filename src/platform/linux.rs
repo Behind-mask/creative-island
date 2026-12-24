@@ -311,6 +311,11 @@ pub fn fullscreen_app(own: Option<&Window>) -> bool {
         .is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|a| a == full)))
 }
 
+/// There is no simple way to wait for the screen here: the timer has to do.
+pub fn next_frame() -> bool {
+    false
+}
+
 pub struct Presenter {
     _context: softbuffer::Context<Arc<Window>>,
     surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
@@ -326,7 +331,7 @@ impl Presenter {
 
     /// Show a premultiplied RGBA picture the size of the window; only `damage` (pixels: x, y,
     /// width, height) changed since the last time.
-    pub fn present(&mut self, pm: &Pixmap, damage: (u32, u32, u32, u32)) {
+    pub fn present(&mut self, pm: &Pixmap, damage: (u32, u32, u32, u32), _at: Option<(i32, i32)>) {
         let (w, h) = (pm.width(), pm.height());
         if self.size != (w, h) {
             let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) else { return };
