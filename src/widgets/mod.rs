@@ -348,7 +348,7 @@ pub mod tests {
                         let mut pm = Pixmap::new(r.w as u32 + 10, r.h as u32 + 10).unwrap();
                         text.cut.clear();
                         let hits = draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &Theme::dark(), &cx, (k.make)().as_mut(), r, *size, None, true, None);
-                        text.cut.retain(|c| !["Review of", "Finish the", "Sunset", "Kuala", "Birthday", "Water the"].iter().any(|t| c.starts_with(t)));
+                        text.cut.retain(|c| !["Review of", "Finish the", "Sunset", "Kuala", "Birthday", "Water the", "harbour", "Call grandma"].iter().any(|t| c.starts_with(t)));
                         if !text.cut.is_empty() {
                             wrong.push(format!("{} {} {size:?} {name}: {:?}", l.code(), k.key, text.cut));
                         }

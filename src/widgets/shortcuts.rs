@@ -59,7 +59,17 @@ impl Widget for Shortcuts {
                     ui.p.icon(other.unwrap_or(Icon::Computer), x + 9.0, y + 9.0, 18.0, th.text, ui.a);
                 }
             }
-            ui.small(&name, cell.x + w / 2.0, y + PICTURE + 13.0, 8.5, th.dim, w - 3.0);
+            // (a long name on two lines, where even small letters don't bring it onto one)
+            let (cx, cy, wide) = (cell.x + w / 2.0, y + PICTURE + 13.0, w - 3.0);
+            if ui.p.text_width(&name, 7.0, false) < wide {
+                ui.small(&name, cx, cy, 8.5, th.dim, wide);
+            } else {
+                let lines = ui.p.wrapped(&name, wide, 2, 7.0);
+                let top = cy - 5.0 * (lines.len() as f32 - 1.0);
+                for (i, line) in lines.iter().enumerate() {
+                    ui.small(line, cx, top + 10.0 * i as f32, 7.0, th.dim, wide);
+                }
+            }
             ui.click(cell, &name, act);
         }
     }
