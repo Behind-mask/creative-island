@@ -207,6 +207,8 @@ pub enum AppEvent {
     /// Win+A was pressed, which is ours.
     #[cfg_attr(unix, allow(dead_code))]
     ControlCenter,
+    /// The batteries of what is connected.
+    Accessories(Vec<crate::accessories::Charge>),
     #[cfg_attr(unix, allow(dead_code))]
     Keyboard(Keyboard),
     /// The picture chosen for the reminder.

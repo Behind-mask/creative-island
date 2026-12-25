@@ -379,7 +379,8 @@ page you used last.
 Super, or an F key.
 
 `battery_low` is the percentage for the low-battery warning, which comes
-once more at half of it (0 turns it off). The `pomodoro_` settings are in minutes, and
+once more at half of it (0 turns it off). It also holds for a connected Bluetooth mouse, keyboard
+or headset, if the device tells how full it is. The `pomodoro_` settings are in minutes, and
 `pomodoro_rounds` is how many focus rounds come before the long break.
 
 What you write on the pages (tasks, water, the note, your cities, imported calendars, money, the list of the shelf) is kept in

@@ -74,6 +74,7 @@ pub struct App {
     next_slow: Instant,
     slow_count: u32,
     meter: crate::audio_meter::Meter,
+    warnings: crate::accessories::Warnings,
     pending: Vec<Command>,
     quit: bool,
     hotkeys: Option<Hotkeys>,
@@ -204,6 +205,7 @@ impl App {
             next_slow: now,
             slow_count: 0,
             meter: crate::audio_meter::Meter::new(),
+            warnings: Default::default(),
             pending: first.into_iter().collect(),
             quit: false,
             hotkeys: None,
@@ -273,6 +275,7 @@ impl App {
         platform::watch_level_popup();
         brightness::start(self.tx.clone());
         battery::start(self.tx.clone());
+        crate::accessories::start(self.tx.clone());
         self.cal_tx = Some(calendar::start(self.tx.clone(), self.settings.calendars.clone()));
         self.autostart = sys::autostart_enabled();
         match Tray::new(self.tx.clone()) {
@@ -1337,6 +1340,13 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Sound(n) => {
                 if let Some(e) = self.island.sound(n) {
                     self.announce(t("control.failed"), &e, "volume", "");
+                }
+            }
+            AppEvent::Accessories(all) => {
+                let low = self.warnings.update(&all, self.settings.battery_low);
+                self.island.charges(all);
+                if let Some(c) = low.filter(|_| self.settings.show_battery) {
+                    self.island.runs_low(c);
                 }
             }
             AppEvent::Battery(r) => {

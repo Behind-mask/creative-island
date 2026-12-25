@@ -44,6 +44,11 @@ pub fn tiles(saved: &[String]) -> Vec<Placed> {
 }
 
 #[cfg(test)]
+pub fn sub_of(cx: &Cx, kind: Kind) -> String {
+    side(cx, kind).unwrap().sub
+}
+
+#[cfg(test)]
 pub fn written(all: &[Placed]) -> Vec<String> {
     tiles::write(all)
 }
@@ -147,8 +152,15 @@ fn side(cx: &Cx, kind: Kind) -> Option<Side> {
         (Kind::Wifi, _) if s.network.is_none() && cx.control.wifi.joining.is_some() => Some(t("control.connecting").to_string()),
         (Kind::Wifi, _) => s.network.clone(),
         (_, []) => None,
-        (_, [one]) => Some(one.clone()),
-        (_, [one, more @ ..]) => Some(tf("bluetooth.more", &[("name", one), ("n", &more.len().to_string())])),
+        (_, all) => {
+            // (of several the emptiest: that one is to be charged next)
+            let low = cx.control.charges.iter().filter(|c| all.contains(&c.name)).min_by_key(|c| c.percent);
+            let one = match low {
+                Some(c) => tf("bluetooth.battery", &[("state", &c.name), ("percent", &percent(c.percent as f32 / 100.0))]),
+                None => all[0].clone(),
+            };
+            Some(if all.len() == 1 { one } else { tf("bluetooth.more", &[("name", &one), ("n", &(all.len() - 1).to_string())]) })
+        }
     };
     let list = match kind {
         Kind::Wifi => s.lists.wifi,

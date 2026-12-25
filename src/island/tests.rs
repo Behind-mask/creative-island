@@ -760,6 +760,34 @@ fn tells_of_the_keyboard() {
     crate::i18n::choose("en");
 }
 
+/// A mouse that runs low is told once; the Bluetooth tile says how full the one connected is.
+#[test]
+fn tells_how_full_a_mouse_is() {
+    use crate::{accessories::Charge, control::bluetooth::Kind};
+    let mut r = Run::new(Island::new());
+    let c = |percent| Charge { name: "Travel Mouse".into(), kind: Kind::Mouse, percent };
+    r.i.runs_low(c(14));
+    r.i.hud.as_mut().unwrap().until = r.t + HUD;
+    r.ms(400);
+    assert_eq!(r.i.mode, Some(Mode::Hud));
+    r.i.hud = None;
+    r.ms(800);
+    control_open(&mut r);
+    r.i.cx.control.state.devices = vec!["Travel Mouse".into()];
+    let sub = |r: &Run| pages::control::sub_of(&r.i.cx, crate::control::radio::Kind::Bluetooth);
+    assert_eq!(sub(&r), "Travel Mouse");
+    r.i.charges(vec![c(81)]);
+    assert!(sub(&r).contains("Travel Mouse") && sub(&r).contains("81"), "{}", sub(&r));
+    r.i.cx.control.state.devices = vec!["Studio Buds".into(), "Travel Mouse".into(), "Keyboard".into()];
+    r.i.charges(vec![c(81), Charge { name: "Studio Buds".into(), kind: Kind::Mouse, percent: 34 }]);
+    assert!(sub(&r).contains("Studio Buds") && sub(&r).contains("34") && sub(&r).contains("+2"), "the emptiest: {}", sub(&r));
+    r.i.charges(vec![Charge { name: "Away".into(), kind: Kind::Mouse, percent: 3 }]);
+    assert_eq!(sub(&r), "Studio Buds +2", "one that is not connected does not count");
+    r.i.runs_low(c(9));
+    r.ms(100);
+    assert_eq!(r.i.mode, Some(Mode::Open), "not over an open page");
+}
+
 /// Never two gears: what Windows has besides is a line at the end of the list.
 #[test]
 fn no_page_has_two_gears() {

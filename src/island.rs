@@ -990,6 +990,20 @@ impl Island {
         !self.expanded || self.pinned && self.fullscreen
     }
 
+    /// How full mice, headsets and the like are.
+    pub fn charges(&mut self, all: Vec<crate::accessories::Charge>) {
+        self.dirty |= self.cx.control.charges != all && self.expanded && self.page == PageId::Control;
+        self.cx.control.charges = all;
+    }
+
+    /// One of them runs low.
+    pub fn runs_low(&mut self, c: crate::accessories::Charge) {
+        if self.can_tell() {
+            self.hud = Some(Hud { icon: c.kind.icon(), tone: Tone::Bad, label: c.name, level: Some(c.percent as f64), until: Instant::now() + BATTERY_LOW });
+            self.dirty = true;
+        }
+    }
+
     /// Caps Lock, Num Lock or the keyboard's language has changed.
     pub fn keyboard(&mut self, k: crate::model::Keyboard) {
         use crate::model::Keyboard::*;

@@ -94,6 +94,8 @@ pub enum Near {
 #[derive(Default)]
 pub struct Controls {
     pub state: State,
+    /// How full what is connected is, when it tells that.
+    pub charges: Vec<crate::accessories::Charge>,
     /// The list that is open.
     pub open: Option<Kind>,
     pub wifi: wifi::Nearby,
