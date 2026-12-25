@@ -232,6 +232,11 @@ pub fn looks(m: &Module, cx: &Cx) -> String {
         "prayer" => format!("{:?}", next_prayer(cx)),
         "water" => format!("{} {}", cx.water.today(cx.time), cx.water.goal),
         "currency" => format!("{:?}", currency::rate(cx)),
+        "system" => format!("{:?}", [cx.load.processor, cx.load.memory].map(|v| v.map(|v| (v * 100.0).round() as i32))),
+        "sun" => {
+            let s = sun::here(cx);
+            format!("{s:?} {:?} {:?}", s.and_then(|s| sun::part(s, cx.time)).map(|v| (v * 100.0) as i32), cx.places.home().map(|p| &p.name))
+        }
         "notes" => format!("{:?}", cx.tools.saved().notes.iter().map(|n| &n.text).collect::<Vec<_>>()),
         _ => String::new(),
     }

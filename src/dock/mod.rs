@@ -1082,6 +1082,8 @@ impl Dock {
         let rooms = self.cells();
         let from = match key {
             Some(k) => spots(&rooms, None).0[self.entries.iter().position(|e| e.program.key == k)?].x,
+            // (it is almost as wide as the Dock: in the middle)
+            None if self.panel == Panel::Add => 0.0,
             None => self.menu_at,
         };
         let from = self.menu_end.filter(|_| self.edge.stands()).map_or(from - w / 2.0, |end| end - w);

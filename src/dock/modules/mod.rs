@@ -541,6 +541,22 @@ pub mod tests {
         cx.battery = Some((0.3, false));
         cx.control.sound.state.mic = Some(true);
         assert_eq!(changed(&before, &all(&cx)), ["battery", "mic", "water"]);
+        (cx.load.processor, cx.load.memory) = (Some(0.99), Some(0.01));
+        assert!(changed(&before, &all(&cx)).contains(&"system"));
+    }
+
+    /// Whatever is different on one is a reason to draw it again: each looks another way with
+    /// something to show than without.
+    #[test]
+    fn what_is_seen_is_told() {
+        let (now, mut text) = (Instant::now(), TextEngine::new());
+        let (full, empty) = (tools_in_use(now), Cx::new(now, TIME));
+        for m in ALL {
+            for lies in [true, false] {
+                let mut look = |cx: &Cx| picture(m, cx, &Theme::dark(), &mut text, 1.0, lies, None).unwrap().picture;
+                assert!(look(&full) == look(&empty) || m.looks(&full, lies) != m.looks(&empty, lies), "{} {lies}", m.key);
+            }
+        }
     }
 
     #[test]
