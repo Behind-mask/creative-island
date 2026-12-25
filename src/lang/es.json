@@ -616,6 +616,7 @@
   "bluetooth.pairing": "Vinculando…",
   "bluetooth.disconnecting": "Desconectando…",
   "bluetooth.battery": "{state} · {percent}",
+  "bluetooth.charge": "{percent} · {name}",
   "bluetooth.more": "{name} +{n}",
   "bluetooth.by_itself": "Se conecta solo al usarlo",
   "bluetooth.paired": "Mis dispositivos",

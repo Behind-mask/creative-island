@@ -777,7 +777,7 @@ fn tells_how_full_a_mouse_is() {
     let sub = |r: &Run| pages::control::sub_of(&r.i.cx, crate::control::radio::Kind::Bluetooth);
     assert_eq!(sub(&r), "Travel Mouse");
     r.i.charges(vec![c(81)]);
-    assert!(sub(&r).contains("Travel Mouse") && sub(&r).contains("81"), "{}", sub(&r));
+    assert!(sub(&r).contains("Travel Mouse") && sub(&r).starts_with("81"), "a long name must not push the charge out: {}", sub(&r));
     r.i.cx.control.state.devices = vec!["Studio Buds".into(), "Travel Mouse".into(), "Keyboard".into()];
     r.i.charges(vec![c(81), Charge { id: "2".into(), name: "Studio Buds".into(), kind: Kind::Mouse, percent: 34 }]);
     assert!(sub(&r).contains("Studio Buds") && sub(&r).contains("34") && sub(&r).contains("+2"), "the emptiest: {}", sub(&r));

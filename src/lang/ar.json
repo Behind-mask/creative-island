@@ -616,6 +616,7 @@
   "bluetooth.pairing": "جارٍ الإقران…",
   "bluetooth.disconnecting": "جارٍ قطع الاتصال…",
   "bluetooth.battery": "{state} · {percent}",
+  "bluetooth.charge": "{percent} · {name}",
   "bluetooth.more": "{name} +{n}",
   "bluetooth.by_itself": "يتصل من تلقاء نفسه عند استخدامه",
   "bluetooth.paired": "أجهزتي",
