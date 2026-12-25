@@ -145,6 +145,8 @@ pub enum Command {
     Teleprompter,
     /// Turn Stage Manager on or off.
     Stage,
+    /// Open or close the Start menu.
+    Start,
     /// Keep the notch open, or no longer.
     TogglePin,
     Quit,
@@ -187,6 +189,8 @@ pub enum AppEvent {
     Binned(crate::drop::Binned),
     /// A program could not open the files dropped on it, and why.
     NotOpened(String),
+    /// The files used lately, for the Start menu: the latest first.
+    RecentFiles(Vec<crate::startmenu::Recent>),
     /// Something the system was asked for did not work.
     Failed(String),
     /// What is behind the part of the screen that `glass::Watch` was asked for; None: nobody knows.

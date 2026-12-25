@@ -196,6 +196,7 @@ pub enum Action {
     Work(bool),
     /// Open the system's own list of what runs.
     TaskManager,
+    StartMenu,
     /// Something in the Control Center.
     Control(crate::control::Do),
     /// Yes to what would cut the connection; None: no.
@@ -241,6 +242,7 @@ pub enum Outcome {
     Media(MediaCmd),
     Volume(crate::volume::Set),
     TaskManager,
+    StartMenu,
     Control(crate::control::Do),
     /// For a network or a device.
     Near(crate::control::Near),

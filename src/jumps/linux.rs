@@ -18,18 +18,32 @@ pub enum What {
     Document(String, PathBuf),
 }
 
+/// The desktop's list of recent files.
 #[cfg(unix)]
-pub fn ask(key: &str) -> Vec<super::Jump> {
-    use super::{Jump, Kind};
-    let Some(text) = crate::shell::imp::entry(key).and_then(|a| std::fs::read_to_string(a.start).ok()) else { return Vec::new() };
+fn list() -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or(home.join(".local/share"));
     let list = data.join("recently-used.xbel");
     let small = std::fs::metadata(&list).is_ok_and(|m| m.len() <= LARGEST);
-    let list = if small { std::fs::read_to_string(list).unwrap_or_default() } else { String::new() };
+    if small { std::fs::read_to_string(list).unwrap_or_default() } else { String::new() }
+}
+
+/// The files that were used lately, the latest first.
+#[cfg(unix)]
+pub fn files() -> Vec<crate::startmenu::Recent> {
+    let there = |p: &PathBuf| is_remote(p) || p.is_file();
+    let title = |p: &PathBuf| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
+    recent(&list(), None).into_iter().filter(there).take(super::FILES).map(|p| crate::startmenu::Recent { title: title(&p), file: p }).collect()
+}
+
+#[cfg(unix)]
+pub fn ask(key: &str) -> Vec<super::Jump> {
+    use super::{Jump, Kind};
+    let Some(text) = crate::shell::imp::entry(key).and_then(|a| std::fs::read_to_string(a.start).ok()) else { return Vec::new() };
+    let list = list();
     // (what is reached through the network may keep us waiting: it is not looked at)
     let there = |p: &PathBuf| is_remote(p) || p.exists();
-    let files = recent(&list, &names(&text, key)).into_iter().filter(there).take(MOST);
+    let files = recent(&list, Some(&names(&text, key))).into_iter().filter(there).take(MOST);
     let title = |p: &PathBuf| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
     let documents = files.map(|p| Jump { title: title(&p), kind: Kind::Recent, what: What::Document(key.into(), p) });
     let tasks = actions(&text, crate::i18n::current().code()).into_iter().map(|(title, words)| Jump { title, kind: Kind::Task, what: What::Words(words) });
@@ -69,8 +83,8 @@ fn names(text: &str, key: &str) -> Vec<String> {
     [Some(key.to_string()), value(text, "Name").map(String::from), own].into_iter().flatten().filter(|n| !n.is_empty()).map(|n| n.to_lowercase()).collect()
 }
 
-/// The files that a program with one of these names had open, the latest first.
-fn recent(list: &str, names: &[String]) -> Vec<PathBuf> {
+/// The files that a program with one of these names had open (None: any program), the latest first.
+fn recent(list: &str, names: Option<&[String]>) -> Vec<PathBuf> {
     let mut found: Vec<(String, PathBuf)> = Vec::new();
     for part in list.split("<bookmark ").skip(1) {
         let part = part.split("</bookmark>").next().unwrap_or(part);
@@ -79,7 +93,7 @@ fn recent(list: &str, names: &[String]) -> Vec<PathBuf> {
         let when = part.split("<bookmark:application ").skip(1).filter_map(|a| {
             let program = attribute(a, "exec").map(|e| e.trim_matches('\'').split(' ').next().unwrap_or("").rsplit('/').next().unwrap_or("").to_lowercase());
             let its = attribute(a, "name").map(|n| n.to_lowercase());
-            let mine = [its, program].into_iter().flatten().any(|n| names.contains(&n));
+            let mine = names.is_none_or(|names| [its, program].into_iter().flatten().any(|n| names.contains(&n)));
             mine.then(|| attribute(a, "modified").or_else(|| attribute(part, "modified")).unwrap_or_default())
         });
         // (such times are in order as text)
@@ -157,9 +171,9 @@ mod tests {
             entry("file:///a/other.txt", "Viewer", "view", "2024-03-01T00:00:00Z"),
             entry("https://example.org/", "Editor", "ed", "2024-03-01T00:00:00Z"),
             entry("file:///a/old%20one%26.txt", "Editor", "ed", "2024-04-01T00:00:00Z"));
-        assert_eq!(recent(&list, &["editor".into(), "ed".into()]), [PathBuf::from("/a/old one&.txt"), "/a/b&c%.txt".into()]);
+        assert_eq!(recent(&list, Some(&["editor".into(), "ed".into()])), [PathBuf::from("/a/old one&.txt"), "/a/b&c%.txt".into()]);
         for broken in ["<bookmark ", "<bookmark href=\"", "<bookmark href=\"file://%2\"><bookmark:application name=\"editor\"", "\u{e9}<bookmark hrefé=\"x"] {
-            assert!(recent(broken, &["editor".into()]).is_empty());
+            assert!(recent(broken, Some(&["editor".into()])).is_empty());
         }
     }
 }

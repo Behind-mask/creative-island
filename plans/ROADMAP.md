@@ -253,6 +253,7 @@ Phase 6, 25 Dec 2026: 06-01 built, and tried on a private Xfce screen: all twelv
 
 06-02 built, and tried on a private Xfce screen; the microphone only with a stand-in, and not on Windows yet.
 06-03 built, and tried on a private Xfce screen up to the question before each power action; not on Windows yet.
+06-05 built and tried on a private Xfce screen; not on Windows yet. Its search (`startmenu::rank`) is the start for PX-08.
 
 Phase 7, 25 Dec 2026: 07-01 to 07-04 built, and tried on a private Xfce screen; **not tried on Windows yet**, see
 [the checklist](07-desktop/WINDOWS-CHECKLIST.md). Release build: eight widgets with the notch 0.7 % CPU and 26 MB, Standby

@@ -69,6 +69,20 @@ pub fn ask(key: &str) -> Vec<Jump> {
     .unwrap_or_default()
 }
 
+/// The files that were used lately, the latest first: the shell keeps a shortcut to each.
+pub fn files() -> Vec<crate::startmenu::Recent> {
+    let Some(dir) = std::env::var_os("APPDATA").map(|d| Path::new(&d).join(r"Microsoft\Windows\Recent")) else { return Vec::new() };
+    let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|f| {
+        let path = f.path();
+        let link = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        // (a folder's shortcut has a name without an ending, and so have pages of the Settings)
+        let title = path.file_stem()?.to_string_lossy().into_owned();
+        (link && title.contains('.') && !title.contains("ms-")).then(|| Some((f.metadata().ok()?.modified().ok()?, title, path)))?
+    }).collect();
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    all.into_iter().take(super::FILES).map(|(_, title, file)| crate::startmenu::Recent { title, file }).collect()
+}
+
 /// Entries of the Start menu that give a program a name of its own: its file, and that name.
 type Entries = Vec<(String, String)>;
 

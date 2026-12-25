@@ -59,6 +59,7 @@ const M: Size = Size::Medium;
 const L: Size = Size::Large;
 
 pub const ALL: &[Module] = &[
+    Module { key: "start", title: "start", icon: Icon::Search, page: None, card: None },
     Module { key: "clock", title: "widget.clock", icon: Icon::Alarm, page: None, card: Some(Card::Widget("clock", M)) },
     Module { key: "music", title: "page.music", icon: Icon::Note, page: Some(PageId::Music), card: Some(Card::Widget("music", M)) },
     Module { key: "weather", title: "page.weather", icon: Icon::Cloud, page: Some(PageId::Weather), card: Some(Card::Widget("weather", M)) },
@@ -133,6 +134,7 @@ impl Module {
     /// What a click does where no card opens.
     pub fn tap(&self, cx: &Cx) -> Option<Action> {
         match self.key {
+            "start" => Some(Action::StartMenu),
             "mic" => cx.control.sound.state.mic.map(|muted| Action::Near(Step::Sound(sound::Do::MuteMic(!muted)))),
             "pomodoro" => Some(if cx.timer.timer.is_some() { Action::PauseTimer } else { Action::StartPomodoro }),
             _ => None,
@@ -223,6 +225,11 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
     };
     let percent = |v: f32| hundred(v).to_string();
     match m.key {
+        "start" => {
+            for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                ui.p.round_rect(MID - 11.0 + 12.0 * x as f32, MID - 11.0 + 12.0 * y as f32, 10.0, 10.0, 3.0, if x == y { a.control } else { th.text }, 1.0);
+            }
+        }
         "clock" => clock(ui, cx.time, MID),
         "music" => match &cx.media {
             Some(MediaInfo { art: Some(art), playing, .. }) => {
