@@ -459,7 +459,7 @@ fn real_genie_by_itself() {
     std::thread::sleep(Duration::from_millis(50));
     let t = Instant::now();
     f.g.minimise(o.id);
-    f.over();
+    assert_eq!(f.over(), [one(o.id, Way::In), one(o.id, Way::Out)], "its icon takes nothing in");
     assert!(shown() == 0 && t.elapsed() < Duration::from_millis(700), "after {:?}", t.elapsed());
     std::thread::sleep(Duration::from_millis(1500));
     assert!(o.iconic(), "it has gone in the end");

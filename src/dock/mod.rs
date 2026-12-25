@@ -86,6 +86,17 @@ const ROOMS: f32 = 24.0;
 /// most: the word that it is over may get lost.
 const CATCHES: f32 = 0.7;
 const FLIGHT: Duration = Duration::from_secs(3);
+/// An icon that is held down: how stiff the way there is, how much smaller it gets, and how much
+/// darker.
+const HOLDS: f32 = 55.0;
+const SHRINKS: f32 = 0.1;
+const DARKENS: f32 = 0.38;
+/// The push an icon gets when a window lands in it (it swells: as fast as this, in sizes of its
+/// own per second), and when one sets out from it (it ducks). It swings back from both.
+const TAKES: f32 = 5.0;
+const SENDS: f32 = -4.0;
+/// So much larger or smaller it is at most.
+const SWINGS: f32 = 0.15;
 /// So long the pointer is on something until a click there is expected.
 const AIMS: Duration = Duration::from_millis(70);
 /// How long the pointer rests at the screen's edge until a hidden Dock comes.
@@ -224,6 +235,24 @@ impl Glide {
         }
         true
     }
+
+    /// The same, but it goes a little too far and swings back.
+    fn swing(&mut self, to: f32, dt: f32) -> bool {
+        if (self.at, self.speed) == (to, 0.0) {
+            return false;
+        }
+        // (how fast it swings, and how soon that ends)
+        const FAST: f32 = 21.0;
+        const SOON: f32 = 11.0;
+        let (d, e, (sin, cos)) = (self.at - to, (-SOON * dt).exp(), (FAST * dt).sin_cos());
+        let b = (self.speed + SOON * d) / FAST;
+        self.at = to + e * (d * cos + b * sin);
+        self.speed = e * ((b * FAST - SOON * d) * cos - (d * FAST + SOON * b) * sin);
+        if (self.at - to).abs() < 0.002 && self.speed.abs() < 0.05 {
+            *self = Glide { at: to, speed: 0.0 };
+        }
+        true
+    }
 }
 
 /// One icon.
@@ -244,11 +273,15 @@ struct Entry {
     starts: bool,
     since: Option<Instant>,
     lift: f32,
+    /// How far it is pressed down (1: all the way); and how much larger it is just now, after a
+    /// window came or went.
+    held: Glide,
+    swell: Glide,
 }
 
 impl Entry {
     fn new(program: Program, windows: usize, front: bool) -> Entry {
-        Entry { program, members: Vec::new(), windows, front, room: Glide::default(), shift: Glide::default(), going: false, pinned: false, starts: false, since: None, lift: 0.0 }
+        Entry { program, members: Vec::new(), windows, front, room: Glide::default(), shift: Glide::default(), going: false, pinned: false, starts: false, since: None, lift: 0.0, held: Glide::default(), swell: Glide::default() }
     }
 
     fn is_folder(&self) -> bool {
@@ -281,6 +314,11 @@ impl Entry {
         let all = |f: fn(&Program) -> &str, between: &str| self.members.iter().map(f).collect::<Vec<_>>().join(between);
         self.program.name = all(|p| &p.name, ", ");
         self.program.key = GROUP.to_string() + &all(|p| &p.key, &BETWEEN.to_string());
+    }
+
+    /// So much larger than its place it is drawn.
+    fn swelled(&self) -> f32 {
+        (1.0 + self.swell.at.clamp(-SWINGS, SWINGS)) * (1.0 - SHRINKS * self.held.at)
     }
 
     fn has(&self, key: &str) -> bool {
@@ -317,10 +355,12 @@ pub struct Dock {
     /// 0: it is there, 1: gone.
     away: Glide,
     /// The windows that fly now and which way, the last to set out at the end; when that was told;
-    /// and the program whose icon here one of them flies into, or out of.
+    /// and those that fly into an icon here, or out of it, with the program it belongs to.
     flights: Vec<(u64, Way)>,
     told: Option<Instant>,
-    flight: Option<String>,
+    here: Vec<(u64, Way, String)>,
+    /// Windows doesn't animate: nothing swings.
+    still: bool,
     /// What a click would do with a window now, and since when.
     aims: Option<(Do, Instant)>,
     /// Something covers its place, or a program fills the screen.
@@ -1083,6 +1123,11 @@ impl Dock {
         self.panel().is_some_and(|p| Dock::cross(self.card(p, i)).contains(x, y))
     }
 
+    /// Whether someone wants as little movement as possible.
+    pub fn set_still(&mut self, on: bool) {
+        self.still = on;
+    }
+
     pub fn press(&mut self) {
         self.rests = None;
         (self.dragged, self.onto, self.joins) = (None, None, false); // (a release may have been lost)
@@ -1269,6 +1314,14 @@ impl Dock {
             moving |= e.room.step(if e.going { 0.0 } else { 1.0 }, ROOMS, 0.004, dt);
             moving |= e.shift.step(0.0, ROOMS, 0.2, dt);
         }
+        // (only as long as the pointer is still on it: else letting go does nothing)
+        let down = self.pressed.as_ref().filter(|_| self.dragged.is_none()).map(|(k, _)| k.clone());
+        let down = down.filter(|k| self.pointer.is_some_and(|(x, y)| self.key_at(x, y).as_ref() == Some(k)));
+        for e in &mut self.entries {
+            let on = down.as_ref() == Some(&e.program.key);
+            moving |= if on || self.still { e.held.step(on as u8 as f32, HOLDS, 0.01, dt) } else { e.held.swing(0.0, dt) };
+            moving |= e.swell.swing(0.0, dt);
+        }
         for e in &mut self.entries {
             if !e.starts && e.since.is_none() {
                 continue;
@@ -1317,20 +1370,40 @@ impl Dock {
         Step { redraw, visible, wake: if moving { Some(now + FRAME) } else { [ends, look, joins, aims, flies].into_iter().flatten().min() } }
     }
 
-    /// All windows that fly now, the last to set out at the end. `here`: this one flies into its
-    /// icon on this Dock, or out of it: the Dock is there for that, and a moment longer.
-    pub fn flies(&mut self, all: &[(u64, Way)], here: Option<u64>, now: Instant) {
+    /// All windows that fly now, the last to set out at the end. `here`: these of them fly into
+    /// their icons on this Dock, or out of them: the Dock is there for that, and a moment longer.
+    pub fn flies(&mut self, all: &[(u64, Way)], here: &[u64], now: Instant) {
         (self.flights, self.told) = (all.to_vec(), (!all.is_empty()).then_some(now));
-        let Some(id) = here else {
-            if self.flight.take().is_some() && self.pointer.is_none() {
-                (self.called, self.left) = (true, Some(now));
+        let was = std::mem::take(&mut self.here);
+        let before = |id: u64| was.iter().find(|(i, ..)| *i == id);
+        for id in here {
+            let Some((_, way)) = all.iter().find(|(i, _)| i == id) else { continue };
+            // (one whose window or icon has gone meanwhile still flies there)
+            let key = before(*id).map(|(.., k)| k.clone()).or_else(|| {
+                let k = &self.state.windows.iter().find(|w| w.id == *id)?.program;
+                self.entries.iter().any(|e| e.has(k)).then(|| k.clone())
+            });
+            if let Some(k) = key {
+                if before(*id).is_none() && *way == Way::Out {
+                    self.nudge(&k, SENDS);
+                }
+                self.here.push((*id, *way, k));
             }
-            return;
-        };
-        // (one whose window or icon has gone meanwhile still flies there)
-        let program = self.state.windows.iter().find(|w| w.id == id).map(|w| w.program.clone());
-        if let Some(k) = program.filter(|k| self.entries.iter().any(|e| e.has(k))) {
-            self.flight = Some(k);
+        }
+        for (id, way, k) in &was {
+            if *way == Way::In && !self.here.iter().any(|(i, ..)| i == id) {
+                self.nudge(k, TAKES);
+            }
+        }
+        if self.here.is_empty() && !was.is_empty() && self.pointer.is_none() {
+            (self.called, self.left) = (true, Some(now));
+        }
+    }
+
+    /// Something happens to the icon of this program: it swings.
+    fn nudge(&mut self, key: &str, speed: f32) {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.has(key)).filter(|_| !self.still) {
+            e.swell.speed = speed; // (several at once are not more than one)
         }
     }
 
@@ -1338,10 +1411,12 @@ impl Dock {
     fn catch(&mut self, now: Instant) -> Option<Instant> {
         let until = self.told? + FLIGHT;
         if now >= until {
-            self.flies(&[], None, now);
+            // (nobody knows what became of them: no icon swings for that)
+            self.here.iter_mut().for_each(|(_, way, _)| *way = Way::Out);
+            self.flies(&[], &[], now);
             return None;
         }
-        let key = self.flight.as_ref()?;
+        let (.., key) = self.here.last()?;
         // (not while icons are large somewhere else: they would jump)
         if let Some(i) = self.entries.iter().position(|e| e.has(key)).filter(|_| self.pointer.is_none() && self.grown.at < 0.02) {
             self.along = spots(&self.rooms(), None).0[i].x;
@@ -1412,7 +1487,10 @@ impl Dock {
         let into = self.target();
         for (e, s) in self.entries.iter().zip(&icons).filter(|(_, s)| s.size > 1.0) {
             let held = self.dragged.is_some() && self.pressed.as_ref().is_some_and(|(k, _)| *k == e.program.key);
-            let r = on(s.x - s.size / 2.0, foot - s.size - if held { 5.0 } else { e.lift }, s.size, s.size);
+            // (it stands on its foot, but is pressed down around its middle)
+            let (size, up) = (s.size * e.swelled(), s.size * SHRINKS / 2.0 * e.held.at + if held { 5.0 } else { e.lift });
+            let r = on(s.x - size / 2.0, foot - size - up, size, size);
+            let dark = DARKENS * e.held.at.clamp(0.0, 1.0);
             let seen = e.room.at.clamp(0.0, 1.0);
             let takes = match &into {
                 Some(Target::Program(k)) => *k == e.program.key,
@@ -1427,13 +1505,18 @@ impl Dock {
                 _ if e.is_folder() => self.draw_small(p, th, r, seen, self.background.as_deref().unwrap_or_default(), 4),
                 _ if e.is_bin() => draw_bin(p, th, r, seen),
                 _ if e.is_group() => self.draw_small(p, th, r, seen, &e.members, e.members.len()),
-                Some(art) => p.sticker(art.at(s.size * p.scale), r.x, r.y, s.size, seen),
+                Some(art) if dark > 0.0 => p.sticker(&darker(art.at(size * p.scale), dark), r.x, r.y, size, seen),
+                Some(art) => p.sticker(art.at(size * p.scale), r.x, r.y, size, seen),
                 None => {
-                    p.round_rect(r.x, r.y, s.size, s.size, s.size * 0.24, th.control, seen);
+                    p.round_rect(r.x, r.y, size, size, size * 0.24, th.control, seen);
                     let first: String = e.program.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                    let size = s.size * 0.36;
-                    p.text(&first, r.x + s.size / 2.0, r.y + s.size / 2.0 - size * 0.8, size, true, th.text, seen, None, crate::draw::Align::Center);
+                    let high = size * 0.36;
+                    p.text(&first, r.x + size / 2.0, r.y + size / 2.0 - high * 0.8, high, true, th.text, seen, None, crate::draw::Align::Center);
                 }
+            }
+            // (the others have a plate)
+            if dark > 0.0 && (e.is_fixed() || e.is_group() || self.icon_of(&e.program).is_none()) {
+                p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, (0.0, 0.0, 0.0), dark * seen);
             }
             // a dot for each window, up to three; bright for the program in use
             let n = e.windows.min(3);
@@ -1449,7 +1532,8 @@ impl Dock {
             at = Rect::new(x, y, (at.x + at.w).max(r.x + r.w) - x, (at.y + at.h).max(r.y + r.h) - y);
         };
         for s in &icons {
-            also(on(s.x - s.size / 2.0 - 1.0, foot - s.size - HOP.0 - 1.0, s.size + 2.0, s.size + HOP.0 + 2.0));
+            let (side, up) = (s.size * SWINGS / 2.0 + 1.0, s.size * SWINGS + HOP.0 + 1.0);
+            also(on(s.x - s.size / 2.0 - side, foot - s.size - up, s.size + 2.0 * side, s.size + up + 1.0));
         }
         // (what is written is as large as elsewhere on the screen, whatever the Dock's size)
         let z = self.zoom;
@@ -1590,6 +1674,15 @@ fn scaled(r: Rect, k: f32) -> Rect {
     Rect::new(r.x * k, r.y * k, r.w * k, r.h * k)
 }
 
+/// The same picture, but so much darker.
+fn darker(art: &Pixmap, by: f32) -> Pixmap {
+    let (mut pm, k) = (art.clone(), ((1.0 - by) * 256.0) as u32);
+    for p in pm.data_mut().as_chunks_mut::<4>().0 {
+        *p = [(p[0] as u32 * k >> 8) as u8, (p[1] as u32 * k >> 8) as u8, (p[2] as u32 * k >> 8) as u8, p[3]];
+    }
+    pm
+}
+
 fn draw_bin(p: &mut Painter, th: &Theme, r: Rect, a: f32) {
     p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, th.control, a);
     // on a square of 16
@@ -1724,7 +1817,7 @@ mod tests {
             r.d.set_place(Edge::Bottom, 1.0, hide, (1280.0, 800.0), SCREEN);
             r.d.covered_at(SCREEN, SCREEN);
             assert!(!r.ms(600).visible);
-            r.d.flies(&[(2, Way::In)], Some(2), r.t);
+            r.d.flies(&[(2, Way::In)], &[2], r.t);
             assert!(r.d.step(r.t).visible, "at once");
             r.ms(200);
             assert!(r.d.away.at < 0.1, "it is there before the window is");
@@ -1734,7 +1827,7 @@ mod tests {
             assert!((all[1].x - r.d.size().0 / 2.0).abs() < 0.5 && (all[0].size - all[2].size).abs() < 0.5, "and stays in its place");
             // (however long that takes)
             assert!(r.ms(1500).visible && !r.d.click_areas().is_empty());
-            r.d.flies(&[], None, r.t);
+            r.d.flies(&[], &[], r.t);
             let s = r.ms(300);
             assert!(s.visible && s.wake.is_some() && r.d.grown.at < 0.02, "a moment longer, and calm again");
             let s = r.ms(700);
@@ -1749,35 +1842,35 @@ mod tests {
         r.d.covered_at(SCREEN, SCREEN);
         r.d.set_full(true);
         r.ms(600);
-        r.d.flies(&[(2, Way::In)], Some(2), r.t);
+        r.d.flies(&[(2, Way::In)], &[2], r.t);
         assert!(!r.ms(300).visible);
-        r.d.flies(&[], None, r.t);
+        r.d.flies(&[], &[], r.t);
         assert!(!r.ms(300).visible);
         r.d.set_full(false);
         r.ms(1000);
         // a window without an icon here, and one that flies to another Dock
-        for here in [Some(77), None] {
+        for here in [&[77][..], &[]] {
             r.d.flies(&[(77, Way::In)], here, r.t);
             assert!(!r.ms(300).visible);
-            r.d.flies(&[], None, r.t);
+            r.d.flies(&[], &[], r.t);
             assert!(!r.ms(300).visible);
         }
         // nobody says that it is over
-        r.d.flies(&[(1, Way::In)], Some(1), r.t);
+        r.d.flies(&[(1, Way::In)], &[1], r.t);
         assert!(r.ms(2000).visible && !r.ms(3000).visible && r.ms(100).wake.is_none());
         assert!(r.d.flights.is_empty(), "and a click is an ordinary one again");
         // told again, as when it turns around, it has as long as at first
-        r.d.flies(&[(1, Way::In)], Some(1), r.t);
+        r.d.flies(&[(1, Way::In)], &[1], r.t);
         r.ms(2000);
-        r.d.flies(&[(1, Way::Out)], Some(1), r.t);
+        r.d.flies(&[(1, Way::Out)], &[1], r.t);
         assert!(r.ms(2000).visible && !r.ms(2000).visible);
         // it is there anyway: then it stays, and with the pointer on it nothing changes
         r.d.covered_at(Area { x: 0, y: 700, ..SCREEN }, SCREEN);
         r.ms(600);
-        r.d.flies(&[(1, Way::In)], Some(1), r.t);
+        r.d.flies(&[(1, Way::In)], &[1], r.t);
         r.point(0);
         let with = r.d.all().0;
-        r.d.flies(&[], None, r.t);
+        r.d.flies(&[], &[], r.t);
         assert_eq!(r.d.all().0, with);
         r.d.set_pointer(None, r.t);
         assert!((0..100).all(|_| r.ms(20).visible));
@@ -1790,14 +1883,14 @@ mod tests {
         let mut r = Run::new(three());
         r.d.covered_at(SCREEN, SCREEN);
         r.ms(600);
-        r.d.flies(&[(2, Way::In)], Some(2), r.t);
+        r.d.flies(&[(2, Way::In)], &[2], r.t);
         let mut seen = Vec::new();
         for i in 0..250 {
             match i {
                 8 => r.d.set(state(vec![win(1, "a", false), win(3, "c", true), win(4, "c", false)], Some(1))),
                 // (told again meanwhile)
-                60 => r.d.flies(&[(2, Way::In), (9, Way::In)], Some(2), r.t),
-                120 => r.d.flies(&[], None, r.t),
+                60 => r.d.flies(&[(2, Way::In), (9, Way::In)], &[2], r.t),
+                120 => r.d.flies(&[], &[], r.t),
                 _ => {}
             }
             r.ms(10);
@@ -1806,6 +1899,113 @@ mod tests {
         assert_eq!(keys(&r), ["c", "a"]);
         assert!(seen[40..165].iter().all(|a| *a == 0.0), "it is there all the time, and a moment longer: {seen:?}");
         assert!(seen[165..].windows(2).all(|p| p[1] >= p[0]) && seen[249] == 1.0, "then it goes, once");
+    }
+
+    /// An icon goes down when it is pressed, and springs back when it is let go, or left.
+    #[test]
+    fn an_icon_feels_a_press() {
+        let mut r = Run::new(three());
+        r.ms(300);
+        let (b, a) = (middle(&r, 1.0), middle(&r, 2.0));
+        r.d.set_pointer(Some(b), r.t);
+        r.ms(400);
+        let held = |r: &Run| r.d.entries.iter().map(|e| e.held.at).collect::<Vec<_>>();
+        assert_eq!(held(&r), [0.0; 3]);
+        r.d.press();
+        r.ms(70);
+        assert!(r.d.entries[1].held.at > 0.8, "a short click is seen, too");
+        r.ms(300);
+        assert_eq!(held(&r), [0.0, 1.0, 0.0]);
+        assert!((r.d.entries[1].swelled() - 0.9).abs() < 0.001);
+        assert_eq!(r.ms(300).wake.filter(|w| *w <= r.t + FRAME), None, "nothing moves while it is held");
+        // off it, letting go does nothing: it says so
+        r.d.set_pointer(Some((b.0, b.1 - 300.0)), r.t);
+        r.ms(600);
+        assert_eq!(held(&r), [0.0; 3]);
+        r.d.set_pointer(Some(b), r.t);
+        r.ms(400);
+        r.d.release();
+        let seen: Vec<f32> = (0..60).map(|_| { r.ms(10); r.d.entries[1].swelled() }).collect();
+        assert!(seen.iter().any(|s| *s > 1.005) && seen.iter().all(|s| *s < 1.05), "a little too far: {seen:?}");
+        assert_eq!(seen[59], 1.0);
+        // one that is dragged is lifted, not pressed
+        r.d.set_pointer(Some(a), r.t);
+        r.d.press();
+        r.ms(200);
+        r.d.set_pointer(Some((a.0 - 20.0, a.1)), r.t);
+        r.ms(600);
+        assert!(r.d.dragged.is_some() && held(&r) == [0.0; 3]);
+    }
+
+    /// Its icon ducks when a window sets out, and swells when one lands; then it is as before.
+    #[test]
+    fn an_icon_sends_and_takes() {
+        let run = |r: &mut Run| (0..80).map(|_| { r.ms(10); r.d.entries[1].swell.at }).collect::<Vec<f32>>();
+        let ends = |v: &[f32]| (v.iter().copied().fold(0.0, f32::min), v.iter().copied().fold(0.0, f32::max));
+        let mut r = Run::new(three());
+        r.ms(300);
+        r.d.flies(&[(2, Way::Out)], &[2], r.t);
+        let v = run(&mut r);
+        let (low, high) = ends(&v);
+        assert!((-SWINGS..-0.08).contains(&low) && (0.01..0.05).contains(&high), "{low} {high}");
+        assert!(v.iter().position(|a| *a == low) < v.iter().position(|a| *a == high) && v[79] == 0.0);
+        // there is nothing to take when it is out
+        r.d.flies(&[], &[], r.t);
+        assert_eq!(ends(&run(&mut r)), (0.0, 0.0));
+        // on the way in nothing swings until it is there, also when another one still flies
+        r.d.flies(&[(2, Way::In), (3, Way::In)], &[2, 3], r.t);
+        assert_eq!(ends(&run(&mut r)), (0.0, 0.0));
+        r.d.flies(&[(3, Way::In)], &[3], r.t);
+        let (low, high) = ends(&run(&mut r));
+        assert!((0.1..SWINGS).contains(&high) && (-0.06..-0.01).contains(&low), "{low} {high}");
+        assert_eq!(r.d.entries[0].swell, Glide::default());
+        // one that turned around is not taken
+        r.d.flies(&[(2, Way::In)], &[2], r.t);
+        r.d.flies(&[(2, Way::Out)], &[2], r.t);
+        r.d.flies(&[], &[], r.t);
+        assert_eq!(ends(&run(&mut r)), (0.0, 0.0));
+        // when nobody tells what became of it, nothing swings
+        r.d.flies(&[(2, Way::In)], &[2], r.t);
+        r.ms(FLIGHT.as_millis() as u64);
+        assert_eq!(ends(&run(&mut r)), (0.0, 0.0));
+        assert!(r.d.here.is_empty() && r.ms(1000).wake.is_none());
+    }
+
+    /// Who wants no movement sees that an icon is held, and nothing swings.
+    #[test]
+    fn nothing_swings_when_it_is_to_be_still() {
+        let mut r = Run::new(three());
+        r.d.set_still(true);
+        r.point(1);
+        r.ms(400);
+        r.d.press();
+        r.ms(300);
+        assert_eq!(r.d.entries[1].held.at, 1.0);
+        r.d.release();
+        for _ in 0..40 {
+            r.ms(10);
+            assert!(r.d.entries[1].held.at >= 0.0);
+        }
+        r.d.flies(&[(2, Way::In)], &[2], r.t);
+        r.d.flies(&[], &[], r.t);
+        assert_eq!(r.d.entries[1].swell, Glide::default());
+    }
+
+    /// It is the same however often one looks, and never flies off.
+    #[test]
+    fn swings_alike_at_every_rate() {
+        let at = |n: u32| { let mut g = Glide { at: 0.0, speed: TAKES }; (0..n).for_each(|_| { g.swing(0.0, 0.1 / n as f32); }); g.at };
+        assert!((at(2) - at(24)).abs() < 0.001, "{} {}", at(2), at(24));
+        let mut g = Glide { at: 0.0, speed: TAKES };
+        let n = (0..200).take_while(|_| g.swing(0.0, 0.05)).count();
+        assert!(n < 20 && g == Glide::default());
+    }
+
+    #[test]
+    fn darker_keeps_its_shape() {
+        let mut pm = Pixmap::new(2, 1).unwrap();
+        pm.data_mut().copy_from_slice(&[200, 100, 50, 255, 0, 0, 0, 0]);
+        assert_eq!(darker(&pm, 0.5).data(), [100, 50, 25, 255, 0, 0, 0, 0]);
     }
 
     /// A click on a window that is on its way turns it around: the system still says what it was.
@@ -1825,25 +2025,25 @@ mod tests {
         let icon = |r: &Run, i: f32| middle(r, i);
         let (b, a) = (icon(&r, 1.0), icon(&r, 2.0));
         assert_eq!(click(&mut r, b), window(Do::Show(2)));
-        r.d.flies(&[(2, Way::Out)], Some(2), r.t);
+        r.d.flies(&[(2, Way::Out)], &[2], r.t);
         assert_eq!(click(&mut r, b), window(Do::Minimise(2)), "it counts as put away until it is there");
         assert_eq!(r.d.expects(r.t).or(r.d.next()), Some(Do::Minimise(2)));
-        r.d.flies(&[(2, Way::In)], Some(2), r.t);
+        r.d.flies(&[(2, Way::In)], &[2], r.t);
         assert_eq!(click(&mut r, b), window(Do::Show(2)));
         // it has just set out, and still counts as the one in front; also on a Dock of another screen
-        r.d.flies(&[(2, Way::In), (1, Way::In)], None, r.t);
+        r.d.flies(&[(2, Way::In), (1, Way::In)], &[], r.t);
         assert_eq!(click(&mut r, a), window(Do::Show(1)));
         // over: an ordinary click again
-        r.d.flies(&[], None, r.t);
+        r.d.flies(&[], &[], r.t);
         assert_eq!([click(&mut r, b), click(&mut r, a)], [window(Do::Show(2)), window(Do::Minimise(1))]);
         // of several windows the one that flies is meant, on the icon and among the pictures above it
-        r.d.flies(&[(3, Way::Out)], Some(3), r.t);
+        r.d.flies(&[(3, Way::Out)], &[3], r.t);
         let c = icon(&r, 0.0);
         assert_eq!(click(&mut r, c), window(Do::Minimise(3)));
         let mut r = Run::new(s());
         r.d.set_previews(true, 1280.0);
         for (i, what) in [(0, Do::Minimise(3)), (1, Do::Show(4))] {
-            r.d.flies(&[(3, Way::Out)], Some(3), r.t);
+            r.d.flies(&[(3, Way::Out)], &[3], r.t);
             r.point(1);
             r.ms(500);
             r.point(0);
@@ -1856,7 +2056,7 @@ mod tests {
         let mut r = Run::new(s());
         r.d.set_pins(&["group:b|x".to_string()], &[program("b"), program("x")]);
         r.ms(600);
-        r.d.flies(&[(2, Way::Out)], Some(2), r.t);
+        r.d.flies(&[(2, Way::Out)], &[2], r.t);
         let g = icon(&r, 0.0);
         assert_eq!(click(&mut r, g), None);
         r.ms(200);
@@ -2778,6 +2978,36 @@ mod tests {
                 let mut back = fill(pw, ph, 0.0);
                 back.draw_pixmap(0, 0, pm.as_ref(), &Default::default(), Default::default(), None);
                 image::save_buffer(dir.join(format!("dock-{name}-{what}.png")), back.data(), pw, ph, image::ColorType::Rgba8).unwrap();
+            }
+            // how an icon takes a press, a window that lands and one that sets out: a picture each 40 ms
+            for what in ["press", "takes", "sends"] {
+                let mut r = Run::new(state(vec![win(1, "b", false), win(2, "a", false)], Some(1)));
+                let icons = s.programs.iter().filter(|p| p.icon.is_some()).take(2).map(|p| p.icon.clone());
+                r.d.entries.iter_mut().zip(icons).for_each(|(e, i)| e.program.icon = i);
+                r.ms(600);
+                let p = middle(&r, 1.0);
+                r.d.set_pointer(Some(p), r.t);
+                r.ms(400);
+                let (w, h) = ((r.d.window_size().0 * 1.5) as u32, (r.d.window_size().1 * 1.5) as u32);
+                let part = 260;
+                let mut back = Pixmap::new(part * 12, h).unwrap();
+                back.fill(tiny_skia::Color::from_rgba8(90, 130, 170, 255));
+                for i in 0..12 {
+                    match (what, i) {
+                        ("press", 1) => r.d.press(),
+                        ("press", 5) => { r.d.release(); }
+                        ("takes", 0) => r.d.flies(&[(1, Way::In)], &[1], r.t),
+                        ("takes", 1) => r.d.flies(&[], &[], r.t),
+                        ("sends", 1) => r.d.flies(&[(1, Way::Out)], &[1], r.t),
+                        _ => {}
+                    }
+                    let mut pm = Pixmap::new(w, h).unwrap();
+                    r.d.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut text), &th, true);
+                    let one = pm.clone_rect(tiny_skia::IntRect::from_xywh((w - part) as i32 / 2, 0, part, h).unwrap()).unwrap();
+                    back.draw_pixmap((i * part) as i32, 0, one.as_ref(), &Default::default(), Default::default(), None);
+                    r.ms(40);
+                }
+                image::save_buffer(dir.join(format!("dock-{name}-{what}.png")), back.data(), back.width(), back.height(), image::ColorType::Rgba8).unwrap();
             }
             // a group: closed, open, and an icon held over another one
             for what in ["group", "group-open", "group-join"] {
