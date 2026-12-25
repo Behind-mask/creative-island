@@ -3422,10 +3422,10 @@ fn a_task_for_a_day_of_the_calendar() {
     r.open();
     r.i.go(PageId::Calendar);
     r.ms(400);
-    assert_eq!(r.i.wants_month(), crate::days::from_key("2026-09-01"));
+    assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-09-01"));
     r.press("Next month");
     r.ms(50);
-    assert_eq!(r.i.wants_month(), crate::days::from_key("2026-10-01"));
+    assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-10-01"));
     r.press("2026-10-14");
     r.ms(50);
     r.press("Task");
@@ -3437,7 +3437,7 @@ fn a_task_for_a_day_of_the_calendar() {
     assert_eq!((crate::days::key(crate::days::date(due)), crate::days::minute(due)), ("2026-10-14".into(), 540));
     r.i.go(PageId::Calendar);
     r.ms(400);
-    assert_eq!(r.i.wants_month(), crate::days::from_key("2026-09-01"), "today again");
+    assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-09-01"), "today again");
     r.i.arrange_pages(&[], &["tasks".into()], "");
     r.ms(50);
     assert!(r.i.hits.iter().all(|h| h.label != "Task"), "no place to write it");

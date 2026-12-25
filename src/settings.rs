@@ -88,6 +88,14 @@ pub struct Settings {
     pub dock_pins: Vec<String>,
     /// ... with a folder of those that run without a window (Windows).
     pub dock_background: bool,
+    /// Show the widgets on the desktop. (Which there are, and where, is in the data folder.)
+    pub widgets: bool,
+    /// They look like glass, with the wallpaper behind them.
+    pub widgets_glass: bool,
+    /// Stage Manager: one program at a time has the main screen.
+    pub stage: bool,
+    /// How the words of a song look in Standby: "kinetic", "poster" or "stacked".
+    pub standby_lyrics: String,
     /// Hide the pill while a program is full screen.
     pub hide_in_fullscreen: bool,
     /// Play a sound when the timer ends.
@@ -215,6 +223,10 @@ impl Default for Settings {
             dock_previews: true,
             dock_pins: Vec::new(),
             dock_background: false,
+            widgets: false,
+            widgets_glass: true,
+            stage: false,
+            standby_lyrics: "kinetic".into(),
             hide_in_fullscreen: true,
             timer_sound: true,
             open_on: "hover".into(),

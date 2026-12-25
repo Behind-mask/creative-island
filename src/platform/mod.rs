@@ -4,6 +4,7 @@
 //!
 //! Each module has the same functions: `event_loop_options`, `window_attributes`,
 //! `show`, `prepare_window`, `set_click_areas`, `set_geometry`, `reserved_top`, `cursor_position`,
+//! `button_held`, `screen_name`, `keep_on_desktop` (the widgets stay above the wallpaper and below all else),
 //! `fullscreen_app`, `urgent`, `watch_theme`, `give_memory_back`, `take_keyboard`, `has_keyboard`, `release_keyboard` (the window never takes the keyboard by
 //! itself; giving it back only does something while we still have it) and a
 //! `Presenter` that puts a premultiplied RGBA picture on the window. `watch_level_popup`,

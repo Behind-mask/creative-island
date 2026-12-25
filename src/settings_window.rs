@@ -45,6 +45,8 @@ pub enum Section {
     General,
     Appearance,
     Dock,
+    Widgets,
+    Desktop,
     Pages,
     Shortcuts,
     Music,
@@ -58,8 +60,8 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 13] = [
-        Section::General, Section::Appearance, Section::Dock, Section::Pages, Section::Shortcuts, Section::Music, Section::Timer,
+    const ALL: [Section; 15] = [
+        Section::General, Section::Appearance, Section::Dock, Section::Widgets, Section::Desktop, Section::Pages, Section::Shortcuts, Section::Music, Section::Timer,
         Section::Reminders, Section::Prayer, Section::Calendar, Section::Ask, Section::Shelf, Section::About,
     ];
 
@@ -68,6 +70,8 @@ impl Section {
             Section::General => ("settings.general", Icon::Gear),
             Section::Appearance => ("settings.appearance", Icon::Sun),
             Section::Dock => ("dock", Icon::Computer),
+            Section::Widgets => ("widgets", Icon::Alarm),
+            Section::Desktop => ("settings.desktop", Icon::Screen),
             Section::Pages => ("settings.pages", Icon::Folder),
             Section::Shortcuts => ("settings.shortcuts", Icon::Sliders),
             Section::Music => ("settings.music", Icon::Note),
@@ -90,6 +94,8 @@ pub struct Shown<'a> {
     pub pages: Vec<PageId>,
     pub autostart: bool,
     pub pinned: bool,
+    /// Those that are on the desktop.
+    pub widgets: Vec<crate::widgets::Row>,
     /// A prayer sound is playing.
     pub sounding: bool,
     /// How reading the calendars went.
@@ -111,6 +117,9 @@ pub enum Ask {
     /// Icons come from someone's own folder: show it.
     IconFolder,
     ReadCalendars,
+    Widget(crate::widgets::Ask),
+    /// Standby or the teleprompter.
+    Open(crate::model::Command),
     ChooseSound,
     /// Play the prayer sound, or stop it.
     TrySound,
@@ -411,6 +420,7 @@ impl SettingsWindow {
             Section::General => general(&mut rows, shown),
             Section::Appearance => appearance(&mut rows, shown),
             Section::Dock => dock(&mut rows, shown),
+            Section::Widgets => widgets(&mut rows, shown),
             Section::Pages => self.pages(&mut rows, shown),
             Section::Shortcuts => self.shortcuts(&mut rows, shown),
             Section::Music => {
@@ -432,6 +442,7 @@ impl SettingsWindow {
                 let text = if low == 0 { t("never").into() } else { tf("percent", &[("n", &low.to_string())]) };
                 rows.number("option.battery_low", low as f64, text, &PERCENT, |v| Act::BatteryLow(v as u8));
             }
+            Section::Desktop => desktop(&mut rows, shown),
             Section::Timer => timer(&mut rows, shown),
             Section::Reminders => reminders(&mut rows, shown),
             Section::Prayer => prayer(&mut rows, shown),
@@ -448,8 +459,10 @@ impl SettingsWindow {
         }
 
         ui.p.round_rect(0.0, 0.0, SIDE, size.1, 0.0, th.bg_top, 1.0);
+        // (closer together where the window is low)
+        let line = ((size.1 - 2.0 * (EDGE - 8.0)) / Section::ALL.len() as f32).clamp(28.0, 38.0);
         for (i, s) in Section::ALL.into_iter().enumerate() {
-            let r = Rect::new(10.0, EDGE - 8.0 + 38.0 * i as f32, SIDE - 20.0, 34.0);
+            let r = Rect::new(10.0, EDGE - 8.0 + line * i as f32, SIDE - 20.0, line - 4.0);
             let on = s == self.section;
             if on || ui.pointer.is_some_and(|(x, y)| r.contains(x, y)) {
                 ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control, if on { 1.0 } else { 0.5 });
@@ -792,6 +805,63 @@ fn dock(rows: &mut Rows, shown: &Shown) {
     }
 }
 
+fn widgets(rows: &mut Rows, shown: &Shown) {
+    use crate::widgets::{Ask as Do, KINDS};
+    rows.switch("widgets", Some("widgets.hint"), shown.settings.widgets, Act::Flip(|s| &mut s.widgets));
+    rows.switch("dock.glass", Some("option.widgets_glass_hint"), shown.settings.widgets_glass, Act::Flip(|s| &mut s.widgets_glass));
+    let small = |rows: &mut Rows, title: &str, hint: Option<&str>, buttons: &[(&str, Do)]| {
+        let wide: Vec<f32> = buttons.iter().map(|(l, _)| rows.ui.p.text_width(t(l), 9.5, true) + 28.0).collect();
+        let all = wide.iter().sum::<f32>() + 8.0 * (wide.len() - 1) as f32;
+        let (right, cy) = rows.row(title, hint, None, all);
+        let mut x = right - all;
+        for ((label, what), w) in buttons.iter().zip(wide) {
+            rows.ui.button(Rect::new(x, cy - 14.0, w, 28.0), t(label), Act::Ask(Ask::Widget(*what)));
+            x += w + 8.0;
+        }
+    };
+    rows.heading(t("widgets.new"));
+    for k in KINDS {
+        small(rows, t(k.title), None, &[("calendar.add", Do::Add(k.key))]);
+    }
+    if shown.widgets.is_empty() {
+        return;
+    }
+    rows.heading(t("widgets.there"));
+    for w in &shown.widgets {
+        let mut hint = t(w.size.label()).to_string();
+        if let Some(n) = w.screen {
+            hint = format!("{hint} · {}", tf("widgets.screen", &[("n", &n.to_string())]));
+        }
+        let remove = ("calendar.remove", Do::Remove(w.id));
+        if w.gone {
+            small(rows, t(w.title), Some(t("widgets.gone")), &[("widgets.bring", Do::Bring(w.id)), remove]);
+        } else {
+            small(rows, t(w.title), Some(&hint), &[remove]);
+        }
+    }
+}
+
+fn desktop(rows: &mut Rows, shown: &Shown) {
+    use crate::model::Command;
+    let s = shown.settings;
+    rows.switch("stage", Some("stage.hint"), s.stage, Act::Flip(|s| &mut s.stage));
+    let open = |rows: &mut Rows, title: &str, hint: &str, what: Command| {
+        let w = rows.ui.p.text_width(t("notify.open"), 9.5, true) + 28.0;
+        let (right, cy) = rows.row(t(title), Some(t(hint)), None, w);
+        rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), t("notify.open"), Act::Ask(Ask::Open(what)));
+    };
+    rows.heading(t("standby"));
+    open(rows, "standby", "standby.hint", Command::Standby);
+    let style = crate::standby::Style::KEYS.iter().position(|k| *k == s.standby_lyrics).unwrap_or(0);
+    rows.choice("standby.lyrics", &[
+        ("standby.kinetic", Act::Change(|s| s.standby_lyrics = "kinetic".into())),
+        ("standby.poster", Act::Change(|s| s.standby_lyrics = "poster".into())),
+        ("standby.stacked", Act::Change(|s| s.standby_lyrics = "stacked".into())),
+    ], style);
+    rows.heading(t("teleprompter"));
+    open(rows, "teleprompter", "teleprompter.about", Command::Teleprompter);
+}
+
 fn timer(rows: &mut Rows, shown: &Shown) {
     let s = shown.settings;
     rows.switch("option.timer_sound", None, s.timer_sound, Act::Flip(|s| &mut s.timer_sound));
@@ -1027,6 +1097,8 @@ mod tests {
             pages: vec![PageId::Music, PageId::Focus, PageId::Calendar],
             autostart: false,
             pinned: false,
+            widgets: [(1, None, false), (2, Some(2), false), (3, None, true)]
+                .map(|(id, screen, gone)| crate::widgets::Row { id, title: "widget.clock", size: crate::widgets::Size::Medium, screen, gone }).into(),
             calendars: "2 calendars".into(),
             key_faults: &[],
             file: "/home/someone/.config/creative-island/settings.json".into(),
@@ -1109,6 +1181,24 @@ mod tests {
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);
+    }
+
+    #[test]
+    fn widgets_are_added_and_taken_away() {
+        use crate::widgets::Ask as Do;
+        let mut t = T::new();
+        t.go(Section::Widgets);
+        let asks: Vec<Ask> = (0..t.w.hits.len()).filter_map(|i| {
+            let r = t.w.hits[i].rect;
+            match t.w.hits[i].action(r.x, r.y) {
+                Act::Ask(a) => Some(a),
+                _ => None,
+            }
+        }).collect();
+        // (the last one's screen is not there)
+        let add = crate::widgets::KINDS.iter().map(|k| Do::Add(k.key));
+        let all: Vec<Ask> = add.chain([Do::Remove(1), Do::Remove(2), Do::Bring(3), Do::Remove(3)]).map(Ask::Widget).collect();
+        assert_eq!(asks, all);
     }
 
     #[test]

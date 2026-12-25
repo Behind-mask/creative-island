@@ -80,6 +80,8 @@ pub struct Win {
     /// Its program's key.
     pub program: String,
     pub minimised: bool,
+    /// Maximised.
+    pub full: bool,
     pub area: Area,
 }
 
@@ -192,6 +194,22 @@ pub fn title(id: u64) -> String {
     imp::title(id)
 }
 
+/// The program a window belongs to; None: there is no such window (any more).
+pub fn whose(id: u64) -> Option<String> {
+    imp::whose(id)
+}
+
+/// Put a window beside the screen, without bringing it to the front. One that is maximised is not
+/// so any more; then this returns where it is otherwise, if that can be told.
+pub fn put_out(id: u64, to: Area, full: bool) -> Option<Area> {
+    imp::put_out(id, to, full)
+}
+
+/// Put a window here; or maximise it, and `small` is where it is otherwise.
+pub fn put_in(id: u64, to: Area, full: bool, small: Option<Area>) {
+    imp::put_in(id, to, full, small);
+}
+
 /// Does not wait for the other program.
 pub fn act(d: Do) {
     imp::act(d);
@@ -202,7 +220,7 @@ pub mod tests {
     use super::*;
 
     pub fn win(id: u64, program: &str, minimised: bool) -> Win {
-        Win { id, program: program.into(), minimised, area: Area { x: 0, y: 0, w: 100, h: 100 } }
+        Win { id, program: program.into(), minimised, full: false, area: Area { x: 0, y: 0, w: 100, h: 100 } }
     }
 
     pub fn state(windows: Vec<Win>, front: Option<u64>) -> State {

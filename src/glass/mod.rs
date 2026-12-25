@@ -102,6 +102,31 @@ impl News {
     }
 }
 
+impl Behind {
+    /// Only what is behind `a`, and a little around it: the small picture has no corner just there.
+    pub fn cut(&self, a: Area) -> Option<Behind> {
+        const S: i32 = SMALLER as i32;
+        let (w, h) = (self.picture.width() as i32, self.picture.height() as i32);
+        let line = |from: i32, len: i32, all: i32| {
+            let first = (from.div_euclid(S) - 1).clamp(0, all - 1);
+            (first, ((from + len).div_euclid(S) + 2).clamp(first + 1, all) - first)
+        };
+        let ((x, cols), (y, rows)) = (line(a.x - self.part.x, a.w, w), line(a.y - self.part.y, a.h, h));
+        let mut to = Pixmap::new(cols as u32, rows as u32)?;
+        for (i, row) in to.data_mut().chunks_exact_mut(cols as usize * 4).enumerate() {
+            let at = ((y as usize + i) * w as usize + x as usize) * 4;
+            row.copy_from_slice(&self.picture.data()[at..at + row.len()]);
+        }
+        Some(Behind { part: Area { x: self.part.x + x * S, y: self.part.y + y * S, w: cols * S, h: rows * S }, picture: Arc::new(to) })
+    }
+}
+
+/// The colour that a theme lays over what is behind, and its share.
+pub fn tint(t: &crate::ui::theme::Theme) -> ((f32, f32, f32), f32) {
+    let (a, b) = (t.bg_top, t.bg_bottom);
+    (((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, (a.2 + b.2) / 2.0), if a.1 < 0.5 { 0.52 } else { 0.58 })
+}
+
 /// The picture in its full size with a colour over it, `share` of it (0 to 1), ready to be laid
 /// under the Dock. What is behind shines a little stronger, or it would only look dirty.
 pub fn pane(b: &Behind, over: (f32, f32, f32), share: f32) -> Option<Pixmap> {

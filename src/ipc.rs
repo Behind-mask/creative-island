@@ -8,6 +8,8 @@
 //!   creative-island --pin            keep the notch open, or no longer
 //!   creative-island --ask            open the line to ask something, or close it
 //!   creative-island --capture        take a picture of the screen
+//!   creative-island --standby        open Standby, or close it (--teleprompter: that)
+//!   creative-island --stage          turn Stage Manager on or off
 //!   creative-island --settings       open the settings
 //!   creative-island --quit
 //! The first copy listens on a local-only TCP port (127.0.0.1); a second copy hands its
@@ -18,7 +20,7 @@
 //! "creative-island 1" (anything else: it is not running). The lines:
 //!   timer SECONDS | pause-timer | cancel-timer | pomodoro | pomodoro-skip
 //!   | level KIND VALUE | announce TITLE BODY [ICON [COLOUR]]
-//!   | pin | ask | capture | settings | quit
+//!   | pin | ask | capture | standby | teleprompter | stage | settings | quit
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -45,6 +47,9 @@ Usage: creative-island [OPTION]
   --pin                    keep the notch open, or no longer
   --ask                    open the line to ask something, or close it
   --capture                take a picture of the screen
+  --standby                open Standby, or close it
+  --teleprompter           open the teleprompter, or close it
+  --stage                  turn Stage Manager on or off
   --settings               open the settings
   --quit                   quit the running copy
   --help, --version
@@ -73,6 +78,9 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
         ["--pin"] => Command::TogglePin,
         ["--ask"] => Command::Ask,
         ["--capture"] => Command::Capture,
+        ["--standby"] => Command::Standby,
+        ["--teleprompter"] => Command::Teleprompter,
+        ["--stage"] => Command::Stage,
         ["--settings"] => Command::OpenSettings,
         ["--quit"] => Command::Quit,
         _ => return Err(format!("unknown option\n\n{USAGE}")),
@@ -114,6 +122,9 @@ fn encode(c: &Command) -> String {
         Command::TogglePin => "pin".into(),
         Command::Ask => "ask".into(),
         Command::Capture => "capture".into(),
+        Command::Standby => "standby".into(),
+        Command::Teleprompter => "teleprompter".into(),
+        Command::Stage => "stage".into(),
         Command::OpenSettings => "settings".into(),
         Command::Quit => "quit".into(),
     }
@@ -137,6 +148,9 @@ fn decode(line: &str) -> Option<Command> {
         ["pin"] => Command::TogglePin,
         ["ask"] => Command::Ask,
         ["capture"] => Command::Capture,
+        ["standby"] => Command::Standby,
+        ["teleprompter"] => Command::Teleprompter,
+        ["stage"] => Command::Stage,
         ["settings"] => Command::OpenSettings,
         ["quit"] => Command::Quit,
         _ => return None,
@@ -213,6 +227,9 @@ mod tests {
             Command::Announce { title: "Hi\tthere".into(), body: "x".into(), icon: "wifi".into(), colour: "#30d158".into() },
             Command::TogglePin,
             Command::Ask,
+            Command::Standby,
+            Command::Teleprompter,
+            Command::Stage,
             Command::Quit,
         ] {
             let back = decode(&encode(&c)).unwrap();

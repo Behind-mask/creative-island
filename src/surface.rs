@@ -1,5 +1,5 @@
 //! A window of ours with the picture on it. The notch is an overlay; Settings is an ordinary
-//! window (later the Dock and the widgets are more of them).
+//! window; widgets lie on the desktop.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,10 +18,12 @@ pub enum Kind {
     Overlay,
     /// With a frame, in the task bar, resizable.
     Ordinary,
+    /// See-through, too, but below all other windows; it never takes the keyboard.
+    Desktop,
 }
 
 /// A window's top-left corner and size, in pixels.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
     pub x: i32,
     pub y: i32,
@@ -37,6 +39,7 @@ pub struct Took {
 
 pub struct Surface {
     pub window: Arc<Window>,
+    kind: Kind,
     presenter: Option<platform::Presenter>,
     pixmap: Option<Pixmap>,
     pub scale: f64,
@@ -57,11 +60,21 @@ pub struct Surface {
 impl Surface {
     /// Not on screen yet: `show` it.
     pub fn overlay(el: &ActiveEventLoop, title: &str, at: Option<Place>) -> Result<Surface, String> {
+        Surface::bare(el, title, at, Kind::Overlay)
+    }
+
+    /// The same for a window that lies on the desktop.
+    pub fn desktop(el: &ActiveEventLoop, title: &str, at: Place) -> Result<Surface, String> {
+        Surface::bare(el, title, Some(at), Kind::Desktop)
+    }
+
+    /// Without a frame.
+    fn bare(el: &ActiveEventLoop, title: &str, at: Option<Place>, kind: Kind) -> Result<Surface, String> {
         let attrs = Window::default_attributes()
             .with_title(title)
             .with_decorations(false)
             .with_resizable(false)
-            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_window_level(if kind == Kind::Desktop { WindowLevel::AlwaysOnBottom } else { WindowLevel::AlwaysOnTop })
             .with_visible(false)
             .with_active(false);
         // the place is given up front: window managers place a window when it first shows
@@ -71,9 +84,9 @@ impl Surface {
                 .with_inner_size(PhysicalSize::new(at.w, at.h)),
             None => attrs,
         };
-        let window = el.create_window(platform::window_attributes(attrs, Kind::Overlay)).map_err(|e| e.to_string())?;
-        platform::prepare_window(&window, Kind::Overlay);
-        let mut s = Surface::on(window, Kind::Overlay);
+        let window = el.create_window(platform::window_attributes(attrs, kind)).map_err(|e| e.to_string())?;
+        platform::prepare_window(&window, kind);
+        let mut s = Surface::on(window, kind);
         if let Some(at) = at {
             s.pos = (at.x as f64, at.y as f64);
             s.placed = Some(at);
@@ -106,11 +119,12 @@ impl Surface {
         Surface {
             scale: window.scale_factor(),
             window,
+            kind,
             presenter,
             pixmap: None,
             pos: (0.0, 0.0),
             placed: None,
-            at_once: cfg!(windows) && kind == Kind::Overlay,
+            at_once: cfg!(windows) && kind != Kind::Ordinary,
             due: false,
             tried: None,
             shown: false,
@@ -130,12 +144,17 @@ impl Surface {
         self.window.id()
     }
 
-    /// Put an overlay on the screen, or take it off. It comes with the picture it was last given.
+    /// Something else has changed its size: the next `place` asks for it again.
+    pub fn place_again(&mut self) {
+        self.placed = None;
+    }
+
+    /// Put a window without a frame on the screen, or take it off. It comes with the picture it was last given.
     pub fn show(&mut self, on: bool) {
         self.shown = on;
         platform::show(&self.window, on);
         if on {
-            platform::prepare_window(&self.window, Kind::Overlay); // some systems reset these when showing
+            platform::prepare_window(&self.window, self.kind); // some systems reset these when showing
             self.click_areas_again();
         }
     }
@@ -198,7 +217,7 @@ impl Surface {
 
     /// The system forgot them: some reset them when the window shows.
     pub fn click_areas_again(&self) {
-        platform::set_click_areas(&self.window, &self.areas, self.pointer_beside);
+        platform::set_click_areas(&self.window, self.kind, &self.areas, self.pointer_beside);
     }
 
     /// Paint and show it. `full`: send the whole window (it was just shown or exposed).

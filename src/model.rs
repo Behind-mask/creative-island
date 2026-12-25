@@ -140,6 +140,11 @@ pub enum Command {
     Ask,
     /// Take a picture of the screen.
     Capture,
+    /// Open these, or close them.
+    Standby,
+    Teleprompter,
+    /// Turn Stage Manager on or off.
+    Stage,
     /// Keep the notch open, or no longer.
     TogglePin,
     Quit,
@@ -166,6 +171,10 @@ pub enum AppEvent {
     Flies(Vec<crate::genie::Flies>),
     /// The programs pinned to the Dock.
     Pinned(Vec<crate::shell::Program>),
+    /// A photo for a widget: which one was chosen.
+    Photo(Result<std::path::PathBuf, String>),
+    /// ... and what it looks like in this size; None: it can't be read.
+    PhotoRead(std::path::PathBuf, (u32, u32), Option<Pixmap>),
     /// Programs that run without a window.
     Background(Vec<crate::shell::Program>),
     /// What a right-click on this program (its key) offers.
@@ -245,7 +254,10 @@ pub fn decode_art(bytes: &[u8]) -> Option<Arc<Pixmap>> {
 
 /// The middle of a picture, as large as it fits, in `tw` by `th` pixels.
 pub fn decode_picture(bytes: &[u8], tw: u32, th: u32) -> Option<Pixmap> {
-    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    picture_of(&image::load_from_memory(bytes).ok()?.to_rgba8(), tw, th)
+}
+
+pub fn picture_of(img: &image::RgbaImage, tw: u32, th: u32) -> Option<Pixmap> {
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return None;
@@ -253,7 +265,7 @@ pub fn decode_picture(bytes: &[u8], tw: u32, th: u32) -> Option<Pixmap> {
     let part = (w as f64 / tw as f64).min(h as f64 / th as f64);
     let side = |t: u32, all: u32| ((t as f64 * part).round() as u32).clamp(1, all);
     let (cw, ch) = (side(tw, w), side(th, h));
-    let cut = image::imageops::crop_imm(&img, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
+    let cut = image::imageops::crop_imm(img, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
     let small = image::imageops::resize(&cut, tw, th, image::imageops::FilterType::Triangle);
     let mut pm = Pixmap::new(tw, th)?;
     for (dst, src) in pm.pixels_mut().iter_mut().zip(small.pixels()) {

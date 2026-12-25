@@ -9,6 +9,7 @@ use std::sync::Arc;
 use windows::core::{w, BOOL, GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
@@ -27,10 +28,11 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SHGetKnownFolderPath, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, KillTimer, PeekMessageW, PostMessageW, PostThreadMessageW, SetForegroundWindow, SetTimer, ShowWindowAsync,
+    GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetWindowPlacement, SetWindowPos, KillTimer, PeekMessageW, PostMessageW, PostThreadMessageW, SetForegroundWindow, SetTimer, ShowWindowAsync,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_UNCLOAKED,
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GW_OWNER, MSG, OBJID_WINDOW, PM_NOREMOVE,
-    SW_MINIMIZE, SW_RESTORE, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WM_QUIT, WM_TIMER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE,
+    WINDOWPLACEMENT, WPF_ASYNCWINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WM_CLOSE, WM_QUIT, WM_TIMER, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use super::{in_order, Area, Art, Do, Program, State, Win, ICON};
@@ -149,7 +151,7 @@ impl Known {
                 self.keys.insert(id, k);
             }
             let program = self.keys[&id].clone();
-            windows.push(Win { id, program, minimised: unsafe { IsIconic(h) }.as_bool(), area: area(h).unwrap_or_default() });
+            windows.push(Win { id, program, minimised: unsafe { IsIconic(h) }.as_bool(), full: unsafe { IsZoomed(h) }.as_bool(), area: area(h).unwrap_or_default() });
         }
         // (the system gives a number again some day)
         self.keys.retain(|id, _| windows.iter().any(|w| w.id == *id));
@@ -427,6 +429,62 @@ pub fn title(id: u64) -> String {
     let mut text = [0u16; 256];
     let n = unsafe { GetWindowTextW(HWND(id as *mut _), &mut text) }.max(0) as usize;
     String::from_utf16_lossy(&text[..n])
+}
+
+pub fn whose(id: u64) -> Option<String> {
+    let h = HWND(id as *mut _);
+    unsafe { IsWindow(Some(h)) }.as_bool().then(|| key(h))?
+}
+
+/// Window placements are told from the corner of the main screen's free part.
+fn corner() -> (i32, i32) {
+    let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let there = unsafe { GetMonitorInfoW(MonitorFromWindow(HWND::default(), MONITOR_DEFAULTTOPRIMARY), &mut m) }.as_bool();
+    if there { (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top) } else { (0, 0) }
+}
+
+/// Where it is when it is not maximised.
+fn placement(h: HWND) -> Option<(WINDOWPLACEMENT, Area)> {
+    let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    unsafe { GetWindowPlacement(h, &mut p) }.ok()?;
+    let (r, (x, y)) = (p.rcNormalPosition, corner());
+    Some((p, Area { x: r.left + x, y: r.top + y, w: r.right - r.left, h: r.bottom - r.top }))
+}
+
+fn set_placement(h: HWND, mut p: WINDOWPLACEMENT, a: Area, full: bool) {
+    let (x, y) = corner();
+    p.rcNormalPosition = RECT { left: a.x - x, top: a.y - y, right: a.x - x + a.w, bottom: a.y - y + a.h };
+    p.showCmd = (if full { SW_SHOWMAXIMIZED } else { SW_SHOWNOACTIVATE }).0 as u32;
+    p.flags = WPF_ASYNCWINDOWPLACEMENT;
+    let _ = unsafe { SetWindowPlacement(h, &p) };
+}
+
+/// With its frame, but without the shadow, as `area` tells it; `size`: that, too.
+fn put(h: HWND, to: Area, size: bool) {
+    let mut r = RECT::default();
+    let (Some(now), true) = (area(h), unsafe { GetWindowRect(h, &mut r) }.is_ok()) else { return };
+    let (wide, high) = (r.right - r.left + to.w - now.w, r.bottom - r.top + to.h - now.h);
+    let how = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS | if size { Default::default() } else { SWP_NOSIZE };
+    let _ = unsafe { SetWindowPos(h, None, to.x + r.left - now.x, to.y + r.top - now.y, wide, high, how) };
+}
+
+pub fn put_out(id: u64, to: Area, full: bool) -> Option<Area> {
+    let h = HWND(id as *mut _);
+    if !full {
+        put(h, to, false);
+        return None;
+    }
+    let (p, small) = placement(h)?;
+    set_placement(h, p, Area { x: to.x, y: to.y, ..small }, false);
+    Some(small)
+}
+
+pub fn put_in(id: u64, to: Area, full: bool, small: Option<Area>) {
+    let h = HWND(id as *mut _);
+    match placement(h).filter(|_| full) {
+        Some((p, _)) => set_placement(h, p, small.unwrap_or(to), true),
+        None => put(h, to, true),
+    }
 }
 
 pub fn act(d: Do) {

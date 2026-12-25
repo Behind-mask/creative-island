@@ -115,6 +115,29 @@ impl Lyrics {
             None => l.text.len(),
         }
     }
+
+    /// The words of line `i`, and when each begins. When only the line has a time, they are spread
+    /// over it as they are long, but not slower than anyone sings.
+    pub fn words_of(&self, i: usize) -> Vec<(f64, &str)> {
+        const SLOWEST: f64 = 0.45;
+        let l = &self.lines[i];
+        if !l.words.is_empty() {
+            let ends = l.words[1..].iter().map(|w| w.1).chain([l.text.len()]);
+            let marked = l.words.iter().zip(ends).filter_map(|(w, end)| Some((w.0, l.text.get(w.1..end)?.trim())));
+            // (what stands before the first mark belongs to it)
+            let first = l.text.get(..l.words[0].1).map(str::trim).map(|t| (l.at, t));
+            return first.into_iter().chain(marked).filter(|w| !w.1.is_empty()).collect();
+        }
+        let words: Vec<&str> = l.text.split_whitespace().collect();
+        let long = self.lines.get(i + 1).map_or(f64::MAX, |n| (n.at - l.at) * 0.8).min(words.len() as f64 * SLOWEST);
+        let all: usize = words.iter().map(|w| w.chars().count() + 1).sum();
+        let mut before = 0;
+        words.into_iter().map(|w| {
+            let at = l.at + long * before as f64 / all.max(1) as f64;
+            before += w.chars().count() + 1;
+            (at, w)
+        }).collect()
+    }
 }
 
 // -- where they come from -----------------------------------------------------
@@ -323,6 +346,11 @@ pub mod tests {
         assert_eq!(l.lines[1].text, "Every word in time");
         assert_eq!([68.5, 69.5, 95.0].map(|t| &l.lines[1].text[..l.sung(1, t)]), ["Every ", "Every word ", "Every word in time"]);
         assert_eq!(l.sung(0, 10.0), l.lines[0].text.len());
+        assert_eq!(l.words_of(1), [(68.0, "Every"), (69.0, "word"), (90.0, "in time")]);
+        let even = l.words_of(0);
+        assert_eq!(even.iter().map(|w| w.1).collect::<Vec<_>>(), ["The", "first", "line"]);
+        assert!(even[0].0 == 10.0 && even[1].0 > 10.0 && even[2].0 < 12.0, "{even:?}");
+        assert!(l.words_of(2).is_empty());
     }
 
     fn song() -> Song {

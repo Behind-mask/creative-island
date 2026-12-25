@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
 use tiny_skia::Pixmap;
-use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
+use windows::core::{w, BOOL, HSTRING};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
@@ -18,6 +19,7 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, FindWindowExW, GetClassNameW, IsIconic, IsWindowVisible, HWND_BOTTOM, HWND_TOP,
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, UpdateLayeredWindowIndirect, GWL_EXSTYLE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
     SetWindowPos, ShowWindow, GWL_STYLE, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
@@ -46,7 +48,7 @@ pub(super) fn hwnd(window: &Window) -> Option<HWND> {
     }
 }
 
-const OURS: u32 = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0;
+const OURS: u32 = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
 
 /// A field has the keyboard: the window may be active meanwhile.
 static TYPING: AtomicBool = AtomicBool::new(false);
@@ -72,21 +74,32 @@ fn take_frame_off(h: HWND) {
     }
 }
 
+/// The extended style of a window without a frame, from the one it has. `typing`: a field of the notch
+/// has the keyboard, which is nothing to a widget.
+fn ex_style(old: u32, kind: Kind, typing: bool, click_through: Option<bool>) -> u32 {
+    let mut new = old | OURS;
+    if kind == Kind::Desktop {
+        new &= !WS_EX_TOPMOST.0;
+    } else {
+        new |= WS_EX_TOPMOST.0;
+        if typing {
+            new &= !WS_EX_NOACTIVATE.0;
+        }
+    }
+    match click_through {
+        Some(true) => new | WS_EX_TRANSPARENT.0,
+        Some(false) => new & !WS_EX_TRANSPARENT.0,
+        None => new,
+    }
+}
+
 /// Returns whether the window was not a layered one any more: then its picture is lost, too.
-fn set_ex_style(window: &Window, click_through: Option<bool>) -> bool {
+fn set_ex_style(window: &Window, kind: Kind, click_through: Option<bool>) -> bool {
     let Some(h) = hwnd(window) else { return false };
     take_frame_off(h);
     unsafe {
         let old = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        let mut new = old | OURS;
-        if TYPING.load(Ordering::Relaxed) {
-            new &= !WS_EX_NOACTIVATE.0;
-        }
-        match click_through {
-            Some(true) => new |= WS_EX_TRANSPARENT.0,
-            Some(false) => new &= !WS_EX_TRANSPARENT.0,
-            None => {}
-        }
+        let new = ex_style(old, kind, TYPING.load(Ordering::Relaxed), click_through);
         if new != old {
             SetWindowLongPtrW(h, GWL_EXSTYLE, new as isize);
         }
@@ -108,9 +121,82 @@ pub fn show(window: &Window, on: bool) {
 }
 
 pub fn prepare_window(window: &Window, kind: Kind) {
-    if kind == Kind::Overlay {
-        set_ex_style(window, Some(true));
+    if kind != Kind::Ordinary {
+        set_ex_style(window, kind, Some(true));
     }
+    if let Some(h) = hwnd(window).filter(|_| kind == Kind::Desktop) {
+        let _ = unsafe { SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
+}
+
+/// What a window is, as far as widgets care.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Who {
+    Widget,
+    Desktop,
+    Other,
+}
+
+/// Whether widgets are not right above the desktop. `all`: the windows on the screen, the topmost first.
+/// "Show desktop" (Win+D) raises the desktop above all windows, widgets too, and lowers it again.
+fn off_desktop(all: &[Who]) -> bool {
+    let Some(desk) = all.iter().position(|w| *w == Who::Desktop) else { return false };
+    let first = all.iter().position(|w| *w == Who::Widget).unwrap_or(desk);
+    first > desk || all[first..desk].contains(&Who::Other) || all[desk..].contains(&Who::Widget)
+}
+
+/// Put widgets back right above the desktop, when they are not there.
+pub fn keep_on_desktop(widgets: &[&Window]) {
+    unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
+        unsafe {
+            if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
+                (*(to.0 as *mut Vec<HWND>)).push(h);
+            }
+        }
+        true.into()
+    }
+    let mine: Vec<HWND> = widgets.iter().filter_map(|w| hwnd(w)).collect();
+    let mut all: Vec<HWND> = Vec::new();
+    // (from the topmost to the lowest)
+    if mine.is_empty() || unsafe { EnumWindows(Some(one), LPARAM(&mut all as *mut _ as isize)) }.is_err() {
+        return;
+    }
+    // (the window with the icons is in one of these; which of them, that changes)
+    let desktop = |h: HWND| unsafe {
+        let mut name = [0u16; 16];
+        let n = GetClassNameW(h, &mut name) as usize;
+        matches!(String::from_utf16_lossy(&name[..n]).as_str(), "Progman" | "WorkerW") && FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), None).is_ok()
+    };
+    let who: Vec<Who> = all.iter().map(|h| if mine.contains(h) { Who::Widget } else if desktop(*h) { Who::Desktop } else { Who::Other }).collect();
+    if !off_desktop(&who) {
+        return;
+    }
+    let Some(desk) = who.iter().position(|w| *w == Who::Desktop) else { return };
+    // below the lowest one that is above the desktop; below one that is always on top would do, but
+    // could make them so, too
+    let above = (0..desk).rev().find(|i| who[*i] == Who::Other).map(|i| all[i]);
+    let above = above.filter(|h| unsafe { GetWindowLongPtrW(*h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0).unwrap_or(HWND_TOP);
+    for h in mine {
+        let _ = unsafe { SetWindowPos(h, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
+}
+
+/// Whether a button of the mouse is held down (either: they may be swapped).
+pub fn button_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    [VK_LBUTTON, VK_RBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+}
+
+/// A name for a screen that it still has after the next start. (Windows counts them anew: what
+/// "DISPLAY1" is changes.)
+pub fn screen_name(m: &winit::monitor::MonitorHandle) -> String {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+    const PATH: u32 = 1; // EDD_GET_DEVICE_INTERFACE_NAME
+    let name = m.name().unwrap_or_default();
+    let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+    let there = unsafe { EnumDisplayDevicesW(&HSTRING::from(&name), 0, &mut d, PATH) }.as_bool();
+    let path = String::from_utf16_lossy(&d.DeviceID).trim_end_matches('\0').to_string();
+    if there && !path.is_empty() { path } else { name }
 }
 
 /// Leave the window out of pictures of the screen, or no longer.
@@ -130,8 +216,8 @@ pub fn leave_out(window: &Window, out: bool) {
 /// the picture is see-through, but not in the shadow: with the pointer beside the pill
 /// (`pointer_beside`) everything goes through. A finger gives no sign before it lands, so
 /// otherwise the window has to be ready for it.
-pub fn set_click_areas(window: &Window, areas: &[(i32, i32, u32, u32)], pointer_beside: bool) {
-    set_ex_style(window, Some(areas.is_empty() || pointer_beside));
+pub fn set_click_areas(window: &Window, kind: Kind, areas: &[(i32, i32, u32, u32)], pointer_beside: bool) {
+    set_ex_style(window, kind, Some(areas.is_empty() || pointer_beside));
 }
 
 /// Here nothing pushes the window away from its place.
@@ -154,7 +240,7 @@ pub fn take_keyboard(window: &Window) {
             BEFORE.store(before.0 as isize, Ordering::Relaxed);
         }
         TYPING.store(true, Ordering::Relaxed);
-        set_ex_style(window, None);
+        set_ex_style(window, Kind::Overlay, None);
         let _ = SetForegroundWindow(h);
     }
 }
@@ -169,7 +255,7 @@ pub fn release_keyboard(window: &Window) {
         let _ = unsafe { SetForegroundWindow(before) };
     }
     TYPING.store(false, Ordering::Relaxed);
-    set_ex_style(window, None);
+    set_ex_style(window, Kind::Overlay, None);
 }
 
 /// A full-screen program (a game, a video, a presentation) is in front.
@@ -252,7 +338,7 @@ impl Presenter {
             }
             damage = (0, 0, w, h);
         }
-        if self.kind == Kind::Overlay && set_ex_style(&self.window, None) {
+        if self.kind != Kind::Ordinary && set_ex_style(&self.window, self.kind, None) {
             damage = (0, 0, w, h); // winit has rewritten the style
         }
         let (x0, y0) = (damage.0.min(w) as usize, damage.1.min(h) as usize);
@@ -324,7 +410,6 @@ impl Drop for Presenter {
 mod tests {
     use std::time::Duration;
 
-    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
     use winit::platform::pump_events::EventLoopExtPumpEvents;
     use winit::platform::windows::EventLoopBuilderExtWindows;
 
@@ -336,6 +421,26 @@ mod tests {
         // what winit gives the pill, on the screen; the rest stays
         assert_eq!(without_frame(0x16CB_0000), 0x9600_0000 & !WS_CAPTION.0);
         assert_eq!(without_frame(without_frame(0x16CB_0000)), without_frame(0x16CB_0000));
+    }
+
+    #[test]
+    fn styles_of_the_kinds() {
+        let (top, quiet) = (WS_EX_TOPMOST.0, WS_EX_NOACTIVATE.0);
+        // the notch and the Dock, as ever
+        assert_eq!(ex_style(0, Kind::Overlay, false, Some(true)), OURS | top | WS_EX_TRANSPARENT.0);
+        assert_eq!(ex_style(OURS | top | WS_EX_TRANSPARENT.0, Kind::Overlay, true, Some(false)), (OURS | top) & !quiet);
+        // a widget: never on top, and never with the keyboard
+        assert_eq!(ex_style(top, Kind::Desktop, true, Some(false)), OURS);
+    }
+
+    #[test]
+    fn widgets_lie_right_above_the_desktop() {
+        use Who::{Desktop as D, Other as O, Widget as W};
+        assert!(!off_desktop(&[O, O, W, W, D]) && !off_desktop(&[W, D]) && !off_desktop(&[O, D, O]));
+        assert!(off_desktop(&[O, D, O, W, W]), "the desktop was raised");
+        assert!(off_desktop(&[O, W, W, O, O, D]), "... and lowered again");
+        assert!(off_desktop(&[O, W, D, W]), "a new one");
+        assert!(!off_desktop(&[O, W]), "Explorer is just starting");
     }
 
     struct One(Option<Surface>);
