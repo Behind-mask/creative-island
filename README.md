@@ -380,6 +380,8 @@ The window keeps the settings in a small text file, which you can also edit by h
   "widgets": false,
   "widgets_glass": true,
   "stage": false,
+  "topbar": false,
+  "topbar_load": true,
   "standby_lyrics": "kinetic",
   "hide_in_fullscreen": true,
   "timer_sound": true,
