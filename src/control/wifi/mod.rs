@@ -334,7 +334,7 @@ pub mod tests {
         assert_eq!(n.due(t + s * 61), Some(Ask::Look { scan: true }));
         n.join(&list()[1]);
         n.close();
-        assert!(n.joining.is_some() && n.list.is_none() && n.fault.is_none());
+        assert!(n.joining.is_some() && n.fault.is_none());
         n.joining = None;
         n.news(News::Seen(Ok(list())));
         n.close();

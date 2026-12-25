@@ -152,6 +152,8 @@ pub enum News {
 pub struct Nearby {
     /// None: not looked yet.
     pub list: Option<Result<Vec<Device>, Fault>>,
+    /// Some of it is from the last time: a new search finds the devices one after the other.
+    kept: bool,
     pub searching: bool,
     /// Something is going on with this one.
     pub busy: Option<String>,
@@ -182,7 +184,11 @@ impl Nearby {
     /// Returns whether there is something new to show.
     pub fn news(&mut self, n: News) -> bool {
         match n {
-            News::Seen { devices, searching } => {
+            News::Seen { mut devices, searching } => {
+                self.kept &= searching;
+                if let Some(Ok(old)) = self.list.as_ref().filter(|_| self.kept) {
+                    devices.extend(old.iter().filter(|o| !devices.iter().any(|d| d.id == o.id)).cloned().collect::<Vec<_>>());
+                }
                 let new = self.searching != searching || !matches!(&self.list, Some(Ok(l)) if *l == devices);
                 (self.list, self.searching) = (Some(Ok(devices)), searching);
                 new
@@ -215,6 +221,7 @@ impl Nearby {
         let began = self.began;
         // (what was there is shown the next time, until there is news)
         *self = Nearby { busy: self.busy.take().filter(|_| self.question.is_none()), list: self.list.take().filter(Result::is_ok), ..Nearby::default() };
+        self.kept = self.list.is_some();
         began.then_some(Ask::Stop)
     }
 
@@ -306,7 +313,17 @@ pub mod tests {
         assert_eq!(n.close(), Some(Ask::Stop));
         assert_eq!((n.close(), n.list.is_some()), (None, true), "what was there is shown the next time");
         assert_eq!(n.due(t + s), Some(Ask::Search), "... and looked for anew");
-        n.news(News::Seen { devices: Err(Fault::NotReady), searching: false });
+        let of = |n: &Nearby| n.list.clone().unwrap().unwrap().len();
+        let seen = |devices, searching| News::Seen { devices, searching };
+        n.news(seen(Vec::new(), true));
+        assert_eq!(of(&n), list().len(), "nothing goes while the search has only begun");
+        n.news(seen(list()[..1].to_vec(), true));
+        assert_eq!(of(&n), list().len());
+        n.news(seen(list()[..1].to_vec(), false));
+        assert_eq!(of(&n), 1, "at the end only what is there");
+        n.news(seen(Vec::new(), true));
+        assert_eq!(of(&n), 0, "what goes while it is open, is gone");
+        n.news(News::Failed(Fault::NotReady));
         n.close();
         assert!(n.list.is_none(), "but not what went wrong");
     }

@@ -189,6 +189,13 @@ impl Controls {
             Kind::Wifi => self.state.radios.wifi == Some(true),
             Kind::Bluetooth => self.state.radios.bluetooth == Some(true),
         };
+        // (what was there before a radio was off says nothing any more)
+        if !on(Kind::Wifi) {
+            self.wifi.list = None;
+        }
+        if !on(Kind::Bluetooth) {
+            self.bluetooth.list = None;
+        }
         match self.open.filter(|k| shown && on(*k) && !self.starting) {
             Some(Kind::Wifi) => self.wifi.due(now).map(Near::Wifi).into_iter().chain(self.bluetooth.close().map(Near::Bluetooth)).collect(),
             Some(Kind::Bluetooth) => {
@@ -312,18 +319,19 @@ fn look(last: &mut Last, slides: bool) -> State {
         }
         found
     });
-    let devices = std::thread::spawn(|| {
-        prepare_thread();
-        bluetooth::connected()
-    });
     last.radios = radio::look_well(last.radios.as_ref());
     let radios = last.radios.clone().unwrap_or_default();
     let (wifi, bluetooth) = (radios.wifi == Some(true), radios.bluetooth == Some(true));
+    // (only with the radio on: without one, a service that can't start might be waited for)
+    let devices = bluetooth.then(|| std::thread::spawn(|| {
+        prepare_thread();
+        bluetooth::connected()
+    }));
     let state = State {
         quick: last.quick.filter(|_| slides).unwrap_or_else(quick::look),
         can_sleep: power::can_sleep(),
         network: wifi.then(wifi::current).flatten(),
-        devices: devices.join().ok().filter(|_| bluetooth).unwrap_or_default(),
+        devices: devices.and_then(|d| d.join().ok()).unwrap_or_default(),
         lists: lists(&radios),
         screens: screens.join().unwrap_or_default(),
         radios,
@@ -351,7 +359,7 @@ pub fn start(tx: Tx) -> Sender<Ask> {
         prepare_thread();
         let (mut before, mut last) = (None, Last::default());
         let failed = Arc::new(Mutex::new(None));
-        let slow = slowly(again, failed.clone());
+        let (slow, mut mobile) = (slowly(again.clone(), failed.clone()), None);
         while let Ok(first) = recv.recv() {
             let asks: Vec<Ask> = std::iter::once(first).chain(recv.try_iter()).collect();
             let slides = only_slides(&asks);
@@ -370,7 +378,12 @@ pub fn start(tx: Tx) -> Sender<Ask> {
                     Do::Lock => power::lock(),
                     Do::Sleep => power::sleep(),
                     Do::Switch(s @ (Switch::Hotspot | Switch::Cellular), on) => {
-                        let _ = slow.send(Slow::Switch(s, on));
+                        // (mobile data does not wait for the hotspot's service)
+                        let to = if s == Switch::Cellular { mobile.get_or_insert_with(|| slowly(again.clone(), failed.clone())) } else { &slow };
+                        if s == Switch::Hotspot {
+                            quick::expect_hotspot(on);
+                        }
+                        let _ = to.send(Slow::Switch(s, on));
                         Ok(())
                     }
                     Do::Switch(s, on) => quick::set(s, on),
@@ -472,6 +485,13 @@ pub mod tests {
         assert_eq!(c.near(t + s, true), [Near::Bluetooth(bluetooth::Ask::Search)]);
         assert_eq!(c.near(t + s, false), [Near::Bluetooth(bluetooth::Ask::Stop)], "closed: nothing goes on");
         assert_eq!(c.near(t + s * 2, false), []);
+        // the lists of a radio that was off say nothing any more
+        (c.wifi.list, c.bluetooth.list) = (Some(Ok(Vec::new())), Some(Ok(Vec::new())));
+        c.near(t + s * 2, false);
+        assert!(c.wifi.list.is_some() && c.bluetooth.list.is_some());
+        c.expect(t, Do::Bluetooth(false));
+        c.near(t + s * 2, false);
+        assert!(c.wifi.list.is_some() && c.bluetooth.list.is_none());
     }
 
     /// Changes this computer's brightness a little and puts it back: cargo test real_ -- --ignored

@@ -95,7 +95,7 @@ fn own_charge(note: &str, now: u32) -> Option<u32> {
     (ours.parse() == Ok(now)).then_some(own)
 }
 
-pub use imp::{cast, look_slowly, project, set, set_power};
+pub use imp::{cast, expect_hotspot, look_slowly, project, set, set_power};
 #[cfg(test)]
 pub use imp::{get as state_of, power};
 
@@ -201,12 +201,22 @@ mod imp {
         HOTSPOT.lock().is_ok_and(|h| h.is_none())
     }
 
+    /// It is being switched: until that is done it counts as switched.
+    pub fn expect_hotspot(on: bool) {
+        if let Ok(mut h) = HOTSPOT.lock() {
+            *h = Some(Some(on));
+        }
+    }
+
     /// Look how the hotspot stands. That may take seconds, when its service sleeps. Returns whether it
     /// is another way now.
     pub fn look_slowly() -> bool {
         // (without the internet there is nothing to share just now; its tile stays all the same)
         static SEEN: AtomicBool = AtomicBool::new(false);
         let m = hotspot();
+        if m.is_none() && !SEEN.load(Ordering::Relaxed) && NetworkInformation::GetInternetConnectionProfile().is_err() {
+            return false; // (nobody can tell before there is a connection)
+        }
         let seen = SEEN.fetch_or(m.is_some(), Ordering::Relaxed) || m.is_some();
         let now = Some(seen.then(|| m.is_some_and(|m| shares(&m))));
         HOTSPOT.lock().is_ok_and(|mut h| std::mem::replace(&mut *h, now) != now)
@@ -512,6 +522,8 @@ mod imp {
     pub fn look_slowly() -> bool {
         false
     }
+
+    pub fn expect_hotspot(_: bool) {}
 
     pub fn cast() {}
 
