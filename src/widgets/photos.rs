@@ -30,10 +30,22 @@ impl Widget for Photos {
         }
         ui.click(r, t("widget.photos"), Action::Widget(Do::Next));
         match &self.picture {
-            Some(p) => ui.p.picture(p, r.x, r.y, r.w, r.h, ROUND, ui.a),
+            Some(p) => {
+                // (made for another size, until the right one is there: the middle of it)
+                let (w, h) = (p.width() as f32, p.height() as f32);
+                let k = (w / r.w).min(h / r.h);
+                let (cw, ch) = ((r.w * k).round().max(1.0), (r.h * k).round().max(1.0));
+                let part = ((w - cw).abs() > 2.0 || (h - ch).abs() > 2.0)
+                    .then(|| tiny_skia::IntRect::from_xywh(((w - cw) / 2.0) as i32, ((h - ch) / 2.0) as i32, cw as u32, ch as u32).and_then(|c| p.clone_rect(c))).flatten();
+                ui.p.picture(part.as_ref().unwrap_or(p), r.x, r.y, r.w, r.h, ROUND, ui.a);
+            }
             None if self.failed => nothing(ui, r, Icon::Info, t("pick.not_a_picture")),
             None => {}
         }
+    }
+
+    fn fills(&self) -> bool {
+        self.picture.is_some()
     }
 
     fn looks(&self, _: &Cx, _: Size) -> String {
