@@ -1270,6 +1270,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::NotOpened(why) => self.announce(t("drop.not_opened"), &why, "info", ""),
             AppEvent::Behind(part, b) => self.behind_is(part, b),
+            AppEvent::Thumb(id, p) => self.thumb_is(id, p),
             AppEvent::Dressed(style, all) => self.dressed_are(style, all),
             AppEvent::Captured(Ok(p)) => self.captured(p),
             AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),
