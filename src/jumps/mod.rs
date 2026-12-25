@@ -12,6 +12,8 @@ mod windows;
 use self::linux as imp;
 #[cfg(windows)]
 use self::windows as imp;
+#[cfg(windows)]
+pub(crate) use self::windows::installed;
 
 use crate::model::{AppEvent, Tx};
 

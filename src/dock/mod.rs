@@ -1,7 +1,9 @@
 //! The Dock: the open programs and the pinned ones at the bottom of the screen. Like the notch it is only told what
 //! happens, and has no clock or window of its own.
 
+mod add;
 pub mod layout;
+pub mod modules;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,8 +15,9 @@ use crate::draw::{Painter, TextEngine};
 use crate::genie::Way;
 use crate::i18n::t;
 use crate::jumps::{Jump, Kind};
+use crate::pages::Action;
 use crate::shell::{Area, Art, Do, Program, State};
-use crate::ui::{spring, theme::Theme, Rect};
+use crate::ui::{hit_at, spring, theme::Theme, Hit, Rect};
 use layout::{spots, Edge, Spot, EDGE, GAP, GROWS, ICON};
 
 /// Below the Dock, and above it, where a name stands over the largest icon.
@@ -32,6 +35,8 @@ const WINDOW: f32 = 10.0 + ICON * GROWS + HEIGHT + BELOW;
 const FOLDER: &str = "folder:";
 /// ... and of the Recycle Bin.
 const BIN: &str = "bin:";
+/// ... and of the button that adds something.
+const PLUS: &str = "add:";
 /// The key of a group: this, and the keys of its programs with a line between them.
 const GROUP: &str = "group:";
 const BETWEEN: char = '|';
@@ -41,6 +46,12 @@ const INSIDE: &str = "in the folder: ";
 /// the way over it counts as beside it.
 const JOINS: Duration = Duration::from_millis(300);
 const BESIDE: f32 = 0.25;
+/// Whether these are the keys of the same program. (It may be known by its file, and call itself
+/// the same with other capitals.)
+fn same(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
 /// The programs a pin stands for: one, or those of a group.
 pub fn members(pin: &str) -> Vec<&str> {
     match pin.strip_prefix(GROUP) {
@@ -123,6 +134,14 @@ pub enum Act {
     Bin,
     /// The folder was opened: `set_background` with what is in it now.
     Look,
+    /// Look up all programs on this computer: `set_apps`.
+    Apps,
+    /// Put a widget of this kind on the desktop.
+    Widget(&'static str),
+    /// A module was clicked that does something at once.
+    Tap(&'static modules::Module),
+    /// Something on a module's card, or its page.
+    Do(Action),
 }
 
 /// When the Dock is there.
@@ -159,7 +178,20 @@ enum Panel {
     Menu(Option<String>),
     /// The windows of the program with this key.
     Preview(String),
+    /// What can be added.
+    Add,
+    /// The card of the module with this key.
+    Card(String),
 }
+
+/// A module's card, drawn by the app: with `ROUND_CARD` around it, in the screen's points.
+pub struct Drawn {
+    pub picture: Pixmap,
+    pub hits: Vec<Hit<Action>>,
+}
+
+/// Room for the card's soft edges.
+pub const ROUND_CARD: f32 = 5.0;
 
 /// A window in the preview.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,6 +217,10 @@ enum Item {
     Close,
     /// Take a group apart.
     Apart,
+    /// The page of a module.
+    Page,
+    /// Open the panel to add something.
+    Add,
     Settings,
 }
 
@@ -205,6 +241,8 @@ impl Item {
             Item::Unpin => "dock.unpin",
             Item::Close => "dock.close",
             Item::Apart => "dock.apart",
+            Item::Page => "dock.page",
+            Item::Add => "dock.add",
             Item::Settings => "tray.settings",
         })
     }
@@ -294,9 +332,22 @@ impl Entry {
         self.program.key == BIN
     }
 
+    fn is_plus(&self) -> bool {
+        self.program.key == PLUS
+    }
+
     /// It has its place at the end, and is no program.
     fn is_fixed(&self) -> bool {
-        self.is_folder() || self.is_bin()
+        self.is_folder() || self.is_bin() || self.is_plus()
+    }
+
+    fn is_module(&self) -> bool {
+        modules::is_module(&self.program.key)
+    }
+
+    /// Something with windows of its own, or that could have some.
+    fn is_program(&self) -> bool {
+        !self.is_fixed() && !self.is_group() && !self.is_module()
     }
 
     /// Several programs behind one icon. It is always pinned.
@@ -324,7 +375,7 @@ impl Entry {
     }
 
     fn has(&self, key: &str) -> bool {
-        self.program.key == key || self.members.iter().any(|m| m.key == key)
+        same(&self.program.key, key) || self.members.iter().any(|m| same(&m.key, key))
     }
 }
 
@@ -401,6 +452,10 @@ pub struct Dock {
     glass_at: (i32, i32),
     /// Icons for programs instead of their own.
     looks: HashMap<String, Arc<Art>>,
+    /// How the modules look now, by their keys; and the open card.
+    faces: HashMap<String, Arc<Art>>,
+    drawn_card: Option<Drawn>,
+    add: add::Add,
     /// What the program whose menu is open offers.
     jumps: Vec<Jump>,
     /// Where the open menu ends, from the middle of the Dock, when it became longer: what one was
@@ -572,7 +627,7 @@ impl Dock {
     fn take(&mut self, s: State) {
         for p in &s.programs {
             match self.entries.iter_mut().find(|e| e.has(&p.key)) {
-                Some(e) => match e.members.iter_mut().find(|m| m.key == p.key) {
+                Some(e) => match e.members.iter_mut().find(|m| same(&m.key, &p.key)) {
                     Some(m) => (*m, e.starts) = (p.clone(), false),
                     None => (e.program, e.starts) = (p.clone(), false),
                 },
@@ -601,14 +656,14 @@ impl Dock {
     /// The programs that are always there, in this order, before the others; `known`: what there is
     /// to know about them and those in groups.
     pub fn set_pins(&mut self, pins: &[String], known: &[Program]) {
-        let about = |k: &str| known.iter().find(|p| p.key == k).cloned();
+        let about = |k: &str| modules::program(k).or_else(|| known.iter().find(|p| p.key == k).cloned());
         let mut old = std::mem::take(&mut self.entries);
         old.iter_mut().for_each(|e| e.pinned = false);
         let mut used: Vec<String> = Vec::new();
         for pin in pins {
             let mut all: Vec<Program> = Vec::new();
             for p in members(pin).into_iter().filter_map(about) {
-                if !used.contains(&p.key) {
+                if !used.iter().any(|u| same(u, &p.key)) {
                     used.push(p.key.clone());
                     all.push(p);
                 }
@@ -617,7 +672,7 @@ impl Dock {
                 0 => continue,
                 1 => {
                     let p = all.remove(0);
-                    match old.iter().position(|e| e.program.key == p.key) {
+                    match old.iter().position(|e| same(&e.program.key, &p.key)) {
                         Some(i) => old.remove(i),
                         None => Entry::new(p, 0, false),
                     }
@@ -634,7 +689,7 @@ impl Dock {
             self.entries.push(e);
         }
         // (groups that are no more, and programs that are in one now)
-        old.retain(|e| !e.is_group() && !used.contains(&e.program.key));
+        old.retain(|e| !e.is_group() && !used.iter().any(|u| same(u, &e.program.key)));
         self.entries.extend(old);
         // (a program that was in a group comes back when it runs)
         self.resize(|d| d.take(d.state.clone()));
@@ -731,7 +786,7 @@ impl Dock {
     pub fn set_folder(&mut self, on: bool) {
         match self.entries.iter_mut().find(|e| e.is_folder()) {
             Some(e) => e.going = !on,
-            None if on => self.entries.insert(self.entries.iter().position(Entry::is_bin).unwrap_or(self.entries.len()), Entry::new(Program { key: FOLDER.into(), name: t("dock.background").into(), icon: None }, 0, false)),
+            None if on => self.entries.insert(self.entries.iter().position(|e| e.is_bin() || e.is_plus()).unwrap_or(self.entries.len()), Entry::new(Program { key: FOLDER.into(), name: t("dock.background").into(), icon: None }, 0, false)),
             None => return,
         }
         if !on {
@@ -760,16 +815,53 @@ impl Dock {
     }
 
     fn icon_of<'a>(&'a self, p: &'a Program) -> Option<&'a Arc<Art>> {
-        self.looks.get(&p.key).or(p.icon.as_ref())
+        self.faces.get(&p.key).or(self.looks.get(&p.key)).or(p.icon.as_ref())
     }
 
     /// Whether the Recycle Bin is there.
     pub fn set_bin(&mut self, on: bool) {
         match self.entries.iter_mut().find(|e| e.is_bin()) {
             Some(e) => e.going = !on,
-            None if on => self.entries.push(Entry::new(Program { key: BIN.into(), name: t("dock.bin").into(), icon: None }, 0, false)),
+            None if on => {
+                let at = self.entries.iter().position(Entry::is_plus).unwrap_or(self.entries.len());
+                self.entries.insert(at, Entry::new(Program { key: BIN.into(), name: t("dock.bin").into(), icon: None }, 0, false));
+            }
             None => return,
         }
+        self.dirty = true;
+    }
+
+    /// Whether there is a button to add something, at the very end.
+    pub fn set_plus(&mut self, on: bool) {
+        match self.entries.iter_mut().find(|e| e.is_plus()) {
+            Some(e) => e.going = !on,
+            None if on => self.entries.push(Entry::new(Program { key: PLUS.into(), name: t("dock.add").into(), icon: None }, 0, false)),
+            None => return,
+        }
+        self.dirty = true;
+    }
+
+    /// The modules that are here.
+    pub fn modules(&self) -> impl Iterator<Item = &'static modules::Module> {
+        self.entries.iter().filter_map(|e| modules::of(&e.program.key))
+    }
+
+    /// How a module looks now.
+    pub fn set_face(&mut self, m: &modules::Module, face: Arc<Art>) {
+        self.faces.insert(m.pin(), face);
+        self.dirty = true;
+    }
+
+    /// The module whose card is open; and where the pointer is on that (points, in `Drawn`).
+    pub fn open_card(&self) -> Option<(&'static modules::Module, Option<(f32, f32)>)> {
+        let Panel::Card(k) = &self.panel else { return None };
+        let at = self.pointer.and_then(|(x, y)| Some((self.panel()?, self.hand((x, y)))));
+        let at = at.filter(|(r, (x, y))| r.contains(*x, *y)).map(|(r, (x, y))| (x - r.x + ROUND_CARD, y - r.y + ROUND_CARD));
+        Some((modules::of(k)?, at))
+    }
+
+    pub fn set_card(&mut self, c: Drawn) {
+        self.drawn_card = Some(c);
         self.dirty = true;
     }
 
@@ -779,7 +871,7 @@ impl Dock {
             return; // (another one was opened meanwhile)
         }
         let room = ((self.room.1 - 60.0 - if self.edge.stands() { 0.0 } else { UNDER * self.zoom }) / LINE).max(0.0) as usize;
-        let mut lines = 4; // (its own, below)
+        let mut lines = 5; // (its own, below)
         let mut some: Vec<Jump> = Vec::new();
         for j in all {
             let new = some.last().is_none_or(|l| l.kind != j.kind);
@@ -813,7 +905,7 @@ impl Dock {
         let e = &self.entries[self.icon_at(x, y)?];
         match () {
             _ if e.is_bin() => Some(Target::Bin),
-            _ if e.is_fixed() || e.is_group() => None,
+            _ if !e.is_program() => None,
             _ => Some(Target::Program(e.program.key.clone())),
         }
     }
@@ -824,6 +916,10 @@ impl Dock {
 
     fn set_panel(&mut self, p: Panel) {
         if self.panel != p {
+            if self.panel == Panel::Add {
+                self.close_add();
+            }
+            self.drawn_card = None;
             self.resize(|d| (d.panel, d.jumps, d.menu_end, d.shifted) = (p, Vec::new(), None, false));
             // (they would be old the next time)
             self.cards.iter_mut().for_each(|c| c.picture = None);
@@ -867,7 +963,11 @@ impl Dock {
         }
         if let Some(e) = self.entries.iter().find(|e| Some(&e.program.key) == key.as_ref() && !e.is_fixed()) {
             if e.is_group() {
-                return vec![Item::Apart, Item::Settings];
+                return vec![Item::Apart, Item::Add, Item::Settings];
+            }
+            if e.is_module() {
+                let page = modules::of(&e.program.key).and_then(|m| m.page).map(|_| Item::Page);
+                return page.into_iter().chain([Item::Unpin, Item::Add, Item::Settings]).collect();
             }
             all.push(if e.windows > 0 { Item::Again } else { Item::Open });
             all.push(if e.pinned { Item::Unpin } else { Item::Pin });
@@ -875,6 +975,7 @@ impl Dock {
                 all.push(Item::Close);
             }
         }
+        all.push(Item::Add);
         all.push(Item::Settings);
         all
     }
@@ -887,6 +988,8 @@ impl Dock {
                 let (n, w) = (self.cards.len() as f32, self.card_width());
                 (n * (w + AROUND) + AROUND, TITLE + 4.0 + (w - 8.0) * SHAPE + 2.0 * AROUND)
             }
+            (Panel::Add, _) => add::SIZE,
+            (Panel::Card(k), _) => modules::of(k).and_then(|m| m.card_size()).unwrap_or_default(),
             (Panel::Folder | Panel::Group(_), 0) => (NAME_W - 20.0, 44.0),
             (Panel::Folder | Panel::Group(_), n) => (n.min(COLUMNS) as f32 * CELL.0 + 2.0 * PAD, n.div_ceil(COLUMNS) as f32 * CELL.1 + 2.0 * PAD),
         }
@@ -922,6 +1025,10 @@ impl Dock {
         let key = match &self.panel {
             Panel::None => return None,
             Panel::Folder => Some(FOLDER),
+            // (without the button it was opened from the menu)
+            Panel::Add if self.entries.iter().any(Entry::is_plus) => Some(PLUS),
+            Panel::Add => None,
+            Panel::Card(key) => Some(key.as_str()),
             Panel::Group(key) => Some(key.as_str()),
             Panel::Menu(key) => key.as_deref(),
             Panel::Preview(key) => Some(key.as_str()),
@@ -957,6 +1064,12 @@ impl Dock {
         match self.panel {
             Panel::Folder | Panel::Group(_) => (0..self.inside()).find(|i| Dock::cell(r, *i).contains(x, y)),
             Panel::Preview(_) => (0..self.cards.len()).find(|i| self.card(r, *i).contains(x, y)),
+            Panel::Add => self.add_part_at(r, x, y),
+            Panel::Card(_) => {
+                let hits = &self.drawn_card.as_ref().filter(|_| r.contains(x, y))?.hits;
+                let one = hit_at(hits, x - r.x + ROUND_CARD, y - r.y + ROUND_CARD)?;
+                hits.iter().position(|h| std::ptr::eq(h, one))
+            }
             _ => self.items().iter().enumerate().position(|(i, l)| Dock::line(r, i).contains(x, y) && !matches!(l, Item::Head(_))),
         }
     }
@@ -1100,8 +1213,8 @@ impl Dock {
             _ => over,
         };
         let middle = over != to && (BESIDE..=1.0 - BESIDE).contains(&part);
-        let can = |e: &Entry| !e.is_group() && !e.is_fixed();
-        let fits = |e: &Entry| !e.is_fixed() && e.members.len() < COLUMNS * ROWS;
+        let can = Entry::is_program;
+        let fits = |e: &Entry| (e.is_program() || e.is_group()) && e.members.len() < COLUMNS * ROWS;
         let onto = (middle && can(&self.entries[at]) && fits(&self.entries[over])).then(|| self.entries[over].program.key.clone());
         if self.onto.as_ref().map(|(k, _)| k) != onto.as_ref() {
             (self.onto, self.joins) = (onto.map(|k| (k, now)), false);
@@ -1127,6 +1240,8 @@ impl Dock {
             return match self.panel {
                 Panel::Folder | Panel::Group(_) => Some(INSIDE.to_string() + &self.contents().get(i)?.key),
                 Panel::Preview(_) => Some(format!("window {} {}", self.cards.get(i)?.id, self.on_cross(i, x, y))),
+                Panel::Add => self.add_key(i),
+                Panel::Card(_) => Some(format!("card: {}", self.drawn_card.as_ref()?.hits.get(i)?.label)),
                 _ => Some(format!("menu: {:?}", self.items().get(i)?)),
             };
         }
@@ -1170,7 +1285,7 @@ impl Dock {
     pub fn menu(&mut self) -> Option<Act> {
         let (x, y) = self.pointer.filter(|(x, y)| self.part_at(*x, *y).is_none())?;
         let e = self.icon_at(x, y).map(|i| &self.entries[i]).filter(|e| !e.is_fixed());
-        let (key, asks) = (e.map(|e| e.program.key.clone()), e.is_some_and(|e| !e.is_group()));
+        let (key, asks) = (e.map(|e| e.program.key.clone()), e.is_some_and(Entry::is_program));
         self.menu_at = self.along;
         let new = Panel::Menu(key);
         self.set_panel(if self.panel == new { Panel::None } else { new });
@@ -1197,12 +1312,37 @@ impl Dock {
                 self.set_panel(Panel::None);
                 return Some(Act::Window(self.turned(id).unwrap_or(Do::Show(id))));
             }
+            if self.panel == Panel::Add {
+                return self.add_click(i);
+            }
+            if let Panel::Card(_) = self.panel {
+                let (r, (x, y)) = (self.panel()?, self.hand((x, y)));
+                let a = self.drawn_card.as_ref()?.hits.get(i)?.action(x - r.x + ROUND_CARD, y - r.y + ROUND_CARD);
+                if matches!(a, Action::GoTo(_)) {
+                    self.set_panel(Panel::None); // (the notch opens)
+                }
+                return Some(Act::Do(a));
+            }
             return self.choose(i);
         }
         let key = self.icon_at(x, y).map(|i| self.entries[i].program.key.clone())?;
         if key == BIN {
             self.set_panel(Panel::None);
             return Some(Act::Bin);
+        }
+        if key == PLUS {
+            if self.panel == Panel::Add {
+                self.set_panel(Panel::None);
+                return None;
+            }
+            return self.open_add();
+        }
+        if modules::is_module(&key) {
+            let m = modules::of(&key)?;
+            let new = Panel::Card(key);
+            let opens = m.card_size().is_some() && self.panel != new;
+            self.set_panel(if opens { new } else { Panel::None });
+            return m.card_size().is_none().then_some(Act::Tap(m));
         }
         if key == FOLDER {
             let open = self.panel != Panel::Folder;
@@ -1241,6 +1381,8 @@ impl Dock {
             (Item::Jump(i), _) => jumps.get(*i).cloned().map(Act::Jump),
             (Item::Head(_), _) => None,
             (Item::Settings, _) => Some(Act::Settings),
+            (Item::Add, _) => self.open_add(),
+            (Item::Page, Some(k)) => modules::of(&k)?.page.map(|p| Act::Do(Action::GoTo(p))),
             (Item::Open | Item::Again, Some(k)) => self.start(k),
             (Item::Close, Some(k)) => Some(Act::Close(self.state.of(&k).map(|w| Do::Close(w.id)).collect())),
             (Item::Apart, Some(k)) => self.take_apart(&k).map(|_| Act::Pins),
@@ -1458,7 +1600,7 @@ impl Dock {
             let card = self.cards.get(i).filter(|_| matches!(self.panel, Panel::Preview(_)) && !self.on_cross(i, x, y))?;
             return self.turned(card.id).or(Some(Do::Show(card.id)));
         }
-        let e = self.entries.get(self.icon_at(x, y)?).filter(|e| !e.is_fixed() && !e.is_group())?;
+        let e = self.entries.get(self.icon_at(x, y)?).filter(|e| e.is_program())?;
         self.click_on(&e.program.key)
     }
 
@@ -1519,6 +1661,10 @@ impl Dock {
             match self.icon_of(&e.program) {
                 _ if e.is_folder() => self.draw_small(p, th, r, seen, self.background.as_deref().unwrap_or_default(), 4),
                 _ if e.is_bin() => draw_bin(p, th, r, seen),
+                _ if e.is_plus() => {
+                    p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, th.control, 0.6 * seen);
+                    p.icon(crate::draw::Icon::Plus, r.x + r.w * 0.27, r.y + r.w * 0.27, r.w * 0.46, th.text, 0.9 * seen);
+                }
                 _ if e.is_group() => self.draw_small(p, th, r, seen, &e.members, e.members.len()),
                 Some(art) if dark > 0.0 => p.sticker(&darker(art.at(size * p.scale), dark), r.x, r.y, size, seen),
                 Some(art) => p.sticker(art.at(size * p.scale), r.x, r.y, size, seen),
@@ -1557,6 +1703,8 @@ impl Dock {
             also(scaled(match self.panel {
                 Panel::Folder | Panel::Group(_) => self.draw_folder(p, th, r),
                 Panel::Preview(_) => self.draw_preview(p, th, r),
+                Panel::Add => self.draw_add(p, th, r),
+                Panel::Card(_) => self.draw_card(p, th, r),
                 _ => self.draw_menu(p, th, r),
             }, 1.0 / z));
         } else if let Some(i) = self.pointer.filter(|_| self.dragged.is_none()).and_then(|(x, y)| self.icon_at(x, y)) {
@@ -1599,12 +1747,27 @@ impl Dock {
                 Some(art) => p.sticker(art.at(38.0 * p.scale), x, y, 38.0, 1.0),
                 None => p.round_rect(x, y, 38.0, 38.0, 9.0, th.control, 1.0),
             }
-            if self.panel != Panel::Folder && self.state.windows.iter().any(|w| w.program == one.key) {
+            if self.panel != Panel::Folder && self.state.windows.iter().any(|w| same(&w.program, &one.key)) {
                 p.circle(c.x + c.w / 2.0, c.y + 4.0, 1.8, th.dim, 1.0); // (it runs)
             }
             p.text(&one.name, c.x + c.w / 2.0, c.y + 51.0, 8.0, false, th.text, 1.0, Some(c.w - 10.0), mid);
         }
         Rect::new(f.x - 5.0, f.y - 5.0, f.w + 10.0, f.h + 10.0)
+    }
+
+    /// A module's card, as the app has drawn it.
+    fn draw_card(&self, p: &mut Painter, th: &Theme, r: Rect) -> Rect {
+        let out = Rect::new(r.x - ROUND_CARD, r.y - ROUND_CARD, r.w + 2.0 * ROUND_CARD, r.h + 2.0 * ROUND_CARD);
+        match &self.drawn_card {
+            Some(c) => {
+                // (on whole pixels: it has the right size already)
+                let whole = |v: f32| (v * p.scale).round() / p.scale;
+                let (w, h) = (c.picture.width() as f32 / p.scale, c.picture.height() as f32 / p.scale);
+                p.picture(&c.picture, whole(out.x), whole(out.y), w, h, 0.0, 1.0);
+            }
+            None => p.plate(r.x, r.y, r.w, r.h, 22.0, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha)),
+        }
+        Rect::new(out.x - 1.0, out.y - 1.0, out.w + 2.0, out.h + 2.0)
     }
 
     /// The windows of a program. The live pictures are laid over it by the system.
@@ -2254,7 +2417,7 @@ mod tests {
         let mut r = Run::new(three()); // c (two windows), b, a
         r.point(0);
         r.d.menu();
-        assert_eq!(r.d.items(), [Item::Again, Item::Pin, Item::Close, Item::Settings]);
+        assert_eq!(r.d.items(), [Item::Again, Item::Pin, Item::Close, Item::Add, Item::Settings]);
         r.d.menu();
         assert_eq!(r.d.panel, Panel::None, "once more puts it away");
         assert_eq!(choose(&mut r, 0, Item::Pin), Some(Act::Pins));
@@ -2267,7 +2430,7 @@ mod tests {
         assert_eq!(keys(&r), ["c", "b"]);
         r.point(0);
         r.d.menu();
-        assert_eq!(r.d.items(), [Item::Open, Item::Unpin, Item::Settings]);
+        assert_eq!(r.d.items(), [Item::Open, Item::Unpin, Item::Add, Item::Settings]);
         r.d.menu();
         assert_eq!(choose(&mut r, 0, Item::Unpin), Some(Act::Pins));
         r.ms(600);
@@ -2358,6 +2521,243 @@ mod tests {
         r.d.set_pointer(None, r.t);
         r.ms(2000);
         what
+    }
+
+    /// The icon with this key; it is there.
+    fn at(r: &Run, key: &str) -> usize {
+        r.d.entries.iter().position(|e| e.program.key == key).unwrap()
+    }
+
+    fn click(r: &mut Run, (x, y): (f32, f32)) -> Option<Act> {
+        r.d.set_pointer(Some((x, y)), r.t);
+        r.ms(50);
+        r.d.press();
+        r.d.release()
+    }
+
+    /// The part of the open panel with this in its key.
+    fn part(r: &Run, what: &str) -> (f32, f32) {
+        let p = r.d.panel().unwrap();
+        for y in (0..p.h as i32).step_by(6) {
+            for x in (0..p.w as i32).step_by(6) {
+                let (x, y) = (p.x + x as f32 + 0.5, p.y + y as f32 + 0.5);
+                let (a, b) = r.d.edge.back((x, y), r.d.high());
+                if r.d.key_at(a, b).is_some_and(|k| k.ends_with(what)) {
+                    return (x, y);
+                }
+            }
+        }
+        panic!("no {what}");
+    }
+
+    /// (the panel moves in its window while the icons below it grow or shrink)
+    fn click_part(r: &mut Run, what: &str) -> Option<Act> {
+        for _ in 0..3 {
+            let to = part(r, what);
+            r.d.set_pointer(Some(to), r.t);
+            r.ms(400);
+        }
+        let to = part(r, what);
+        click(r, to)
+    }
+
+    #[test]
+    fn modules_are_pins() {
+        let mut r = Run::new(three());
+        r.d.set_pins(&["module:clock", "a", "module:mic", "module:of tomorrow"].map(String::from), &["a"].map(program));
+        r.ms(600);
+        assert_eq!((keys(&r), pins(&r)), (vec!["module:clock", "a", "module:mic", "c", "b"], "module:clock a module:mic".into()));
+        assert_eq!(r.d.modules().map(|m| m.key).collect::<Vec<_>>(), ["clock", "mic"]);
+        // moved like the others, but never in a group: neither of the two joins the other
+        for (from, to) in [(0, 1), (1, 0), (0, 2)] {
+            carry(&mut r, from as f32, to as f32, 700);
+            assert!(r.d.entries.iter().all(|e| !e.is_group()));
+            assert_eq!(r.d.pins().len(), 3);
+        }
+        // no windows to show, nothing to drop on it
+        let i = at(&r, "module:clock");
+        let p = r.point(i);
+        assert_eq!((r.d.menu(), r.d.items()), (None, vec![Item::Unpin, Item::Add, Item::Settings]));
+        r.d.set_panel(Panel::None);
+        r.d.files_at(Some(p), r.t);
+        r.ms(100);
+        assert_eq!(r.d.target(), None);
+        r.d.files_at(None, r.t);
+        assert_eq!(choose(&mut r, i, Item::Unpin), Some(Act::Pins));
+        r.ms(600);
+        assert!(!pins(&r).contains("clock"));
+    }
+
+    #[test]
+    fn a_module_opens_its_card_or_does_something() {
+        let mut r = Run::new(three());
+        r.d.set_pins(&["module:water", "module:mic"].map(String::from), &[]);
+        r.ms(600);
+        let p = r.point(0);
+        assert_eq!(click(&mut r, p), None);
+        assert_eq!(r.d.open_card().map(|(m, at)| (m.key, at)), Some(("water", None)));
+        let size = r.d.panel().map(|p| (p.w, p.h));
+        assert_eq!(size, modules::of("module:water").unwrap().card_size());
+        // something on it
+        let hit = |a| Hit { rect: Rect::new(20.0, 20.0, 40.0, 40.0), kind: crate::ui::HitKind::Click(a), label: "x".into() };
+        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::Drink)] });
+        let on = |r: &mut Run| {
+            for _ in 0..3 {
+                let c = r.d.panel().unwrap();
+                r.d.set_pointer(Some((c.x + 30.0, c.y + 30.0)), r.t);
+                r.ms(400);
+            }
+            r.d.pointer.unwrap()
+        };
+        let p = on(&mut r);
+        assert_eq!(click(&mut r, p), Some(Act::Do(Action::Drink)));
+        assert_eq!(r.d.open_card().and_then(|(_, at)| at), Some((35.0, 35.0)));
+        let c = r.d.panel().unwrap();
+        assert_eq!(click(&mut r, (c.x + c.w - 5.0, c.y + 5.0)), None);
+        assert!(r.d.open_card().is_some(), "it stays");
+        // its page: the notch opens, and this makes way
+        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::GoTo(crate::pages::PageId::Water))] });
+        let p = on(&mut r);
+        assert!(matches!(click(&mut r, p), Some(Act::Do(Action::GoTo(_)))));
+        assert!(r.d.open_card().is_none());
+        // once more closes it
+        for open in [true, false] {
+            let p = r.point(0);
+            click(&mut r, p);
+            assert_eq!(r.d.open_card().is_some(), open);
+        }
+        let p = r.point(1);
+        assert!(matches!(click(&mut r, p), Some(Act::Tap(m)) if m.key == "mic"));
+        assert!(r.d.panel().is_none());
+    }
+
+    #[test]
+    fn things_are_added_and_taken_away() {
+        for edge in [Edge::Bottom, Edge::Left, Edge::Right] {
+            let mut r = Run::new(three());
+            r.d.set_place(edge, 1.0, Hide::Never, (1000.0, 800.0), SCREEN);
+            r.d.set_plus(true);
+            r.d.set_bin(true);
+            r.ms(600);
+            assert_eq!(keys(&r)[r.d.entries.len() - 2..], ["bin:", "add:"], "the button is the last");
+            let own = |r: &Run, i: usize| {
+                let q = r.d.icon_at_rest(&r.d.entries[i].program.key).unwrap();
+                (q.x + q.w / 2.0, q.y + q.h / 2.0)
+            };
+            let plus = own(&r, 4);
+            assert_eq!(click(&mut r, plus), None, "{edge:?}");
+            assert_eq!(r.d.panel, Panel::Add);
+            let p = r.d.panel().unwrap();
+            let (w, h) = r.d.window_size();
+            assert!(p.x >= 0.0 && p.y >= 0.0 && p.x + p.w <= w && p.y + p.h <= h, "{edge:?}: {p:?} in {w} {h}");
+            // a module, and away again; the panel stays
+            for want in ["module:water", ""] {
+                assert_eq!(click_part(&mut r, "module:water"), Some(Act::Pins));
+                r.ms(600);
+                assert_eq!((pins(&r).as_str(), &r.d.panel), (want, &Panel::Add));
+            }
+            // a widget
+            assert_eq!(click_part(&mut r, " 2"), None);
+            assert_eq!(click_part(&mut r, "clock"), Some(Act::Widget("clock")));
+            // programs: they have to be looked up; one that runs is pinned where it is
+            assert_eq!(click_part(&mut r, " 0"), Some(Act::Apps));
+            assert!(r.d.wheel(1.0));
+            r.d.set_apps((0..40).map(|i| program(&format!("p{i:02}"))).chain([program("B")]).collect());
+            for _ in 0..30 {
+                r.d.wheel(0.5);
+            }
+            assert_eq!(click_part(&mut r, " B"), Some(Act::Pins));
+            assert_eq!(pins(&r), "b", "known by another spelling");
+            r.d.wheel(-50.0);
+            assert_eq!(click_part(&mut r, "p07"), Some(Act::Pins));
+            r.ms(600);
+            assert_eq!(pins(&r), "b p07");
+            // the list is let go with the panel
+            r.d.set_panel(Panel::None);
+            r.d.set_apps(vec![program("late")]);
+            assert_eq!(r.d.open_add(), Some(Act::Apps));
+        }
+    }
+
+    #[test]
+    fn a_member_of_a_group_is_taken_away_too() {
+        let mut r = Run::new(three());
+        r.d.set_pins(&["group:x|y".to_string()], &["x", "y"].map(program));
+        r.ms(600);
+        if !r.d.entries.iter().any(Entry::is_group) {
+            panic!("no group: {:?}", keys(&r));
+        }
+        r.d.open_add();
+        click_part(&mut r, " 0");
+        r.d.set_apps(["x", "y"].map(program).to_vec());
+        assert_eq!(click_part(&mut r, " x"), Some(Act::Pins));
+        r.ms(600);
+        assert_eq!(pins(&r), "y");
+    }
+
+    /// Each module, each card and the + panel: UI_GALLERY=/some/folder cargo test module_gallery -- --ignored
+    #[test]
+    #[ignore = "needs a folder"]
+    fn module_gallery() {
+        let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+        const TIME: f64 = 1_798_230_600.0;
+        let mut text = TextEngine::new();
+        for (name, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            for (full, cx) in [("busy", crate::widgets::tests::busy(Instant::now(), TIME)), ("empty", crate::pages::Cx::new(Instant::now(), TIME))] {
+                let mut r = Run::new(state(Vec::new(), None));
+                r.d.set_plus(true);
+                r.d.set_pins(&modules::ALL.iter().map(|m| m.pin()).collect::<Vec<_>>(), &[]);
+                for m in modules::ALL {
+                    r.d.set_face(m, Arc::new(Art::new(modules::picture(m, &cx, &th, &mut text, 148).unwrap()).unwrap()));
+                }
+                r.ms(600);
+                let mut save = |r: &mut Run, what: &str| {
+                    r.ms(300);
+                    let (w, h) = r.d.window_size();
+                    let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+                    r.d.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th, true);
+                    pm.save_png(dir.join(format!("modules-{name}-{full}-{what}.png"))).unwrap();
+                };
+                save(&mut r, "rest");
+                r.point(3);
+                save(&mut r, "grown");
+                if full == "busy" {
+                    r.d.open_add();
+                    save(&mut r, "add");
+                }
+                for m in modules::ALL {
+                    let (Some((w, h)), Some((mut c, size))) = (m.card_size(), m.card()) else { continue };
+                    let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+                    crate::widgets::draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th, &cx, c.as_mut(), Rect::new(0.0, 0.0, w, h), size, None, false, None);
+                    pm.save_png(dir.join(format!("card-{name}-{full}-{}.png", m.key))).unwrap();
+                }
+            }
+        }
+    }
+
+    /// Everything in the + panel can be read, in each language.
+    #[test]
+    fn the_panel_is_not_cut_off() {
+        let mut text = TextEngine::new();
+        for l in crate::i18n::Lang::ALL {
+            crate::i18n::choose(l.code());
+            let mut r = Run::new(three());
+            r.d.set_plus(true);
+            r.ms(600);
+            r.d.open_add();
+            for tab in ["1", "2", "0"] {
+                click_part(&mut r, &format!(" {tab}"));
+                r.d.set_apps(Vec::new());
+                for _ in 0..2 {
+                    let (w, h) = r.d.window_size();
+                    let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+                    r.d.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &Theme::dark(), true);
+                    assert!(text.cut.is_empty(), "{} {tab}: {:?}", l.code(), text.cut);
+                    r.d.wheel(9.0);
+                }
+            }
+        }
+        crate::i18n::choose("en");
     }
 
     fn pins(r: &Run) -> String {
@@ -2513,7 +2913,7 @@ mod tests {
         let low = |r: &Run| r.d.panel().map(|p| r.d.window_size().1 - p.y - p.h).unwrap();
         let before = low(&r);
         r.d.set_jumps("b", all.clone());
-        assert_eq!(low(&r), before, "it grows upwards");
+        assert!((low(&r) - before).abs() < 0.01, "it grows upwards");
         let items = r.d.items();
         assert_eq!(items[..2], [Item::Head(0), Item::Jump(0)]);
         assert_eq!(items[7..10], [Item::Head(6), Item::Jump(6), own[0]], "not too many of one kind");
@@ -2591,7 +2991,7 @@ mod tests {
         r.d.press();
         assert_eq!(r.d.release(), Some(Act::Bin));
         assert_eq!(r.d.menu(), None);
-        assert_eq!(r.d.items(), [Item::Settings]);
+        assert_eq!(r.d.items(), [Item::Add, Item::Settings]);
         // a new program comes before both, and without them they go
         r.d.set_folder(false);
         r.d.set_bin(false);

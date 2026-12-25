@@ -155,7 +155,7 @@ fn names(name: &str, key: &str) -> Vec<String> {
 }
 
 /// A picture as an icon: square, whatever it was, and not larger than needed.
-fn open(file: &Path) -> Option<Pixmap> {
+pub fn open(file: &Path) -> Option<Pixmap> {
     if std::fs::metadata(file).ok()?.len() > LARGEST.0 {
         return None;
     }

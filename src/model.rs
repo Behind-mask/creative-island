@@ -177,6 +177,8 @@ pub enum AppEvent {
     PhotoRead(std::path::PathBuf, (u32, u32), Option<Pixmap>),
     /// Programs that run without a window.
     Background(Vec<crate::shell::Program>),
+    /// All programs on this computer, for the Dock's + panel.
+    Apps(Vec<crate::shell::Program>),
     /// What a right-click on this program (its key) offers.
     Jumps(String, Vec<crate::jumps::Jump>),
     /// How throwing files away went.

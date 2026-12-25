@@ -5,22 +5,26 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
+use tiny_skia::Pixmap;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
 use super::App;
-use crate::dock::layout::{Edge, ICON};
-use crate::dock::{members, Act, Dock, Hide, Step, Target};
+use crate::dock::layout::{Edge, GROWS, ICON};
+use crate::dock::{members, modules, Act, Dock, Drawn, Hide, Step, Target, ROUND_CARD};
+use crate::draw::Painter;
 use crate::genie::{Flies, Layout, Spot, Way};
 use crate::glass::{self, Behind};
 use crate::jumps::Jump;
 use crate::model::{AppEvent, Tx};
+use crate::pages::{control::Step as Near, Action};
 use crate::platform::{self, genie::Genie, reserve::Reserved, thumbs::Picture};
 use crate::settings::Settings;
 use crate::shell::{self, Area, Art, Do, Program, State, Watch};
 use crate::surface::{Place, Surface};
-use crate::ui::theme;
+use crate::ui::{theme, Rect};
+use crate::widgets::{Ask, Size, Widget};
 
 /// How often to look whether the pointer is at the screen's edge, while the Dock is hidden: when it
 /// is close, and when it is not.
@@ -38,6 +42,10 @@ const FRAME: Duration = Duration::from_millis(16);
 const SCREENS: Duration = Duration::from_secs(1);
 /// What is expected is said again when the pointer still moves there after so long.
 const AGAIN: Duration = Duration::from_millis(700);
+/// How often the modules are looked at (a little less than a second: the app wakes up once a second
+/// anyway); and whether the microphone was muted somewhere else.
+const LOOK_AT_MODULES: Duration = Duration::from_millis(900);
+const LISTEN: Duration = Duration::from_secs(10);
 /// Where a window has its own buttons: from its right upper corner (points).
 const BUTTONS: (f64, f64) = (150.0, 40.0);
 
@@ -68,6 +76,7 @@ pub struct Docks {
     style: (u32, Style),
     asked: HashMap<String, usize>,
     looks: Vec<(String, Arc<Art>)>,
+    listened: Option<Instant>,
 }
 
 /// The setting, whether the theme is dark, and when the folder with icons changed.
@@ -114,11 +123,33 @@ struct Docked {
     stirs: bool,
     /// When it last had something new to draw.
     drawn: Option<Instant>,
+    /// It has the + button.
+    plus: bool,
+    /// How the modules looked when they were drawn, by their keys: what they showed, the theme and
+    /// the pixels; and when to look at them again.
+    faces: HashMap<&'static str, (String, bool, u32)>,
+    next_faces: Option<Instant>,
+    card: Option<Card>,
+}
+
+/// The open card of a module.
+struct Card {
+    module: &'static modules::Module,
+    widget: Box<dyn Widget>,
+    size: Size,
+    /// How it was drawn: what it showed, the theme and the pixels in a point; and what the pointer
+    /// was on.
+    made: Option<(String, bool, f32)>,
+    over: Option<usize>,
+    /// What can be clicked, where.
+    places: Vec<Rect>,
+    /// When it will look different, if that is known (Unix seconds).
+    wake: Option<f64>,
 }
 
 /// All programs that are pinned, those in groups too.
 pub(super) fn programs(pins: &[String]) -> Vec<String> {
-    pins.iter().flat_map(|p| members(p)).map(String::from).collect()
+    pins.iter().filter(|p| !modules::is_module(p)).flat_map(|p| members(p)).map(String::from).collect()
 }
 
 /// What was let go over the Dock goes where it belongs, without holding up the windows.
@@ -190,6 +221,15 @@ fn own(all: &[Flies], dock: Area) -> Vec<u64> {
     all.iter().filter(|f| dock.meets(&f.icon)).map(|f| f.id).collect()
 }
 
+fn draw_card(c: &mut Card, cx: &crate::pages::Cx, th: &theme::Theme, text: &mut crate::draw::TextEngine, scale: f32, at: Option<(f32, f32)>) -> Option<Drawn> {
+    let (w, h) = c.module.card_size()?;
+    let px = |v: f32| ((v + 2.0 * ROUND_CARD) * scale).ceil() as u32;
+    let mut picture = Pixmap::new(px(w), px(h))?;
+    let r = Rect::new(ROUND_CARD, ROUND_CARD, w, h);
+    let hits = crate::widgets::draw(&mut Painter::new(picture.as_mut(), scale, text), th, cx, c.widget.as_mut(), r, c.size, at, false, None);
+    Some(Drawn { picture, hits })
+}
+
 impl Docked {
     /// Let the window that a click would put away or bring back be made ready.
     fn expect(&mut self, genie: &Genie, now: Instant) {
@@ -247,6 +287,12 @@ impl App {
             }
         }
         let wake = d.all.iter_mut().filter_map(|one| self.run_one(one, now)).min();
+        if d.listened.is_none_or(|t| now >= t + LISTEN) && d.all.iter().any(|o| o.faces.contains_key("mic") && self.surfaces.get(&o.id).is_some_and(|s| s.shown)) {
+            d.listened = Some(now);
+            if let Some(a) = self.island.cx.control.sound.due(now) {
+                self.ask_near(crate::control::Near::Sound(a));
+            }
+        }
         self.look_after_genie(&mut d);
         if let Some(g) = &d.genie {
             d.all.iter_mut().for_each(|one| one.expect(g, now));
@@ -320,7 +366,7 @@ impl App {
         }
         self.dock = Some(Docks {
             all: Vec::new(), _watch: Watch::start(self.tx.clone()), alone: alone.is_ok(), state: None, background: None, folder: false,
-            screens: Vec::new(), looked: None, frugal: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(),
+            screens: Vec::new(), looked: None, frugal: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(), listened: None,
         });
     }
 
@@ -375,7 +421,7 @@ impl App {
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false, drawn: None });
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false, drawn: None, plus: false, faces: HashMap::new(), next_faces: None, card: None });
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
@@ -412,6 +458,10 @@ impl App {
         if d.bin != s.dock_bin {
             d.bin = s.dock_bin;
             d.dock.set_bin(d.bin);
+        }
+        if d.plus != s.dock_add {
+            d.plus = s.dock_add;
+            d.dock.set_plus(d.plus);
         }
         d.dock.set_full(self.island.fullscreen);
         if d.pins.as_ref() != Some(&s.dock_pins) {
@@ -473,6 +523,9 @@ impl App {
                 d.tinted = Some(dark);
             }
         }
+        if self.surfaces.get(&d.id)?.shown {
+            wake = [wake, self.run_modules(d, now)].into_iter().flatten().min();
+        }
         // (on Windows the app waits for the screen instead)
         let step = match too_early(d.drawn, now).filter(|_| cfg!(unix)) {
             Some(due) => Step { redraw: false, visible: self.surfaces.get(&d.id)?.shown, wake: Some(due) },
@@ -505,6 +558,12 @@ impl App {
             self.paint_dock(d, false);
         }
         if step.visible != shown {
+            if step.visible {
+                // (they have not been looked at while it was away)
+                d.next_faces = None;
+                self.run_modules(d, now);
+                wake = Some(now);
+            }
             self.surfaces.get_mut(&d.id)?.show(step.visible);
             // (there a window that is not on the screen can't be painted on)
             if step.visible && cfg!(unix) {
@@ -513,6 +572,75 @@ impl App {
         }
         self.show_pictures(d, own);
         [wake, step.wake].into_iter().flatten().min()
+    }
+
+    /// Draw the modules that look different now, and the open card. Returns when to look again.
+    fn run_modules(&mut self, d: &mut Docked, now: Instant) -> Option<Instant> {
+        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let (dark, time) = (is_dark(&theme), self.island.cx.time);
+        // (a new one, or it is time)
+        let here: Vec<&modules::Module> = d.dock.modules().collect();
+        let look = d.next_faces.is_none_or(|t| now >= t) || here.iter().any(|m| !d.faces.contains_key(m.key));
+        d.faces.retain(|k, _| here.iter().any(|m| m.key == *k));
+        // (as large as the pointer makes them)
+        let pixels = (ICON as f64 * (1.0 + GROWS as f64) * d.own).ceil().clamp(16.0, 512.0) as u32;
+        if look {
+            self.island.cx.now = now;
+            for m in &here {
+                m.refresh(&mut self.island.cx);
+                let made = (m.looks(&self.island.cx), dark, pixels);
+                if d.faces.get(m.key) != Some(&made) {
+                    if let Some(a) = modules::picture(m, &self.island.cx, &theme, &mut self.text, pixels).and_then(Art::new) {
+                        d.dock.set_face(m, Arc::new(a));
+                    }
+                    d.faces.insert(m.key, made);
+                }
+            }
+            // (a clock's hand moves when the second does)
+            let whole = Duration::from_secs_f64(1.0 - time.rem_euclid(1.0)) + Duration::from_millis(5);
+            d.next_faces = Some(now + if here.iter().any(|m| m.key == "clock") { whole } else { LOOK_AT_MODULES });
+        }
+        let open = d.dock.open_card();
+        if d.card.as_ref().map(|c| c.module) != open.map(|(m, _)| m) {
+            d.card = open.and_then(|(module, _)| {
+                let (widget, size) = module.card()?;
+                Some(Card { module, widget, size, made: None, over: None, places: Vec::new(), wake: None })
+            });
+        }
+        if let (Some(c), Some((_, at))) = (&mut d.card, open) {
+            if look || c.made.is_none() {
+                c.widget.refresh(&mut self.island.cx);
+            }
+            let cx = &self.island.cx;
+            let over = at.and_then(|(x, y)| c.places.iter().rposition(|r| r.contains(x, y)));
+            // (the Calendar page may show another month: then this one's events are not here)
+            let other = c.widget.wants_month() && cx.calendar.loaded.is_some_and(|m| m != crate::days::month(crate::days::date(time), 0));
+            let scale = d.screen.scale as f32;
+            let due = look || c.wake.is_some_and(|w| time >= w);
+            let looks = match &c.made {
+                Some((l, ..)) if !due || other => l.clone(),
+                _ => c.widget.looks(cx, c.size),
+            };
+            let made = Some((looks, dark, scale));
+            if c.made != made || c.over != over {
+                if let Some(drawn) = draw_card(c, cx, &theme, &mut self.text, scale, at) {
+                    c.places = drawn.hits.iter().map(|h| h.rect).collect();
+                    d.dock.set_card(drawn);
+                }
+                (c.made, c.over) = (made, over);
+            }
+            if due {
+                c.wake = c.widget.wake(cx).filter(|w| *w > time);
+            }
+            let soon = c.wake.map(|w| now + Duration::from_secs_f64((w - time).clamp(0.0, 3600.0)));
+            return [soon, d.next_faces].into_iter().flatten().min();
+        }
+        d.next_faces.filter(|_| !here.is_empty())
+    }
+
+    /// The open card shows this month's events.
+    pub(super) fn dock_wants_month(&self) -> bool {
+        self.dock.iter().flat_map(|d| &d.all).filter_map(|o| o.card.as_ref()).any(|c| c.widget.wants_month())
     }
 
     /// The live pictures of the windows in the preview: new ones, and the places of all.
@@ -654,6 +782,29 @@ impl App {
         }
     }
 
+    pub(super) fn apps_are(&mut self, all: Vec<Program>) {
+        for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
+            one.dock.set_apps(all.clone());
+        }
+    }
+
+    /// Do what a module is for.
+    fn module_do(&mut self, a: Action) {
+        let now = Instant::now();
+        match a {
+            Action::Near(Near::Sound(what)) => {
+                self.island.cx.control.sound.expect(now, &what);
+                self.ask_near(crate::control::Near::Sound(crate::control::sound::Ask::Do(what)));
+            }
+            a => {
+                let out = self.island.from_widget(a);
+                self.outcome(out);
+            }
+        }
+        // (it shows at once)
+        self.dock.iter_mut().flat_map(|d| &mut d.all).for_each(|o| o.next_faces = None);
+    }
+
     fn ask_background(&self, d: &Docks) {
         let open = d.state.as_ref().map(|s| s.programs.iter().map(|p| p.key.clone()).collect()).unwrap_or_default();
         shell::ask_background(open, self.tx.clone());
@@ -675,11 +826,25 @@ impl App {
                     // (it does not know the saved ones yet: keep them, and look all of them up again)
                     pins = with_saved(&self.settings.dock_pins, pins);
                 }
+                // (one from the + panel has not been looked up yet)
+                if let Some(d) = self.dock.as_ref().filter(|d| programs(&pins).iter().any(|k| !d.pinned.iter().any(|p| p.key == *k))) {
+                    if d.all.iter().all(|o| o.ready) {
+                        shell::ask_programs(programs(&pins), self.tx.clone());
+                    }
+                }
                 self.change_settings(Settings { dock_pins: pins, ..self.settings.clone() });
             }
             Act::Jumps(key) => crate::jumps::ask(key, self.tx.clone()),
             Act::Jump(j) => crate::jumps::run(&j),
             Act::Bin => crate::drop::open_bin(),
+            Act::Apps => shell::ask_apps(self.tx.clone()),
+            Act::Widget(kind) => self.ask_widgets(Ask::Add(kind)),
+            Act::Tap(m) => {
+                if let Some(a) = m.tap(&self.island.cx) {
+                    self.module_do(a);
+                }
+            }
+            Act::Do(a) => self.module_do(a),
             Act::Look => {
                 if let Some(d) = &self.dock {
                     self.ask_background(d);
@@ -727,6 +892,10 @@ impl App {
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => d.dock.press(),
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => return d.dock.release(),
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => return d.dock.menu(),
+            WindowEvent::MouseWheel { delta, .. } => _ = d.dock.wheel(match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y,
+                MouseScrollDelta::PixelDelta(p) => -(p.y / s.scale / 40.0) as f32,
+            }),
             WindowEvent::Touch(t) => {
                 d.dock.set_pointer(Some(points(t.location.x, t.location.y)), now);
                 match t.phase {

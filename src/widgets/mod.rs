@@ -157,7 +157,7 @@ fn entry(ui: &mut Ui<Action>, x: f32, y: f32, w: f32, what: &str, when: &str) {
 }
 
 /// Why there is nothing to see.
-fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
+pub fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
     let (th, w) = (*ui.theme, r.w - 2.0 * PAD);
     let lines = ui.p.wrapped(text, w, 4, 10.0);
     let y = r.y + r.h / 2.0 - 20.0 - 7.0 * lines.len() as f32;
@@ -267,6 +267,8 @@ pub struct Kind {
     pub key: &'static str,
     /// Its name's text.
     pub title: &'static str,
+    /// In the list of what can be added.
+    pub icon: Icon,
     /// The first one is what a new one has.
     pub sizes: &'static [Size],
     pub make: fn() -> Box<dyn Widget>,
@@ -278,21 +280,21 @@ const T: Size = Size::Tall;
 const L: Size = Size::Large;
 
 pub const KINDS: &[Kind] = &[
-    Kind { key: "clock", title: "widget.clock", sizes: &[S, M, L], make: || Box::new(clock::Clock) },
-    Kind { key: "date", title: "widget.date", sizes: &[S], make: || Box::new(date::Date) },
-    Kind { key: "month", title: "widget.month", sizes: &[S, M, L], make: || Box::new(date::Month) },
-    Kind { key: "agenda", title: "widget.agenda", sizes: &[M, S, T, L], make: || Box::new(date::Agenda) },
-    Kind { key: "world", title: "widget.world", sizes: &[M, S], make: || Box::new(world::World) },
-    Kind { key: "weather", title: "page.weather", sizes: &[S, M, L], make: || Box::new(weather::Weather) },
-    Kind { key: "water", title: "page.water", sizes: &[S, M], make: || Box::new(water::Water) },
-    Kind { key: "prayer", title: "page.prayer", sizes: &[S, M, T], make: || Box::new(prayer::Prayer) },
-    Kind { key: "music", title: "page.music", sizes: &[M, S, L], make: || Box::new(music::Music) },
-    Kind { key: "tasks", title: "page.tasks", sizes: &[M, S, T, L], make: || Box::new(tasks::Tasks) },
-    Kind { key: "notes", title: "widget.notes", sizes: &[S, M, T, L], make: || Box::<notes::Notes>::default() },
-    Kind { key: "photos", title: "widget.photos", sizes: &[S, M, T, L], make: || Box::<photos::Photos>::default() },
-    Kind { key: "shortcuts", title: "widget.shortcuts", sizes: &[M, S, T, L], make: || Box::new(shortcuts::Shortcuts) },
-    Kind { key: "battery", title: "home.battery", sizes: &[S], make: || Box::new(computer::Battery) },
-    Kind { key: "system", title: "home.computer", sizes: &[M, S], make: || Box::<computer::System>::default() },
+    Kind { key: "clock", title: "widget.clock", icon: Icon::Alarm, sizes: &[S, M, L], make: || Box::new(clock::Clock) },
+    Kind { key: "date", title: "widget.date", icon: Icon::Calendar, sizes: &[S], make: || Box::new(date::Date) },
+    Kind { key: "month", title: "widget.month", icon: Icon::Calendar, sizes: &[S, M, L], make: || Box::new(date::Month) },
+    Kind { key: "agenda", title: "widget.agenda", icon: Icon::Calendar, sizes: &[M, S, T, L], make: || Box::new(date::Agenda) },
+    Kind { key: "world", title: "widget.world", icon: Icon::Location, sizes: &[M, S], make: || Box::new(world::World) },
+    Kind { key: "weather", title: "page.weather", icon: Icon::Cloud, sizes: &[S, M, L], make: || Box::new(weather::Weather) },
+    Kind { key: "water", title: "page.water", icon: Icon::Drop, sizes: &[S, M], make: || Box::new(water::Water) },
+    Kind { key: "prayer", title: "page.prayer", icon: Icon::Moon, sizes: &[S, M, T], make: || Box::new(prayer::Prayer) },
+    Kind { key: "music", title: "page.music", icon: Icon::Note, sizes: &[M, S, L], make: || Box::new(music::Music) },
+    Kind { key: "tasks", title: "page.tasks", icon: Icon::Check, sizes: &[M, S, T, L], make: || Box::new(tasks::Tasks) },
+    Kind { key: "notes", title: "widget.notes", icon: Icon::Pen, sizes: &[S, M, T, L], make: || Box::<notes::Notes>::default() },
+    Kind { key: "photos", title: "widget.photos", icon: Icon::Camera, sizes: &[S, M, T, L], make: || Box::<photos::Photos>::default() },
+    Kind { key: "shortcuts", title: "widget.shortcuts", icon: Icon::Star(true), sizes: &[M, S, T, L], make: || Box::new(shortcuts::Shortcuts) },
+    Kind { key: "battery", title: "home.battery", icon: Icon::Battery(false), sizes: &[S], make: || Box::new(computer::Battery) },
+    Kind { key: "system", title: "home.computer", icon: Icon::Computer, sizes: &[M, S], make: || Box::<computer::System>::default() },
 ];
 
 pub fn kind(key: &str) -> Option<&'static Kind> {

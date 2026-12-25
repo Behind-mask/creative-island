@@ -378,6 +378,16 @@ pub(crate) fn item(name: &str) -> Option<IShellItem> {
     unsafe { SHCreateItemFromParsingName(&HSTRING::from(name), None) }.ok()
 }
 
+/// All programs of the Start menu. One is known by its file, as its windows are, unless it is a
+/// packaged one or something special that a program is started for.
+pub fn installed() -> Vec<Program> {
+    crate::jumps::installed().into_iter().map(|(key, name)| Program { key, name, icon: None }).collect()
+}
+
+pub fn icon(key: &str) -> Option<Arc<Art>> {
+    describe(key).icon
+}
+
 pub fn describe(key: &str) -> Program {
     let (from_shell, place) = match key.split_once(':') {
         Some(("id", id)) => (true, crate::apps::shell_name(id)),
