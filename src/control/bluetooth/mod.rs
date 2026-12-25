@@ -213,7 +213,8 @@ impl Nearby {
     /// The list is closed: next time it begins anew. What to tell the thread, if anything.
     pub fn close(&mut self) -> Option<Ask> {
         let began = self.began;
-        *self = Nearby { busy: self.busy.take().filter(|_| self.question.is_none()), ..Nearby::default() };
+        // (what was there is shown the next time, until there is news)
+        *self = Nearby { busy: self.busy.take().filter(|_| self.question.is_none()), list: self.list.take().filter(Result::is_ok), ..Nearby::default() };
         began.then_some(Ask::Stop)
     }
 
@@ -303,7 +304,11 @@ pub mod tests {
         let seen = News::Seen { devices: list(), searching: false };
         assert!(n.news(seen.clone()) && !n.news(seen));
         assert_eq!(n.close(), Some(Ask::Stop));
-        assert_eq!((n.close(), n.list.is_none()), (None, true));
+        assert_eq!((n.close(), n.list.is_some()), (None, true), "what was there is shown the next time");
+        assert_eq!(n.due(t + s), Some(Ask::Search), "... and looked for anew");
+        n.news(News::Seen { devices: Err(Fault::NotReady), searching: false });
+        n.close();
+        assert!(n.list.is_none(), "but not what went wrong");
     }
 
     #[test]

@@ -230,18 +230,31 @@ fn only_slides(asks: &[Ask]) -> bool {
     asks.iter().all(|a| matches!(a, Ask::Do(Do::Screen(..))))
 }
 
-/// These may take many seconds, so they have a thread of their own: nothing else waits for them, and
-/// they are done one after the other. Then `again` is asked to look, and `failed` holds what went
-/// wrong.
-fn slow_switches(again: Sender<Ask>, failed: Arc<Mutex<Option<String>>>) -> Sender<(Switch, bool)> {
-    let (send, recv) = channel::<(Switch, bool)>();
-    let _ = std::thread::Builder::new().name("slow-switches".into()).spawn(move || {
+/// What may take many seconds has a thread of its own: nothing else waits for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Slow {
+    Switch(Switch, bool),
+    /// How the hotspot stands.
+    Look,
+}
+
+/// It does one after the other. When something has changed, `again` is asked to look; `failed` holds
+/// what went wrong.
+fn slowly(again: Sender<Ask>, failed: Arc<Mutex<Option<String>>>) -> Sender<Slow> {
+    let (send, recv) = channel::<Slow>();
+    let _ = std::thread::Builder::new().name("slow-control".into()).spawn(move || {
         prepare_thread();
-        while let Ok((s, on)) = recv.recv() {
-            if let (Err(e), Ok(mut f)) = (quick::set(s, on), failed.lock()) {
-                *f = Some(e);
+        while let Ok(first) = recv.recv() {
+            let mut news = false;
+            // (one look at the end is enough)
+            for s in std::iter::once(first).chain(recv.try_iter()) {
+                let Slow::Switch(s, on) = s else { continue };
+                news = true;
+                if let (Err(e), Ok(mut f)) = (quick::set(s, on), failed.lock()) {
+                    *f = Some(e);
+                }
             }
-            if again.send(Ask::Look).is_err() {
+            if (quick::look_slowly() || news) && again.send(Ask::Look).is_err() {
                 return;
             }
         }
@@ -287,7 +300,7 @@ struct Last {
 
 /// `slides`: only a slider was moved; the switches are as they were.
 fn look(last: &mut Last, slides: bool) -> State {
-    // (side by side: the screens take the longest)
+    // (side by side: one opens the page and waits)
     let had = last.own_screen;
     let screens = std::thread::spawn(move || {
         prepare_thread();
@@ -299,6 +312,10 @@ fn look(last: &mut Last, slides: bool) -> State {
         }
         found
     });
+    let devices = std::thread::spawn(|| {
+        prepare_thread();
+        bluetooth::connected()
+    });
     last.radios = radio::look_well(last.radios.as_ref());
     let radios = last.radios.clone().unwrap_or_default();
     let (wifi, bluetooth) = (radios.wifi == Some(true), radios.bluetooth == Some(true));
@@ -306,7 +323,7 @@ fn look(last: &mut Last, slides: bool) -> State {
         quick: last.quick.filter(|_| slides).unwrap_or_else(quick::look),
         can_sleep: power::can_sleep(),
         network: wifi.then(wifi::current).flatten(),
-        devices: if bluetooth { bluetooth::connected() } else { Vec::new() },
+        devices: devices.join().ok().filter(|_| bluetooth).unwrap_or_default(),
         lists: lists(&radios),
         screens: screens.join().unwrap_or_default(),
         radios,
@@ -333,7 +350,8 @@ pub fn start(tx: Tx) -> Sender<Ask> {
     let _ = std::thread::Builder::new().name("control".into()).spawn(move || {
         prepare_thread();
         let (mut before, mut last) = (None, Last::default());
-        let (mut slow, failed) = (None, Arc::new(Mutex::new(None)));
+        let failed = Arc::new(Mutex::new(None));
+        let slow = slowly(again, failed.clone());
         while let Ok(first) = recv.recv() {
             let asks: Vec<Ask> = std::iter::once(first).chain(recv.try_iter()).collect();
             let slides = only_slides(&asks);
@@ -352,7 +370,7 @@ pub fn start(tx: Tx) -> Sender<Ask> {
                     Do::Lock => power::lock(),
                     Do::Sleep => power::sleep(),
                     Do::Switch(s @ (Switch::Hotspot | Switch::Cellular), on) => {
-                        let _ = slow.get_or_insert_with(|| slow_switches(again.clone(), failed.clone())).send((s, on));
+                        let _ = slow.send(Slow::Switch(s, on));
                         Ok(())
                     }
                     Do::Switch(s, on) => quick::set(s, on),
@@ -364,6 +382,9 @@ pub fn start(tx: Tx) -> Sender<Ask> {
             }
             if tx.send_event(AppEvent::Control(look(&mut last, slides), error)).is_err() {
                 return;
+            }
+            if !slides {
+                let _ = slow.send(Slow::Look);
             }
         }
     });
@@ -469,6 +490,36 @@ pub mod tests {
             std::thread::sleep(Duration::from_millis(600));
             let back = brightness::look().into_iter().find(|n| n.id == s.id).unwrap().level;
             assert!((now - other).abs() < 0.03 && (back - s.level).abs() < 0.03, "{now} {back}");
+        }
+    }
+
+    /// How long each part of a look takes, the first time and again. Only looks:
+    /// cargo test --release real_parts -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_parts() {
+        prepare_thread();
+        for round in 0..3 {
+            let mut all: Vec<(String, u128)> = Vec::new();
+            let mut time = |name: &str, f: &mut dyn FnMut()| {
+                let t = Instant::now();
+                f();
+                all.push((name.into(), t.elapsed().as_millis()));
+            };
+            time("radios", &mut || _ = radio::look());
+            time("sleep", &mut || _ = power::can_sleep());
+            time("network", &mut || _ = wifi::current());
+            time("devices", &mut || _ = bluetooth::connected());
+            time("own screen", &mut || _ = crate::brightness::read());
+            time("all screens", &mut || _ = brightness::look());
+            time("power", &mut || _ = quick::power());
+            for s in Switch::ALL {
+                time(&format!("{s:?}"), &mut || _ = quick::state_of(s));
+            }
+            time("hotspot itself", &mut || _ = quick::look_slowly());
+            time("ALL", &mut || _ = look(&mut Last::default(), false));
+            time("sound", &mut || _ = sound::real());
+            println!("round {round}: {all:?}");
         }
     }
 

@@ -47,6 +47,8 @@ pub struct Quick {
     pub power: Option<Power>,
     /// Not on battery. Only Windows itself can save energy then.
     pub plugged: bool,
+    /// How the hotspot stands is not known yet: its service may have to start first.
+    pub waits: bool,
 }
 
 impl Quick {
@@ -62,12 +64,12 @@ impl Quick {
 
     #[cfg(test)]
     pub fn all(on: bool) -> Quick {
-        Quick { on: [Some(on); 7], power: Some(Power::Balanced), plugged: false }
+        Quick { on: [Some(on); 7], power: Some(Power::Balanced), plugged: false, waits: false }
     }
 }
 
 pub fn look() -> Quick {
-    let mut q = Quick { power: imp::power(), plugged: imp::plugged(), ..Quick::default() };
+    let mut q = Quick { power: imp::power(), plugged: imp::plugged(), waits: imp::waits(), ..Quick::default() };
     for s in Switch::ALL {
         q.on[s as usize] = imp::get(s);
     }
@@ -93,7 +95,9 @@ fn own_charge(note: &str, now: u32) -> Option<u32> {
     (ours.parse() == Ok(now)).then_some(own)
 }
 
-pub use imp::{cast, project, set, set_power};
+pub use imp::{cast, look_slowly, project, set, set_power};
+#[cfg(test)]
+pub use imp::{get as state_of, power};
 
 /// The registry's note about night light with it on or off, and changed at `now` (Unix seconds).
 /// None: it does not look as we know it.
@@ -136,6 +140,7 @@ mod night {
 mod imp {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
 
     use windows::core::{s, w, GUID, PCSTR, PCWSTR, PWSTR};
     use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
@@ -170,13 +175,7 @@ mod imp {
                 all.peek()?;
                 Some(all.any(|r| r.State().is_ok_and(|s| s == RadioState::On)))
             }
-            Switch::Hotspot => {
-                // (without the internet there is nothing to share just now; its tile stays all the same)
-                static SEEN: AtomicBool = AtomicBool::new(false);
-                let m = hotspot();
-                let seen = SEEN.fetch_or(m.is_some(), Ordering::Relaxed) || m.is_some();
-                seen.then(|| m.is_some_and(|m| shares(&m)))
-            }
+            Switch::Hotspot => HOTSPOT.lock().ok()?.flatten(),
             Switch::Night => night::is_on(&read_night()?),
             Switch::Dark => dword(THEME, w!("AppsUseLightTheme")).map(|v| v == 0),
             Switch::Saver => {
@@ -193,6 +192,24 @@ mod imp {
                 (s.0 & 0x30 == 0).then_some(s.0 & 1 != 0)
             }
         }
+    }
+
+    /// As it was found the last time; None: not looked yet.
+    static HOTSPOT: Mutex<Option<Option<bool>>> = Mutex::new(None);
+
+    pub fn waits() -> bool {
+        HOTSPOT.lock().is_ok_and(|h| h.is_none())
+    }
+
+    /// Look how the hotspot stands. That may take seconds, when its service sleeps. Returns whether it
+    /// is another way now.
+    pub fn look_slowly() -> bool {
+        // (without the internet there is nothing to share just now; its tile stays all the same)
+        static SEEN: AtomicBool = AtomicBool::new(false);
+        let m = hotspot();
+        let seen = SEEN.fetch_or(m.is_some(), Ordering::Relaxed) || m.is_some();
+        let now = Some(seen.then(|| m.is_some_and(|m| shares(&m))));
+        HOTSPOT.lock().is_ok_and(|mut h| std::mem::replace(&mut *h, now) != now)
     }
 
     pub fn set(s: Switch, on: bool) -> Done {
@@ -485,6 +502,14 @@ mod imp {
     }
 
     pub fn plugged() -> bool {
+        false
+    }
+
+    pub fn waits() -> bool {
+        false
+    }
+
+    pub fn look_slowly() -> bool {
         false
     }
 

@@ -178,6 +178,8 @@ pub fn face(cx: &Cx, tile: Tile) -> Option<Face> {
             Some(Face { on, sub: state(on), ..plain("control.airplane", Action::Control(Change::Airplane(!on)))? })
         }
         Tile::Cellular => switch("control.cellular", Switch::Cellular),
+        // (until it is known, it has its place and does nothing)
+        Tile::Hotspot if c.quick.waits => Some(Face { tap: None, ..plain("control.hotspot", Action::Capture)? }),
         Tile::Hotspot => switch("control.hotspot", Switch::Hotspot),
         Tile::Night => switch("control.night", Switch::Night),
         Tile::Dark => switch("control.dark", Switch::Dark),

@@ -570,6 +570,12 @@ impl Island {
         self.next_frame = self.cx.now;
     }
 
+    /// The app has just started: look once for the Control Center, so that it is there at once when
+    /// someone opens it.
+    pub fn warm_control(&mut self) -> bool {
+        self.has(PageId::Control) && self.cx.control.first(self.cx.now)
+    }
+
     /// Time to look how the Control Center's switches stand: while it is open, and once before,
     /// as soon as the notch is open.
     pub fn wants_control(&mut self) -> bool {

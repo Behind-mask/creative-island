@@ -802,6 +802,45 @@ fn long_names_keep_away_from_the_arrow() {
     }
 }
 
+/// Someone comes back after a while: what was there last is there at once, not an empty page that
+/// loads. The hotspot, which takes the longest, holds up nothing.
+#[test]
+fn it_is_there_at_once() {
+    let mut r = Run::new(Island::new());
+    assert!(r.i.warm_control() && !r.i.warm_control(), "once after the start, before anyone opens it");
+    let mut s = crate::control::tests::state();
+    s.radios.bluetooth = Some(true);
+    s.quick.waits = true;
+    r.i.control(s.clone());
+    r.i.volume(40.0, false, false);
+    sound(&mut r);
+    r.i.toggle_control();
+    r.frames(400);
+    assert_eq!(r.press("Wi-Fi: show all"), None);
+    assert!(!labels(&r).contains(&"Hotspot".into()), "it has its place, and does nothing yet");
+    r.ms(500);
+    networks(&mut r);
+    assert!(labels(&r).contains(&"Attic".into()));
+    r.press("Back");
+    r.ms(500);
+    let place = hit(&r, "Dark mode");
+    s.quick.waits = false;
+    r.i.control(s);
+    r.frames(300);
+    assert!(labels(&r).contains(&"Hotspot".into()) && hit(&r, "Dark mode") == place, "nothing jumps when it is known");
+    r.i.toggle_control();
+    r.ms(900);
+    r.t += Duration::from_secs(1200);
+    r.ms(100);
+    r.i.toggle_control();
+    r.frames(400);
+    assert!(labels(&r).contains(&"Night light".into()));
+    r.press("Wi-Fi: show all");
+    r.ms(300);
+    assert!(labels(&r).contains(&"Attic".into()), "the last list, while it is looked for anew");
+    assert!(matches!(r.i.ask_near()[..], [crate::control::Near::Wifi(crate::control::wifi::Ask::Look { scan: true })]) || r.i.cx.control.wifi.searching(r.t));
+}
+
 /// Win+A.
 #[test]
 fn the_control_center_opens_and_closes_with_its_key() {
