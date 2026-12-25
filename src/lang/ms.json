@@ -449,7 +449,7 @@
   "control.gone": "Sudah tiada",
   "control.connected": "Disambungkan",
   "control.connecting": "Menyambung…",
-  "control.not_connected": "Tidak disambungkan",
+  "control.not_connected": "Terputus",
   "control.connect": "Sambung",
   "control.disconnect": "Putuskan",
   "control.searching": "Mencari…",

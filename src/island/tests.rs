@@ -753,7 +753,6 @@ fn the_gear_opens_the_settings() {
             }
         }
     }
-    r.i.pinned = false;
     for (p, s) in [(PageId::Focus, Section::Timer), (PageId::Control, Section::General)] {
         r.i.go(p);
         r.ms(600);
@@ -761,6 +760,7 @@ fn the_gear_opens_the_settings() {
         assert_eq!(r.i.click(gear.x + 12.0, gear.y + 12.0, false), Some(Outcome::Settings(s)));
         r.ms(1200);
         assert_ne!(r.i.mode, Some(Mode::Open), "out of the way");
+        assert!(!r.i.pinned, "also when it was kept open");
         r.i.set_pointer(None, r.t);
         r.ms(300);
         r.open();

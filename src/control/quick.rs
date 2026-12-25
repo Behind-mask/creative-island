@@ -85,6 +85,14 @@ fn from_charge(on: bool, own: u32, charge: u32) -> u32 {
     }
 }
 
+/// From the note: the charge someone had set themself. None: it is another one now than we left.
+#[cfg_attr(unix, allow(dead_code))]
+fn own_charge(note: &str, now: u32) -> Option<u32> {
+    let (own, ours) = note.trim().split_once(' ')?;
+    let own = own.parse().ok().filter(|v| *v <= 100)?;
+    (ours.parse() == Ok(now)).then_some(own)
+}
+
 pub use imp::{cast, project, set, set_power};
 
 /// The registry's note about night light with it on or off, and changed at `now` (Unix seconds).
@@ -165,7 +173,7 @@ mod imp {
             Switch::Hotspot => {
                 // (without the internet there is nothing to share just now; its tile stays all the same)
                 static SEEN: AtomicBool = AtomicBool::new(false);
-                let m = running().or_else(tethering);
+                let m = hotspot();
                 let seen = SEEN.fetch_or(m.is_some(), Ordering::Relaxed) || m.is_some();
                 seen.then(|| m.is_some_and(|m| shares(&m)))
             }
@@ -197,7 +205,7 @@ mod imp {
                 cellular().map_err(said)?.into_iter().try_for_each(|r| r.SetStateAsync(state)?.join().map(|_| ())).map_err(said)
             }
             Switch::Hotspot => {
-                let m = if on { tethering() } else { running().or_else(tethering) }.ok_or(t("control.failed"))?;
+                let m = if on { tethering() } else { hotspot() }.ok_or(t("control.failed"))?;
                 let r = if on { m.StartTetheringAsync() } else { m.StopTetheringAsync() }.and_then(|a| a.join()).map_err(said)?;
                 match r.Status().map_err(said)? {
                     TetheringOperationStatus::Success => Ok(()),
@@ -245,6 +253,18 @@ mod imp {
         m.TetheringOperationalState().is_ok_and(|s| s == TetheringOperationalState::On || s == TetheringOperationalState::InTransition)
     }
 
+    /// The one of the connection in use, or one that is still on without that. (There may be many
+    /// connections: they are only searched when one of them was seen on.)
+    fn hotspot() -> Option<NetworkOperatorTetheringManager> {
+        static WAS_ON: AtomicBool = AtomicBool::new(false);
+        let mut m = tethering();
+        if !m.as_ref().is_some_and(shares) && WAS_ON.load(Ordering::Relaxed) {
+            m = running().or(m);
+        }
+        WAS_ON.store(m.as_ref().is_some_and(shares), Ordering::Relaxed);
+        m
+    }
+
     /// The hotspot that is on, whatever became of the connection it began with.
     fn running() -> Option<NetworkOperatorTetheringManager> {
         let all = NetworkInformation::GetConnectionProfiles().ok()?;
@@ -287,13 +307,19 @@ mod imp {
     /// As Windows has it: from 30 % on.
     const USUAL: u32 = 30;
     const ALWAYS: u32 = 100;
-    /// Holds what it was before we changed it, until it is that again.
+    /// Holds what it was before we changed it, and what we made of it.
     fn note() -> PathBuf {
         crate::store::data_dir().join("energy.txt")
     }
 
+    /// What it was, as long as it is still as we have left it.
     fn noted() -> Option<u32> {
-        std::fs::read_to_string(note()).ok()?.trim().parse().ok().filter(|v| *v <= ALWAYS)
+        let own = super::own_charge(&std::fs::read_to_string(note()).ok()?, threshold()?);
+        if own.is_none() {
+            // (someone has set it since: that counts now)
+            let _ = std::fs::remove_file(note());
+        }
+        own
     }
 
     fn status() -> Option<SYSTEM_POWER_STATUS> {
@@ -332,16 +358,17 @@ mod imp {
     fn saver(on: bool) -> Done {
         let now = threshold().ok_or(t("control.failed"))?;
         let own = noted().unwrap_or(if now == ALWAYS { USUAL } else { now });
-        if noted().is_none() {
-            let note = note();
+        let new = super::from_charge(on, own, status().map_or(ALWAYS, |s| s.BatteryLifePercent as u32));
+        let note = note();
+        if new != own {
             if let Some(dir) = note.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
-            crate::store::write_atomic(&note, own.to_string().as_bytes(), false).map_err(|e| e.to_string())?;
+            crate::store::write_atomic(&note, format!("{own} {new}").as_bytes(), false).map_err(|e| e.to_string())?;
         }
-        begin_at(super::from_charge(on, own, status().map_or(ALWAYS, |s| s.BatteryLifePercent as u32)))?;
-        if threshold() == Some(own) {
-            let _ = std::fs::remove_file(note());
+        begin_at(new)?;
+        if new == own {
+            let _ = std::fs::remove_file(note);
         }
         Ok(())
     }
@@ -500,6 +527,9 @@ mod tests {
         assert_eq!(from_charge(false, 30, 80), 30, "it still begins by itself later");
         assert_eq!(from_charge(false, 30, 25), 0, "or it would go on");
         assert_eq!(from_charge(false, 0, 0), 0);
+        // what someone sets themself meanwhile counts
+        assert_eq!([own_charge("30 100", 100), own_charge("30 0\n", 0)], [Some(30), Some(30)]);
+        assert_eq!([own_charge("30 100", 50), own_charge("30 100", 0), own_charge("30", 100), own_charge("999 100", 100), own_charge("", 0)], [None; 5]);
     }
 
     #[test]

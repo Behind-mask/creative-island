@@ -1767,7 +1767,8 @@ impl Island {
     /// Do the shell's part of what a page asks for; the rest is for the app.
     fn done(&mut self, out: Option<Outcome>) -> Option<Outcome> {
         match out {
-            Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Panel(_) | Outcome::Pick(_) | Outcome::OpenPath(_) | Outcome::Start(_)) => self.expanded = false,
+            Some(Outcome::Settings(_)) => (self.expanded, self.pinned) = (false, false), // (or it would cover them)
+            Some(Outcome::OpenUrl(_) | Outcome::Panel(_) | Outcome::Pick(_) | Outcome::OpenPath(_) | Outcome::Start(_)) => self.expanded = false,
             // (what Windows shows then is not to be covered)
             Some(Outcome::Control(crate::control::Do::Cast | crate::control::Do::Project)) => self.expanded = false,
             Some(Outcome::GoTo(p)) => {

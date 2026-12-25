@@ -16,6 +16,7 @@ pub mod sound;
 pub mod wifi;
 
 use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::model::{AppEvent, Tx};
@@ -223,6 +224,31 @@ fn thin_out(asks: Vec<Ask>) -> Vec<Ask> {
     (0..asks.len()).filter(|&i| asks[i] != Ask::Look && !asks[i + 1..].iter().any(|b| same(&asks[i], b))).map(|i| asks[i]).collect()
 }
 
+/// Nothing but sliders is moved: what else there is needs no look then. (One that was asked for is a
+/// look at everything.)
+fn only_slides(asks: &[Ask]) -> bool {
+    asks.iter().all(|a| matches!(a, Ask::Do(Do::Screen(..))))
+}
+
+/// These may take many seconds, so they have a thread of their own: nothing else waits for them, and
+/// they are done one after the other. Then `again` is asked to look, and `failed` holds what went
+/// wrong.
+fn slow_switches(again: Sender<Ask>, failed: Arc<Mutex<Option<String>>>) -> Sender<(Switch, bool)> {
+    let (send, recv) = channel::<(Switch, bool)>();
+    let _ = std::thread::Builder::new().name("slow-switches".into()).spawn(move || {
+        prepare_thread();
+        while let Ok((s, on)) = recv.recv() {
+            if let (Err(e), Ok(mut f)) = (quick::set(s, on), failed.lock()) {
+                *f = Some(e);
+            }
+            if again.send(Ask::Look).is_err() {
+                return;
+            }
+        }
+    });
+    send
+}
+
 /// What airplane mode switches: off, or on again as it was before.
 fn airplane(on: bool, now: &Radios, before: &mut Option<Radios>) -> Vec<(Kind, bool)> {
     let has = [(Kind::Wifi, now.wifi), (Kind::Bluetooth, now.bluetooth)];
@@ -303,13 +329,16 @@ fn lists(r: &Radios) -> Lists {
 /// The answer is an `AppEvent::Control` with the new state, and what went wrong.
 pub fn start(tx: Tx) -> Sender<Ask> {
     let (send, recv) = channel::<Ask>();
+    let again = send.clone();
     let _ = std::thread::Builder::new().name("control".into()).spawn(move || {
         prepare_thread();
         let (mut before, mut last) = (None, Last::default());
+        let (mut slow, failed) = (None, Arc::new(Mutex::new(None)));
         while let Ok(first) = recv.recv() {
-            let (mut error, mut slides) = (None, true);
-            for ask in thin_out(std::iter::once(first).chain(recv.try_iter()).collect()) {
-                slides &= matches!(ask, Ask::Do(Do::Screen(..)));
+            let asks: Vec<Ask> = std::iter::once(first).chain(recv.try_iter()).collect();
+            let slides = only_slides(&asks);
+            let mut error = failed.lock().ok().and_then(|mut f| f.take());
+            for ask in thin_out(asks) {
                 let Ask::Do(d) = ask else { continue };
                 let done = match d {
                     Do::Screen(id, v) => brightness::set(id, v),
@@ -322,15 +351,9 @@ pub fn start(tx: Tx) -> Sender<Ask> {
                     }
                     Do::Lock => power::lock(),
                     Do::Sleep => power::sleep(),
-                    // (these may take many seconds: nothing else is to wait for them)
                     Do::Switch(s @ (Switch::Hotspot | Switch::Cellular), on) => {
-                        let tx = tx.clone();
-                        let work = move || {
-                            prepare_thread();
-                            let error = quick::set(s, on).err();
-                            let _ = tx.send_event(AppEvent::Control(look(&mut Last::default(), false), error));
-                        };
-                        std::thread::Builder::new().name("switch".into()).spawn(work).map(|_| ()).map_err(|e| e.to_string())
+                        let _ = slow.get_or_insert_with(|| slow_switches(again.clone(), failed.clone())).send((s, on));
+                        Ok(())
                     }
                     Do::Switch(s, on) => quick::set(s, on),
                     Do::Power(p) => quick::set_power(p),
@@ -370,6 +393,8 @@ pub mod tests {
         let w = Ask::Do(Do::Wifi(false));
         assert_eq!(thin_out(vec![s(0, 0.1), Ask::Look, s(1, 0.5), w, s(0, 0.2), s(0, 0.3), Ask::Look]), [s(1, 0.5), w, s(0, 0.3)]);
         assert_eq!(thin_out(vec![Ask::Look]), []);
+        assert!(only_slides(&[s(0, 0.1), s(1, 0.2)]));
+        assert!(!only_slides(&[Ask::Look]) && !only_slides(&[s(0, 0.1), Ask::Look]) && !only_slides(&[w]), "a look is a look at everything");
     }
 
     #[test]
