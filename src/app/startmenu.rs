@@ -66,6 +66,7 @@ impl App {
         let (p, s, scale) = (mon.position(), mon.size(), mon.scale_factor());
         let free = platform::work_area(Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 });
         self.close_dock_panels();
+        self.close_search();
         let groups = self.settings.dock_pins.iter().map(|p| crate::dock::members(p)).filter(|m| m.len() > 1);
         let groups = groups.map(|m| m.into_iter().map(String::from).collect()).collect();
         let c = &self.island.cx.control;
@@ -113,7 +114,8 @@ impl App {
     /// Returns when to be called again.
     pub(super) fn run_start(&mut self, now: Instant) -> Option<Instant> {
         let id = self.start.open.as_ref()?.id;
-        if self.pressed_beside(|w| w == id || self.is_dock(w)) {
+        // (marking text may lead beyond its edge)
+        if self.start.open.as_ref().is_some_and(|o| !o.marks) && self.pressed_beside(|w| w == id || self.is_dock(w)) {
             self.close_start();
             return None;
         }

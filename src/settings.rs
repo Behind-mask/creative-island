@@ -31,6 +31,10 @@ pub struct Settings {
     pub control_tiles: Vec<String>,
     /// Win+A opens it instead of Windows' own (Windows only).
     pub control_win_a: bool,
+    /// Win+S opens our Search instead of Windows' own; and where its window is: its middle and its top,
+    /// from 0 to 1 across the screen.
+    pub search_win_s: bool,
+    pub search_at: [f64; 2],
     /// Show a level bar when the volume changes.
     pub show_volume: bool,
     /// Show a level bar when the screen's brightness changes.
@@ -201,6 +205,8 @@ impl Default for Settings {
             home_layout: "daily".into(),
             control_tiles: Vec::new(),
             control_win_a: true,
+            search_win_s: false,
+            search_at: [0.5, 0.2],
             show_volume: true,
             show_brightness: true,
             show_keys: true,

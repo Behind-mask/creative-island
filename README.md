@@ -261,7 +261,7 @@ service before you do one of the two. After that:
 | [BigDataCloud](https://www.bigdatacloud.com) | only your internet address, as every website does | when you press **Find my city** |
 | [myQuran](https://api.myquran.com) (Kemenag) | which regency | for prayer times in Indonesia, about once a month |
 | [e-Solat](https://www.e-solat.gov.my) (JAKIM) | which zone | for prayer times in Malaysia, about once a year |
-| [Frankfurter](https://frankfurter.dev) | nothing but the question for today's rates | while a currency widget is there, at most every six hours |
+| [Frankfurter](https://frankfurter.dev) | nothing but the question for today's rates | while a currency widget is there, or when you search for an amount of money, at most every six hours |
 
 For other countries there is no official source here: write the five times yourself (the pen on
 the page). You can do that in Indonesia and Malaysia, too. In Malaysia the app guesses the zone
@@ -304,6 +304,24 @@ address in the code works. The connection is not encrypted, so don't use it in a
 
 Everything stays in a file on your computer, and **CSV** saves the list for a spreadsheet. The currency
 follows your language unless you choose one. On Windows you can also speak an entry.
+
+### Search
+
+**Alt+Space** opens one field for everything (another shortcut: Settings › Shortcuts; or `creative-island --search`).
+
+- **Programs, open windows, Windows' settings, files** and what this app can do. Beginnings and first letters are enough
+  ("vsc"), and small typing mistakes are forgiven ("chrme"). What you open often comes first.
+- **Answers** while you type: sums (`7*12`), measures (`10 km in mi`), money (`20 usd in eur`), the time elsewhere
+  (`tokyo`). Enter copies them. Orders work too: `volume 40`, `timer 10 minutes`.
+- The arrow keys choose, **Enter** opens, **Ctrl+Enter** shows a file in its folder. **Tab** or a right click shows what
+  else can be done: open as administrator, copy the path, keep in the Dock, put on the shelf, close a window.
+- The last two lines search the web in your browser, or ask your assistant. Nothing you type goes there before you
+  choose them.
+- Files come from the index that Windows keeps, by name. (On Linux: the files used lately.)
+- Drag the magnifying glass to move the window; it opens there from then on.
+- **Win+S opens Search** (in the Settings, off at first): then Windows' own search stays closed.
+
+What you opened, not what you typed, is remembered in `search.json` in the data folder, to put it further up.
 
 ### Widgets
 
@@ -395,6 +413,8 @@ The window keeps the settings in a small text file, which you can also edit by h
   "widgets": false,
   "widgets_glass": true,
   "stage": false,
+  "search_win_s": false,
+  "search_at": [0.5, 0.2],
   "topbar": false,
   "topbar_load": true,
   "start_side": "centre",
@@ -426,7 +446,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "ask_models": {},
   "clipboard_history": false,
   "currency": "auto",
-  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "", "start": "" }
+  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "", "start": "", "search": "Alt+Space" }
 }
 ```
 
@@ -485,7 +505,7 @@ Pomodoro step), `--level volume 40` (or `brightness`), `--announce "Title" "Text
 (add `--icon wifi` and `--color "#30d158"` for a different icon and colour: `battery`,
 `battery-charging`, `bluetooth`, `wifi`, `wifi-off`, `calendar`, `alarm`, `music`),
 `--pin` (keep the notch open, or no longer), `--ask`, `--capture`, `--standby`, `--teleprompter`,
-`--stage` (Stage Manager on or off), `--start` (the Start menu), `--settings`, `--quit` and `--help`.
+`--stage` (Stage Manager on or off), `--start` (the Start menu), `--search` (Search), `--settings`, `--quit` and `--help`.
 
 Other programs can skip starting a copy: they connect to `127.0.0.1:48651`, send one line of
 tab-separated fields (for example `announce`, title, text, icon, colour) and get the line
@@ -551,6 +571,7 @@ src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)
 src/tray.rs       the tray menu (tray-icon)
 src/shell/        the windows of other programs: Win32 / EWMH
 src/dock/         the Dock: where its icons are, how it moves and looks, its widgets and the gallery (no system code)
+src/search/       Search: what is found and how it looks (no windows)
 src/widgets/      widgets on the desktop: what is on them, where they are (no system code)
 src/standby.rs, src/teleprompter.rs, src/stage.rs, src/topbar.rs, src/startmenu.rs
                   what they show and do (no system code); their windows are in src/app/

@@ -527,15 +527,11 @@ impl SettingsWindow {
     fn shortcuts(&mut self, rows: &mut Rows, shown: &Shown) {
         if cfg!(windows) {
             rows.switch("option.win_a", Some("option.win_a_hint"), shown.settings.control_win_a, Act::Flip(|s| &mut s.control_win_a));
+            rows.switch("search.win_s", Some("search.win_s_hint"), shown.settings.search_win_s, Act::Flip(|s| &mut s.search_win_s));
         }
         rows.note(t("shortcut.hint"));
         for name in hotkeys::names() {
-            let title = t(match name {
-                "toggle_pin" => "shortcut.toggle_pin",
-                "ask" => "shortcut.ask",
-                "capture" => "capture",
-                _ => "shortcut.open_notch",
-            });
+            let title = if name == "capture" { t("capture") } else { t(&format!("shortcut.{name}")) };
             let keys = hotkeys::keys(&shown.settings.shortcuts, name);
             let fault = self.key_fault.iter().chain(shown.key_faults).find(|(n, _)| *n == name).map(|(_, why)| why.as_str());
             let waits = self.recording == Some(name);
@@ -1181,11 +1177,11 @@ mod tests {
                 }
             }
         }
-        // by dragging: see below; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
-        changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "control_tiles"].map(String::from));
+        // by dragging: see below, and the search window; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
+        changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "control_tiles", "search_at"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.extend(["dock_background", "dock_genie", "control_win_a", "show_keys"].map(String::from));
+            changed.extend(["dock_background", "dock_genie", "control_win_a", "search_win_s", "show_keys"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);

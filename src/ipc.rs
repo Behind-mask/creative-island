@@ -11,6 +11,7 @@
 //!   creative-island --standby        open Standby, or close it (--teleprompter: that)
 //!   creative-island --stage          turn Stage Manager on or off
 //!   creative-island --start          open or close the Start menu
+//!   creative-island --search         open or close Search
 //!   creative-island --settings       open the settings
 //!   creative-island --quit
 //! The first copy listens on a local-only TCP port (127.0.0.1); a second copy hands its
@@ -21,7 +22,7 @@
 //! "creative-island 1" (anything else: it is not running). The lines:
 //!   timer SECONDS | pause-timer | cancel-timer | pomodoro | pomodoro-skip
 //!   | level KIND VALUE | announce TITLE BODY [ICON [COLOUR]]
-//!   | pin | ask | capture | standby | teleprompter | stage | start | settings | quit
+//!   | pin | ask | capture | standby | teleprompter | stage | start | search | settings | quit
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -52,6 +53,7 @@ Usage: creative-island [OPTION]
   --teleprompter           open the teleprompter, or close it
   --stage                  turn Stage Manager on or off
   --start                  open or close the Start menu
+  --search                 open or close Search
   --settings               open the settings
   --quit                   quit the running copy
   --help, --version
@@ -84,6 +86,7 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
         ["--teleprompter"] => Command::Teleprompter,
         ["--stage"] => Command::Stage,
         ["--start"] => Command::Start,
+        ["--search"] => Command::Search,
         ["--settings"] => Command::OpenSettings,
         ["--quit"] => Command::Quit,
         _ => return Err(format!("unknown option\n\n{USAGE}")),
@@ -129,6 +132,7 @@ fn encode(c: &Command) -> String {
         Command::Teleprompter => "teleprompter".into(),
         Command::Stage => "stage".into(),
         Command::Start => "start".into(),
+        Command::Search => "search".into(),
         Command::OpenSettings => "settings".into(),
         Command::Quit => "quit".into(),
     }
@@ -156,6 +160,7 @@ fn decode(line: &str) -> Option<Command> {
         ["teleprompter"] => Command::Teleprompter,
         ["stage"] => Command::Stage,
         ["start"] => Command::Start,
+        ["search"] => Command::Search,
         ["settings"] => Command::OpenSettings,
         ["quit"] => Command::Quit,
         _ => return None,
@@ -236,6 +241,7 @@ mod tests {
             Command::Teleprompter,
             Command::Stage,
             Command::Start,
+            Command::Search,
             Command::Quit,
         ] {
             let back = decode(&encode(&c)).unwrap();

@@ -2,7 +2,7 @@
 //!
 //! Caps Lock, Num Lock and another keyboard language: the pill shows how they are now.
 //!
-//! Win+A opens our Control Center instead of Windows' own. The Explorer has that shortcut, and gives it to nobody. So the key is taken before it gets there:
+//! Win+A opens our Control Center instead of Windows' own, and Win+S our Search, if that is wanted. The Explorer has these shortcuts, and gives them to nobody. So the key is taken before it gets there:
 //! Windows asks us about each key first. We only look whether it is one of
 //! these; no key is kept, and all others go on as they are. (In front of a program with more rights
 //! than we have we are not asked: there Windows' own opens.)
@@ -18,7 +18,7 @@ use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SNATIVEDISPLAYNAME};
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardLayoutList, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_CONTROL,
-    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NUMLOCK, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NUMLOCK, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
@@ -28,12 +28,14 @@ use super::maker_popup;
 use crate::model::{AppEvent, Keyboard, Tx};
 
 /// What is wanted of it.
-static WIN_A: AtomicBool = AtomicBool::new(false);
+static WIN_A: Ours = Ours::new(VK_A, OPEN);
+static WIN_S: Ours = Ours::new(VK_S, SEARCH);
 static LOCKS: AtomicBool = AtomicBool::new(false);
 /// More than one keyboard language is set up.
 static SEVERAL: AtomicBool = AtomicBool::new(false);
 /// What the thread tells itself, to be done after Windows got its answer.
 const OPEN: u32 = WM_APP;
+const SEARCH: u32 = WM_APP + 6;
 const LOCK_DOWN: u32 = WM_APP + 1;
 const LOCK_UP: u32 = WM_APP + 2;
 const LANGUAGE: u32 = WM_APP + 3;
@@ -48,9 +50,6 @@ const FORGETS: Duration = Duration::from_secs(5);
 /// The thread that is asked; 0: there is none.
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static TX: OnceLock<Mutex<Tx>> = OnceLock::new();
-/// We have taken an A that is still held; and when it last came (it repeats).
-static HELD: AtomicBool = AtomicBool::new(false);
-static LAST: AtomicU32 = AtomicU32::new(0);
 /// The lock key that is held down (0: none), and when it went down or repeated.
 static LOCK: AtomicU32 = AtomicU32::new(0);
 static LOCK_AT: AtomicU32 = AtomicU32::new(0);
@@ -60,23 +59,39 @@ const REPEATS: u32 = 1300;
 /// Windows drops who once answers too late, and tells nobody: so often it is asked anew (ms).
 const AGAIN: u32 = 300_000;
 
+/// A key that is ours together with the Windows key.
+struct Ours {
+    key: VIRTUAL_KEY,
+    /// What the thread tells itself then.
+    then: u32,
+    wanted: AtomicBool,
+    /// We have taken one that is still held; and when it last came (it repeats).
+    held: AtomicBool,
+    last: AtomicU32,
+}
+
+impl Ours {
+    const fn new(key: VIRTUAL_KEY, then: u32) -> Ours {
+        Ours { key, then, wanted: AtomicBool::new(false), held: AtomicBool::new(false), last: AtomicU32::new(0) }
+    }
+}
+
 /// What to do with a key.
 #[derive(Debug, PartialEq)]
 enum Take {
     No,
     /// Keep it from Windows.
     Yes,
-    /// ... and open the Control Center.
+    /// ... and do what it is for.
     Open,
 }
 
-/// `win`: that key is held and no other of its kind; `held`: we have the A already.
-fn take(is_a: bool, up: bool, win: bool, held: bool) -> Take {
-    match (is_a, up) {
-        (true, true) if held => Take::Yes,
+/// `win`: that key is held and no other of its kind; `held`: we have this one already.
+fn take(up: bool, win: bool, held: bool) -> Take {
+    match up {
         // (it repeats while it is held, also when the Windows key was let go first)
-        (true, false) if held => Take::Yes,
-        (true, false) if win => Take::Open,
+        _ if held => Take::Yes,
+        false if win => Take::Open,
         _ => Take::No,
     }
 }
@@ -101,20 +116,21 @@ unsafe extern "system" fn asked(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
         }
     }
-    if let Some(k) = k.filter(|k| WIN_A.load(Ordering::Relaxed) && k.vkCode == VK_A.0 as u32 && !k.flags.contains(LLKHF_INJECTED)) {
+    let ours = k.filter(|k| !k.flags.contains(LLKHF_INJECTED)).and_then(|k| Some((k, [&WIN_A, &WIN_S].into_iter().find(|o| o.key.0 as u32 == k.vkCode && o.wanted.load(Ordering::Relaxed))?)));
+    if let Some((k, o)) = ours {
         let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) } < 0;
         let win = (down(VK_LWIN) || down(VK_RWIN)) && ![VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(down);
         let up = k.flags.contains(LLKHF_UP);
-        let held = HELD.load(Ordering::Relaxed) && k.time.wrapping_sub(LAST.swap(k.time, Ordering::Relaxed)) < REPEATS;
-        HELD.store(held, Ordering::Relaxed);
-        match take(true, up, win, held) {
+        let held = o.held.load(Ordering::Relaxed) && k.time.wrapping_sub(o.last.swap(k.time, Ordering::Relaxed)) < REPEATS;
+        o.held.store(held, Ordering::Relaxed);
+        match take(up, win, held) {
             Take::No => {}
             t => {
-                HELD.store(!up, Ordering::Relaxed);
-                LAST.store(k.time, Ordering::Relaxed);
+                o.held.store(!up, Ordering::Relaxed);
+                o.last.store(k.time, Ordering::Relaxed);
                 if t == Take::Open {
                     // (Windows waits for our answer: the rest comes afterwards)
-                    let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), OPEN, WPARAM(0), LPARAM(0)) };
+                    let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), o.then, WPARAM(0), LPARAM(0)) };
                 }
                 return LRESULT(1);
             }
@@ -214,6 +230,10 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
                     no_start_menu();
                     tell(AppEvent::ControlCenter);
                 }
+                SEARCH => {
+                    no_start_menu();
+                    tell(AppEvent::Command(crate::model::Command::Search));
+                }
                 LOCK_DOWN => {
                     told = [m.lParam.0 & 2 != 0, m.lParam.0 & 1 != 0];
                     if TELLS.load(Ordering::Relaxed) {
@@ -249,7 +269,7 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
         }
         maker_popup::give_back();
         let _ = UnhookWindowsHookEx(now);
-        HELD.store(false, Ordering::Relaxed);
+        [&WIN_A, &WIN_S].into_iter().for_each(|o| o.held.store(false, Ordering::Relaxed));
     }
 }
 
@@ -258,11 +278,12 @@ pub fn pill_tells(on: bool) {
     TELLS.store(on, Ordering::Relaxed);
 }
 
-/// From now on Win+A is ours (`AppEvent::ControlCenter`), or Windows' again; and `AppEvent::Keyboard`
+/// From now on Win+A is ours (`AppEvent::ControlCenter`) and Win+S (`Command::Search`), or Windows' again; and `AppEvent::Keyboard`
 /// tells of Caps Lock, Num Lock and the language, or not.
-pub fn watch_keys(win_a: bool, locks: bool, tx: &Tx) {
+pub fn watch_keys(win_a: bool, win_s: bool, locks: bool, tx: &Tx) {
     let _ = TX.set(Mutex::new(tx.clone()));
-    WIN_A.store(win_a, Ordering::Relaxed);
+    WIN_A.wanted.store(win_a, Ordering::Relaxed);
+    WIN_S.wanted.store(win_s, Ordering::Relaxed);
     SEVERAL.store(unsafe { GetKeyboardLayoutList(None) } > 1, Ordering::Relaxed);
     match (LOCKS.swap(locks, Ordering::Relaxed), locks, THREAD.load(Ordering::Relaxed)) {
         (true, false, _) => maker_popup::give_back(),
@@ -270,7 +291,7 @@ pub fn watch_keys(win_a: bool, locks: bool, tx: &Tx) {
         (false, true, id) if id != 0 => _ = unsafe { PostThreadMessageW(id, SAMPLE, WPARAM(0), LPARAM(0)) },
         _ => {}
     }
-    match (win_a || locks, THREAD.load(Ordering::Relaxed)) {
+    match (win_a || win_s || locks, THREAD.load(Ordering::Relaxed)) {
         (true, 0) => {
             let (ready, is) = std::sync::mpsc::channel();
             if std::thread::Builder::new().name("keys".into()).spawn(move || listen(ready)).is_ok() {
@@ -291,12 +312,12 @@ pub fn watch_keys(win_a: bool, locks: bool, tx: &Tx) {
 #[cfg(test)]
 #[test]
 fn takes_only_what_is_ours() {
-    assert_eq!(take(true, false, false, false), Take::No, "someone writes an a");
-    assert_eq!(take(true, false, true, false), Take::Open);
-    assert_eq!([take(true, false, true, true), take(true, false, false, true), take(true, true, false, true)], [Take::Yes, Take::Yes, Take::Yes]);
+    assert_eq!(take(false, false, false), Take::No, "someone writes an a");
+    assert_eq!(take(false, true, false), Take::Open);
+    assert_eq!([take(false, true, true), take(false, false, true), take(true, false, true)], [Take::Yes, Take::Yes, Take::Yes]);
     assert_eq!([lock_or_language(VK_CAPITAL, false, false), lock_or_language(VK_NUMLOCK, true, false)], [Some(LOCK_DOWN), Some(LOCK_UP)]);
     assert_eq!([lock_or_language(VK_LSHIFT, true, true), lock_or_language(VK_LSHIFT, true, false), lock_or_language(VK_LSHIFT, false, true), lock_or_language(VK_A, true, true)], [Some(LANGUAGE), None, Some(BEFORE), None]);
     assert_eq!([language(0x0409_0409), language(0x0809_0809)].map(|l| l.unwrap().contains('(')), [true, true], "with the country");
     assert_ne!(language(0x0409_0409), language(0x0809_0809));
-    assert_eq!([take(true, true, true, false), take(false, false, true, false), take(false, true, true, true)], [Take::No, Take::No, Take::No]);
+    assert_eq!([take(true, true, false), take(true, false, false)], [Take::No, Take::No]);
 }

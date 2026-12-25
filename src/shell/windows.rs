@@ -128,7 +128,6 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(State) -> bool) {
     }
 }
 
-#[cfg(test)]
 pub fn look_once() -> State {
     Known::default().look()
 }

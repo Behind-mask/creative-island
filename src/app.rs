@@ -6,6 +6,7 @@ mod dock;
 mod stage;
 mod standby;
 mod teleprompter;
+mod search;
 mod startmenu;
 mod tools;
 mod topbar;
@@ -83,6 +84,7 @@ pub struct App {
     topbar: Option<topbar::Bar>,
     no_topbar: bool,
     start: startmenu::Start,
+    search: search::Search,
     /// The notch or the Dock has just been drawn while it moves.
     moves: bool,
     media: Option<MediaInfo>,
@@ -240,6 +242,7 @@ impl App {
             topbar: None,
             no_topbar: false,
             start: startmenu::Start::default(),
+            search: search::Search::default(),
             moves: false,
             media: None,
             meetings: Vec::new(),
@@ -432,7 +435,7 @@ impl App {
         self.island.dots = s.page_dots;
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
-        platform::watch_keys(s.control_win_a && self.island.has(PageId::Control), s.show_keys, &self.tx);
+        platform::watch_keys(s.control_win_a && self.island.has(PageId::Control), s.search_win_s, s.show_keys, &self.tx);
         // (not each time: someone may hold one just now)
         if old.is_none_or(|o| o.control_tiles != s.control_tiles) {
             self.island.set_tiles(&s.control_tiles);
@@ -965,6 +968,7 @@ impl App {
             Command::Standby => self.toggle_standby(el),
             Command::Teleprompter => self.toggle_teleprompter(el),
             Command::Start => self.toggle_start(el),
+            Command::Search => self.toggle_search(el),
             Command::Stage => self.change_settings(Settings { stage: !self.settings.stage, ..self.settings.clone() }),
             Command::TogglePin => {
                 self.island.toggle_pin();
@@ -1027,6 +1031,9 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        if self.slow_count == WARMS {
+            self.prepare_search();
+        }
         if self.slow_count == WARMS && self.island.warm_control() {
             self.ask_control(control::Ask::Look);
             if let Some(a) = self.island.cx.control.sound.first(Instant::now()) {
@@ -1338,6 +1345,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.widget_event(id, ev);
         } else if self.is_start(id) {
             self.start_event(ev);
+        } else if self.is_search(id) {
+            self.search_event(ev);
         } else if self.is_topbar(id) {
             self.topbar_event(id, ev);
         } else if self.is_stage(id) {
@@ -1441,7 +1450,14 @@ impl ApplicationHandler<AppEvent> for App {
                     self.announce(t("drop.not_binned"), &format!("{name}{}: {why}", if b.left.len() > 1 { format!(" (+{})", b.left.len() - 1) } else { String::new() }), "info", "");
                 }
             }
-            AppEvent::RecentFiles(all) => self.recent_files_are(all),
+            AppEvent::RecentFiles(all) => {
+                self.search_recent_are(&all);
+                self.recent_files_are(all);
+            }
+            AppEvent::Names(all) => self.names_are(all),
+            AppEvent::OpenWindows(all) => self.open_windows_are(all),
+            AppEvent::Files(n, all) => self.files_are(n, all),
+            AppEvent::IconIs(key, icon) => self.icon_is(key, icon),
             AppEvent::Failed(why) => self.announce(t("control.failed"), &why, "info", ""),
             AppEvent::NotOpened(why) => self.announce(t("drop.not_opened"), &why, "info", ""),
             AppEvent::Behind(part, b) => {
@@ -1505,6 +1521,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Online(a) => {
                 self.island.cx.answer(a);
+                self.search_again();
                 self.island.touch();
             }
             AppEvent::SoundFile(Ok(file)) => self.change_settings(Settings { prayer_sound: file, ..self.settings.clone() }),
@@ -1541,6 +1558,7 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(Shortcut::Teleprompter) => self.command(Command::Teleprompter, el),
                 Some(Shortcut::Stage) => self.command(Command::Stage, el),
                 Some(Shortcut::Start) => self.command(Command::Start, el),
+                Some(Shortcut::Search) => self.command(Command::Search, el),
                 None => {}
             },
             AppEvent::ControlCenter => self.island.toggle_control(),
@@ -1704,7 +1722,7 @@ impl ApplicationHandler<AppEvent> for App {
         let mut wake = step.wake.min(self.next_slow);
         platform::toast::pill_shows(self.island.shows_notes());
         self.moves = step.moving && step.redraw;
-        for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_tools(el, now), self.run_note(now), self.run_stage(el, now), self.run_topbar(el, now), self.run_start(now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
+        for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_tools(el, now), self.run_note(now), self.run_stage(el, now), self.run_topbar(el, now), self.run_start(now), self.run_search(now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
             wake = wake.min(t);
         }
         if let Some(every) = self.settings_window.as_ref().and_then(|(_, w)| w.frame_every()) {
