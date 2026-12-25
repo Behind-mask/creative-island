@@ -756,7 +756,7 @@ fn draw_plain(ui: &mut Ui<Action>, l: &Look, r: Rect, k: f32, f: &Face, t: f32, 
         let [gx, _, gs] = sign_place(l.tile, l.size, g.w, g.h);
         let w = g.w - if tall { 16.0 } else { gx + gs + 11.0 } - 12.0;
         // (the arrow is on the line of the name; what it is connected to has the other for itself)
-        let first = if split && !tall { w - 16.0 } else { w };
+        let first = if split && !tall { w - 20.0 } else { w };
         let (cy, size) = if tall { (r.y + r.h - 38.0, 11.5) } else { (r.y + r.h / 2.0 - if f.sub.is_empty() { 0.0 } else { 8.5 }, 9.5) };
         let one = ui.p.text_width(&f.name, 8.0, true) <= first - 1.0;
         if one || tall {
