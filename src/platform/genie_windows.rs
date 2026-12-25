@@ -630,6 +630,16 @@ impl Worker {
         (self.tell)(self.told.clone());
     }
 
+    /// These don't get to their icons after all: as if they had turned around, so that no icon
+    /// takes them in.
+    fn misses(&mut self, which: impl Fn(&Flies) -> bool) {
+        let all: Vec<Flies> = self.told.iter().map(|t| if which(t) { Flies { way: Way::Out, ..*t } } else { *t }).collect();
+        if all != self.told {
+            self.told = all;
+            (self.tell)(self.told.clone());
+        }
+    }
+
     /// Say what has become of them: some have turned around, and some are there.
     fn report(&mut self) {
         let way = |id: u64| {
@@ -807,6 +817,9 @@ impl Worker {
         }
         let Next { paint, seen, tell, over } = f.trip.step(time, f.away(), Instant::now());
         if over {
+            if !f.away() {
+                self.misses(|t| t.id == id);
+            }
             self.land(f);
         } else {
             if let Some((t, shadow)) = paint {
@@ -848,6 +861,7 @@ impl Worker {
 
     /// Nothing is left half done.
     fn end(&mut self) {
+        self.misses(|_| true);
         for f in std::mem::take(&mut self.flying).into_iter().filter(|f| f.trip.owes()) {
             if f.trip.gone() { plainly(f.id, Way::Out) } else { call_back(f.id) }
         }
