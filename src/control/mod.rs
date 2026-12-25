@@ -9,6 +9,7 @@ pub mod brightness;
 mod bus;
 pub mod fault;
 pub mod power;
+pub mod quick;
 pub mod radio;
 pub mod secret;
 pub mod sound;
@@ -18,6 +19,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::time::{Duration, Instant};
 
 use crate::model::{AppEvent, Tx};
+use quick::{Power, Quick, Switch};
 use radio::{Kind, Radios};
 
 /// How often to look while the page is open: others change these, too.
@@ -34,6 +36,11 @@ pub enum Do {
     Airplane(bool),
     Lock,
     Sleep,
+    Switch(Switch, bool),
+    Power(Power),
+    /// Show the screen on a device nearby, or on a second one: Windows asks where.
+    Cast,
+    Project,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,6 +71,7 @@ pub struct State {
     /// The names of the connected Bluetooth devices.
     pub devices: Vec<String>,
     pub lists: Lists,
+    pub quick: Quick,
 }
 
 /// Whether the system can list networks and devices, not only switch the radio.
@@ -128,6 +136,8 @@ impl Controls {
                     s.level = o.level;
                 }
             }
+            // (some take a moment until they say so themselves)
+            self.state.quick = old.quick;
         }
     }
 
@@ -154,7 +164,15 @@ impl Controls {
             Do::Wifi(on) => r.wifi = r.wifi.map(|_| on),
             Do::Bluetooth(on) => r.bluetooth = r.bluetooth.map(|_| on),
             Do::Airplane(on) if on => (r.wifi, r.bluetooth) = (r.wifi.map(|_| false), r.bluetooth.map(|_| false)),
-            Do::Airplane(_) | Do::Lock | Do::Sleep => {}
+            Do::Switch(s, on) => {
+                self.changed = Some(now);
+                self.state.quick.set(s, on);
+            }
+            Do::Power(p) => {
+                self.changed = Some(now);
+                self.state.quick.power = self.state.quick.power.map(|_| p);
+            }
+            Do::Airplane(_) | Do::Lock | Do::Sleep | Do::Cast | Do::Project => {}
         }
         if self.state.radios.wifi != Some(true) {
             self.state.network = None;
@@ -257,6 +275,7 @@ fn look(last: &mut Last) -> State {
     let radios = last.radios.clone().unwrap_or_default();
     let (wifi, bluetooth) = (radios.wifi == Some(true), radios.bluetooth == Some(true));
     let state = State {
+        quick: quick::look(),
         can_sleep: power::can_sleep(),
         network: wifi.then(wifi::current).flatten(),
         devices: if bluetooth { bluetooth::connected() } else { Vec::new() },
@@ -299,6 +318,10 @@ pub fn start(tx: Tx) -> Sender<Ask> {
                     }
                     Do::Lock => power::lock(),
                     Do::Sleep => power::sleep(),
+                    Do::Switch(s, on) => quick::set(s, on),
+                    Do::Power(p) => quick::set_power(p),
+                    Do::Cast => { quick::cast(); Ok(()) }
+                    Do::Project => { quick::project(); Ok(()) }
                 };
                 error = done.err().or(error);
             }
@@ -323,6 +346,7 @@ pub mod tests {
             network: Some("Maple House".into()),
             devices: Vec::new(),
             lists: Lists { wifi: true, bluetooth: true },
+            quick: Quick::all(false),
         }
     }
 

@@ -28,7 +28,7 @@ arrows, the dots or the wheel. On a touch screen, swipe left or right to turn th
 | **Calendar** | a month and what is on each day, from calendar links and `.ics` files, with your tasks |
 | **Prayer** | the next of the five prayers with a countdown, and the day's times |
 | **Finance** | what you earned and spent this month; type "coffee 25k" and it's sorted in |
-| **Control Center** | Wi-Fi and Bluetooth with what they are connected to, airplane mode, the microphone, notifications, screenshots, a camera mirror, lock, sleep, the brightness of your screens and the volume. The arrow on the volume opens the outputs and a slider for each program. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
+| **Control Center** | Tiles you arrange as you like: Wi-Fi and Bluetooth with what they are connected to, what is playing, the brightness of your screens, the volume, and everything from Windows' quick settings: airplane mode, night light, energy saver, hotspot, dark mode, live captions and more. On Windows **Win+A** opens it. The arrow on the volume opens the outputs and a slider for each program. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
 | **Reminder** | a note and a picture of your own that come back every so many minutes |
 | **Weather** | now and the next days, for your city and up to five more with a star |
 
@@ -108,9 +108,25 @@ Copy your calendar's private iCal link and add it in **Settings → Calendar**:
 
 The link stays on your computer (in the settings file) and is read every 15 minutes.
 
+### Control Center
+
+**Win+A** opens it on Windows, instead of Windows' own quick settings. (**Settings → Shortcuts** turns that off.
+In front of a program that runs as administrator, Windows' own still opens.)
+
+- The **pen** at the top arranges the tiles: drag one to another place, pull its corner to resize it, and take it
+  out with the minus. What you have taken out, and what is new, is below: click it or drag it in. The check is
+  *Done*; the arrow beside it brings the usual tiles back.
+- A tile that is on lights up. Most are switches; **Cast**, **Project** and those for sharing, VPN, accessibility,
+  colours, camera effects and your phone open what Windows has for that. **Power mode** goes on to the next
+  one with each click.
+- What a computer doesn't have is left out: mobile data without a SIM card slot, say. On Linux there are
+  the tiles for Wi-Fi, Bluetooth, airplane mode, sound, brightness, music, notifications, screenshots, the mirror,
+  lock and sleep.
+- **Energy saver** is a switch on battery. Plugged in, only Windows itself can turn it on, so its page opens.
+
 ### Wi-Fi and Bluetooth
 
-On the Control Center, the round picture of **Wi-Fi** or **Bluetooth** switches it; the rest of the
+On the Control Center, the sign of **Wi-Fi** or **Bluetooth** switches it; the rest of a wide
 tile opens its list: what is connected, what is known, and what else is around.
 
 - **Networks**: a click connects. A new one with a password asks for it right there; the eye shows

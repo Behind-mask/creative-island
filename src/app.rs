@@ -354,6 +354,9 @@ impl App {
         self.island.open_on_hover = s.open_on != "click";
         self.island.open_last_page = s.open_last_page;
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
+        // (someone who has hidden the page keeps Windows' own)
+        platform::take_win_a(s.control_win_a && self.island.has(PageId::Control), &self.tx);
+        self.island.cx.tiles = crate::pages::control::tiles(&s.control_tiles);
         if !s.hide_in_fullscreen {
             self.island.fullscreen = false;
         }
@@ -1023,6 +1026,7 @@ impl App {
                 let home_layout = if on { "work" } else { "daily" }.into();
                 self.change_settings(Settings { home_layout, ..self.settings.clone() });
             }
+            Some(Outcome::Tiles(control_tiles)) => self.change_settings(Settings { control_tiles, ..self.settings.clone() }),
             Some(Outcome::Silence) => self.play(None),
             Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
             Some(Outcome::OpenApp(id)) => crate::apps::open_id(&id),
@@ -1352,6 +1356,7 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(Shortcut::Capture) => self.command(Command::Capture, el),
                 None => {}
             },
+            AppEvent::ControlCenter => self.island.toggle_control(),
             AppEvent::Command(c) => self.command(c, el),
         }
     }

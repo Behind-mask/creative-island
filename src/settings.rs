@@ -27,6 +27,10 @@ pub struct Settings {
     pub lyrics_backup: bool,
     /// What Home shows: "daily" or "work".
     pub home_layout: String,
+    /// The Control Center's tiles in their order, with their size: "wifi 2x1". Empty: the usual ones.
+    pub control_tiles: Vec<String>,
+    /// Win+A opens it instead of Windows' own (Windows only).
+    pub control_win_a: bool,
     /// Show a level bar when the volume changes.
     pub show_volume: bool,
     /// Show a level bar when the screen's brightness changes.
@@ -173,6 +177,8 @@ impl Default for Settings {
             lyrics: false,
             lyrics_backup: true,
             home_layout: "daily".into(),
+            control_tiles: Vec::new(),
+            control_win_a: true,
             show_volume: true,
             show_brightness: true,
             show_battery: true,

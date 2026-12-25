@@ -245,7 +245,9 @@ pub struct Island {
     /// The window keeps the size of the opened notch all the time.
     pub fixed_window: bool,
     drawn: Option<(f32, f32, f32, f32)>, // the area painted last time
-    only_moving: bool, // the frame to draw now is only due to what moves by itself on a page
+    only_moving: bool,
+    /// The open page gets another size, and is to be seen meanwhile (`Page::flows`).
+    flows: bool, // the frame to draw now is only due to what moves by itself on a page
     parts: Vec<Pixmap>, // where that is painted
     in_part: bool,      // only a part is painted now
     under: Vec<Under>,  // the turning rings, with what is behind them
@@ -387,7 +389,7 @@ impl Island {
             max_w: f32::INFINITY,
             fixed_window: false,
             drawn: None,
-            only_moving: false,
+            only_moving: false, flows: false,
             parts: Vec::new(),
             in_part: false,
             under: Vec::new(),
@@ -627,6 +629,16 @@ impl Island {
         self.dirty = true;
     }
 
+    /// Open the Control Center, or close it.
+    pub fn toggle_control(&mut self) {
+        if self.shows(PageId::Control) { self.toggle_open() } else { self.open_on(PageId::Control) }
+    }
+
+    /// Someone has not hidden this page.
+    pub fn has(&self, p: PageId) -> bool {
+        self.shown.contains(&p)
+    }
+
     /// Open Ask, or close it.
     pub fn toggle_ask(&mut self) {
         if self.expanded && self.page == PageId::Ask { self.toggle_open() } else { self.open_on(PageId::Ask) }
@@ -768,7 +780,7 @@ impl Island {
             self.stop_typing();
             self.leave_page();
             self.page = to;
-            self.held = None;
+            (self.held, self.cx.press) = (None, None);
             self.dirty = true;
         }
     }
@@ -1184,6 +1196,9 @@ impl Island {
         });
 
         let (mode, size) = self.decide(now);
+        // (it was open and at rest, on this page)
+        let stands = mode == Some(Mode::Open) && self.mode == mode && self.slide == 0.0;
+        self.flows = stands && self.current().flows(&self.cx) && (self.flows || !self.moving);
         if mode.is_some() {
             self.content = mode;
         }
@@ -1451,6 +1466,9 @@ impl Island {
         if let (Some(Action::Shelf(pages::shelf::Do::Open(path))), None) = (hit.as_ref().map(|h| h.action(x, y)), &self.finger) {
             self.grab = Some((path, (x, y)));
         }
+        // (what is pressed may show it)
+        self.cx.press = hit.as_ref().filter(|h| !h.is_drag()).map(|_| (x / f, y / f));
+        self.dirty |= self.cx.press.is_some();
         self.held = hit.filter(|h| h.is_drag());
         self.pull(x, y, e)
     }
@@ -1475,6 +1493,7 @@ impl Island {
     /// slider or selected text: then it is no click.
     pub fn release(&mut self, done: bool) -> (bool, Option<Outcome>) {
         let mut what = None;
+        self.dirty |= self.cx.press.take().is_some();
         let held = self.held.take().is_some();
         if held {
             self.dirty = true;
@@ -1678,6 +1697,8 @@ impl Island {
     fn done(&mut self, out: Option<Outcome>) -> Option<Outcome> {
         match out {
             Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Panel(_) | Outcome::Pick(_) | Outcome::OpenPath(_) | Outcome::Start(_)) => self.expanded = false,
+            // (what Windows shows then is not to be covered)
+            Some(Outcome::Control(crate::control::Do::Cast | crate::control::Do::Project)) => self.expanded = false,
             Some(Outcome::GoTo(p)) => {
                 self.go(p);
                 return None;
@@ -1832,7 +1853,7 @@ impl Island {
         // the content fades in once the pill has (nearly) its new size
         let (tw, th) = (self.target[0], self.target[1]);
         let off = ((tw - w).abs() / tw.max(1.0)).max((th - h).abs() / th.max(1.0));
-        let a = alpha * (1.0 - off * 4.0).max(0.0);
+        let a = if self.flows { alpha } else { alpha * (1.0 - off * 4.0).max(0.0) };
         let cut = self.content == Some(Mode::Open) && a > 0.02 && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5);
         // from the black pill to the notch: how far it is open
         if self.mode == Some(Mode::Open) {
@@ -1874,7 +1895,7 @@ impl Island {
         }
         let Some(content) = self.content else { return };
         // while it grows: a picture of the page, made before anything has moved far
-        let grows = content == Mode::Open && self.mode == self.content && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5) && !whole;
+        let grows = content == Mode::Open && self.mode == self.content && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5) && !whole && !self.flows;
         if grows {
             self.keep_still(p);
         } else {
@@ -2161,6 +2182,10 @@ impl Island {
         if self.pages.iter().any(|p| p.id() == PageId::Ask) {
             let from = if self.pinned { 64.0 } else { 34.0 };
             ui.icon_button(Icon::Search, x + pw - from, cy, 24.0, None, t("ask"), Some(Action::GoTo(PageId::Ask)));
+        }
+        let from = if self.pinned { 94.0 } else { 64.0 };
+        for (i, (icon, name, next, act)) in self.current().header_buttons(&self.cx).into_iter().enumerate() {
+            ui.icon_button(icon, x + pw - from - 30.0 * i as f32, cy, 24.0, next.then_some(theme.accents.control), name, Some(act));
         }
         }
 

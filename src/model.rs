@@ -191,6 +191,9 @@ pub enum AppEvent {
     SystemTheme { dark: bool },
     /// A shortcut was pressed (its id).
     Hotkey(u32),
+    /// Win+A was pressed, which is ours.
+    #[cfg_attr(unix, allow(dead_code))]
+    ControlCenter,
     /// The picture chosen for the reminder.
     Picture(Result<Arc<Pixmap>, String>),
     Lyrics(crate::lyrics::Answer),

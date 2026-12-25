@@ -22,6 +22,14 @@ pub use self::windows::*;
 mod level_popup;
 #[cfg(windows)]
 pub use level_popup::*;
+#[cfg(windows)]
+mod win_a;
+#[cfg(windows)]
+pub use win_a::take_win_a;
+
+/// Only Windows has a Control Center of its own behind these keys.
+#[cfg(not(windows))]
+pub fn take_win_a(_on: bool, _tx: &crate::model::Tx) {}
 
 /// The system's own volume and brightness popup, which would show beside the pill's bar: only
 /// Windows' is known how to put away.

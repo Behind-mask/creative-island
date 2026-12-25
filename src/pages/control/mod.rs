@@ -1,11 +1,14 @@
-//! Control Center. First the overview: Wi-Fi and Bluetooth with what they are connected to,
-//! airplane mode, locking and sleeping, and a tall slider for each screen and the volume.
+//! Control Center. First the overview: tiles on a grid (`grid`), which everyone arranges as they
+//! like (`tiles`). Each has a sign that moves in its own way (`signs`).
 //! Behind Wi-Fi and Bluetooth is a list each: what is connected, what is known, what is new.
 //! Behind the volume are the outputs and the volume of each program.
 
 mod bluetooth;
+mod grid;
 mod list;
+mod signs;
 mod sound;
+mod tiles;
 mod wifi;
 
 use std::time::Duration;
@@ -15,25 +18,42 @@ use crate::control::radio::Kind;
 use crate::control::sound as audio;
 use crate::control::wifi::Ssid;
 use crate::control::{Do, Near};
-use crate::draw::{Align, Icon, Rgb};
+use crate::draw::{Align, Icon};
 use crate::i18n::{t, tf};
 use crate::sys::Panel;
 use crate::ui::textfield::TextField;
 use crate::ui::{Axis, Rect, Ui};
 
-const OVERVIEW: (f32, f32) = (690.0, 300.0);
 const DETAILS: (f32, f32) = (690.0, 392.0);
 const GAP: f32 = 10.0;
-/// The lower row of the overview.
-const SMALL_H: f32 = 78.0;
-/// A small tile of its own is no narrower.
-const ALONE: f32 = 70.0;
+/// The header, and the dots with the air above them.
+const AROUND: f32 = 70.0;
 const HEAD: f32 = 46.0;
 /// More screens than this have no room side by side.
 const SCREENS: usize = 3;
 /// The room a field takes below its row.
 const FORM: f32 = 46.0;
 const SPIN: Duration = Duration::from_millis(16);
+
+pub use grid::Do as Tiles;
+pub use tiles::Placed;
+
+/// The tiles from the settings.
+pub fn tiles(saved: &[String]) -> Vec<Placed> {
+    tiles::read(saved)
+}
+
+#[cfg(test)]
+pub fn written(all: &[Placed]) -> Vec<String> {
+    tiles::write(all)
+}
+
+/// All tiles in their first size, or the next ones; some at a time, so that they fit.
+#[cfg(test)]
+pub fn every(size: usize) -> Vec<Vec<Placed>> {
+    let all: Vec<Placed> = tiles::Tile::ALL.into_iter().filter_map(|tile| Some(Placed { tile, size: *tile.sizes().get(size)? })).collect();
+    all.chunks(8).map(|c| c.to_vec()).collect()
+}
 
 /// What a click in the lists does.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +78,9 @@ pub enum Step {
     /// The outputs and the programs' volumes.
     OpenSound,
     Sound(audio::Do),
+    /// How fast the internet is (in the browser, as Windows does it).
+    SpeedTest,
+    Tiles(Tiles),
 }
 
 /// Nothing to list: why, and what can be done about it.
@@ -82,6 +105,7 @@ pub struct Control {
     typing: Option<Rect>,
     /// It said "Searching…" then.
     searching: bool,
+    grid: grid::Grid,
 }
 
 /// Wi-Fi or Bluetooth: its own words and pictures.
@@ -139,7 +163,6 @@ fn searching(cx: &Cx, kind: Kind) -> bool {
 
 /// A slider of the overview.
 struct Level {
-    icon: Icon,
     name: String,
     /// Only where the pictures don't tell the sliders apart.
     named: bool,
@@ -155,7 +178,6 @@ struct Level {
 fn levels(cx: &Cx) -> Vec<Level> {
     let several = cx.control.state.screens.len() > 1;
     let screens = cx.control.state.screens.iter().take(SCREENS).enumerate().map(|(i, s)| Level {
-        icon: Icon::Sun,
         name: match (s.built_in, s.name.as_str()) {
             (true, _) => t("control.brightness").to_string(),
             (false, "") => tf("control.screen", &[("n", &(i + 1).to_string())]),
@@ -168,7 +190,6 @@ fn levels(cx: &Cx) -> Vec<Level> {
         more: false,
     });
     let volume = cx.volume.map(|(level, muted)| Level {
-        icon: Icon::speaker(level as f64 * 100.0, muted),
         name: t("music.volume").to_string(),
         named: false,
         value: if muted { 0.0 } else { level },
@@ -183,200 +204,7 @@ fn percent(v: f32) -> String {
     tf("percent", &[("n", &(v * 100.0).round().to_string())])
 }
 
-/// A tall slider whose filling is the value. What is written on it is dark on the filling and
-/// light on the rest, also where the edge runs through it.
-fn draw_level(ui: &mut Ui<Action>, r: Rect, l: &Level) {
-    const ROUND: f32 = 26.0;
-    let th = *ui.theme;
-    let v = l.value.clamp(0.0, 1.0);
-    let words = |ui: &mut Ui<Action>, fg: Rgb| {
-        let cx = r.x + r.w / 2.0;
-        if l.more {
-            // the arrow beside it, both in the middle together
-            let (n, arrow) = (percent(v), 11.0);
-            let w = ui.p.text_width(&n, 11.5, false);
-            let x = cx - (w + 3.0 + arrow) / 2.0;
-            ui.label(&n, x, r.y + 22.0, 11.5, false, fg, None, Align::Left);
-            ui.p.icon(Icon::ChevronRight, x + w + 3.0, r.y + 22.0 - arrow / 2.0, arrow, fg, ui.a);
-        } else {
-            ui.small(&percent(v), cx, r.y + 22.0, 11.5, fg, r.w - 12.0);
-        }
-        if l.named {
-            let size = (8.0 * (r.w - 13.0) / ui.p.text_width(&l.name, 8.0, false).max(1.0)).clamp(6.5, 8.0);
-            // (a monitor's own name may be cut off: it is not ours to shorten)
-            ui.label(&l.name, cx, r.y + 40.0, size, false, fg, Some(r.w - 12.0), Align::Center);
-        }
-        ui.p.icon(l.icon, cx - 11.0, r.y + r.h - 41.0, 22.0, fg, ui.a);
-    };
-    let back = if ui.hovered(r) { th.control_hover } else { th.control };
-    ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, back, ui.a);
-    words(ui, th.text);
-    let top = r.y + r.h * (1.0 - v);
-    if v > 0.0 {
-        let a = ui.a;
-        ui.p.below(r.x, r.y, r.w, r.h, top, |p| {
-            p.round_rect(r.x, r.y, r.w, r.h, ROUND, th.level, a);
-            words(&mut Ui::new(p, &th, a, None), th.on_level);
-        });
-    }
-    let screen = l.screen;
-    ui.drag(r, Axis::Vertical, &l.name, move |v| match screen {
-        Some(id) => Action::Control(Do::Screen(id, v)),
-        None => Action::Volume(v),
-    });
-    if let Some((label, act)) = &l.tap {
-        ui.click(Rect::new(r.x + r.w / 2.0 - 18.0, r.y + r.h - 48.0, 36.0, 36.0), label, act.clone());
-    }
-    if l.more {
-        ui.click(Rect::new(r.x + 8.0, r.y + 4.0, r.w - 16.0, 36.0), &tf("control.list", &[("name", t("control.sound"))]), Action::Near(Step::OpenSound));
-    }
-}
-
 impl Control {
-    /// The large tile of Wi-Fi or Bluetooth: its round picture switches it, the rest opens
-    /// the list.
-    fn draw_side(&self, ui: &mut Ui<Action>, r: Rect, s: &Side) {
-        const D: f32 = 48.0;
-        let th = *ui.theme;
-        let round = Rect::new(r.x + 14.0, r.y + 14.0, D, D);
-        let whole = if s.list { Action::Near(Step::Open(s.kind)) } else { Action::Control(s.switch) };
-        let over = ui.hovered(r) && !(s.list && ui.hovered(round));
-        ui.p.round_rect(r.x, r.y, r.w, r.h, 26.0, if over { th.control_hover } else { th.control }, ui.a);
-        // (named by what it does, when that is not the switch)
-        let list = tf("control.list", &[("name", s.name)]);
-        ui.click(r, if s.list { &list } else { s.name }, whole);
-        let (cx, cy) = (round.x + D / 2.0, round.y + D / 2.0);
-        let hover = if s.list && ui.hovered(round) { 0.85 } else { 1.0 };
-        let (back, fg) = if s.on { (th.accents.control, th.on_accent) } else { (th.faint, th.text) };
-        ui.p.circle(cx, cy, D / 2.0, back, ui.a * hover);
-        ui.p.icon(s.icon, cx - 12.0, cy - 12.0, 24.0, fg, ui.a);
-        if s.list {
-            ui.click(round, s.name, Action::Control(s.switch));
-            ui.p.icon(Icon::ChevronRight, r.x + r.w - 32.0, cy - 8.0, 16.0, th.dim, ui.a);
-        }
-        let w = r.w - 32.0;
-        ui.name(s.name, r.x + 16.0, r.y + r.h - 40.0, 12.0, th.text, w);
-        let size = (9.5 * (w - 1.0) / ui.p.text_width(&s.sub, 9.5, false).max(1.0)).clamp(6.5, 9.5);
-        ui.label(&s.sub, r.x + 16.0, r.y + r.h - 20.0, size, false, if s.on { th.text } else { th.dim }, Some(w), Align::Left);
-    }
-
-    /// Only the picture, on a round button.
-    fn draw_small(&self, ui: &mut Ui<Action>, r: Rect, icon: Icon, name: &str, on: Option<bool>, act: Action) {
-        let th = *ui.theme;
-        ui.p.round_rect(r.x, r.y, r.w, r.h, 22.0, if ui.hovered(r) { th.control_hover } else { th.control }, ui.a);
-        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        let (back, fg) = if on == Some(true) { (th.accents.focus, th.on_accent) } else { (th.faint, th.text) };
-        ui.p.circle(cx, cy, 22.0, back, ui.a);
-        ui.p.icon(icon, cx - 11.0, cy - 11.0, 22.0, fg, ui.a);
-        ui.click(r, name, act);
-    }
-
-    /// The overview before the first answer: everything has its place already, so that nothing
-    /// jumps when it comes.
-    fn draw_ghosts(&self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
-        const ONE: f32 = 92.0;
-        let th = *ui.theme;
-        let mut ghost = |x: f32, y: f32, w: f32, h: f32, round: f32| {
-            ui.p.round_rect(x, y, w, h, round, th.control, 0.45 * ui.a);
-        };
-        let left = area.w - 2.0 * (ONE + GAP);
-        let (big, two, three) = (area.h - SMALL_H - GAP, (left - GAP) / 2.0, (left - 2.0 * GAP) / 3.0);
-        for i in 0..2 {
-            ghost(area.x + i as f32 * (two + GAP), area.y, two, big, 26.0);
-        }
-        for i in 0..3 {
-            ghost(area.x + i as f32 * (three + GAP), area.y + big + GAP, three, SMALL_H, 22.0);
-        }
-        ghost(area.x + left + GAP, area.y, ONE, area.h, 26.0);
-        let last = Rect::new(area.x + area.w - ONE, area.y, ONE, area.h);
-        // (the volume is known from the start)
-        match levels(cx).iter().find(|l| l.screen.is_none()) {
-            Some(volume) => draw_level(ui, last, volume),
-            None => ghost(last.x, last.y, last.w, last.h, 26.0),
-        }
-        for i in 0..2 {
-            ui.p.circle(area.x + i as f32 * (two + GAP) + 38.0, area.y + 38.0, 24.0, th.faint, 0.45 * ui.a);
-        }
-    }
-
-    fn draw_overview(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
-        let levels = levels(cx);
-        let n = levels.len() as f32;
-        let one = match levels.len() {
-            0..=2 => 92.0,
-            3 => 84.0,
-            _ => 74.0,
-        };
-        let right = if levels.is_empty() { 0.0 } else { n * one + n * GAP };
-        for (i, l) in levels.iter().enumerate() {
-            let x = area.x + area.w - right + GAP + i as f32 * (one + GAP);
-            draw_level(ui, Rect::new(x, area.y, one, area.h), l);
-        }
-        let left = Rect::new(area.x, area.y, area.w - right, area.h);
-        if let Some(d) = self.sure {
-            return self.draw_question(ui, left, d);
-        }
-        let sides: Vec<Side> = [Kind::Wifi, Kind::Bluetooth].into_iter().filter_map(|k| side(cx, k)).collect();
-        let big = if sides.is_empty() { 0.0 } else { left.h - SMALL_H - GAP };
-        let across = |n: usize| (left.w - GAP * (n - 1) as f32) / n.max(1) as f32;
-        for (i, s) in sides.iter().enumerate() {
-            let w = across(sides.len());
-            self.draw_side(ui, Rect::new(left.x + i as f32 * (w + GAP), left.y, w, big), s);
-        }
-        let state = &cx.control.state;
-        let plane = state.radios.airplane();
-        let small = [
-            plane.map(|on| (Icon::Airplane, "control.airplane", plane, Action::Control(Do::Airplane(!on)))),
-            cx.control.sound.state.mic.map(|muted| {
-                let (icon, name) = if muted { (Icon::MicOff, "control.mic_muted") } else { (Icon::Mic, "control.mic") };
-                (icon, name, Some(muted), Action::Near(Step::Sound(audio::Do::MuteMic(!muted))))
-            }),
-            Some(match cx.notifications {
-                true => (Icon::Bell, "control.notifications", Some(false), Action::Notifications(false)),
-                false => (Icon::BellOff, "control.quiet", Some(true), Action::Notifications(true)),
-            }),
-            Some((Icon::Crop, "capture", None, Action::Capture)),
-            Some((Icon::Mirror, "mirror", None, Action::GoTo(PageId::Mirror))),
-            Some((Icon::Lock, "control.lock", None, Action::Control(Do::Lock))),
-            state.can_sleep.then_some((Icon::Moon, "control.sleep", None, Action::Control(Do::Sleep))),
-        ];
-        let small: Vec<_> = small.into_iter().flatten().collect();
-        // too narrow: the last ones share a place, two by two
-        let mut pairs = 0;
-        while across(small.len() - pairs) < ALONE && (pairs + 1) * 2 <= small.len() {
-            pairs += 1;
-        }
-        let w = across(small.len() - pairs);
-        // (one that is left and still too narrow has no round button)
-        let round = if w < ALONE { 0 } else { small.len() - 2 * pairs };
-        let alone = if w < ALONE { small.len() - 2 * pairs } else { 0 };
-        let y = if big > 0.0 { left.y + big + GAP } else { left.y + (left.h - SMALL_H) / 2.0 };
-        let half = (SMALL_H - 6.0) / 2.0;
-        for (i, (icon, name, on, act)) in small.into_iter().enumerate() {
-            let first = round + alone;
-            let (column, below) = if i < first { (i, false) } else { (first + (i - first) / 2, (i - first) % 2 == 1) };
-            let x = left.x + column as f32 * (w + GAP);
-            if i < round {
-                self.draw_small(ui, Rect::new(x, y, w, SMALL_H), icon, t(name), on, act);
-            } else {
-                let h = if i < first { SMALL_H } else { half };
-                self.draw_half(ui, Rect::new(x, if below { y + half + 6.0 } else { y }, w, h), icon, t(name), on, act);
-            }
-        }
-    }
-
-    /// Only the picture, on the tile itself.
-    fn draw_half(&self, ui: &mut Ui<Action>, r: Rect, icon: Icon, name: &str, on: Option<bool>, act: Action) {
-        let th = *ui.theme;
-        let (back, fg) = match on {
-            Some(true) => (th.accents.focus, th.on_accent),
-            _ => (if ui.hovered(r) { th.control_hover } else { th.control }, th.text),
-        };
-        ui.p.round_rect(r.x, r.y, r.w, r.h, (r.h / 2.0).min(22.0), back, ui.a);
-        ui.p.icon(icon, r.x + r.w / 2.0 - 8.0, r.y + r.h / 2.0 - 8.0, 16.0, fg, ui.a);
-        ui.click(r, name, act);
-    }
-
     fn draw_question(&self, ui: &mut Ui<Action>, r: Rect, d: Do) {
         let th = *ui.theme;
         ui.p.round_rect(r.x, r.y, r.w, r.h, 26.0, th.control, ui.a);
@@ -543,6 +371,8 @@ impl Control {
                 cx.control.sound.expect(cx.now, &d);
                 return Some(Outcome::Near(Near::Sound(audio::Ask::Do(d))));
             }
+            Step::SpeedTest => return Some(Outcome::OpenUrl("https://www.bing.com/search?q=internet+speed+test".into())),
+            Step::Tiles(d) => return self.grid.act(d, cx),
         }
         None
     }
@@ -580,11 +410,31 @@ impl Page for Control {
     }
 
     fn size(&self, cx: &Cx) -> (f32, f32) {
-        if cx.control.open.is_some() || cx.control.sound.open { DETAILS } else { OVERVIEW }
+        if cx.control.open.is_some() || cx.control.sound.open {
+            return DETAILS;
+        }
+        (DETAILS.0, AROUND + grid::tall(cx, self.grid.edit).max(if self.sure.is_some() { 216.0 } else { 0.0 }))
     }
 
-    fn largest(&self, _cx: &Cx) -> (f32, f32) {
-        DETAILS
+    fn largest(&self, cx: &Cx) -> (f32, f32) {
+        (DETAILS.0, AROUND + grid::tall(cx, true))
+    }
+
+    fn flows(&self, cx: &Cx) -> bool {
+        cx.control.known && cx.control.open.is_none() && !cx.control.sound.open && self.sure.is_none()
+    }
+
+    fn header_buttons(&self, cx: &Cx) -> Vec<(Icon, &'static str, bool, Action)> {
+        let act = |d| Action::Near(Step::Tiles(d));
+        let list = cx.control.open.is_some() || cx.control.sound.open;
+        match () {
+            _ if list || self.sure.is_some() || !cx.control.known => Vec::new(),
+            _ if self.grid.edit => vec![
+                (Icon::Check, t("control.done"), true, act(Tiles::Edit(false))),
+                (Icon::Again, t("control.usual"), false, act(Tiles::Usual)),
+            ],
+            _ => vec![(Icon::Pen, t("control.edit"), false, act(Tiles::Edit(true)))],
+        }
     }
 
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
@@ -595,12 +445,15 @@ impl Page for Control {
         match cx.control.open.and_then(|k| side(cx, k)) {
             Some(s) => self.draw_details(ui, cx, area, &s),
             None if cx.control.sound.open => self.draw_sound(ui, cx, area),
-            None if !cx.control.known => self.draw_ghosts(ui, cx, area),
-            None => self.draw_overview(ui, cx, area),
+            None => match self.sure {
+                Some(d) => self.draw_question(ui, area, d),
+                None => self.grid.draw(ui, cx, area),
+            },
         }
     }
 
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {
+        self.grid.play(cx.now, &a, cx);
         let d = match a {
             Action::Control(d) if cx.control.cuts_off(d) => {
                 self.sure = Some(d);
@@ -618,6 +471,13 @@ impl Page for Control {
                 cx.notifications = on;
                 return Some(Outcome::Notifications(on));
             }
+            Action::Media(c) => {
+                if let (Some(m), crate::model::MediaCmd::PlayPause) = (&mut cx.media, c) {
+                    m.position = m.position_now(cx.now);
+                    (m.position_at, m.playing) = (cx.now, !m.playing);
+                }
+                return Some(Outcome::Media(c));
+            }
             a => return super::set_volume(a, cx),
         };
         self.sure = None;
@@ -625,8 +485,13 @@ impl Page for Control {
         Some(Outcome::Control(d))
     }
 
+    fn let_go(&mut self, done: bool, cx: &mut Cx) -> Option<Outcome> {
+        self.grid.drop_held(done, cx)
+    }
+
     fn left(&mut self, cx: &mut Cx) {
         self.sure = None;
+        self.grid.rest(cx);
         self.close_list(cx);
     }
 
@@ -647,8 +512,8 @@ impl Page for Control {
     }
 
     fn holds(&self, cx: &Cx) -> bool {
-        // (closing would call the pairing off)
-        bluetooth::asked(cx).is_some() || cx.control.bluetooth.pairing()
+        // (closing would call the pairing off; and someone who arranges the tiles is not done)
+        self.grid.edit || bluetooth::asked(cx).is_some() || cx.control.bluetooth.pairing()
     }
 
     fn moving_parts(&self, cx: &Cx, _area: Rect) -> Vec<Rect> {
@@ -656,7 +521,7 @@ impl Page for Control {
         if self.searching && !cx.control.open.is_some_and(|k| searching(cx, k)) {
             return Vec::new();
         }
-        self.typing.into_iter().collect()
+        self.typing.into_iter().chain(self.grid.parts.iter().copied()).collect()
     }
 
     fn spinners(&self, cx: &Cx) -> Vec<(f32, f32)> {
@@ -666,6 +531,6 @@ impl Page for Control {
 
     fn frame_every(&self, _cx: &Cx) -> Option<Duration> {
         let caret = self.form.as_ref().and_then(|f| f.field.frame_every()).or(self.code.as_ref().and_then(|f| f.frame_every()));
-        if self.spins.is_empty() { caret } else { Some(SPIN) }
+        if self.spins.is_empty() && !self.grid.busy { caret } else { Some(SPIN) }
     }
 }
