@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetClassNameW, IsIconic, IsWindowVisible, HWND_BOTTOM, HWND_TOP,
+    EnumWindows, FindWindowExW, GetClassNameW, IsIconic, IsWindowVisible, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, UpdateLayeredWindowIndirect, GWL_EXSTYLE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
     SetWindowPos, ShowWindow, GWL_STYLE, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
@@ -175,9 +175,18 @@ pub fn keep_on_desktop(widgets: &[&Window]) {
     // below the lowest one that is above the desktop; below one that is always on top would do, but
     // could make them so, too
     let above = (0..desk).rev().find(|i| who[*i] == Who::Other).map(|i| all[i]);
-    let above = above.filter(|h| unsafe { GetWindowLongPtrW(*h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0).unwrap_or(HWND_TOP);
+    let above = above.filter(|h| unsafe { GetWindowLongPtrW(*h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0);
+    let put = |h, after| _ = unsafe { SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
     for h in mine {
-        let _ = unsafe { SetWindowPos(h, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+        match above {
+            Some(w) => put(h, w),
+            // After Win+D the desktop is the window in front, and HWND_TOP only brings a window of a
+            // program in the background right below that one. Always on top for a moment: then it is above.
+            None => {
+                put(h, HWND_TOPMOST);
+                put(h, HWND_NOTOPMOST);
+            }
+        }
     }
 }
 
