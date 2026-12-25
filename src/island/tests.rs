@@ -765,7 +765,7 @@ fn tells_of_the_keyboard() {
 fn tells_how_full_a_mouse_is() {
     use crate::{accessories::Charge, control::bluetooth::Kind};
     let mut r = Run::new(Island::new());
-    let c = |percent| Charge { name: "Travel Mouse".into(), kind: Kind::Mouse, percent };
+    let c = |percent| Charge { id: "1".into(), name: "Travel Mouse".into(), kind: Kind::Mouse, percent };
     r.i.runs_low(c(14));
     r.i.hud.as_mut().unwrap().until = r.t + HUD;
     r.ms(400);
@@ -779,13 +779,13 @@ fn tells_how_full_a_mouse_is() {
     r.i.charges(vec![c(81)]);
     assert!(sub(&r).contains("Travel Mouse") && sub(&r).contains("81"), "{}", sub(&r));
     r.i.cx.control.state.devices = vec!["Studio Buds".into(), "Travel Mouse".into(), "Keyboard".into()];
-    r.i.charges(vec![c(81), Charge { name: "Studio Buds".into(), kind: Kind::Mouse, percent: 34 }]);
+    r.i.charges(vec![c(81), Charge { id: "2".into(), name: "Studio Buds".into(), kind: Kind::Mouse, percent: 34 }]);
     assert!(sub(&r).contains("Studio Buds") && sub(&r).contains("34") && sub(&r).contains("+2"), "the emptiest: {}", sub(&r));
-    r.i.charges(vec![Charge { name: "Away".into(), kind: Kind::Mouse, percent: 3 }]);
+    r.i.charges(vec![Charge { id: "3".into(), name: "Away".into(), kind: Kind::Mouse, percent: 3 }]);
     assert_eq!(sub(&r), "Studio Buds +2", "one that is not connected does not count");
-    r.i.runs_low(c(9));
-    r.ms(100);
-    assert_eq!(r.i.mode, Some(Mode::Open), "not over an open page");
+    assert!(!r.i.can_warn(), "not over a page someone opened");
+    r.i.pinned = true;
+    assert!(r.i.can_warn(), "that one stays open");
 }
 
 /// Never two gears: what Windows has besides is a line at the end of the list.

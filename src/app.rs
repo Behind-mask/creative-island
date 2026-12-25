@@ -986,6 +986,12 @@ impl App {
                 self.ask_near(control::Near::Sound(a));
             }
         }
+        // (later, if it can't be seen now)
+        if self.settings.show_battery && self.standby.is_none() && self.island.can_warn() {
+            if let Some(c) = self.warnings.update(&self.island.cx.control.charges, self.settings.battery_low) {
+                self.island.runs_low(c);
+            }
+        }
         // (something of the system's is hidden: never without it)
         if self.dock.is_some() || self.notify.is_some() || self.settings.show_keys && platform::hides_popup() {
             let _ = platform::guard::ensure();
@@ -1412,13 +1418,7 @@ impl ApplicationHandler<AppEvent> for App {
                     self.announce(t("control.failed"), &e, "volume", "");
                 }
             }
-            AppEvent::Accessories(all) => {
-                let low = self.warnings.update(&all, self.settings.battery_low);
-                self.island.charges(all);
-                if let Some(c) = low.filter(|_| self.settings.show_battery) {
-                    self.island.runs_low(c);
-                }
-            }
+            AppEvent::Accessories(all) => self.island.charges(all),
             AppEvent::Battery(r) => {
                 self.island.set_battery(sysinfo::battery()); // the ring in the header, too
                 let alert = self.battery.update(r, self.settings.battery_low);

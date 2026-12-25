@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
 };
 
-/// The programs that show one: Lenovo's (seen on a ThinkBook with Windows 11, build 26300).
+/// The programs that show one: Lenovo's (seen with Windows 11, build 26300).
 const MAKERS: [&str; 1] = ["FnHotkeyUtility.exe"];
 /// So long its message shows, and a little more (ms).
 pub const SHOWS: u32 = 4400;

@@ -12,6 +12,8 @@ const EVERY: Duration = Duration::from_secs(180);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Charge {
+    /// The system's own name for it.
+    pub id: String,
     pub name: String,
     pub kind: Kind,
     pub percent: u8,
@@ -34,19 +36,19 @@ pub fn start(tx: Tx) {
 pub struct Warnings(Vec<(String, Watch)>);
 
 impl Warnings {
+    /// One at a time: ask again for the next.
     pub fn update(&mut self, all: &[Charge], low: u8) -> Option<Charge> {
-        let mut out = None;
         for c in all {
-            if !self.0.iter().any(|(n, _)| *n == c.name) {
-                self.0.push((c.name.clone(), Watch::default()));
+            if !self.0.iter().any(|(n, _)| *n == c.id) {
+                self.0.push((c.id.clone(), Watch::default()));
             }
-            let Some((_, w)) = self.0.iter_mut().find(|(n, _)| *n == c.name) else { continue };
+            let Some((_, w)) = self.0.iter_mut().find(|(n, _)| *n == c.id) else { continue };
             // (they don't tell whether they are charging)
             if w.update(Reading { percent: c.percent, charging: false, plugged: false }, low) == Some(Alert::Low) {
-                out = out.or(Some(c.clone()));
+                return Some(c.clone());
             }
         }
-        out
+        None
     }
 }
 
@@ -56,7 +58,7 @@ mod tests {
 
     #[test]
     fn each_is_warned_of_once() {
-        let c = |name: &str, percent| Charge { name: name.into(), kind: Kind::Mouse, percent };
+        let c = |name: &str, percent| Charge { id: name.into(), name: "Mouse".into(), kind: Kind::Mouse, percent };
         let mut w = Warnings::default();
         assert_eq!(w.update(&[c("a", 81), c("b", 40)], 20), None);
         assert_eq!(w.update(&[c("a", 80), c("b", 19)], 20), Some(c("b", 19)));
@@ -66,6 +68,8 @@ mod tests {
         assert_eq!(w.update(&[c("b", 9)], 20), Some(c("b", 9)), "very low");
         assert_eq!(w.update(&[c("b", 95)], 20), None);
         assert_eq!(w.update(&[c("b", 15)], 20), Some(c("b", 15)), "the next time");
+        let two = [c("d", 15), c("e", 12)];
+        assert_eq!([w.update(&two, 20), w.update(&two, 20), w.update(&two, 20)], [Some(c("d", 15)), Some(c("e", 12)), None], "one after the other");
         assert_eq!(w.update(&[c("c", 1)], 0), None, "nobody wants it");
     }
 

@@ -1004,6 +1004,8 @@ impl Island {
     /// The bars are to be seen and move.
     pub fn shows_bars(&self) -> bool {
         self.mode == Some(Mode::Live) && self.cx.playing() && self.alpha > 0.0
+            && !self.cx.timer.busy() && self.cx.timer.done.is_none() && self.meeting().is_none()
+            && !self.cx.volume.is_some_and(|v| v.1)
     }
 
     /// A short notice has a place now. (An open page is not covered: someone may type there.)
@@ -1019,10 +1021,14 @@ impl Island {
 
     /// One of them runs low.
     pub fn runs_low(&mut self, c: crate::accessories::Charge) {
-        if self.can_tell() {
-            self.hud = Some(Hud { icon: c.kind.icon(), tone: Tone::Bad, label: c.name, level: Some(c.percent as f64), until: Instant::now() + BATTERY_LOW });
-            self.dirty = true;
-        }
+        self.hud = Some(Hud { icon: c.kind.icon(), tone: Tone::Bad, label: c.name, level: Some(c.percent as f64), until: Instant::now() + BATTERY_LOW });
+        self.dirty = true;
+    }
+
+    /// That can be told now: no other notice shows, and nobody just opened a page. (A pinned one
+    /// stays open: it would never be told.)
+    pub fn can_warn(&self) -> bool {
+        self.hud.is_none() && (self.can_tell() || self.pinned)
     }
 
     /// Caps Lock, Num Lock or the keyboard's language has changed.
@@ -1416,7 +1422,7 @@ impl Island {
         self.bars_phase += dt;
         if self.cx.playing() {
             // (muted: nobody hears it)
-            let loud = if self.cx.volume.is_some_and(|v| v.1) { self.loud.map(|_| 0.0) } else { self.loud };
+            let loud = if self.cx.volume.is_some_and(|v| v.1) { Some(0.0).filter(|_| cfg!(windows)) } else { self.loud };
             self.beat.step(loud, self.bars_phase, dt);
         }
         // (at rest it is drawn once more: at its exact size, and itself instead of its picture)

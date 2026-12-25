@@ -27,7 +27,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// How full what is connected is, when it tells that. The system knows it: nothing is searched for.
 pub fn charges() -> Vec<crate::accessories::Charge> {
     imp::charges().into_iter().filter(|d| d.connected && !d.name.is_empty())
-        .filter_map(|d| Some(crate::accessories::Charge { name: d.name, kind: d.kind, percent: d.battery? })).collect()
+        .filter_map(|d| Some(crate::accessories::Charge { id: d.id, name: d.name, kind: d.kind, percent: d.battery? })).collect()
 }
 
 /// Someone has to answer the question within this time; the other device gives up, too.
