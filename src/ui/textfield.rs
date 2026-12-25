@@ -233,7 +233,7 @@ impl TextField {
     }
 
     /// The caret's line runs from right to left.
-    fn runs_left(&self) -> bool {
+    pub fn runs_left(&self) -> bool {
         let line = self.ed.cursor().line;
         self.ed.with_buffer(|b| b.layout_runs().find(|r| r.line_i == line).is_some_and(|r| r.rtl))
     }

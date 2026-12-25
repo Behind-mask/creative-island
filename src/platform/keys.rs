@@ -70,12 +70,18 @@ const ALONE: u32 = 1;
 const WITH: u32 = 2;
 /// A key that means nothing, to anyone.
 const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+/// It is from us: others use the same key.
+const MARK: usize = 0x4943_5331;
+/// Down and up so soon after each other (ms) it was no finger, but another program: that would be too
+/// quick for us, and Windows' own opens.
+const NO_FINGER: u32 = 12;
 
 /// How the Windows key stands after this one, and what is to happen. `is`: how it stood; `win`: it is
 /// that key; `other`: Ctrl, Alt, Shift or a mouse button is, or was, held with it.
 fn win_after(is: u32, win: bool, up: bool, other: bool) -> (u32, Option<u32>) {
     match (win, up, is) {
         // (Windows is told of another key at once: then its Start menu stays closed)
+        (true, false, ALONE) if other => (WITH, None),
         (true, false, UP) => (if other { WITH } else { ALONE }, Some(QUIET)),
         (true, true, ALONE) if !other => (UP, Some(SEARCH)),
         (true, true, _) => (UP, None),
@@ -141,15 +147,21 @@ unsafe extern "system" fn asked(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
         }
     }
-    if let Some(k) = k.filter(|k| WIN.load(Ordering::Relaxed) && k.vkCode != NOTHING.0 as u32) {
+    if let Some(k) = k.filter(|k| WIN.load(Ordering::Relaxed) && k.dwExtraInfo != MARK) {
         let (win, up) = ([VK_LWIN, VK_RWIN].iter().any(|w| w.0 as u32 == k.vkCode), k.flags.contains(LLKHF_UP));
         let mut is = WIN_IS.load(Ordering::Relaxed);
-        if win && !up && k.time.wrapping_sub(WIN_AT.swap(k.time, Ordering::Relaxed)) > REPEATS {
-            is = UP; // (it was let go where we could not see it: the screen was locked)
+        if win && !up {
+            let ago = k.time.wrapping_sub(WIN_AT.swap(k.time, Ordering::Relaxed));
+            if ago > REPEATS {
+                is = UP; // (it was let go where we could not see it: the screen was locked)
+            }
+        }
+        if win && up && is == ALONE && k.flags.contains(LLKHF_INJECTED) && k.time.wrapping_sub(WIN_AT.load(Ordering::Relaxed)) < NO_FINGER {
+            is = WITH;
         }
         // (1: it went down since somebody asked the last time)
         let other = win && [VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
-            | [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().fold(false, |o, b| o | { let s = unsafe { GetAsyncKeyState(b.0 as i32) }; s < 0 || up && s & 1 != 0 });
+            | [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().fold(false, |o, b| o | { let s = unsafe { GetAsyncKeyState(b.0 as i32) }; s < 0 || is != UP && s & 1 != 0 });
         let (new, what) = win_after(is, win, up, other);
         WIN_IS.store(new, Ordering::Relaxed);
         // (none of these keys is kept from Windows, so none can get stuck)
@@ -226,8 +238,30 @@ fn tell(e: AppEvent) {
 /// Windows has seen only its own key go down, and would open the Start menu when that is let go. A
 /// key that means nothing keeps it from that.
 fn no_start_menu() {
-    let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: NOTHING, dwFlags: flags, ..Default::default() } } };
+    let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: NOTHING, dwFlags: flags, dwExtraInfo: MARK, ..Default::default() } } };
     unsafe { SendInput(&[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)], size_of::<INPUT>() as i32) };
+}
+
+/// Whether the window in front shows another computer, which gets the Windows key itself.
+fn elsewhere() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut pid = 0;
+    let mut path = [0u16; 512];
+    let mut n = path.len() as u32;
+    // SAFETY: `path` has room for `n` letters, and the handle is closed again.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let got = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(path.as_mut_ptr()), &mut n);
+        let _ = CloseHandle(p);
+        got.is_ok() && shows_another(&String::from_utf16_lossy(&path[..n as usize]))
+    }
+}
+
+fn shows_another(file: &str) -> bool {
+    let name = file.rsplit('\\').next().unwrap_or_default().to_lowercase();
+    ["mstsc.exe", "msrdc.exe", "vmconnect.exe", "vmware.exe", "vmplayer.exe", "virtualboxvm.exe"].contains(&name.as_str())
 }
 
 fn listen(ready: std::sync::mpsc::Sender<u32>) {
@@ -271,6 +305,8 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
                     tell(AppEvent::ControlCenter);
                 }
                 QUIET => no_start_menu(),
+                // (there it is for the other computer)
+                SEARCH if elsewhere() => {}
                 SEARCH => {
                     // (also so that our window may come to the front: that is for whom the last key is from)
                     no_start_menu();
@@ -382,6 +418,9 @@ fn the_windows_key_alone() {
     assert_eq!(go("Ww", true).1, [QUIET], "Ctrl+Win, or a click meanwhile");
     // someone types, and then presses it twice
     assert_eq!(go("duduWwWw", false).1, [QUIET, SEARCH, QUIET, SEARCH]);
+    // a click while it is held for long: seen when it repeats
+    assert_eq!([win_after(ALONE, true, false, true), win_after(WITH, true, true, false)], [(WITH, None), (UP, None)]);
+    assert!(shows_another("C:\\Windows\\System32\\mstsc.exe") && !shows_another("C:\\mstsc\\word.exe") && !shows_another(""));
     // a key that was held before and is let go meanwhile is no second one
     assert_eq!(go("dWuw", false).1, [QUIET, SEARCH]);
 }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -33,6 +33,9 @@ const LARGE: f32 = 17.0;
 /// first button: those before are the lines.
 const BAR: f32 = 50.0;
 const BUTTONS: usize = 100;
+/// Only a press that comes so long after the question is an answer to it: not the second half of a
+/// double click.
+const THINKS: Duration = Duration::from_millis(700);
 const PAD: f32 = 10.0;
 /// How stiff the plate's height and the mark behind the chosen line are.
 const GROWS: f32 = 30.0;
@@ -60,6 +63,7 @@ pub enum Out {
 /// What can be done with one of the results.
 struct More {
     of: Item,
+    since: Instant,
     all: Vec<(&'static str, Icon, Act)>,
     at: usize,
 }
@@ -107,7 +111,7 @@ pub struct View {
     mark: Moves,
     stepped: Option<Instant>,
     pointer: Option<(f32, f32)>,
-    pressed: Option<Act>,
+    pressed: Option<(Act, Instant)>,
     hits: Vec<Hit<usize>>,
     pub dirty: bool,
 }
@@ -236,7 +240,8 @@ impl View {
 
     /// How the chosen name goes on after what is typed; None: it does not begin with that.
     fn rest(&self) -> Option<String> {
-        let i = self.items.get(self.at).filter(|_| self.more.is_none() && !self.typed.is_empty())?;
+        // (what is made of the typed words is no name)
+        let i = self.items.get(self.at).filter(|i| self.more.is_none() && !self.typed.is_empty() && !matches!(i.act, Act::Web(_) | Act::Ask(_) | Act::Order(_) | Act::Copy(_)))?;
         let (title, n) = (i.title.as_str(), self.typed.chars().count());
         let begins: String = title.chars().take(n).collect();
         let rest: String = title.chars().skip(n).collect();
@@ -270,7 +275,7 @@ impl View {
     }
 
     fn list_more(&mut self, of: Item) {
-        self.more = Some(More { all: more(&of, &self.known), of, at: 0 });
+        self.more = Some(More { all: more(&of, &self.known), of, since: Instant::now(), at: 0 });
         (self.dirty, self.chose) = (true, true);
     }
 
@@ -281,7 +286,7 @@ impl View {
             if self.typed.trim().is_empty() {
                 all.push((t("search.forget"), Icon::Close, Act::Forget(i.key.clone())));
             }
-            self.more = Some(More { of: i.clone(), all, at: 0 });
+            self.more = Some(More { of: i.clone(), since: Instant::now(), all, at: 0 });
             (self.dirty, self.chose) = (true, true);
         }
     }
@@ -303,7 +308,7 @@ impl View {
                 None => self.open_more(),
             },
             // (what is offered to go on with is taken as it is)
-            Key::Named(NamedKey::ArrowRight | NamedKey::End) if m.is_empty() && self.field.at_end() && self.rest().is_some() => {
+            Key::Named(NamedKey::ArrowRight | NamedKey::End) if m.is_empty() && self.field.at_end() && !self.field.runs_left() && self.rest().is_some() => {
                 let all = self.items.get(self.at).map(|i| i.title.clone()).unwrap_or_default();
                 self.field.set_text(&all, e);
                 self.look(now);
@@ -336,9 +341,10 @@ impl View {
     /// The pointer chooses only when it moves: what comes to lie under it does not.
     pub fn moved(&mut self, at: Option<(f32, f32)>) {
         let was = std::mem::replace(&mut self.pointer, at);
-        // (and not at first: the window came to it)
+        // (and not at first: the window came to it; nor what ends the session: that takes a click, or the
+        // arrow keys, so that Enter never does it by accident)
         self.dirty |= was.and_then(|(x, y)| self.line_at(x, y)) != at.and_then(|(x, y)| self.line_at(x, y));
-        if let Some(i) = at.filter(|_| was.is_some() && was != at).and_then(|(x, y)| self.line_at(x, y)).filter(|i| *i < BUTTONS && *i != self.chosen()) {
+        if let Some(i) = at.filter(|_| was.is_some() && was != at).and_then(|(x, y)| self.act_at(x, y)).filter(|(i, a)| *i < BUTTONS && *i != self.chosen() && !matches!(a, Act::End(_))).map(|(i, _)| i) {
             self.choose(i);
         }
     }
@@ -361,11 +367,14 @@ impl View {
     }
 
     pub fn press(&mut self) {
-        self.pressed = self.pointer.and_then(|(x, y)| self.act_at(x, y)).map(|(_, a)| a);
+        self.pressed = self.pointer.and_then(|(x, y)| self.act_at(x, y)).map(|(_, a)| (a, Instant::now()));
     }
 
     pub fn release(&mut self) -> Option<Out> {
-        let was = self.pressed.take()?;
+        let (was, at) = self.pressed.take()?;
+        if matches!(was, Act::End(_)) && self.more.as_ref().is_none_or(|m| at < m.since + THINKS) {
+            return None;
+        }
         let (x, y) = self.pointer?;
         // (something else may have come to lie there meanwhile)
         let (i, _) = self.act_at(x, y).filter(|(_, a)| *a == was)?;
@@ -462,7 +471,8 @@ impl View {
 
     /// Behind what is typed: how the name goes on, or what is chosen.
     fn draw_rest(&self, ui: &mut Ui<usize>, i: &Item, field: Rect) {
-        if !self.field.at_end() {
+        // (letters that run to the left have their end elsewhere)
+        if !self.field.at_end() || self.field.runs_left() {
             return;
         }
         let th = *ui.theme;
@@ -713,6 +723,18 @@ pub mod tests {
         assert_eq!(r.v.rest(), None, "that is no beginning");
         r.press(NamedKey::ArrowRight, PLAIN);
         assert_eq!(r.v.typed(), "vsc");
+        // our own sentences are no names
+        r.typed("search t");
+        assert_eq!(r.v.rest(), None);
+        // letters that run to the left
+        r.v.known.apps.push(Program { key: "file:x".into(), name: "الحاسبة".into(), icon: None });
+        r.typed("الحا");
+        // (which way they run is known once they were drawn)
+        let mut pm = tiny_skia::Pixmap::new(SIZE.0 as u32, SIZE.1 as u32).unwrap();
+        r.v.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.e), &Theme::dark(), Instant::now());
+        assert!(r.v.rest().is_some() && r.v.field.runs_left());
+        r.press(NamedKey::ArrowRight, PLAIN);
+        assert_eq!(r.v.typed(), "الحا");
         // not while the caret is somewhere else
         r.typed("spo");
         r.press(NamedKey::ArrowLeft, PLAIN);
@@ -796,6 +818,13 @@ pub mod tests {
         let last = r.v.bar().len() - 1;
         assert_eq!(click(&mut r, BUTTONS + last), None);
         assert!(r.v.more.as_ref().is_some_and(|m| m.all[1].2 == Act::End(End::Off)));
+        // the second half of a double click is no answer; and the pointer alone chooses none
+        assert_eq!(click(&mut r, 1), None);
+        assert_eq!(r.v.chosen(), 0);
+        assert_eq!(r.press(NamedKey::Enter, PLAIN), None);
+        assert!(r.v.more.is_none(), "Enter took what does nothing");
+        assert_eq!(click(&mut r, BUTTONS + last), None);
+        r.v.more.as_mut().unwrap().since -= THINKS;
         assert!(matches!(click(&mut r, 1), Some(Out::Do(Act::End(End::Off), k)) if k.is_empty()));
         r.press(NamedKey::Escape, PLAIN);
         assert_eq!(click(&mut r, BUTTONS), Some(Out::Do(Act::Do(crate::pages::Action::StartMenu), String::new())), "all programs");

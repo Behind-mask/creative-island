@@ -45,9 +45,9 @@ impl Files {
             // (what the index needed takes a few megabytes)
             drop(index);
             #[cfg(windows)]
-            // SAFETY: nothing of it is in use on this thread any more.
+            // SAFETY: only what nobody has used for some minutes goes.
             unsafe {
-                windows::Win32::System::Com::CoFreeUnusedLibrariesEx(0, None)
+                windows::Win32::System::Com::CoFreeUnusedLibraries()
             };
         });
         Files(ask)
