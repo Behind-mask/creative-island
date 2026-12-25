@@ -27,8 +27,8 @@ const BESIDE: Duration = Duration::from_millis(70);
 pub(super) struct Bar {
     id: WindowId,
     _watch: Watch,
-    // (it belongs to the window)
-    reserved: Option<Reserved>,
+    /// The room it has, and the window that holds it.
+    reserved: Option<(WindowId, Reserved)>,
     screen: Option<(Area, f64)>,
     state: State,
     net: Net,
@@ -80,7 +80,7 @@ impl App {
                 match Surface::overlay(el, "creative-island top bar", None) {
                     Ok(s) => {
                         let id = s.id();
-                        platform::as_panel(&s.window, true);
+                        platform::as_panel(&s.window);
                         self.surfaces.insert(id, s);
                         self.topbar = Some(Bar {
                             id, _watch: Watch::start(self.tx.clone()), reserved: None, screen: None, state: State::default(), net: Net::default(), facts: Facts::default(),
@@ -106,7 +106,6 @@ impl App {
         b.reserved = None;
         self.surfaces.remove(&b.id);
         if let Some(n) = self.notch_mut() {
-            platform::as_panel(&n.window, false);
             n.may_go_back();
         }
     }
@@ -169,9 +168,11 @@ impl App {
                 self.close_bar_menu(b);
             }
         }
-        if let Some(s) = self.surfaces.get(&b.id) {
-            b.reserved = b.reserved.take().or_else(|| Reserved::new(&s.window));
-            if let Some(r) = &mut b.reserved {
+        // (on Linux the notch reserves it: it would be pushed away from what another window reserves)
+        let holds = if cfg!(windows) { self.surfaces.get(&b.id) } else { self.notch().filter(|n| n.shown) };
+        if let Some(s) = holds {
+            b.reserved = b.reserved.take().filter(|r| r.0 == s.id()).or_else(|| Some((s.id(), Reserved::new(&s.window)?)));
+            if let Some((_, r)) = &mut b.reserved {
                 r.set(screen, Side::Top, high, now);
             }
         }
@@ -180,7 +181,6 @@ impl App {
         if above != b.above {
             b.above = above;
             if let Some(n) = self.notch_mut() {
-                platform::as_panel(&n.window, true);
                 platform::raise(&n.window);
                 n.may_go_back();
             }

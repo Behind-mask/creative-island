@@ -242,7 +242,7 @@ pub fn cursor_position(_scale: f64) -> Option<(f64, f64)> {
 }
 
 /// (only window managers on Linux tell them apart)
-pub fn as_panel(_: &Window, _: bool) {}
+pub fn as_panel(_: &Window) {}
 
 /// Above the others that are always on top.
 pub fn raise(window: &Window) {
