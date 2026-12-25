@@ -305,6 +305,9 @@ impl App {
     }
 
     fn start(&mut self, el: &ActiveEventLoop) {
+        // Nobody here reads raw input; and while a window of a program that asks for it has the keyboard,
+        // Windows leaves out that program's own keyboard hook: the Windows key would open Start there.
+        el.listen_device_events(winit::event_loop::DeviceEvents::Never);
         self.island.fixed_window = !platform::RESIZES;
         let at = self.top_centre(el);
         let mut surface = match Surface::overlay(el, "creative-island", at) {
