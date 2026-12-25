@@ -172,9 +172,9 @@ pub fn draw(p: &mut Painter, th: &Theme, cx: &Cx, w: &mut dyn Widget, r: Rect, s
     let mut ui = Ui::new(p, th, 1.0, pointer);
     w.draw(&mut ui, cx, r, size);
     if resizes && pointer.is_some() {
-        // (a quarter of a ring, along the plate's corner)
+        // (along the plate's right lower corner; `arc` counts from the top)
         let (x, y) = (r.x + r.w - ROUND, r.y + r.h - ROUND);
-        ui.p.arc(x, y, ROUND - 7.0, 10.0, 70.0, 3.0, th.dim, 0.9);
+        ui.p.arc(x, y, ROUND - 7.0, 100.0, 70.0, 3.0, th.dim, 0.9);
     }
     ui.hits
 }
@@ -288,6 +288,29 @@ pub mod tests {
         assert_eq!((Size::Medium.points().0, Size::Tall.points().1), (two, two));
         for k in KINDS {
             assert!(!k.sizes.is_empty() && kind(k.key).is_some_and(|f| f.title == k.title));
+        }
+    }
+
+    /// The handle runs along the right lower corner, the one that is dragged.
+    #[test]
+    fn the_handle_follows_its_corner() {
+        let (now, mut text) = (Instant::now(), crate::draw::TextEngine::new());
+        let cx = quiet(now, 1_798_230_600.0);
+        for size in kind("clock").unwrap().sizes {
+            let r = Rect::new(5.0, 5.0, size.points().0 as f32, size.points().1 as f32);
+            let mut shot = |pointer| {
+                let mut pm = Pixmap::new(r.w as u32 + 10, r.h as u32 + 10).unwrap();
+                draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &Theme::dark(), &cx, (kind("clock").unwrap().make)().as_mut(), r, *size, pointer, true, None);
+                pm
+            };
+            let (with, without) = (shot(Some((6.0, 60.0))), shot(None));
+            let (x, y, mut n) = (r.x + r.w - ROUND, r.y + r.h - ROUND, 0);
+            for (i, (a, b)) in with.pixels().iter().zip(without.pixels()).enumerate().filter(|(_, (a, b))| a != b) {
+                let (dx, dy) = ((i as u32 % with.width()) as f32 + 0.5 - x, (i as u32 / with.width()) as f32 + 0.5 - y);
+                assert!(dx > -1.0 && dy > -1.0 && (dx.hypot(dy) - (ROUND - 7.0)).abs() < 3.0, "{size:?}: {dx}, {dy}: {a:?} {b:?}");
+                n += 1;
+            }
+            assert!(n > 30, "{size:?}: {n}");
         }
     }
 
