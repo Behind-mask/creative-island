@@ -166,6 +166,9 @@ pub enum AppEvent {
     NotOpened(String),
     /// What is behind the part of the screen that `glass::Watch` was asked for; None: nobody knows.
     Behind(crate::shell::Area, Option<crate::glass::Behind>),
+    /// How the window with this number looks now, for the preview (Linux).
+    #[cfg_attr(windows, allow(dead_code))]
+    Thumb(u64, std::sync::Arc<tiny_skia::Pixmap>),
     /// Other icons for programs (their keys), in the style with this number.
     Dressed(u32, Vec<(String, std::sync::Arc<crate::shell::Art>)>),
     /// A picture of the screen was saved, or could not be.

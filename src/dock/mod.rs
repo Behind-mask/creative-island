@@ -167,6 +167,8 @@ struct Card {
     id: u64,
     title: String,
     minimised: bool,
+    /// How it looks now, where the system does not draw that itself (Linux).
+    picture: Option<Arc<Pixmap>>,
 }
 
 /// A line of the menu.
@@ -450,8 +452,9 @@ impl Dock {
     fn fill(&mut self, key: &str) {
         let known = std::mem::take(&mut self.cards);
         let mut all: Vec<Card> = self.state.of(key).map(|w| {
-            let title = known.iter().find(|c| c.id == w.id).map(|c| c.title.clone()).unwrap_or_default();
-            Card { id: w.id, title, minimised: w.minimised }
+            let old = known.iter().find(|c| c.id == w.id);
+            let title = old.map(|c| c.title.clone()).unwrap_or_default();
+            Card { id: w.id, title, minimised: w.minimised, picture: old.and_then(|c| c.picture.clone()) }
         }).collect();
         all.sort_by_key(|c| (c.minimised, c.id));
         all.truncate(((self.cards_room() / (CARD.0 + AROUND)) as usize).max(1));
@@ -479,6 +482,16 @@ impl Dock {
             }
         }
         self.dirty = true;
+    }
+
+    pub fn set_picture(&mut self, id: u64, p: &Arc<Pixmap>) {
+        if !matches!(self.panel, Panel::Preview(_)) {
+            return; // (it was on its way when the preview closed)
+        }
+        if let Some(c) = self.cards.iter_mut().find(|c| c.id == id && c.picture.as_ref() != Some(p)) {
+            c.picture = Some(p.clone());
+            self.dirty = true;
+        }
     }
 
     /// Where a live picture goes, and of which window.
@@ -812,6 +825,8 @@ impl Dock {
     fn set_panel(&mut self, p: Panel) {
         if self.panel != p {
             self.resize(|d| (d.panel, d.jumps, d.menu_end, d.shifted) = (p, Vec::new(), None, false));
+            // (they would be old the next time)
+            self.cards.iter_mut().for_each(|c| c.picture = None);
         }
     }
 
@@ -1616,8 +1631,13 @@ impl Dock {
             }
             let b = self.picture(c);
             p.round_rect(b.x, b.y, b.w, b.h, 6.0, th.control, if over { 0.4 } else { 0.7 });
-            // (no picture of one that was put away, or on Linux)
-            if card.minimised || cfg!(unix) {
+            if let Some(pic) = card.picture.as_ref().filter(|_| !card.minimised) {
+                // (on whole pixels: it has the right size already)
+                let (w, h) = (pic.width() as f32 / p.scale, pic.height() as f32 / p.scale);
+                let whole = |v: f32| (v * p.scale).round() / p.scale;
+                p.picture(pic, whole(b.x + (b.w - w) / 2.0), whole(b.y + (b.h - h) / 2.0), w, h, 4.0, 1.0);
+            } else if card.minimised || cfg!(unix) {
+                // (no picture of one that was put away, or without a compositor)
                 let size = (b.h * 0.55).min(48.0);
                 if let Some(art) = icon {
                     p.sticker(art.at(size * p.scale), b.x + (b.w - size) / 2.0, b.y + (b.h - size) / 2.0, size, if card.minimised { 0.6 } else { 1.0 });
@@ -2667,6 +2687,28 @@ mod tests {
         r.d.press();
         assert_eq!(r.d.release(), window(Do::Show(3)));
         assert_eq!(r.d.panel, Panel::None);
+    }
+
+    #[test]
+    fn a_picture_belongs_to_its_window() {
+        let mut r = Run::new(three());
+        let pic = Arc::new(Pixmap::new(20, 10).unwrap());
+        r.d.set_previews(true, 1280.0);
+        r.d.set_picture(4, &pic);
+        r.point(0);
+        r.ms(300);
+        let has = |r: &Run| r.d.cards.iter().map(|c| c.picture.is_some()).collect::<Vec<_>>();
+        assert_eq!(has(&r), [false, false], "none that came too early");
+        r.d.set_picture(4, &pic);
+        assert!(r.d.dirty);
+        r.ms(300);
+        r.d.set_picture(4, &Arc::new((*pic).clone()));
+        r.d.set_picture(99, &pic);
+        assert!(!r.d.dirty, "nothing new to see");
+        r.d.set(three());
+        assert_eq!(has(&r), [false, true], "it stays when other things change");
+        r.d.set_panel(Panel::None);
+        assert!(!has(&r).contains(&true), "nothing is kept");
     }
 
     #[test]

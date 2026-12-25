@@ -522,7 +522,7 @@ impl App {
         let px = |v: f32| (v as f64 * own).round() as i32;
         for (id, r) in d.dock.pictures() {
             if !d.pictures.iter().any(|(i, _)| *i == id) {
-                d.pictures.extend(Picture::new(&w.window, id).map(|p| (id, p)));
+                d.pictures.extend(Picture::new(&w.window, id, &self.tx).map(|p| (id, p)));
             }
             if let Some((_, p)) = d.pictures.iter_mut().find(|(i, _)| *i == id) {
                 p.place(px(r.x), px(r.y), px(r.w), px(r.h));
@@ -561,6 +561,13 @@ impl App {
             if b.is_none() {
                 one.dock.set_glass(None);
             }
+        }
+    }
+
+    /// How a window looks now: on Linux we paint that ourselves.
+    pub(super) fn thumb_is(&mut self, id: u64, p: Arc<tiny_skia::Pixmap>) {
+        for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
+            one.dock.set_picture(id, &p);
         }
     }
 
