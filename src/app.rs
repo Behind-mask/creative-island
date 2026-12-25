@@ -3,6 +3,10 @@
 //! the pointer is looked at ~30 times a second while the pill is on screen.
 
 mod dock;
+mod stage;
+mod standby;
+mod teleprompter;
+mod widgets;
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
@@ -35,6 +39,9 @@ const POINTER_RESTS: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(1);
 const BATTERY_EVERY: u32 = 30; // slow checks
 const FOCUS_SETTLES: Duration = Duration::from_millis(150);
+/// A window that has just opened makes sure of the keyboard for so long, and so often.
+const OPENS: Duration = Duration::from_millis(600);
+const OPENS_LOOK: Duration = Duration::from_millis(80);
 
 pub struct App {
     tx: Tx,
@@ -59,6 +66,12 @@ pub struct App {
     /// When it was last looked whether the folder with icons has changed.
     dock_looked: Option<Instant>,
     no_dock: bool, // its window could not be made
+    widgets: widgets::Host,
+    standby: Option<standby::Standby>,
+    teleprompter: Option<teleprompter::Shows>,
+    prompter_held: bool, // the mouse button is down on it
+    stage: Option<stage::Staged>,
+    no_stage: bool, // it could not begin
     /// The notch or the Dock has just been drawn while it moves.
     moves: bool,
     media: Option<MediaInfo>,
@@ -160,6 +173,18 @@ fn motion(all: &[(Instant, f64, f32)]) -> String {
     )
 }
 
+/// The window manager may give the keyboard to another window after ours has shown: ask again.
+/// Returns when to look the next time.
+fn make_sure_of_keyboard(s: &Surface, since: Instant, now: Instant) -> Option<Instant> {
+    if now >= since + OPENS {
+        return None;
+    }
+    if !platform::has_keyboard(&s.window) {
+        platform::take_keyboard(&s.window);
+    }
+    Some(now + OPENS_LOOK)
+}
+
 impl App {
     pub fn new(tx: Tx, first: Option<Command>) -> App {
         let (settings, err) = Settings::load();
@@ -190,6 +215,12 @@ impl App {
             dock: None,
             dock_looked: None,
             no_dock: false,
+            widgets: Default::default(),
+            standby: None,
+            teleprompter: None,
+            prompter_held: false,
+            stage: None,
+            no_stage: false,
             moves: false,
             media: None,
             meetings: Vec::new(),
@@ -268,7 +299,7 @@ impl App {
         }
         self.hotkeys = Some(Hotkeys::new(self.tx.clone()));
         self.apply_settings(None);
-        for w in self.island.cx.load() {
+        for w in self.island.cx.load().into_iter().chain(self.load_widgets()) {
             eprintln!("creative-island: {w}");
         }
         self.island.warm_up(self.scale() as f32, &mut self.text);
@@ -323,6 +354,7 @@ impl App {
         let model = s.ask_models.get(p.key()).filter(|m| !m.trim().is_empty()).map_or(p.model(), |m| m.trim());
         cx.talk.choose(p, model.into());
         self.island.set_idle_times(s.idle.times());
+        self.widgets.all_dirty();
         self.island.set_theme(theme::choose(&s.theme, self.system_dark));
         if s.theme == "system" && !self.watching_theme {
             self.watching_theme = true;
@@ -354,7 +386,7 @@ impl App {
         self.island.open_on_hover = s.open_on != "click";
         self.island.open_last_page = s.open_last_page;
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
-        if !s.hide_in_fullscreen {
+        if !s.hide_in_fullscreen && self.standby.is_none() {
             self.island.fullscreen = false;
         }
         self.island.touch();
@@ -675,7 +707,7 @@ impl App {
     }
 
     fn paint_settings(&mut self) {
-        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key);
+        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows());
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         s.paint(true, &mut self.text, |p, _, size| {
@@ -693,7 +725,7 @@ impl App {
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         let scale = s.scale;
-        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key);
+        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows());
         let points = |p: PhysicalPosition<f64>| ((p.x / scale) as f32, (p.y / scale) as f32);
         let mut ask = None;
         match ev {
@@ -767,6 +799,9 @@ impl App {
                 let file = self.settings.prayer_file().filter(|_| self.sound.is_none()).map(str::to_string);
                 self.play(file.as_deref());
             }
+            Some(Ask::Widget(a)) => self.ask_widgets(a),
+            // (as a command: it needs the event loop, for a new window)
+            Some(Ask::Open(c)) => _ = self.tx.send_event(AppEvent::Command(c)),
             Some(Ask::ReadCalendars) => self.refresh_calendars(),
             Some(Ask::OpenFile) => {
                 if !settings::path().exists() {
@@ -787,6 +822,7 @@ impl App {
 
     fn desktop_is(&mut self, dark: bool) {
         self.system_dark = Some(dark);
+        self.widgets.all_dirty();
         self.island.set_theme(theme::choose(&self.settings.theme, self.system_dark));
         self.refresh_settings_window();
     }
@@ -844,6 +880,9 @@ impl App {
             Command::OpenSettings => self.open_settings(el),
             Command::Ask => self.island.toggle_ask(),
             Command::Capture => self.capture(el),
+            Command::Standby => self.toggle_standby(el),
+            Command::Teleprompter => self.toggle_teleprompter(el),
+            Command::Stage => self.change_settings(Settings { stage: !self.settings.stage, ..self.settings.clone() }),
             Command::TogglePin => {
                 self.island.toggle_pin();
                 self.refresh_settings_window();
@@ -868,6 +907,10 @@ impl App {
             Item::Pomodoro => self.island.start_pomodoro(),
             Item::Pin => self.command(Command::TogglePin, el),
             Item::Dock => self.change_settings(Settings { dock: !self.settings.dock, ..self.settings.clone() }),
+            Item::Widgets => self.change_settings(Settings { widgets: !self.settings.widgets, ..self.settings.clone() }),
+            Item::Stage => self.command(Command::Stage, el),
+            Item::Standby => self.command(Command::Standby, el),
+            Item::Teleprompter => self.command(Command::Teleprompter, el),
             Item::Quit => self.quit = true,
         }
     }
@@ -880,6 +923,9 @@ impl App {
             pomodoro: self.island.cx.timer.pomodoro().is_some(),
             pinned: self.island.pinned(),
             dock: self.settings.dock,
+            widgets: self.settings.widgets,
+            stage: self.settings.stage,
+            teleprompter: self.teleprompter.is_some(),
             ..tray::Now::with(self.media.as_ref())
         });
     }
@@ -900,6 +946,7 @@ impl App {
         if self.dock.is_some() || self.notify.is_some() {
             let _ = platform::guard::ensure();
         }
+        self.keep_widgets(false);
         for w in self.island.cx.keep() {
             eprintln!("creative-island: {w}");
         }
@@ -919,7 +966,7 @@ impl App {
         if self.island.shows(crate::pages::PageId::Shelf) && self.island.cx.shelf.look(Instant::now()) {
             self.island.touch();
         }
-        if self.settings.hide_in_fullscreen {
+        if self.settings.hide_in_fullscreen && self.standby.is_none() {
             let fs = platform::fullscreen_app(self.notch().map(|n| &*n.window));
             if fs != self.island.fullscreen {
                 self.island.fullscreen = fs;
@@ -1184,6 +1231,14 @@ impl ApplicationHandler<AppEvent> for App {
             self.select_event(ev);
         } else if self.is_dock(id) {
             self.dock_event(id, ev);
+        } else if self.is_widget(id) {
+            self.widget_event(id, ev);
+        } else if self.is_stage(id) {
+            self.stage_event(ev);
+        } else if self.standby_is(id) {
+            self.standby_event(ev);
+        } else if self.is_teleprompter(id) {
+            self.teleprompter_event(ev);
         }
     }
 
@@ -1257,9 +1312,15 @@ impl ApplicationHandler<AppEvent> for App {
                     self.island.mirror(v);
                 }
             }
-            AppEvent::Shell(s) => self.shell_is(s),
+            AppEvent::Shell(s) => {
+                self.stage_shell_is(&s);
+                self.shell_is(s);
+            }
             AppEvent::Flies(f) => self.flies(f),
-            AppEvent::Pinned(all) => self.pinned_are(all),
+            AppEvent::Pinned(all) => {
+                self.island.cx.pins = all.clone();
+                self.pinned_are(all);
+            }
             AppEvent::Background(all) => self.background_is(all),
             AppEvent::Jumps(key, all) => self.jumps_are(&key, all),
             AppEvent::Binned(b) => {
@@ -1269,8 +1330,17 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::NotOpened(why) => self.announce(t("drop.not_opened"), &why, "info", ""),
-            AppEvent::Behind(part, b) => self.behind_is(part, b),
-            AppEvent::Thumb(id, p) => self.thumb_is(id, p),
+            AppEvent::Behind(part, b) => {
+                self.widgets.behind_is(part, &b);
+                self.behind_is(part, b);
+            }
+            AppEvent::Photo(Ok(p)) => self.widgets.photo_chosen(&p),
+            AppEvent::Photo(Err(e)) => self.announce(t("pick.failed"), &e, "", ""),
+            AppEvent::PhotoRead(path, size, p) => self.widgets.photo_is(&path, size, &p),
+            AppEvent::Thumb(id, p) => {
+                self.stage_thumb_is(id, &p);
+                self.thumb_is(id, p);
+            }
             AppEvent::Dressed(style, all) => self.dressed_are(style, all),
             AppEvent::Captured(Ok(p)) => self.captured(p),
             AppEvent::Captured(Err(e)) => self.announce(t("capture.failed"), &e, "crop", ""),
@@ -1351,6 +1421,9 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(Shortcut::OpenNotch) => self.island.toggle_open(),
                 Some(Shortcut::Ask) => self.island.toggle_ask(),
                 Some(Shortcut::Capture) => self.command(Command::Capture, el),
+                Some(Shortcut::Standby) => self.command(Command::Standby, el),
+                Some(Shortcut::Teleprompter) => self.command(Command::Teleprompter, el),
+                Some(Shortcut::Stage) => self.command(Command::Stage, el),
                 None => {}
             },
             AppEvent::Command(c) => self.command(c, el),
@@ -1361,6 +1434,9 @@ impl ApplicationHandler<AppEvent> for App {
         if self.quit {
             platform::replace_level_popup(false);
             self.island.cx.keep();
+            self.keep_widgets(true);
+            self.close_teleprompter();
+            self.close_stage();
             el.exit();
             return;
         }
@@ -1446,7 +1522,7 @@ impl ApplicationHandler<AppEvent> for App {
         if let Some(job) = self.island.cx.talk.job.take() {
             crate::ask::start(job, self.tx.clone());
         }
-        if let Some(m) = self.island.wants_month().filter(|m| self.month != Some(*m)) {
+        if let Some(m) = self.island.wants_month(self.widgets.wants_month()).filter(|m| self.month != Some(*m)) {
             if let Some(c) = &self.cal_tx {
                 self.month = Some(m);
                 let _ = c.send(calendar::Ask::Month(m));
@@ -1504,7 +1580,7 @@ impl ApplicationHandler<AppEvent> for App {
         let mut wake = step.wake.min(self.next_slow);
         platform::toast::pill_shows(self.island.shows_notes());
         self.moves = step.moving && step.redraw;
-        if let Some(t) = self.run_dock(el, now) {
+        for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_stage(el, now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
             wake = wake.min(t);
         }
         if let Some(every) = self.settings_window.as_ref().and_then(|(_, w)| w.frame_every()) {
@@ -1530,7 +1606,7 @@ impl ApplicationHandler<AppEvent> for App {
 /// What the Settings window shows (of the parts, so that the rest stays free to change).
 fn shown<'a>(
     settings: &'a Settings, island: &Island, key_faults: &'a [Fault], autostart: bool, calendars: &CalendarStatus, dark: Option<bool>,
-    key: &Option<(&'static str, Option<crate::ask::Kept>)>,
+    key: &Option<(&'static str, Option<crate::ask::Kept>)>, widgets: Vec<crate::widgets::Row>,
 ) -> Shown<'a> {
     Shown {
         settings,
@@ -1538,6 +1614,7 @@ fn shown<'a>(
         pages: island.all_pages(),
         autostart,
         pinned: island.pinned(),
+        widgets,
         sounding: island.cx.prayer.sounding,
         calendars: calendars.text(),
         key_faults,

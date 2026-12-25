@@ -1,0 +1,61 @@
+//! What there is to do; a click on a line ticks it off, one beside them opens the Tasks page.
+
+use super::{link, Size, Widget, PAD};
+use crate::draw::Align;
+use crate::i18n::t;
+use crate::pages::tasks::tick_row;
+use crate::pages::{Action, Cx, PageId};
+use crate::ui::{Rect, Ui};
+
+const LINE: f32 = 29.0;
+
+pub struct Tasks;
+
+fn rows(size: Size) -> usize {
+    match size {
+        Size::Small => 0,
+        Size::Medium => 4,
+        _ => 9,
+    }
+}
+
+impl Widget for Tasks {
+    fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
+        link(ui, cx, r, PageId::Tasks);
+        let (th, green) = (*ui.theme, ui.theme.accents.tasks);
+        let (done, all) = cx.tasks.count(cx.time);
+        let part = done as f32 / all.max(1) as f32;
+        let count = format!("{done}/{all}");
+        if size == Size::Small {
+            let (mx, my) = (r.x + 80.0, r.y + 66.0);
+            ui.ring(mx, my, 42.0, 8.0, part, green);
+            ui.small(&count, mx, my, 15.0, th.text, 62.0);
+            ui.small(if all == 0 { t("tasks.none") } else { PageId::Tasks.title() }, mx, r.y + 134.0, 10.0, th.dim, r.w - 2.0 * PAD);
+            return;
+        }
+        let list = cx.tasks.list(cx.time);
+        let (x, y, w) = if size == Size::Medium {
+            let (mx, my) = (r.x + 66.0, r.y + 80.0);
+            ui.ring(mx, my, 40.0, 7.0, part, green);
+            ui.small(&count, mx, my, 14.0, th.text, 58.0);
+            (r.x + 128.0, r.y + 36.0, r.w - 128.0 - PAD)
+        } else {
+            let cw = ui.label(&count, r.x + r.w - PAD, r.y + 24.0, 11.0, true, green, None, Align::Right);
+            ui.label(PageId::Tasks.title(), r.x + PAD, r.y + 24.0, 12.0, true, th.text, Some(r.w - 2.0 * PAD - cw - 6.0), Align::Left);
+            (r.x + PAD, r.y + 58.0, r.w - 2.0 * PAD)
+        };
+        if list.is_empty() {
+            ui.p.text_block(t("tasks.none"), x, y - 8.0, w, 3, 10.0, false, th.dim, ui.a);
+        }
+        for (i, task) in list.into_iter().take(rows(size)).enumerate() {
+            let cy = y + LINE * i as f32;
+            tick_row(ui, task, x, cy, 10.0, w);
+            ui.click(Rect::new(x - 4.0, cy - LINE / 2.0, w + 8.0, LINE), &task.text, Action::TaskDone(task.id, task.done.is_none()));
+        }
+    }
+
+    fn looks(&self, cx: &Cx, size: Size) -> String {
+        let list: Vec<_> = cx.tasks.list(cx.time).into_iter().take(rows(size)).map(|t| (&t.text, t.done.is_some())).collect();
+        format!("{:?} {list:?}", cx.tasks.count(cx.time))
+    }
+}

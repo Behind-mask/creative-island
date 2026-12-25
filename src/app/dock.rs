@@ -117,7 +117,7 @@ struct Docked {
 }
 
 /// All programs that are pinned, those in groups too.
-fn programs(pins: &[String]) -> Vec<String> {
+pub(super) fn programs(pins: &[String]) -> Vec<String> {
     pins.iter().flat_map(|p| members(p)).map(String::from).collect()
 }
 
@@ -153,7 +153,7 @@ fn with_saved(saved: &[String], new: Vec<String>) -> Vec<String> {
 
 /// The free part of a screen, when at `edge` the Dock may use all up to the edge itself: what it
 /// has reserved counts as taken there.
-fn with_own_room(free: Area, screen: Area, edge: Edge, own: i32) -> Area {
+pub(super) fn with_own_room(free: Area, screen: Area, edge: Edge, own: i32) -> Area {
     match edge {
         Edge::Bottom => Area { h: (free.h + own).min(screen.y + screen.h - free.y), ..free },
         Edge::Left => {
@@ -468,9 +468,8 @@ impl App {
             let theme = theme::choose(&self.settings.theme, self.system_dark);
             let dark = is_dark(&theme);
             if let Some(b) = d.behind.as_ref().filter(|_| d.tinted != Some(dark)) {
-                let (a, b2) = (theme.bg_top, theme.bg_bottom);
-                let over = ((a.0 + b2.0) / 2.0, (a.1 + b2.1) / 2.0, (a.2 + b2.2) / 2.0);
-                d.dock.set_glass(glass::pane(b, over, if dark { 0.52 } else { 0.58 }).map(Arc::new));
+                let (over, share) = glass::tint(&theme);
+                d.dock.set_glass(glass::pane(b, over, share).map(Arc::new));
                 d.tinted = Some(dark);
             }
         }

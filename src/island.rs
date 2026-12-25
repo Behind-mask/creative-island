@@ -580,9 +580,11 @@ impl Island {
     }
 
     /// The month the Calendar page (or Home) shows, while one of them is open.
-    pub fn wants_month(&self) -> Option<chrono::NaiveDate> {
+    /// Else this one, if a `widget` shows it.
+    pub fn wants_month(&self, widget: bool) -> Option<chrono::NaiveDate> {
         let shows = self.expanded && matches!(self.page, PageId::Calendar | PageId::Home);
-        shows.then(|| self.cx.calendar.month(self.cx.time))
+        let this = || crate::days::month(crate::days::date(self.cx.time), 0);
+        shows.then(|| self.cx.calendar.month(self.cx.time)).or_else(|| widget.then(this))
     }
 
     /// Keep it open whatever the pointer does, or no longer. Not kept for the next start.
@@ -625,6 +627,25 @@ impl Island {
         }
         self.go(to);
         self.dirty = true;
+    }
+
+    /// Something on a widget was clicked. What belongs to a page opens the notch there.
+    pub fn from_widget(&mut self, a: Action) -> Option<Outcome> {
+        self.dirty = true;
+        if self.cx.act(&a) {
+            return None;
+        }
+        match a {
+            Action::GoTo(p) => self.open_on(p),
+            Action::StartTimer(s) => self.cx.timer.start(self.cx.now, s),
+            Action::StartPomodoro => self.cx.timer.start_pomodoro(self.cx.now, ""),
+            Action::Capture => return Some(Outcome::Capture),
+            Action::Settings(s) => return Some(Outcome::Settings(s)),
+            Action::Control(d) => return Some(Outcome::Control(d)),
+            Action::Media(c) => return Some(Outcome::Media(c)),
+            _ => {}
+        }
+        None
     }
 
     /// Open Ask, or close it.

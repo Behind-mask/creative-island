@@ -397,6 +397,21 @@ impl<'a> Painter<'a> {
         Transform::from_row(self.scale, 0.0, 0.0, self.scale, -self.origin.0 as f32, -self.origin.1 as f32)
     }
 
+    /// All of the picture as it is now, to `put_back` later.
+    pub fn copy(&self) -> Vec<u8> {
+        self.pm.as_ref().data().to_vec()
+    }
+
+    /// False: that was of another size.
+    pub fn put_back(&mut self, copy: &[u8]) -> bool {
+        let data = self.pm.data_mut();
+        let same = data.len() == copy.len();
+        if same {
+            data.copy_from_slice(copy);
+        }
+        same
+    }
+
     /// Make an area (points) fully transparent again.
     pub fn clear(&mut self, (x, y, w, h): (f32, f32, f32, f32)) {
         let (pw, ph) = (self.pm.width() as usize, self.pm.height() as usize);
