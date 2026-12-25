@@ -584,6 +584,7 @@
   "bluetooth.pairing": "Memasangkan…",
   "bluetooth.disconnecting": "Memutuskan…",
   "bluetooth.battery": "{state} · {percent}",
+  "bluetooth.charge": "{percent} · {name}",
   "bluetooth.more": "{name} +{n}",
   "bluetooth.by_itself": "Bersambung sendiri apabila digunakan",
   "bluetooth.paired": "Peranti saya",

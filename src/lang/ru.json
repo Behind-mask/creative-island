@@ -584,6 +584,7 @@
   "bluetooth.pairing": "Сопряжение…",
   "bluetooth.disconnecting": "Отключение…",
   "bluetooth.battery": "{state} · {percent}",
+  "bluetooth.charge": "{percent} · {name}",
   "bluetooth.more": "{name} +{n}",
   "bluetooth.by_itself": "Подключается само, когда им пользуются",
   "bluetooth.paired": "Мои устройства",
