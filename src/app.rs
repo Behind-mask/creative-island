@@ -33,6 +33,9 @@ const POLL: Duration = Duration::from_millis(33);
 const POLL_FAR: Duration = Duration::from_millis(150); // the pointer is well away from the pill, or rests
 const POINTER_RESTS: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(1);
+/// The Control Center is looked up this many of these after the start: it is to be ready, but not in
+/// the way of what is shown first.
+const WARMS: u32 = 3;
 const BATTERY_EVERY: u32 = 30; // slow checks
 const FOCUS_SETTLES: Duration = Duration::from_millis(150);
 
@@ -904,6 +907,12 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        if self.slow_count == WARMS && self.island.warm_control() {
+            self.ask_control(control::Ask::Look);
+            if let Some(a) = self.island.cx.control.sound.first(Instant::now()) {
+                self.ask_near(control::Near::Sound(a));
+            }
+        }
         // (something of the system's is hidden: never without it)
         if self.dock.is_some() || self.notify.is_some() {
             let _ = platform::guard::ensure();

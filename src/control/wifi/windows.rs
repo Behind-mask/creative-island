@@ -5,7 +5,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use windows::core::{GUID, PCWSTR};
-use windows::Networking::Connectivity::NetworkInformation;
+use windows::Networking::Connectivity::{ConnectionProfile, NetworkInformation};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE, WIN32_ERROR};
 use windows::Win32::NetworkManagement::WiFi::*;
 
@@ -168,8 +168,25 @@ fn network(n: &WLAN_AVAILABLE_NETWORK_V2) -> Network {
     }
 }
 
+/// The computer is connected over Wi-Fi. None: it can't be told.
+pub fn connected() -> Option<bool> {
+    Client::open().and_then(|c| c.adapter()).ok().map(|(_, on)| on)
+}
+
 /// The name of the network in use. Windows tells it without the Location permission.
 pub fn current() -> Option<String> {
+    let ssid = |p: &ConnectionProfile| -> windows::core::Result<Option<String>> {
+        if !p.IsWlanConnectionProfile()? {
+            return Ok(None);
+        }
+        Ok(Some(p.WlanConnectionProfileDetails()?.GetConnectedSsid()?.to_string_lossy()).filter(|n| !n.is_empty()))
+    };
+    // nearly always it is the way to the internet. (All connections together are asked for only when
+    // it is another one: that takes half a second where many networks are saved)
+    let used = NetworkInformation::GetInternetConnectionProfile().ok().and_then(|p| ssid(&p).ok().flatten());
+    if used.is_some() || connected() == Some(false) {
+        return used;
+    }
     let name = || -> windows::core::Result<Option<String>> {
         for p in NetworkInformation::GetConnectionProfiles()? {
             if p.IsWlanConnectionProfile()? && p.GetNetworkConnectivityLevel()?.0 > 0 {

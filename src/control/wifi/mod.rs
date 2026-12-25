@@ -20,6 +20,8 @@ use super::secret::Secret;
 use crate::model::{AppEvent, Tx};
 
 pub use imp::current;
+#[cfg(windows)]
+pub use imp::connected;
 #[cfg(unix)]
 pub use imp::there;
 
@@ -217,9 +219,10 @@ impl Nearby {
         }
     }
 
-    /// The list is closed: next time it begins anew. (Connecting goes on.)
+    /// The list is closed: next time it is looked for anew, and what was there is shown until then.
+    /// (Connecting goes on.)
     pub fn close(&mut self) {
-        *self = Nearby { joining: self.joining.take(), ..Nearby::default() };
+        *self = Nearby { joining: self.joining.take(), list: self.list.take().filter(Result::is_ok), ..Nearby::default() };
     }
 
     pub fn find(&self, ssid: &[u8]) -> Option<&Network> {
@@ -331,7 +334,15 @@ pub mod tests {
         assert_eq!(n.due(t + s * 61), Some(Ask::Look { scan: true }));
         n.join(&list()[1]);
         n.close();
-        assert!(n.joining.is_some() && n.list.is_none() && n.fault.is_none());
+        assert!(n.joining.is_some() && n.fault.is_none());
+        n.joining = None;
+        n.news(News::Seen(Ok(list())));
+        n.close();
+        assert!(n.list.is_some(), "what was there is shown the next time");
+        assert_eq!(n.due(t + s * 61), Some(Ask::Look { scan: true }), "... and looked for anew");
+        n.news(News::Seen(Err(Fault::NotAllowed)));
+        n.close();
+        assert!(n.list.is_none(), "but not what went wrong");
     }
 
     #[test]

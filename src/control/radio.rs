@@ -56,7 +56,6 @@ pub fn set(k: Kind, on: bool) -> Result<(), String> {
 #[cfg(windows)]
 mod imp {
     use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
-    use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation};
 
     use super::{Kind, Radios};
 
@@ -72,15 +71,6 @@ mod imp {
         r.Kind().is_ok_and(|have| have == kind)
     }
 
-    fn wifi_used() -> windows::core::Result<bool> {
-        for p in NetworkInformation::GetConnectionProfiles()? {
-            if p.IsWlanConnectionProfile()? && p.GetNetworkConnectivityLevel()? != NetworkConnectivityLevel::None {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     pub fn look() -> Option<Radios> {
         let radios = all().ok()?;
         let on = |k| {
@@ -89,7 +79,7 @@ mod imp {
             Some(found.any(|r| r.State().is_ok_and(|s| s == RadioState::On)))
         };
         // (when it can't be told, better ask once too often)
-        Some(Radios { wifi: on(Kind::Wifi), bluetooth: on(Kind::Bluetooth), wifi_used: wifi_used().unwrap_or(true) })
+        Some(Radios { wifi: on(Kind::Wifi), bluetooth: on(Kind::Bluetooth), wifi_used: crate::control::wifi::connected().unwrap_or(true) })
     }
 
     pub fn set(k: Kind, on: bool) -> Result<(), String> {
