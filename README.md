@@ -197,6 +197,12 @@ one in use.
 - The menu of an icon also has the program's **recent files and tasks**, as the task bar shows them.
 - **Drop files** on an icon to open them with that program. With **Recycle Bin** turned on in the settings, the bin
   is at the end of the Dock: drop files on it, or click it to see what is in it.
+- The **+** at the end adds and takes away: **Programs** on this computer, **Modules**, and **Widgets** for the desktop.
+  Turn the wheel to see more. **Add…** is in each icon's menu too, so the + can be turned off in the Settings.
+- **Modules** are small live tiles between the icons: clock with seconds, music, weather, battery, processor and memory,
+  prayer, agenda, tasks, microphone, Pomodoro, water and sun. Drag one to give it another place, right-click it to open
+  its page or to take it out. A click opens a card with more; the microphone is muted at once, and the Pomodoro starts,
+  pauses and goes on. The sun's times are worked out on your computer, from the city you chose.
 - The Dock is a plate of **glass** with your wallpaper behind it. While Windows saves power, or its transparency
   effects are off, it is a plain colour.
 - **Icons**: the programs' own, all in the same shape, or your own pictures from a folder.
@@ -213,7 +219,7 @@ one in use.
   taskbar, the **Windows key** still opens the Start menu, **Win+A** the quick settings, **Win+N** the
   notifications and **Win+B** the tray icons.
 - On Linux it needs X11, and your desktop's own panel stays. A pinned program has a letter instead of
-  its icon until it runs.
+  its icon until it runs, when its picture is not a PNG.
 
 ### Weather and prayer times
 
@@ -222,7 +228,7 @@ service before you do one of the two. After that:
 
 | Service | What it gets | When |
 |---|---|---|
-| [Open-Meteo](https://open-meteo.com) | the name you search for; your city's place, rounded to about a kilometre | when you search; while Home or Weather is open, at most every 30 minutes |
+| [Open-Meteo](https://open-meteo.com) | the name you search for; your city's place, rounded to about a kilometre | when you search; while Home, Weather, a weather widget or the Dock's weather module is open, at most every 30 minutes |
 | [BigDataCloud](https://www.bigdatacloud.com) | only your internet address, as every website does | when you press **Find my city** |
 | [myQuran](https://api.myquran.com) (Kemenag) | which regency | for prayer times in Indonesia, about once a month |
 | [e-Solat](https://www.e-solat.gov.my) (JAKIM) | which zone | for prayer times in Malaysia, about once a year |
@@ -509,7 +515,7 @@ src/battery.rs    per system: power supply files / GetSystemPowerStatus
 src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)
 src/tray.rs       the tray menu (tray-icon)
 src/shell/        the windows of other programs: Win32 / EWMH
-src/dock/         the Dock: where its icons are, how it moves and looks (no system code)
+src/dock/         the Dock: where its icons are, how it moves and looks, its modules and the + panel (no system code)
 src/widgets/      widgets on the desktop: what is on them, where they are (no system code)
 src/standby.rs, src/teleprompter.rs, src/stage.rs
                   what they show and do (no system code); their windows are in src/app/
