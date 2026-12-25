@@ -48,6 +48,7 @@ pub enum Section {
     Widgets,
     Desktop,
     Pages,
+    Search,
     Shortcuts,
     Music,
     Timer,
@@ -60,8 +61,8 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 15] = [
-        Section::General, Section::Appearance, Section::Dock, Section::Widgets, Section::Desktop, Section::Pages, Section::Shortcuts, Section::Music, Section::Timer,
+    const ALL: [Section; 16] = [
+        Section::General, Section::Appearance, Section::Dock, Section::Widgets, Section::Desktop, Section::Pages, Section::Search, Section::Shortcuts, Section::Music, Section::Timer,
         Section::Reminders, Section::Prayer, Section::Calendar, Section::Ask, Section::Shelf, Section::About,
     ];
 
@@ -73,13 +74,14 @@ impl Section {
             Section::Widgets => ("widgets", Icon::Alarm),
             Section::Desktop => ("settings.desktop", Icon::Screen),
             Section::Pages => ("settings.pages", Icon::Folder),
+            Section::Search => ("search", Icon::Search),
             Section::Shortcuts => ("settings.shortcuts", Icon::Sliders),
             Section::Music => ("settings.music", Icon::Note),
             Section::Timer => ("timer", Icon::Alarm),
             Section::Reminders => ("settings.reminders", Icon::Bell),
             Section::Prayer => ("page.prayer", Icon::Moon),
             Section::Calendar => ("settings.calendar", Icon::Calendar),
-            Section::Ask => ("ask", Icon::Search),
+            Section::Ask => ("ask", Icon::Star(true)),
             Section::Shelf => ("settings.shelf", Icon::Clipboard),
             Section::About => ("settings.about", Icon::Info),
         }
@@ -120,6 +122,8 @@ pub enum Ask {
     Widget(crate::widgets::Ask),
     /// Standby or the teleprompter.
     Open(crate::model::Command),
+    /// Nothing is used often any more, for Search.
+    ForgetSearches,
     ChooseSound,
     /// Play the prayer sound, or stop it.
     TrySound,
@@ -422,6 +426,7 @@ impl SettingsWindow {
             Section::Dock => dock(&mut rows, shown),
             Section::Widgets => widgets(&mut rows, shown),
             Section::Pages => self.pages(&mut rows, shown),
+            Section::Search => self.search(&mut rows, shown),
             Section::Shortcuts => self.shortcuts(&mut rows, shown),
             Section::Music => {
                 rows.switch("option.show_media", None, shown.settings.show_media, Act::Flip(|s| &mut s.show_media));
@@ -527,10 +532,37 @@ impl SettingsWindow {
     fn shortcuts(&mut self, rows: &mut Rows, shown: &Shown) {
         if cfg!(windows) {
             rows.switch("option.win_a", Some("option.win_a_hint"), shown.settings.control_win_a, Act::Flip(|s| &mut s.control_win_a));
-            rows.switch("search.win_s", Some("search.win_s_hint"), shown.settings.search_win_s, Act::Flip(|s| &mut s.search_win_s));
         }
         rows.note(t("shortcut.hint"));
         for name in hotkeys::names() {
+            self.shortcut(rows, shown, name);
+        }
+    }
+
+    fn search(&mut self, rows: &mut Rows, shown: &Shown) {
+        let s = shown.settings;
+        rows.switch("search", Some("search.on_hint"), s.search, Act::Flip(|s| &mut s.search));
+        if !s.search {
+            return;
+        }
+        rows.heading(t("search.opens"));
+        self.shortcut(rows, shown, "search");
+        if cfg!(windows) {
+            rows.switch("search.win", Some("search.win_hint"), s.search_win, Act::Flip(|s| &mut s.search_win));
+            rows.switch("search.win_s", Some("search.win_s_hint"), s.search_win_s, Act::Flip(|s| &mut s.search_win_s));
+        }
+        rows.heading(t("search.finds"));
+        rows.switch("search.files", Some("search.files_hint"), s.search_files, Act::Flip(|s| &mut s.search_files));
+        rows.switch("search.outside", Some("search.outside_hint"), s.search_outside, Act::Flip(|s| &mut s.search_outside));
+        rows.switch("search.learns", Some("search.learns_hint"), s.search_learns, Act::Flip(|s| &mut s.search_learns));
+        let label = t("search.clear");
+        let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
+        let (right, cy) = rows.row(t("search.often"), None, None, w);
+        rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(Ask::ForgetSearches));
+    }
+
+    fn shortcut(&mut self, rows: &mut Rows, shown: &Shown, name: &'static str) {
+        {
             let title = if name == "capture" { t("capture") } else { t(&format!("shortcut.{name}")) };
             let keys = hotkeys::keys(&shown.settings.shortcuts, name);
             let fault = self.key_fault.iter().chain(shown.key_faults).find(|(n, _)| *n == name).map(|(_, why)| why.as_str());
@@ -1181,7 +1213,7 @@ mod tests {
         changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "control_tiles", "search_at"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.extend(["dock_background", "dock_genie", "control_win_a", "search_win_s", "show_keys"].map(String::from));
+            changed.extend(["dock_background", "dock_genie", "control_win_a", "search_win", "search_win_s", "show_keys"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);

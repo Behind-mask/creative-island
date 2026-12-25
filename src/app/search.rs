@@ -84,12 +84,17 @@ impl App {
         let rates = &self.island.cx.tools.saved().currency.rates;
         let own = self.island.cx.finance.currency.code;
         let used = self.search.used.get_or_insert_with(|| Store::load("search", 1).0);
-        Some(f(o, &Now { used: used.get(), time: self.island.cx.time, own, convert: &|v, a, b| rates.convert(v, a, b) }, &mut self.text))
+        let none = Used::default();
+        let used = if self.settings.search_learns { used.get() } else { &none };
+        Some(f(o, &Now { used, time: self.island.cx.time, own, convert: &|v, a, b| rates.convert(v, a, b) }, &mut self.text))
     }
 
     pub(super) fn toggle_search(&mut self, el: &ActiveEventLoop) {
         if self.search.open.is_some() {
             return self.close_search();
+        }
+        if !self.settings.search {
+            return;
         }
         let Some(mon) = self.pointers_screen(el) else { return };
         let (p, s, scale) = (mon.position(), mon.size(), mon.scale_factor());
@@ -100,9 +105,10 @@ impl App {
         let c = &self.island.cx.control;
         let known = Known {
             apps: std::mem::take(&mut self.search.apps), windows: Vec::new(), recent: Vec::new(), pages: self.island.cx.pages.clone(),
-            can_sleep: !c.known || c.state.can_sleep, dock: self.settings.dock, pins: self.settings.dock_pins.clone(),
+            can_sleep: !c.known || c.state.can_sleep, dock: self.settings.dock, outside: self.settings.search_outside, pins: self.settings.dock_pins.clone(),
         };
-        let now = Now { used: used.get(), time: self.island.cx.time, own: "", convert: &|_, _, _| None };
+        let none = Used::default();
+        let now = Now { used: if self.settings.search_learns { used.get() } else { &none }, time: self.island.cx.time, own: "", convert: &|_, _, _| None };
         let view = View::new(known, std::mem::take(&mut self.search.icons), &now);
         match Surface::overlay(el, "creative-island search", Some(place(free, self.settings.search_at, scale))) {
             Ok(mut s) => {
@@ -141,9 +147,19 @@ impl App {
         }
     }
 
+    /// What was opened is remembered no longer.
+    pub(super) fn forget_searches(&mut self) {
+        let u = self.search.used.get_or_insert_with(|| Store::load("search", 1).0);
+        u.change(Instant::now(), |u| u.all.clear());
+        if let Err(e) = u.save() {
+            eprintln!("creative-island: {e}");
+        }
+        self.search.icons.clear();
+    }
+
     /// Its programs, so that the first search has them.
     pub(super) fn prepare_search(&mut self) {
-        if self.search.apps.is_empty() && self.search.open.is_none() {
+        if self.settings.search && self.search.apps.is_empty() && self.search.open.is_none() {
             shell::ask_names(self.tx.clone());
         }
     }
@@ -167,7 +183,9 @@ impl App {
             return None;
         }
         if let Some((n, wanted)) = o.view.wants_files() {
-            o.files.ask(n, &wanted);
+            if self.settings.search_files {
+                o.files.ask(n, &wanted);
+            }
             if answers::wants_rates(&wanted) {
                 self.island.cx.ask_rates();
             }
@@ -355,7 +373,7 @@ impl App {
         self.close_search();
         // (only what was opened, not what was done with it besides)
         let opens = matches!(a, Act::Open(_) | Act::Admin(_) | Act::File(_) | Act::Settings(_) | Act::Do(_) | Act::App(_) | Act::Gallery);
-        if let Some(u) = self.search.used.as_mut().filter(|_| opens && !key.is_empty()) {
+        if let Some(u) = self.search.used.as_mut().filter(|_| opens && self.settings.search_learns && !key.is_empty()) {
             u.change(now, |u| u.note(key, time));
             if let Err(e) = u.save() {
                 eprintln!("creative-island: {e}");
@@ -400,7 +418,12 @@ impl App {
                 self.island.cx.talk.ask(&q, crate::ask::Wish::Answer, time);
                 self.island.touch();
             }
-            Act::Forget(_) => {}
+            Act::End(e) => {
+                // (the system may not wait for us)
+                self.island.cx.keep();
+                super::topbar::beside(&self.tx, move || crate::control::power::end(e));
+            }
+            Act::Forget(_) | Act::Sure(_) | Act::Back => {}
             Act::Web(q) => crate::sys::open_url(&crate::capture::search_page(&q)),
         }
     }

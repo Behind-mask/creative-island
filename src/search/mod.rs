@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::commands::{self, Command};
 use crate::control;
+use crate::control::power::End;
 use crate::draw::Icon;
 use crate::i18n::{t, tf, words};
 use crate::pages::{Action, PageId};
@@ -47,6 +48,11 @@ pub enum Act {
     App(crate::model::Command),
     Gallery,
     Order(Command),
+    /// This ends the session: ask first; and then do it.
+    Sure(End),
+    End(End),
+    /// Back to the results.
+    Back,
     /// Do not remember this any more.
     Forget(String),
     /// Ask the assistant, or the browser's search.
@@ -93,6 +99,8 @@ pub struct Known {
     pub pages: Vec<PageId>,
     pub can_sleep: bool,
     pub dock: bool,
+    /// It may offer to go on in the browser or with the assistant.
+    pub outside: bool,
     /// The programs that are pinned to it.
     pub pins: Vec<String>,
 }
@@ -117,6 +125,9 @@ fn own(k: &Known) -> Vec<(Item, &'static str)> {
         (item("teleprompter", t("teleprompter").into(), Icon::Pen, Act::App(crate::model::Command::Teleprompter)), ""),
         (item("stage", t("stage").into(), Icon::Expand, Act::App(crate::model::Command::Stage)), ""),
     ];
+    for (key, e, more) in [("off", End::Off, "search.words.off"), ("restart", End::Restart, "search.words.restart"), ("leave", End::Leave, "")] {
+        all.push((item(key, e.label().into(), end_icon(e), Act::Sure(e)), more));
+    }
     if k.can_sleep {
         all.push((item("sleep", t("top.sleep").into(), Icon::Moon, go(Action::Control(control::Do::Sleep))), ""));
     }
@@ -127,6 +138,14 @@ fn own(k: &Known) -> Vec<(Item, &'static str)> {
         all.push((Item { kind: t("search.page"), ..item(p.key(), p.title().into(), Icon::Expand, go(Action::GoTo(*p))) }, ""));
     }
     all
+}
+
+pub fn end_icon(e: End) -> Icon {
+    match e {
+        End::Off => Icon::Power,
+        End::Restart => Icon::Again,
+        End::Leave => Icon::Expand,
+    }
 }
 
 /// Which order that is, and how to say it.
@@ -206,7 +225,9 @@ pub fn find(typed: &str, k: &Known, used: &Used, answer: Option<answers::Answer>
     let first = first.then(|| all.remove(0).1);
     let answer = answer.map(|a| Item { key: String::new(), title: a.title, about: a.about, kind: answers::label(), sign: icon(Icon::Check), act: Act::Copy(a.copy) });
     let mut out: Vec<Item> = first.into_iter().chain(answer).chain(order(typed)).chain(all.into_iter().map(|(_, i)| i)).take(MOST - 1).collect();
-    out.extend(asks(typed));
+    if k.outside {
+        out.extend(asks(typed));
+    }
     out
 }
 
@@ -218,7 +239,7 @@ fn asks(typed: &str) -> [Item; 2] {
 
 /// Files that came later: below what is there, but above the last two; none twice.
 pub fn with_files(items: &mut Vec<Item>, files: &[PathBuf]) {
-    let last = items.len().saturating_sub(2);
+    let last = items.iter().position(|i| matches!(i.act, Act::Web(_))).unwrap_or(items.len());
     let room = MOST.saturating_sub(last);
     let new: Vec<Item> = files.iter().map(|p| of_file(p)).filter(|n| !items.iter().any(|i| i.act == n.act)).take(room).collect();
     items.splice(last..last, new);
@@ -262,6 +283,8 @@ pub fn more(i: &Item, k: &Known) -> Vec<(&'static str, Icon, Act)> {
             (t("search.path"), Icon::Clipboard, Act::Copy(p.to_string_lossy().into())), (t("search.shelf"), Icon::Plus, Act::Shelf(p.clone())),
         ]),
         Act::Window(id) => all.extend([(t("search.show"), Icon::Expand, i.act.clone()), (t("search.close"), Icon::Close, Act::CloseWindow(*id))]),
+        // (what does nothing comes first)
+        Act::Sure(e) => all.extend([(t("timer.cancel"), Icon::ChevronLeft, Act::Back), (e.label(), end_icon(*e), Act::End(*e))]),
         Act::Copy(_) => all.push((t("start.copy"), Icon::Clipboard, i.act.clone())),
         _ => all.push((t("notify.open"), Icon::Expand, i.act.clone())),
     }

@@ -307,19 +307,28 @@ follows your language unless you choose one. On Windows you can also speak an en
 
 ### Search
 
-**Alt+Space** opens one field for everything (another shortcut: Settings › Shortcuts; or `creative-island --search`).
+The **Windows key** or **Alt+Space** opens one field for everything (or `creative-island --search`). The Windows key or
+Esc closes it.
 
 - **Programs, open windows, Windows' settings, files** and what this app can do. Beginnings and first letters are enough
   ("vsc"), and small typing mistakes are forgiven ("chrme"). What you open often comes first.
 - **Answers** while you type: sums (`7*12`), measures (`10 km in mi`), money (`20 usd in eur`), the time elsewhere
   (`tokyo`). Enter copies them. Orders work too: `volume 40`, `timer 10 minutes`.
+- Before you type: **All programs** (the Start menu of this app), the settings, lock, sleep, sign out, restart and shut
+  down. The last three ask first.
+- The field shows how the chosen name goes on: **→** or **End** takes it.
 - The arrow keys choose, **Enter** opens, **Ctrl+Enter** shows a file in its folder. **Tab** or a right click shows what
   else can be done: open as administrator, copy the path, keep in the Dock, put on the shelf, close a window.
 - The last two lines search the web in your browser, or ask your assistant. Nothing you type goes there before you
   choose them.
 - Files come from the index that Windows keeps, by name. (On Linux: the files used lately.)
 - Drag the magnifying glass to move the window; it opens there from then on.
-- **Win+S opens Search** (in the Settings, off at first): then Windows' own search stays closed.
+- The Windows key together with another one (Win+D, Win+R …) does what it always did. In a remote desktop or a virtual
+  machine the key belongs to the other computer.
+
+**Settings › Search** turns all of it off, or each part: the shortcut, the Windows key, **Win+S** (off at first), files,
+the web and assistant lines, and learning what you open. Windows' own Start menu and search are back as soon as their key
+is off here, or this app quits.
 
 What you opened, not what you typed, is remembered in `search.json` in the data folder, to put it further up.
 
@@ -413,6 +422,11 @@ The window keeps the settings in a small text file, which you can also edit by h
   "widgets": false,
   "widgets_glass": true,
   "stage": false,
+  "search": true,
+  "search_files": true,
+  "search_outside": true,
+  "search_learns": true,
+  "search_win": true,
   "search_win_s": false,
   "search_at": [0.5, 0.2],
   "topbar": false,

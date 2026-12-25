@@ -305,6 +305,9 @@ impl App {
     }
 
     fn start(&mut self, el: &ActiveEventLoop) {
+        // Nobody here reads raw input; and while a window of a program that asks for it has the keyboard,
+        // Windows leaves out that program's own keyboard hook: the Windows key would open Start there.
+        el.listen_device_events(winit::event_loop::DeviceEvents::Never);
         self.island.fixed_window = !platform::RESIZES;
         let at = self.top_centre(el);
         let mut surface = match Surface::overlay(el, "creative-island", at) {
@@ -435,7 +438,7 @@ impl App {
         self.island.dots = s.page_dots;
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
-        platform::watch_keys(s.control_win_a && self.island.has(PageId::Control), s.search_win_s, s.show_keys, &self.tx);
+        platform::watch_keys(platform::Keys { win_a: s.control_win_a && self.island.has(PageId::Control), win_s: s.search && s.search_win_s, win: s.search && s.search_win, locks: s.show_keys }, &self.tx);
         // (not each time: someone may hold one just now)
         if old.is_none_or(|o| o.control_tiles != s.control_tiles) {
             self.island.set_tiles(&s.control_tiles);
@@ -461,7 +464,7 @@ impl App {
                 w.window.set_title(t("settings.title"));
             }
         }
-        if old.is_none_or(|o| o.shortcuts != s.shortcuts) {
+        if old.is_none_or(|o| (&o.shortcuts, o.search) != (&s.shortcuts, s.search)) {
             self.apply_shortcuts();
             for (_, why) in &self.key_faults {
                 eprintln!("creative-island: {why}");
@@ -476,7 +479,11 @@ impl App {
 
     fn apply_shortcuts(&mut self) {
         if let Some(h) = &mut self.hotkeys {
-            self.key_faults = h.apply(&self.settings.shortcuts);
+            let mut keys = self.settings.shortcuts.clone();
+            if !self.settings.search {
+                keys.insert("search".into(), String::new());
+            }
+            self.key_faults = h.apply(&keys);
         }
     }
 
@@ -871,6 +878,7 @@ impl App {
                 }
             }
             Some(Ask::ImportCalendar) => crate::pick::start(crate::pick::What::Calendar, self.tx.clone()),
+            Some(Ask::ForgetSearches) => self.forget_searches(),
             Some(Ask::IconFolder) => {
                 let folder = dock::icon_folder();
                 match std::fs::create_dir_all(&folder) {

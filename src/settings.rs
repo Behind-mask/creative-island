@@ -31,8 +31,16 @@ pub struct Settings {
     pub control_tiles: Vec<String>,
     /// Win+A opens it instead of Windows' own (Windows only).
     pub control_win_a: bool,
-    /// Win+S opens our Search instead of Windows' own; and where its window is: its middle and its top,
+    /// Search is there: its shortcut and what follows here work. It looks for files; it offers to go on in
+    /// the browser or with the assistant; it remembers what is opened often.
+    pub search: bool,
+    pub search_files: bool,
+    pub search_outside: bool,
+    pub search_learns: bool,
+    /// The Windows key alone opens our Search instead of Windows' Start menu; Win+S instead of its own
+    /// search; and where its window is: its middle and its top,
     /// from 0 to 1 across the screen.
+    pub search_win: bool,
     pub search_win_s: bool,
     pub search_at: [f64; 2],
     /// Show a level bar when the volume changes.
@@ -205,6 +213,11 @@ impl Default for Settings {
             home_layout: "daily".into(),
             control_tiles: Vec::new(),
             control_win_a: true,
+            search: true,
+            search_files: true,
+            search_outside: true,
+            search_learns: true,
+            search_win: true,
             search_win_s: false,
             search_at: [0.5, 0.2],
             show_volume: true,
