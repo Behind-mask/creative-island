@@ -245,7 +245,8 @@ impl App {
             return;
         }
         if d.genie.is_none() && !d.no_genie {
-            match Genie::start(Box::new(|_| {})) {
+            let tx = self.tx.clone();
+            match Genie::start(Box::new(move |f| _ = tx.send_event(AppEvent::Flies(f)))) {
                 Ok(g) => (d.genie, d.told, d.news) = (Some(g), None, true),
                 Err(e) => {
                     eprintln!("creative-island: no genie effect: {e}");
@@ -517,6 +518,16 @@ impl App {
                 one.dock.warm_up(&mut self.text);
             }
             (d.state, d.news) = (Some(s), true);
+        }
+    }
+
+    /// A window flies into an icon, or out of it: its Dock is there for that.
+    pub(super) fn flies(&mut self, f: Option<(u64, Area)>) {
+        let Some(d) = &mut self.dock else { return };
+        let program = f.and_then(|(id, _)| d.state.as_ref()?.windows.iter().find(|w| w.id == id)).map(|w| w.program.as_str());
+        for one in &mut d.all {
+            let here = f.is_some_and(|(_, icon)| one.at.meets(&icon));
+            one.dock.flies(program.filter(|_| here), Instant::now());
         }
     }
 

@@ -1258,6 +1258,7 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Shell(s) => self.shell_is(s),
+            AppEvent::Flies(f) => self.flies(f),
             AppEvent::Pinned(all) => self.pinned_are(all),
             AppEvent::Background(all) => self.background_is(all),
             AppEvent::Jumps(key, all) => self.jumps_are(&key, all),
