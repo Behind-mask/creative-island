@@ -17,7 +17,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG, WH_KEYBOARD_LL, WM_APP, WM_QUIT,
+    CallNextHookEx, GetMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
 };
 
 use crate::model::{AppEvent, Tx};
@@ -25,8 +25,14 @@ use crate::model::{AppEvent, Tx};
 /// The thread that is asked; 0: there is none.
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static TX: OnceLock<Mutex<Tx>> = OnceLock::new();
-/// We have taken an A that is still held.
+/// We have taken an A that is still held; and when it last came (it repeats).
 static HELD: AtomicBool = AtomicBool::new(false);
+static LAST: AtomicU32 = AtomicU32::new(0);
+/// A held key repeats at least this often (ms). When it was silent for longer, we have missed that it
+/// was let go: another program had the keyboard.
+const REPEATS: u32 = 1300;
+/// Windows drops who once answers too late, and tells nobody: so often it is asked anew (ms).
+const AGAIN: u32 = 300_000;
 
 /// What to do with a key.
 #[derive(Debug, PartialEq)]
@@ -55,10 +61,13 @@ unsafe extern "system" fn asked(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) } < 0;
         let win = (down(VK_LWIN) || down(VK_RWIN)) && ![VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(down);
         let up = k.flags.contains(LLKHF_UP);
-        match take(true, up, win, HELD.load(Ordering::Relaxed)) {
+        let held = HELD.load(Ordering::Relaxed) && k.time.wrapping_sub(LAST.swap(k.time, Ordering::Relaxed)) < REPEATS;
+        HELD.store(held, Ordering::Relaxed);
+        match take(true, up, win, held) {
             Take::No => {}
             t => {
                 HELD.store(!up, Ordering::Relaxed);
+                LAST.store(k.time, Ordering::Relaxed);
                 if t == Take::Open {
                     // (Windows waits for our answer: the rest comes afterwards)
                     let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0)) };
@@ -82,10 +91,17 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
     unsafe {
         // (every key waits for us)
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-        let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(asked), None, 0) else { return };
+        let hook = || SetWindowsHookExW(WH_KEYBOARD_LL, Some(asked), None, 0);
+        let Ok(mut now) = hook() else { return };
+        SetTimer(None, 0, AGAIN, None);
         let _ = ready.send(GetCurrentThreadId());
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+            if m.message == WM_TIMER {
+                if let Ok(new) = hook() {
+                    let _ = UnhookWindowsHookEx(std::mem::replace(&mut now, new));
+                }
+            }
             if m.message == WM_APP {
                 no_start_menu();
                 if let Some(Ok(tx)) = TX.get().map(|t| t.lock()) {
@@ -93,7 +109,7 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
                 }
             }
         }
-        let _ = UnhookWindowsHookEx(hook);
+        let _ = UnhookWindowsHookEx(now);
         HELD.store(false, Ordering::Relaxed);
     }
 }

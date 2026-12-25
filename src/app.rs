@@ -282,6 +282,7 @@ impl App {
         let mon = el.primary_monitor().or_else(|| el.available_monitors().next())?;
         let (mp, ms, scale) = (mon.position(), mon.size(), mon.scale_factor());
         self.island.max_w = ms.width as f32 / scale as f32 - 16.0;
+        self.island.max_h = ms.height as f32 / scale as f32 - 24.0;
         let (w, h) = self.island.window_size();
         // an even width, so that the middle stays the middle
         let w = ((w as f64 * scale / 2.0).ceil() as u32 * 2).min(ms.width);
@@ -356,7 +357,10 @@ impl App {
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
         platform::take_win_a(s.control_win_a && self.island.has(PageId::Control), &self.tx);
-        self.island.cx.tiles = crate::pages::control::tiles(&s.control_tiles);
+        // (not each time: someone may hold one just now)
+        if old.is_none_or(|o| o.control_tiles != s.control_tiles) {
+            self.island.set_tiles(&s.control_tiles);
+        }
         if !s.hide_in_fullscreen {
             self.island.fullscreen = false;
         }

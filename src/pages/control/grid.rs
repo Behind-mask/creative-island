@@ -5,7 +5,7 @@
 //! there is remembered: each tile has springs for its place, for being pressed and for being
 //! switched on, so that whatever changes goes on from where it is.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::signs::{self, Now};
 use super::tiles::{self, Placed, Size, Tile, COLUMNS, ROWS};
@@ -30,6 +30,8 @@ const SHELF: f32 = 118.0;
 const HEAD: f32 = 34.0;
 /// Farther than this, something held is moved and not only pressed.
 const MOVES: f32 = 5.0;
+/// So long after the last change the page stays open without the pointer.
+const WORKS: Duration = Duration::from_secs(120);
 /// How stiff the springs are: places, a press, colours.
 const GOES: f32 = 20.0;
 const GIVES: f32 = 42.0;
@@ -306,6 +308,8 @@ pub struct Grid {
     looks: Vec<Look>,
     last: Option<Instant>,
     pub edit: bool,
+    /// When something was done with the tiles the last time.
+    touched: Option<Instant>,
     held: Option<Held>,
     leaf: usize,
     /// Where the page has drawn it.
@@ -351,7 +355,13 @@ impl Grid {
         self.looks.iter_mut().find(|l| l.tile == tile)
     }
 
+    /// Someone arranges the tiles: the page stays open, but not for ever.
+    pub fn at_work(&self, cx: &Cx) -> bool {
+        self.edit && !cx.full && self.touched.is_some_and(|t| cx.now < t + WORKS)
+    }
+
     pub fn act(&mut self, d: Do, cx: &mut Cx) -> Option<Outcome> {
+        self.touched = Some(cx.now);
         match d {
             Do::Edit(on) => {
                 self.drop_held(true, cx);
@@ -381,6 +391,8 @@ impl Grid {
             let placed = cx.tiles.iter().find(|p| p.tile == tile).copied();
             let Some(start) = self.look(tile).map(|l| l.rect()) else { return };
             let others = cx.tiles.iter().copied().filter(|p| p.tile != tile).collect();
+            // (one there was no room for is on the shelf, too)
+            let placed = placed.filter(|p| shown(cx).contains(p));
             let size = placed.map_or(tile.sizes()[0], |p| p.size);
             self.held = Some(Held { tile, size, from: at, start, now: at, moved: false, stretch, new: placed.is_none(), before: cx.tiles.clone(), others });
             return;
@@ -402,10 +414,11 @@ impl Grid {
         }
         if h.new && !h.moved {
             // (only pressed: to the end)
-            let mut all = cx.tiles.clone();
+            let here = |all: &[Placed]| tiles::left_over(&all.iter().copied().filter(|p| is_here(cx, p.tile)).collect::<Vec<_>>());
+            let mut all = h.others.clone();
+            let before = here(&all);
             all.push(Placed { tile: h.tile, size: h.size });
-            let here: Vec<Placed> = all.iter().copied().filter(|p| is_here(cx, p.tile)).collect();
-            if !tiles::fits(&here) {
+            if here(&all) > before {
                 return Some(Outcome::Say(t("control.no_room").into()));
             }
             cx.tiles = all;
@@ -428,11 +441,12 @@ impl Grid {
                 all[i].size = size;
                 all
             };
+            let full = tiles::left_over(&here(&h.before));
             let far = |s: &Size| {
                 let r = rect_of(area, (0, 0), *s);
                 (r.w - w).hypot(r.h - tall)
             };
-            let best = h.tile.sizes().iter().filter(|s| tiles::fits(&here(&with(**s)))).min_by(|a, b| far(a).total_cmp(&far(b)))?;
+            let best = h.tile.sizes().iter().filter(|s| tiles::left_over(&here(&with(**s))) <= full).min_by(|a, b| far(a).total_cmp(&far(b)))?;
             h.size = *best;
             return Some(with(*best));
         }
@@ -449,7 +463,7 @@ impl Grid {
         let now = here(&cx.tiles).iter().position(|p| p.tile == h.tile);
         let i = match tiles::nearest(&visible, one, cells, now) {
             Some(i) => i,
-            None => return Some(h.others.clone()),
+            None => return Some(h.before.clone()),
         };
         // (among all of them, also those this computer has not)
         let at = visible.get(i).and_then(|next| h.others.iter().position(|p| p.tile == next.tile)).unwrap_or(h.others.len());
@@ -470,7 +484,7 @@ impl Grid {
         if !cx.control.known {
             return self.draw_ghosts(ui, cx, &places);
         }
-        let mut moves = self.edit;
+        let mut moves = false;
         if self.edit {
             self.draw_cells(ui, area);
         }
@@ -586,7 +600,9 @@ impl Grid {
             return (Vec::new(), false);
         }
         let held = self.held.as_ref().map(|h| h.tile);
-        let free: Vec<Tile> = Tile::ALL.into_iter().filter(|t| !cx.tiles.iter().any(|p| p.tile == *t) && face(cx, *t).is_some()).collect();
+        // (also those there was no room for)
+        let used = shown(cx);
+        let free: Vec<Tile> = Tile::ALL.into_iter().filter(|t| !used.iter().any(|p| p.tile == *t) && face(cx, *t).is_some()).collect();
         let last = free.len().saturating_sub(1) / COLUMNS;
         self.leaf = self.leaf.min(last);
         let y = area.y + height(ROWS) + HEAD;

@@ -74,6 +74,17 @@ pub fn look() -> Quick {
     q
 }
 
+/// From which charge on energy is to be saved, so that it is on or off now. `own`: as someone has set
+/// it; `charge`: how full the battery is.
+#[cfg_attr(unix, allow(dead_code))]
+fn from_charge(on: bool, own: u32, charge: u32) -> u32 {
+    match on {
+        true => 100,
+        false if charge > own => own,
+        false => 0,
+    }
+}
+
 pub use imp::{cast, project, set, set_power};
 
 /// The registry's note about night light with it on or off, and changed at `now` (Unix seconds).
@@ -115,7 +126,8 @@ mod night {
 
 #[cfg(windows)]
 mod imp {
-    use std::sync::Mutex;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use windows::core::{s, w, GUID, PCSTR, PCWSTR, PWSTR};
     use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
@@ -150,12 +162,18 @@ mod imp {
                 all.peek()?;
                 Some(all.any(|r| r.State().is_ok_and(|s| s == RadioState::On)))
             }
-            // (one that is just starting counts as on)
-            Switch::Hotspot => Some(tethering()?.TetheringOperationalState().ok()? != TetheringOperationalState::Off),
+            Switch::Hotspot => {
+                // (without the internet there is nothing to share just now; its tile stays all the same)
+                static SEEN: AtomicBool = AtomicBool::new(false);
+                let m = running().or_else(tethering);
+                let seen = SEEN.fetch_or(m.is_some(), Ordering::Relaxed) || m.is_some();
+                seen.then(|| m.is_some_and(|m| shares(&m)))
+            }
             Switch::Night => night::is_on(&read_night()?),
             Switch::Dark => dword(THEME, w!("AppsUseLightTheme")).map(|v| v == 0),
             Switch::Saver => {
                 let s = status()?;
+                give_back(s.BatteryLifePercent as u32);
                 const NO_BATTERY: u8 = 128;
                 (s.BatteryFlag & NO_BATTERY == 0 && threshold().is_some()).then_some(s.SystemStatusFlag != 0)
             }
@@ -179,7 +197,7 @@ mod imp {
                 cellular().map_err(said)?.into_iter().try_for_each(|r| r.SetStateAsync(state)?.join().map(|_| ())).map_err(said)
             }
             Switch::Hotspot => {
-                let m = tethering().ok_or(t("control.failed"))?;
+                let m = if on { tethering() } else { running().or_else(tethering) }.ok_or(t("control.failed"))?;
                 let r = if on { m.StartTetheringAsync() } else { m.StopTetheringAsync() }.and_then(|a| a.join()).map_err(said)?;
                 match r.Status().map_err(said)? {
                     TetheringOperationStatus::Success => Ok(()),
@@ -222,6 +240,17 @@ mod imp {
         Ok(Radio::GetRadiosAsync()?.join()?.into_iter().filter(|r| r.Kind().is_ok_and(|k| k == RadioKind::MobileBroadband)).collect())
     }
 
+    /// (one that is just starting counts, too)
+    fn shares(m: &NetworkOperatorTetheringManager) -> bool {
+        m.TetheringOperationalState().is_ok_and(|s| s == TetheringOperationalState::On || s == TetheringOperationalState::InTransition)
+    }
+
+    /// The hotspot that is on, whatever became of the connection it began with.
+    fn running() -> Option<NetworkOperatorTetheringManager> {
+        let all = NetworkInformation::GetConnectionProfiles().ok()?;
+        all.into_iter().filter_map(|p| NetworkOperatorTetheringManager::CreateFromConnectionProfile(&p).ok()).find(shares)
+    }
+
     /// None: there is nothing to share, or it is not allowed.
     fn tethering() -> Option<NetworkOperatorTetheringManager> {
         let p = NetworkInformation::GetInternetConnectionProfile().ok()?;
@@ -258,8 +287,14 @@ mod imp {
     /// As Windows has it: from 30 % on.
     const USUAL: u32 = 30;
     const ALWAYS: u32 = 100;
-    /// What it was before we turned it on.
-    static BEFORE: Mutex<Option<u32>> = Mutex::new(None);
+    /// Holds what it was before we changed it, until it is that again.
+    fn note() -> PathBuf {
+        crate::store::data_dir().join("energy.txt")
+    }
+
+    fn noted() -> Option<u32> {
+        std::fs::read_to_string(note()).ok()?.trim().parse().ok().filter(|v| *v <= ALWAYS)
+    }
 
     fn status() -> Option<SYSTEM_POWER_STATUS> {
         let mut s = SYSTEM_POWER_STATUS::default();
@@ -287,22 +322,38 @@ mod imp {
         })
     }
 
-    fn saver(on: bool) -> Done {
-        let now = threshold().ok_or(t("control.failed"))?;
-        let mut before = BEFORE.lock().map_err(|e| e.to_string())?;
-        let dc = if on {
-            if now != ALWAYS {
-                *before = Some(now);
-            }
-            ALWAYS
-        } else {
-            // (an earlier run of ours may have turned it on; or the charge is that low: then not at all)
-            before.take().filter(|b| status().is_none_or(|s| s.BatteryLifePercent as u32 > *b)).unwrap_or(if now == ALWAYS { USUAL } else { 0 })
-        };
+    fn begin_at(charge: u32) -> Done {
         let done = with_scheme(|g| unsafe {
-            (PowerWriteDCValueIndex(None, g, Some(&ENERGY_SAVER), Some(&FROM_CHARGE), dc) == 0 && PowerSetActiveScheme(None, Some(g)).is_ok()).then_some(())
+            (PowerWriteDCValueIndex(None, g, Some(&ENERGY_SAVER), Some(&FROM_CHARGE), charge) == 0 && PowerSetActiveScheme(None, Some(g)).is_ok()).then_some(())
         });
         done.ok_or(t("control.failed").into())
+    }
+
+    fn saver(on: bool) -> Done {
+        let now = threshold().ok_or(t("control.failed"))?;
+        let own = noted().unwrap_or(if now == ALWAYS { USUAL } else { now });
+        if noted().is_none() {
+            let note = note();
+            if let Some(dir) = note.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            crate::store::write_atomic(&note, own.to_string().as_bytes(), false).map_err(|e| e.to_string())?;
+        }
+        begin_at(super::from_charge(on, own, status().map_or(ALWAYS, |s| s.BatteryLifePercent as u32)))?;
+        if threshold() == Some(own) {
+            let _ = std::fs::remove_file(note());
+        }
+        Ok(())
+    }
+
+    /// It was turned off below the charge at which it begins by itself: from above that on it may
+    /// do so again.
+    fn give_back(charge: u32) {
+        if let Some(own) = noted().filter(|own| charge > *own && threshold() == Some(0)) {
+            if begin_at(own).is_ok() {
+                let _ = std::fs::remove_file(note());
+            }
+        }
     }
 
     const SAVING: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
@@ -441,6 +492,14 @@ mod tests {
         for bad in [&OFF[..20], &[0; 60], &[]] {
             assert_eq!((night::is_on(bad), night::turned(bad, true, 1)), (None, None));
         }
+    }
+
+    #[test]
+    fn energy_saver_is_off_when_it_is_turned_off() {
+        assert_eq!([from_charge(true, 30, 80), from_charge(true, 30, 20)], [100, 100]);
+        assert_eq!(from_charge(false, 30, 80), 30, "it still begins by itself later");
+        assert_eq!(from_charge(false, 30, 25), 0, "or it would go on");
+        assert_eq!(from_charge(false, 0, 0), 0);
     }
 
     #[test]

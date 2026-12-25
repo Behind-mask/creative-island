@@ -1405,6 +1405,46 @@ fn the_control_center_fits_on_small_screens() {
     }
 }
 
+/// Arranging needs the most room; and there are more tiles than there is room for when a second
+/// screen comes back.
+#[test]
+fn arranging_on_a_small_screen_and_when_it_is_full() {
+    let mut r = Run::new(Island::new());
+    (r.i.max_w, r.i.max_h) = (853.0 - 16.0, 480.0 - 24.0);
+    control_open(&mut r);
+    sound(&mut r);
+    click(&mut r, "Arrange the tiles");
+    r.frames(600);
+    let (_, _, _, ph, _) = r.i.pill_rect();
+    assert!(ph <= 456.5, "{ph}");
+    // full to the last cell, with one more than there is room for
+    r.i.cx.tiles = crate::pages::control::every(0).concat();
+    r.i.cx.tiles.iter_mut().filter(|p| crate::pages::control::written(&[**p])[0].ends_with("1x1")).take(6).for_each(|p| p.size = (2, 1));
+    r.i.touch();
+    r.frames(600);
+    let all = r.i.cx.tiles.len();
+    let left = r.i.hits.iter().filter(|h| h.label.starts_with("Remove ")).count();
+    assert!(left < all, "{left} of {all}");
+    for label in ["Wi-Fi", "Night light"] {
+        carry(&mut r, label, (60.0, 40.0), true);
+        assert_eq!(r.i.cx.tiles.len(), all, "{label} is not lost");
+    }
+    // someone else changes the settings while one is held
+    carry(&mut r, "Wi-Fi", (90.0, 60.0), false);
+    r.i.set_tiles(&["lock 1x1".into()]);
+    r.i.release(true);
+    assert_eq!(crate::pages::control::written(&r.i.cx.tiles), ["lock 1x1"]);
+    // nothing is drawn while nobody does anything, and it closes in the end
+    r.frames(900);
+    assert_eq!(r.i.current().frame_every(&r.i.cx), None);
+    r.i.set_pointer(None, r.t);
+    r.ms(5000);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+    r.t += Duration::from_secs(130);
+    r.ms(1500);
+    assert_ne!(r.i.mode, Some(Mode::Open));
+}
+
 /// The window has its largest size at once: it must not move while the page grows.
 #[test]
 fn a_fixed_window_has_room_for_the_lists() {

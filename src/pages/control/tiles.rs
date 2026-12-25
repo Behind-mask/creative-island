@@ -168,8 +168,10 @@ pub fn pack(all: impl IntoIterator<Item = Size>) -> Vec<Option<Cell>> {
     }).collect()
 }
 
-pub fn fits(all: &[Placed]) -> bool {
-    pack(all.iter().map(|p| p.size)).iter().all(Option::is_some)
+/// How many of them there is no room for: more than were there when they were arranged, say because
+/// a second screen is back.
+pub fn left_over(all: &[Placed]) -> usize {
+    pack(all.iter().map(|p| p.size)).iter().filter(|c| c.is_none()).count()
 }
 
 /// How many rows they take.
@@ -182,22 +184,21 @@ pub fn rows(all: &[Placed]) -> usize {
 /// cells). `now`: where it stands already, which it only leaves for something clearly better.
 pub fn nearest(others: &[Placed], one: Placed, middle: (f32, f32), now: Option<usize>) -> Option<usize> {
     const BETTER: f32 = 0.2;
-    let mut best: Option<(f32, usize)> = None;
+    let mut best: Option<(usize, f32, usize)> = None;
     for i in 0..=others.len() {
         let mut all = others.to_vec();
         all.insert(i, one);
         let at = pack(all.iter().map(|p| p.size));
-        if at.iter().any(Option::is_none) {
-            continue;
-        }
         let Some((x, y)) = at[i] else { continue };
+        // (it pushes out as few as it can)
+        let out = at.iter().filter(|c| c.is_none()).count();
         let far = (x as f32 + one.size.0 as f32 / 2.0 - middle.0).hypot(y as f32 + one.size.1 as f32 / 2.0 - middle.1);
         let far = if now == Some(i) { far - BETTER } else { far };
-        if best.is_none_or(|(b, _)| far < b - 0.001) {
-            best = Some((far, i));
+        if best.is_none_or(|(o, b, _)| out < o || out == o && far < b - 0.001) {
+            best = Some((out, far, i));
         }
     }
-    best.map(|(_, i)| i)
+    best.map(|(.., i)| i)
 }
 
 #[cfg(test)]
@@ -241,9 +242,9 @@ mod tests {
     fn the_usual_ones_fit() {
         // a computer with one screen, no SIM card and no sensor for turning
         let here: Vec<Placed> = usual().into_iter().filter(|p| !matches!(p.tile, Tile::Screen(1 | 2) | Tile::Cellular | Tile::Rotation)).collect();
-        assert!(fits(&here));
+        assert_eq!(left_over(&here), 0);
         assert_eq!(rows(&here), 4);
-        assert!(fits(&usual()), "and one that has everything");
+        assert_eq!(left_over(&usual()), 0, "and one that has everything");
     }
 
     #[test]
@@ -257,8 +258,11 @@ mod tests {
         for x in 0..12 {
             let _ = nearest(&others, small, (0.5 + x as f32 * 0.04, 0.5), Some(i)).filter(|n| *n == i).unwrap();
         }
-        // full: nowhere
+        // full: it still gets a place, and pushes out no more than one
         let full = vec![one(Tile::Media, (4, 1)); 10];
-        assert_eq!(nearest(&full, small, (1.0, 1.0), None), None);
+        let i = nearest(&full, small, (1.0, 1.0), None).unwrap();
+        let mut all = full.clone();
+        all.insert(i, small);
+        assert_eq!(left_over(&all), 1);
     }
 }

@@ -256,9 +256,11 @@ pub fn prepare_thread() {
 struct Last {
     radios: Option<Radios>,
     own_screen: bool,
+    quick: Option<Quick>,
 }
 
-fn look(last: &mut Last) -> State {
+/// `slides`: only a slider was moved; the switches are as they were.
+fn look(last: &mut Last, slides: bool) -> State {
     // (side by side: the screens take the longest)
     let had = last.own_screen;
     let screens = std::thread::spawn(move || {
@@ -275,7 +277,7 @@ fn look(last: &mut Last) -> State {
     let radios = last.radios.clone().unwrap_or_default();
     let (wifi, bluetooth) = (radios.wifi == Some(true), radios.bluetooth == Some(true));
     let state = State {
-        quick: quick::look(),
+        quick: last.quick.filter(|_| slides).unwrap_or_else(quick::look),
         can_sleep: power::can_sleep(),
         network: wifi.then(wifi::current).flatten(),
         devices: if bluetooth { bluetooth::connected() } else { Vec::new() },
@@ -283,6 +285,7 @@ fn look(last: &mut Last) -> State {
         screens: screens.join().unwrap_or_default(),
         radios,
     };
+    last.quick = Some(state.quick);
     last.own_screen = state.screens.iter().any(|s| s.built_in);
     state
 }
@@ -304,8 +307,9 @@ pub fn start(tx: Tx) -> Sender<Ask> {
         prepare_thread();
         let (mut before, mut last) = (None, Last::default());
         while let Ok(first) = recv.recv() {
-            let mut error = None;
+            let (mut error, mut slides) = (None, true);
             for ask in thin_out(std::iter::once(first).chain(recv.try_iter()).collect()) {
+                slides &= matches!(ask, Ask::Do(Do::Screen(..)));
                 let Ask::Do(d) = ask else { continue };
                 let done = match d {
                     Do::Screen(id, v) => brightness::set(id, v),
@@ -318,6 +322,16 @@ pub fn start(tx: Tx) -> Sender<Ask> {
                     }
                     Do::Lock => power::lock(),
                     Do::Sleep => power::sleep(),
+                    // (these may take many seconds: nothing else is to wait for them)
+                    Do::Switch(s @ (Switch::Hotspot | Switch::Cellular), on) => {
+                        let tx = tx.clone();
+                        let work = move || {
+                            prepare_thread();
+                            let error = quick::set(s, on).err();
+                            let _ = tx.send_event(AppEvent::Control(look(&mut Last::default(), false), error));
+                        };
+                        std::thread::Builder::new().name("switch".into()).spawn(work).map(|_| ()).map_err(|e| e.to_string())
+                    }
                     Do::Switch(s, on) => quick::set(s, on),
                     Do::Power(p) => quick::set_power(p),
                     Do::Cast => { quick::cast(); Ok(()) }
@@ -325,7 +339,7 @@ pub fn start(tx: Tx) -> Sender<Ask> {
                 };
                 error = done.err().or(error);
             }
-            if tx.send_event(AppEvent::Control(look(&mut last), error)).is_err() {
+            if tx.send_event(AppEvent::Control(look(&mut last, slides), error)).is_err() {
                 return;
             }
         }
@@ -439,7 +453,7 @@ pub mod tests {
     fn real_look() {
         prepare_thread();
         let t = Instant::now();
-        println!("{:#?} in {:?}", look(&mut Last::default()), t.elapsed());
+        println!("{:#?} in {:?}", look(&mut Last::default(), false), t.elapsed());
     }
 
     /// Switches Bluetooth over and back.

@@ -513,7 +513,7 @@ impl Page for Control {
 
     fn holds(&self, cx: &Cx) -> bool {
         // (closing would call the pairing off; and someone who arranges the tiles is not done)
-        self.grid.edit || bluetooth::asked(cx).is_some() || cx.control.bluetooth.pairing()
+        self.grid.at_work(cx) || bluetooth::asked(cx).is_some() || cx.control.bluetooth.pairing()
     }
 
     fn moving_parts(&self, cx: &Cx, _area: Rect) -> Vec<Rect> {

@@ -242,6 +242,8 @@ pub struct Island {
     pub win: (f32, f32),
     /// The widest the opened notch may be on this screen.
     pub max_w: f32,
+    /// ... and the most it can be high.
+    pub max_h: f32,
     /// The window keeps the size of the opened notch all the time.
     pub fixed_window: bool,
     drawn: Option<(f32, f32, f32, f32)>, // the area painted last time
@@ -386,7 +388,7 @@ impl Island {
             notes: VecDeque::new(),
             low: LOW,
             win: CLOSED_WIN,
-            max_w: f32::INFINITY,
+            max_w: f32::INFINITY, max_h: f32::INFINITY,
             fixed_window: false,
             drawn: None,
             only_moving: false, flows: false,
@@ -442,7 +444,7 @@ impl Island {
     }
 
     fn scaled(&self, (w, h): (f32, f32)) -> (f32, f32, f32) {
-        let f = (self.max_w / w).min(1.0);
+        let f = (self.max_w / w).min(self.max_h / h).min(1.0);
         (w * f, h * f, f)
     }
 
@@ -632,6 +634,15 @@ impl Island {
     /// Open the Control Center, or close it.
     pub fn toggle_control(&mut self) {
         if self.shows(PageId::Control) { self.toggle_open() } else { self.open_on(PageId::Control) }
+    }
+
+    /// The Control Center's tiles from the settings. What was just held is let go where it was.
+    pub fn set_tiles(&mut self, saved: &[String]) {
+        let new = pages::control::tiles(saved);
+        if new != self.cx.tiles {
+            self.release(false);
+            self.cx.tiles = new;
+        }
     }
 
     /// Someone has not hidden this page.
@@ -1163,6 +1174,7 @@ impl Island {
             self.dirty = true;
         }
         self.summoned &= self.expanded && !self.inside;
+        self.cx.full = self.fullscreen;
         let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.cx.dropping || self.wants_keyboard() || (self.expanded && self.current().holds(&self.cx));
         if self.expanded && (stays || self.mode != Some(Mode::Open)) {
             self.leave_since = None; // or a level or message is in its place: wait for it to end
