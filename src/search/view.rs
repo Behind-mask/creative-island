@@ -444,7 +444,7 @@ pub mod tests {
         Known {
             apps: ["Visual Studio Code", "Spotify", "Paint", "Word", "Microsoft Excel", "Settings", "Notepad"].map(app).into(),
             windows: vec![Window { id: 7, program: "file:C:\\Apps\\word.exe".into(), name: "Word".into(), title: "Report for March - Word".into() }],
-            recent: vec![Recent { title: "report march.docx".into(), file: "C:\\Files\\report march.docx".into() }],
+            recent: vec![Recent { title: "report march.docx".into(), file: "C:/Files/report march.docx".into() }],
             pages: vec![PageId::Music, PageId::Weather], can_sleep: true, dock: true, pins: vec!["file:C:\\Apps\\spotify.exe".into()],
         }
     }
@@ -524,7 +524,7 @@ pub mod tests {
         let (n, wanted) = r.v.wants_files().unwrap();
         assert!(wanted == "report" && r.v.wants_files().is_none());
         let before: Vec<String> = r.titles().into_iter().map(String::from).collect();
-        let files: Vec<PathBuf> = ["C:\\Files\\report march.docx", "D:\\old\\report.pdf", "D:\\old\\reports"].map(PathBuf::from).into();
+        let files: Vec<PathBuf> = ["C:/Files/report march.docx", "D:/old/report.pdf", "D:/old/reports"].map(PathBuf::from).into();
         with(&r.used, |now| r.v.set_files(n - 1, files.clone(), now));
         assert_eq!(r.titles(), before, "too late");
         r.v.choose(1);
