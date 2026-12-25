@@ -489,6 +489,8 @@ impl View {
         }
     }
 
+    // (put into `draw` as one, the compiler of 2026 runs out of memory over it: LLVM, with thin LTO)
+    #[inline(never)]
     fn draw_sign(&self, ui: &mut Ui<usize>, i: &Item, r: Rect) {
         let (th, mx, my) = (*ui.theme, r.x + r.w / 2.0, r.y + r.h / 2.0);
         let plain = |ui: &mut Ui<usize>, icon, c, a: f32| ui.p.icon(icon, mx - r.w * 0.32, my - r.w * 0.32, r.w * 0.64, c, a);
@@ -502,21 +504,19 @@ impl View {
         }
     }
 
+    #[inline(never)]
     fn draw_item(&self, ui: &mut Ui<usize>, i: &Item, r: Rect, chosen: bool) {
         let (th, cy) = (*ui.theme, r.y + LINE / 2.0);
         self.draw_sign(ui, i, Rect::new(r.x + 10.0, cy - 14.0, 28.0, 28.0));
         // at the right: for the chosen one what Enter does, for the others where it is from
         let mut right = r.x + r.w - 14.0;
         if chosen {
-            let first = more(i, &self.known).first().map(|a| a.0).filter(|_| !matches!(i.act, Act::Sure(_)));
-            for (key, what) in [("Tab", Some(t("search.more")).filter(|_| more(i, &self.known).len() > 1)), ("Enter", first)] {
-                let Some(what) = what else { continue };
-                right -= ui.p.text_width(key, 7.0, true) + 11.0;
-                let w = ui.p.text_width(key, 7.0, true) + 11.0;
-                ui.p.frame(right, cy - 8.5, w, 17.0, 5.0, 1.0, th.text, 0.28);
-                ui.label(key, right + w / 2.0, cy, 7.0, true, th.dim, None, Align::Center);
-                right -= 6.0;
-                right -= ui.label(what, right, cy, 8.5, false, th.dim, None, Align::Right) + 14.0;
+            let all = more(i, &self.known);
+            if all.len() > 1 {
+                right = draw_key(ui, "Tab", t("search.more"), right, cy);
+            }
+            if let Some(first) = all.first().filter(|_| !matches!(i.act, Act::Sure(_))) {
+                right = draw_key(ui, "Enter", first.0, right, cy);
             }
         } else {
             let from = match &i.act {
@@ -574,6 +574,16 @@ impl View {
             ui.label(label, m.x + m.w - 14.0 - 38.0 * (n - 1) as f32 - 8.0, cy, 9.0, false, th.dim, Some(200.0), Align::Right);
         }
     }
+}
+
+/// What a key does, and the key, up to `right`. Returns where there is room again.
+fn draw_key(ui: &mut Ui<usize>, key: &str, what: &str, right: f32, cy: f32) -> f32 {
+    let th = *ui.theme;
+    let w = ui.p.text_width(key, 7.0, true) + 11.0;
+    let x = right - w;
+    ui.p.frame(x, cy - 8.5, w, 17.0, 5.0, 1.0, th.text, 0.28);
+    ui.label(key, x + w / 2.0, cy, 7.0, true, th.dim, None, Align::Center);
+    x - 6.0 - ui.label(what, x - 6.0, cy, 8.5, false, th.dim, None, Align::Right) - 14.0
 }
 
 #[cfg(test)]
