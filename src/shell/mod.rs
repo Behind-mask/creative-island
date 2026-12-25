@@ -197,6 +197,42 @@ pub fn ask_apps(tx: Tx) {
     });
 }
 
+/// Only their names, for Search: `AppEvent::Names`. Icons are asked for one by one (`ask_icons`).
+pub fn ask_names(tx: Tx) {
+    let _ = std::thread::Builder::new().name("programs".into()).spawn(move || {
+        crate::control::prepare_thread();
+        let mut all = imp::installed();
+        all.sort_by_cached_key(|p| (p.name.to_lowercase(), p.key.clone()));
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|p| seen.insert(p.key.to_lowercase()));
+        let _ = tx.send_event(AppEvent::Names(all));
+    });
+}
+
+/// Sends `AppEvent::IconIs` for each of these programs or files ("file:" and where it is).
+pub fn ask_icons(keys: Vec<String>, tx: Tx) {
+    let _ = std::thread::Builder::new().name("icons".into()).spawn(move || {
+        crate::control::prepare_thread();
+        for k in keys {
+            let icon = imp::icon(&k);
+            if tx.send_event(AppEvent::IconIs(k, icon)).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// Sends `AppEvent::OpenWindows` with what stands in the titles of all windows.
+pub fn ask_windows(tx: Tx) {
+    let _ = std::thread::Builder::new().name("windows".into()).spawn(move || {
+        crate::control::prepare_thread();
+        let s = imp::look_once();
+        let name = |k: &str| s.programs.iter().find(|p| p.key == k).map(|p| p.name.clone()).unwrap_or_default();
+        let all = s.windows.iter().map(|w| crate::search::Window { id: w.id, name: name(&w.program), title: imp::title(w.id), program: w.program.clone() });
+        let _ = tx.send_event(AppEvent::OpenWindows(all.filter(|w| !w.title.trim().is_empty()).collect()));
+    });
+}
+
 /// Sends `AppEvent::Pinned` with what there is to know about these programs.
 pub fn ask_programs(keys: Vec<String>, tx: Tx) {
     let _ = std::thread::Builder::new().name("pins".into()).spawn(move || {

@@ -65,6 +65,28 @@ fn open_with_system(url: &str) {
     }
 }
 
+/// One of the pages that Windows' settings have: after "ms-settings:".
+pub fn open_settings_page(page: &str) {
+    if page.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+        open_with_system(&format!("ms-settings:{page}"));
+    }
+}
+
+/// Start this program with more rights: Windows asks first.
+#[cfg(windows)]
+pub fn open_as_admin(file: &str) {
+    let file = windows::core::HSTRING::from(file);
+    // (it waits for the answer)
+    let _ = std::thread::Builder::new().name("open".into()).spawn(move || {
+        crate::control::prepare_thread();
+        // SAFETY: both texts outlive the call.
+        unsafe { windows::Win32::UI::Shell::ShellExecuteW(None, windows::core::w!("runas"), &file, None, None, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL) };
+    });
+}
+
+#[cfg(unix)]
+pub fn open_as_admin(_: &str) {}
+
 /// A page of the system's own settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Panel {

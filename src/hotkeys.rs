@@ -21,13 +21,14 @@ pub enum Shortcut {
     Teleprompter,
     Stage,
     Start,
+    Search,
 }
 
 /// Name in the settings, action, keys when the settings don't say.
-const ALL: [(&str, Shortcut, &str); 8] = [
+const ALL: [(&str, Shortcut, &str); 9] = [
     ("toggle_pin", Shortcut::TogglePin, "Ctrl+Alt+N"), ("open_notch", Shortcut::OpenNotch, ""), ("ask", Shortcut::Ask, ""),
     ("capture", Shortcut::Capture, "Ctrl+Alt+P"), ("standby", Shortcut::Standby, ""), ("teleprompter", Shortcut::Teleprompter, ""),
-    ("stage", Shortcut::Stage, ""), ("start", Shortcut::Start, ""),
+    ("stage", Shortcut::Stage, ""), ("start", Shortcut::Start, ""), ("search", Shortcut::Search, "Alt+Space"),
 ];
 
 /// All of them off.
@@ -344,13 +345,13 @@ mod tests {
             assert_eq!(good[0].key.to_string().parse::<HotKey>().unwrap(), good[0].key, "{s}");
         }
         assert_eq!(read(&map(&[])).0[0].text, "Ctrl+Alt+N", "the usual one when the file has none");
-        assert!(read(&map(&[("toggle_pin", ""), ("capture", "")])).0.is_empty(), "off");
+        assert!(read(&map(&[("toggle_pin", ""), ("capture", ""), ("search", "")])).0.is_empty(), "off");
     }
 
     #[test]
     fn a_bad_one_leaves_the_others() {
         for s in ["Ctrl+Nonsense", "Ctrl+", "N", "Shift+A", "Find", "Ctrl+Alt+N"] {
-            let (good, bad) = read(&map(&[("toggle_pin", "Ctrl+Alt+N"), ("open_notch", s), ("capture", ""), ("open_moon", "?")]));
+            let (good, bad) = read(&map(&[("toggle_pin", "Ctrl+Alt+N"), ("open_notch", s), ("capture", ""), ("search", ""), ("open_moon", "?")]));
             assert_eq!((good.len(), bad.len()), (1, 1), "{s}: {bad:?}");
             assert_eq!(good[0].what, Shortcut::TogglePin);
         }

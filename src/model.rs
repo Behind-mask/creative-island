@@ -147,6 +147,8 @@ pub enum Command {
     Stage,
     /// Open or close the Start menu.
     Start,
+    /// Open or close Search.
+    Search,
     /// Keep the notch open, or no longer.
     TogglePin,
     Quit,
@@ -191,6 +193,12 @@ pub enum AppEvent {
     NotOpened(String),
     /// The files used lately, for the Start menu: the latest first.
     RecentFiles(Vec<crate::startmenu::Recent>),
+    /// For Search: the programs without their icons, the open windows, files for this question by its
+    /// number, and the icon of a program or file.
+    Names(Vec<crate::shell::Program>),
+    OpenWindows(Vec<crate::search::Window>),
+    Files(u64, Vec<std::path::PathBuf>),
+    IconIs(String, Option<std::sync::Arc<crate::shell::Art>>),
     /// Something the system was asked for did not work.
     Failed(String),
     /// What is behind the part of the screen that `glass::Watch` was asked for; None: nobody knows.

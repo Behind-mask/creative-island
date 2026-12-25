@@ -44,7 +44,7 @@ pub fn pill_tells(_on: bool) {}
 
 /// Only Windows has a Control Center of its own behind these keys.
 #[cfg(not(windows))]
-pub fn watch_keys(_win_a: bool, _locks: bool, _tx: &crate::model::Tx) {}
+pub fn watch_keys(_win_a: bool, _win_s: bool, _locks: bool, _tx: &crate::model::Tx) {}
 
 /// The system's own volume and brightness popup, which would show beside the pill's bar: only
 /// Windows' is known how to put away.

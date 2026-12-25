@@ -246,7 +246,6 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(State) -> bool) {
     }
 }
 
-#[cfg(test)]
 pub fn look_once() -> State {
     X::new().map(|x| x.look(&mut Known::default())).unwrap_or_default()
 }
