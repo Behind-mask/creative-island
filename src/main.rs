@@ -8,6 +8,7 @@
 mod app;
 mod apps;
 mod ask;
+mod audio_meter;
 mod battery;
 mod brightness;
 mod calendar;

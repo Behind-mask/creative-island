@@ -73,6 +73,7 @@ pub struct App {
     pointer_rests: Option<((f64, f64), Instant)>,
     next_slow: Instant,
     slow_count: u32,
+    meter: crate::audio_meter::Meter,
     pending: Vec<Command>,
     quit: bool,
     hotkeys: Option<Hotkeys>,
@@ -202,6 +203,7 @@ impl App {
             pointer_rests: None,
             next_slow: now,
             slow_count: 0,
+            meter: crate::audio_meter::Meter::new(),
             pending: first.into_iter().collect(),
             quit: false,
             hotkeys: None,
@@ -1448,6 +1450,8 @@ impl ApplicationHandler<AppEvent> for App {
                 st.polls += 1;
             }
         }
+        self.meter.listen(self.island.shows_bars());
+        self.island.loud = self.meter.level();
         let mut step = self.island.step(now);
         platform::pill_tells(self.island.can_tell());
         let (areas, beside) = self.island.click_areas();

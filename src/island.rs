@@ -208,6 +208,9 @@ pub struct Island {
     summoned: bool,            // opened by a shortcut: stays until the pointer has been here
     pointer: Option<(f32, f32)>,
     bars_phase: f32,
+    beat: crate::audio_meter::Bars,
+    /// How loud the computer is; None: nobody knows.
+    pub loud: Option<f32>,
     /// How fast the size changes, a second; and whether something moved with the last step.
     speed: [f32; 4],
     moving: bool,
@@ -401,7 +404,7 @@ impl Island {
             pinned: false,
             summoned: false,
             pointer: None,
-            bars_phase: 0.0,
+            bars_phase: 0.0, beat: Default::default(), loud: None,
             speed: [0.0; 4],
             moving: false,
             still: None,
@@ -977,6 +980,11 @@ impl Island {
         }
     }
 
+    /// The bars are to be seen and move.
+    pub fn shows_bars(&self) -> bool {
+        self.mode == Some(Mode::Live) && self.cx.playing() && self.alpha > 0.0
+    }
+
     /// A short notice has a place now. (An open page is not covered: someone may type there.)
     pub fn can_tell(&self) -> bool {
         !self.expanded || self.pinned && self.fullscreen
@@ -1371,6 +1379,11 @@ impl Island {
             self.alpha = self.target_alpha;
         }
         self.bars_phase += dt;
+        if self.cx.playing() {
+            // (muted: nobody hears it)
+            let loud = if self.cx.volume.is_some_and(|v| v.1) { self.loud.map(|_| 0.0) } else { self.loud };
+            self.beat.step(loud, self.bars_phase, dt);
+        }
         // (at rest it is drawn once more: at its exact size, and itself instead of its picture)
         self.dirty |= !moving && self.moving;
         self.moving = moving;
@@ -2046,16 +2059,10 @@ impl Island {
 
     /// Four little bars bouncing to the music.
     fn bars(&self, p: &mut Painter, x: f32, y: f32, h: f32, a: f32, rgb: Rgb) {
-        let playing = self.cx.playing();
-        for i in 0..4 {
-            let fi = i as f32;
-            let v = if playing {
-                0.35 + 0.65 * (self.bars_phase * (5.2 + fi * 1.7) + fi * 1.3).sin().abs()
-            } else {
-                0.3
-            };
+        let high = if self.cx.playing() { self.beat.high() } else { [0.3; 4] };
+        for (i, v) in high.into_iter().enumerate() {
             let bh = (h * v).max(3.0);
-            p.round_rect(x + fi * 4.5, y + (h - bh) / 2.0, 2.6, bh, 1.3, rgb, a);
+            p.round_rect(x + i as f32 * 4.5, y + (h - bh) / 2.0, 2.6, bh, 1.3, rgb, a);
         }
     }
 
