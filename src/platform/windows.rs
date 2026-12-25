@@ -145,6 +145,14 @@ fn off_desktop(all: &[Who]) -> bool {
     first > desk || all[first..desk].contains(&Who::Other) || all[desk..].contains(&Who::Widget)
 }
 
+/// Lay these right below each other, the first one on top.
+pub fn stack(windows: &[&Window]) {
+    let all: Vec<HWND> = windows.iter().filter_map(|w| hwnd(w)).collect();
+    for two in all.windows(2) {
+        let _ = unsafe { SetWindowPos(two[1], Some(two[0]), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
+}
+
 /// Put widgets back right above the desktop, when they are not there.
 pub fn keep_on_desktop(widgets: &[&Window]) {
     unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {

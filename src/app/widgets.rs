@@ -1,5 +1,6 @@
 //! The widgets' windows: one for each, on the desktop, below all others. Here they are moved, resized,
-//! added and taken away; what is on them is drawn in `widgets/`.
+//! added and taken away; what is on them is drawn in `widgets/`, how they move is in
+//! `widgets/motion.rs`, and who makes way for whom in `widgets/layout.rs`.
 
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,8 @@ use crate::surface::{Place, Surface};
 use crate::ui::{hit_at, theme, Hit, Rect};
 use crate::widgets::layout::{arrange, nearest_size, Screen};
 use crate::widgets::menu::{Item, Menu};
-use crate::widgets::{photos, Ask, Do, Kind, List, Row, Size, Widget};
+use crate::widgets::motion::{rubber, Goal, Motion};
+use crate::widgets::{photos, Ask, Do, Kind, List, Moving, Row, Size, Widget};
 
 /// Around the plate, for its shadow (points).
 pub(super) const AROUND: f32 = 5.0;
@@ -35,8 +37,16 @@ const HANDLE: f32 = 26.0;
 const LOOK: Duration = Duration::from_millis(900);
 /// How often it is looked whether they still lie on the desktop, where that is not sure.
 const KEEP: Duration = Duration::from_millis(200);
-/// The least time between two steps of a movement, as for the Dock.
-const FRAME: Duration = Duration::from_millis(16);
+/// The least time between two steps of a movement. (On Windows the screen gives the beat.)
+const FRAME: Duration = Duration::from_millis(if cfg!(windows) { 4 } else { 16 });
+/// Around one that is lifted or changes its size: its shadow, and what it swings beyond its place (points).
+const ROOM: f32 = 34.0;
+/// Others make way for one that is held over them for so long: not for each it passes.
+const STAYS: Duration = Duration::from_millis(130);
+/// ... and as long as it stays within this (points).
+const STILL: f64 = 18.0;
+/// So much (points) a corner can be dragged beyond the sizes there are.
+const GIVES: f32 = 26.0;
 /// A finger that rests for so long asks for the menu.
 const RESTS: Duration = Duration::from_millis(500);
 /// How often it is looked whether the button is still down.
@@ -68,6 +78,24 @@ pub(super) struct Host {
     pins: Option<Vec<String>>,
     /// A window could not be made: not again and again.
     failed: bool,
+    /// The last step of what moves.
+    stepped: Option<Instant>,
+    /// Where the one that is held will be.
+    landing: Option<Landing>,
+    /// This one is to lie above the others.
+    top: Option<u32>,
+    /// The first ones are there: from now on new ones come in gently.
+    begun: bool,
+    /// Someone has turned animations off.
+    still: bool,
+}
+
+/// The outline where the one that is held will be, in a window below the others.
+struct Landing {
+    window: WindowId,
+    motion: Motion,
+    to: Area,
+    scale: f64,
 }
 
 /// One of them.
@@ -89,11 +117,29 @@ struct One {
     /// What is behind its screen; and behind the widget itself, made for this place and theme.
     behind: Option<Behind>,
     pane: Option<Pane>,
+    /// On its way to `at`, or held.
+    moving: bool,
+    motion: Motion,
+    /// Its window has room around it.
+    roomy: bool,
+    /// Its corner was dragged: it does not look larger then.
+    stretched: bool,
+    /// From the window's corner to the plate's (pixels).
+    pad: i32,
+    /// The same in points.
+    around: f32,
+    /// Pictures of what is on it, for while it moves: in its size, and in the one before.
+    shot: Option<Pixmap>,
+    before: Option<Pixmap>,
+    /// The size that was drawn last.
+    drawn: Size,
+    /// It was taken away, and is on its way out of sight.
+    leaves: bool,
 }
 
 struct Pane {
     picture: Pixmap,
-    /// Its corner in the window (pixels).
+    /// Where its corner is on the desktop (pixels).
     corner: (i32, i32),
     made: (Area, bool),
 }
@@ -132,25 +178,59 @@ struct Held {
     checked: Instant,
     /// The button was not down when it was looked: its release may still be on its way.
     missed: bool,
+    /// Where it and all others were when it began to move.
+    home: (usize, Area, Size),
+    base: Vec<(u32, usize, Area)>,
+    /// Its own corner now; or the size that is dragged out (pixels).
+    hand: (f32, f32),
+    /// Others are to make way, when it stays there.
+    waits: Option<(Instant, Land)>,
+    /// It is slow since here.
+    slow: (f64, f64),
+    /// There is no room for the size someone wants.
+    full: bool,
+}
+
+/// Where the one that is held lands, and where the others on that screen are then.
+#[derive(Clone, Debug, PartialEq)]
+struct Land {
+    screen: usize,
+    at: Area,
+    size: Size,
+    others: Vec<(u32, Area)>,
 }
 
 fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
-/// Where a widget goes that is held at `grip` (points from its corner) while the pointer is at `to`:
-/// to the screen with the pointer, in that one's scale.
-fn follow(to: (f64, f64), grip: (f64, f64), size: Size, screen: usize, screens: &[Screen], others: impl Fn(usize) -> Vec<Area>) -> (usize, Area) {
+/// Where a widget is that is held at `grip` (points from its corner) while the pointer is at `to`:
+/// on the screen with the pointer, in that one's scale.
+fn follow(to: (f64, f64), grip: (f64, f64), size: Size, screen: usize, screens: &[Screen]) -> (usize, Area) {
     let i = screens.iter().position(|s| s.contains(to)).unwrap_or(screen);
     let s = &screens[i];
     let (w, h) = s.size(size);
     let at = |v: f64, g: f64| (v - g * s.scale).round() as i32;
-    (i, s.snap(Area { x: at(to.0, grip.0), y: at(to.1, grip.1), w, h }, &others(i)))
+    (i, Area { x: at(to.0, grip.0), y: at(to.1, grip.1), w, h })
 }
 
-/// The size that is meant by dragging the corner of the plate `at` to there.
-fn stretch(to: (f64, f64), grip: (f64, f64), at: Area, scale: f64, sizes: &[Size]) -> Option<Size> {
-    nearest_size(sizes, ((to.0 - at.x as f64) / scale + grip.0, (to.1 - at.y as f64) / scale + grip.1))
+/// The size that is meant by dragging the corner of the plate `at` to there, and how large the plate
+/// is meanwhile (points): as the hand wants it, but not much beyond what there is.
+fn stretch(to: (f64, f64), grip: (f64, f64), at: Area, scale: f64, sizes: &[Size], now: Size) -> (Size, (f32, f32)) {
+    let want = ((to.0 - at.x as f64) / scale + grip.0, (to.1 - at.y as f64) / scale + grip.1);
+    let ends = |f: fn(&Size) -> f64| sizes.iter().map(f).fold((f64::MAX, 0.0f64), |(a, b), v| (a.min(v), b.max(v)));
+    let (w, h) = (ends(|s| s.points().0), ends(|s| s.points().1));
+    let line = |v: f64, (a, b): (f64, f64)| rubber(v as f32, a as f32, b as f32, GIVES);
+    (nearest_size(sizes, want, now).unwrap_or(now), (line(want.0, w), line(want.1, h)))
+}
+
+fn numbers(a: Area) -> [f32; 4] {
+    [a.x as f32, a.y as f32, a.w as f32, a.h as f32]
+}
+
+/// At rest in its place.
+fn at_rest(at: Area) -> Goal {
+    Goal { at: numbers(at), lifted: false, seen: true }
 }
 
 /// Where a menu of this size opens for the pointer: beside it, on the screen.
@@ -178,9 +258,44 @@ impl Host {
         self.all.iter_mut().find(|o| o.id == id)
     }
 
-    /// Where the others are on this screen.
-    fn others(&self, id: u32, screen: usize) -> Vec<Area> {
-        self.all.iter().filter(|o| o.id != id && o.screen == screen).map(|o| o.at).collect()
+    /// Where the others are.
+    fn others(&self, id: u32) -> Vec<(u32, usize, Area)> {
+        self.all.iter().filter(|o| o.id != id && !o.leaves).map(|o| (o.id, o.screen, o.at)).collect()
+    }
+
+    /// The one that is held and on its way.
+    fn carried(&self) -> Option<&Held> {
+        self.held.as_ref().filter(|d| d.moves)
+    }
+
+    /// Where one goes now.
+    fn goal(&self, o: &One) -> Goal {
+        match self.carried().filter(|d| d.id == o.id) {
+            Some(d) if d.resizes => Goal { at: [o.at.x as f32, o.at.y as f32, d.hand.0, d.hand.1], lifted: true, seen: true },
+            Some(d) => Goal { at: [d.hand.0, d.hand.1, o.at.w as f32, o.at.h as f32], lifted: true, seen: true },
+            None => Goal { seen: !o.leaves, ..at_rest(o.at) },
+        }
+    }
+
+    /// All have the places they have when it lands there. (Those elsewhere are where they were.)
+    fn give_way(&mut self, d: &Held, l: &Land) {
+        for o in self.all.iter_mut().filter(|o| !o.leaves) {
+            let to = if o.id == d.id {
+                if o.screen != l.screen {
+                    (o.dirty, o.before) = (true, None); // (it may have another scale)
+                }
+                (o.screen, o.size) = (l.screen, l.size);
+                l.at
+            } else if let Some((_, a)) = l.others.iter().find(|(id, _)| *id == o.id) {
+                *a
+            } else if let Some((.., a)) = d.base.iter().find(|(id, ..)| *id == o.id) {
+                *a
+            } else {
+                continue;
+            };
+            o.moving |= o.at != to;
+            o.at = to;
+        }
     }
 
     /// The same from the list: also while there are no windows.
@@ -275,7 +390,7 @@ impl Host {
 
     /// Draw all of them again: the theme or the language is another one.
     pub(super) fn all_dirty(&mut self) {
-        self.all.iter_mut().for_each(|o| o.dirty = true);
+        self.all.iter_mut().for_each(|o| (o.dirty, o.before) = (true, None));
     }
 }
 
@@ -315,7 +430,10 @@ impl App {
             for o in std::mem::take(&mut h.all) {
                 self.surfaces.remove(&o.window);
             }
-            (h.held, h.looked, h.wants_menu) = (None, None, None);
+            if let Some(l) = h.landing.take() {
+                self.surfaces.remove(&l.window);
+            }
+            (h.held, h.looked, h.wants_menu, h.stepped, h.begun) = (None, None, None, None, false);
             h.failed &= self.settings.widgets;
             None
         };
@@ -329,8 +447,12 @@ impl App {
         if look {
             let first = h.looked.replace(now).is_none();
             let screens = screens(el);
+            h.still = !platform::genie::allowed();
             if !screens.is_empty() && (first || screens != h.screens) {
-                (h.screens, h.changed, h.held) = (screens, true, None);
+                if screens != h.screens {
+                    h.held = None;
+                }
+                (h.screens, h.changed) = (screens, true);
                 self.refresh_settings_window();
             }
         }
@@ -340,6 +462,9 @@ impl App {
         self.hold(h, now, &mut wake);
         if std::mem::take(&mut h.changed) {
             self.follow_list(el, h);
+            if h.failed {
+                return None; // (the next time all windows go)
+            }
         }
         if look {
             h.look_behind(self.settings.widgets_glass && !glass::saving_power(), &self.tx);
@@ -366,15 +491,29 @@ impl App {
                 o.dirty |= looks != o.looks;
                 (o.looks, o.wake) = (looks, o.widget.wake(&self.island.cx).filter(|w| *w > time));
             }
+            if o.moving {
+                continue;
+            }
             wake.extend(o.wake.map(|w| now + Duration::from_secs_f64((w - time).clamp(0.0, 3600.0))));
             if o.dirty || self.surfaces.get(&o.window).is_some_and(|s| s.is_due()) {
                 self.paint_widget(o);
             }
         }
-        if cfg!(windows) && h.kept.is_none_or(|t| now >= t + KEEP) {
-            h.kept = Some(now);
-            let all: Vec<_> = h.all.iter().filter_map(|o| Some(&*self.surfaces.get(&o.window)?.window)).collect();
-            platform::keep_on_desktop(&all);
+        self.animate(el, h, now, &mut wake);
+        let keeps = cfg!(windows) && h.kept.is_none_or(|t| now >= t + KEEP);
+        if keeps || h.top.is_some() {
+            // (the one that is held above the others, and the outline below them)
+            let top = h.top.take().or(h.carried().map(|d| d.id));
+            let mut order: Vec<_> = h.all.iter().filter(|o| Some(o.id) == top).chain(h.all.iter().filter(|o| Some(o.id) != top)).map(|o| o.window).collect();
+            order.extend(h.landing.as_ref().map(|l| l.window));
+            let all: Vec<_> = order.iter().filter_map(|w| Some(&*self.surfaces.get(w)?.window)).collect();
+            if keeps {
+                h.kept = Some(now);
+                platform::keep_on_desktop(&all);
+            }
+            if top.is_some() {
+                platform::stack(&all);
+            }
         }
         if let Some((id, at)) = h.wants_menu.take() {
             self.open_menu(el, h, id, at, now);
@@ -419,49 +558,94 @@ impl App {
             }
             wake.push(d.checked + HELD);
         }
+        if let Some((due, land)) = d.waits.take() {
+            if now >= due {
+                h.give_way(&d, &land);
+            } else {
+                wake.push(due);
+                d.waits = Some((due, land));
+            }
+        }
         if let Some(to) = d.now {
             match d.stepped.map(|t| t + FRAME).filter(|t| now < *t) {
                 Some(due) => wake.push(due),
                 None => {
                     (d.now, d.stepped) = (None, Some(now));
-                    self.step_held(h, &mut d, to);
+                    self.step_held(h, &mut d, to, Some(now));
+                    wake.extend(d.waits.as_ref().map(|w| w.0));
                 }
             }
         }
         h.held = Some(d);
     }
 
-    /// It is held there now.
-    fn step_held(&mut self, h: &mut Host, d: &mut Held, to: (f64, f64)) {
+    /// It is held there now. `now`: others wait a moment before they make way; None: it is let go.
+    fn step_held(&mut self, h: &mut Host, d: &mut Held, to: (f64, f64), now: Option<Instant>) {
         let Some(i) = h.all.iter().position(|o| o.id == d.id) else { return };
-        let (screen, at, size, sizes) = (h.all[i].screen, h.all[i].at, h.all[i].size, h.all[i].kind.sizes);
         if !d.moves {
-            if apart(to, d.from) < CLICK * h.screens[screen].scale {
+            if apart(to, d.from) < CLICK * h.screens[h.all[i].screen].scale {
                 return;
             }
             d.moves = true;
             self.close_menu(h);
             self.close_note();
+            let o = &mut h.all[i];
+            (o.moving, o.stretched, d.home) = (true, d.resizes, (o.screen, o.at, o.size));
+            d.base = h.others(d.id);
+            h.top = Some(d.id);
         }
-        let (screen, at, size) = if d.resizes {
+        let near = |screen: usize| -> (Vec<u32>, Vec<Area>) { d.base.iter().filter(|(_, s, _)| *s == screen).map(|(id, _, a)| (*id, *a)).unzip() };
+        let sizes = h.all[i].kind.sizes;
+        if d.resizes {
+            let (screen, home, _) = d.home;
             let s = &h.screens[screen];
-            let size = stretch(to, d.grip, at, s.scale, sizes).unwrap_or(size);
-            let (w, high) = s.size(size);
-            (screen, s.moved_in(Area { w, h: high, ..at }), size)
-        } else {
-            let (screen, at) = follow(to, d.grip, size, screen, &h.screens, |s| h.others(d.id, s));
-            (screen, at, size)
+            let (size, (w, high)) = stretch(to, d.grip, home, s.scale, sizes, h.all[i].size);
+            d.hand = (w * s.scale as f32, high * s.scale as f32);
+            d.full = false;
+            if size != h.all[i].size {
+                let (w, high) = s.size(size);
+                let (ids, all) = near(screen);
+                let at = s.moved_in(Area { w, h: high, ..home });
+                match s.make_way(at, &all, Some(home)) {
+                    Some(way) => {
+                        let l = Land { screen, at, size, others: ids.into_iter().zip(way).collect() };
+                        h.give_way(d, &l);
+                    }
+                    None => d.full = true,
+                }
+            }
+            return;
+        }
+        let (screen, raw) = follow(to, d.grip, d.home.2, h.all[i].screen, &h.screens);
+        d.hand = (raw.x as f32, raw.y as f32);
+        let (ids, all) = near(screen);
+        let home = Some(d.home.1).filter(|_| d.home.0 == screen);
+        let land = match h.screens[screen].land(raw, &all, home) {
+            Some((at, others)) => Land { screen, at, size: d.home.2, others: ids.into_iter().zip(others).collect() },
+            None => Land { screen: d.home.0, at: d.home.1, size: d.home.2, others: Vec::new() },
         };
-        let o = &mut h.all[i];
-        o.dirty |= size != o.size || o.behind.is_some() || h.screens[screen].scale != h.screens[o.screen].scale;
-        (o.screen, o.at, o.size) = (screen, at, size);
-        self.place_widget(o, &h.screens[screen]);
+        let shoves = land.others.iter().any(|(id, a)| d.base.iter().any(|(b, _, c)| b == id && a != c));
+        let same = land.others.iter().all(|(id, a)| h.all.iter().any(|o| o.id == *id && o.at == *a));
+        if apart(to, d.slow) > STILL * h.screens[screen].scale {
+            (d.slow, d.waits) = (to, None);
+        }
+        d.waits = match now {
+            // (it is above the same one for a while already)
+            Some(now) if shoves && !same => Some(match d.waits.take() {
+                Some((due, l)) if l == land => (due, l),
+                _ => (now + STAYS, land),
+            }),
+            _ => {
+                h.give_way(d, &land);
+                None
+            }
+        };
     }
 
     fn let_go(&mut self, h: &mut Host, at: Option<(f64, f64)>, now: Instant) {
         let Some(mut d) = h.held.take() else { return };
         if let Some(to) = at.or(d.now) {
-            self.step_held(h, &mut d, to);
+            self.step_held(h, &mut d, to, None);
         }
         let Some(o) = h.one(d.id) else { return };
         if !d.moves {
@@ -475,19 +659,207 @@ impl App {
             }
             return;
         }
-        let (size, screen, at) = (o.size, o.screen, o.at);
-        self.settle(h, d.id, size, screen, at, now);
+        if d.full {
+            self.announce(t("widgets.full"), "", "info", "");
+        }
+        self.keep_places(h, d.id, &d.base, now);
     }
 
-    /// Give it this size and place, or the nearest one that is free. Without one, it stays as it was.
-    fn settle(&mut self, h: &mut Host, id: u32, size: Size, screen: usize, at: Area, now: Instant) {
-        h.changed = true;
-        let (w, high) = h.screens[screen].size(size);
-        match h.screens[screen].settle(Area { w, h: high, ..at }, &h.others(id, screen)) {
-            Some(at) => h.keep(id, size, screen, at, now),
-            None => self.announce(t("widgets.full"), "", "info", ""),
+    /// Save where this one is, and those that made way for it. (They glide there meanwhile.)
+    fn keep_places(&mut self, h: &mut Host, id: u32, base: &[(u32, usize, Area)], now: Instant) {
+        let here = h.one(id).map(|o| o.screen);
+        // (also those that are not where the list has them, on a smaller screen say: else they and
+        // the ones that moved would change places again)
+        let elsewhere = |o: &One| h.list.get().known().any(|(p, _)| p.id == o.id && h.screens[o.screen].place(&p.spot, p.size) != o.at);
+        let moved: Vec<_> = h.all.iter().filter(|o| !o.leaves)
+            .filter(|o| o.id == id || base.iter().any(|(b, _, a)| *b == o.id && *a != o.at) || Some(o.screen) == here && elsewhere(o))
+            .map(|o| (o.id, o.size, o.screen, o.at)).collect();
+        for (id, size, screen, at) in moved {
+            h.keep(id, size, screen, at, now);
         }
         self.refresh_settings_window();
+    }
+
+    /// Give it another size where it is; the others make way. Without room for that, it stays as it was.
+    fn resize(&mut self, h: &mut Host, id: u32, size: Size, now: Instant) {
+        let Some((screen, home)) = h.one(id).map(|o| (o.screen, o.at)) else { return };
+        let base = h.others(id);
+        let (ids, all): (Vec<u32>, Vec<Area>) = base.iter().filter(|(_, s, _)| *s == screen).map(|(id, _, a)| (*id, *a)).unzip();
+        let s = &h.screens[screen];
+        let (w, high) = s.size(size);
+        let at = s.moved_in(Area { w, h: high, ..home });
+        let Some(way) = s.make_way(at, &all, Some(home)) else { return self.announce(t("widgets.full"), "", "info", "") };
+        for o in &mut h.all {
+            let to = if o.id == id { Some(at) } else { ids.iter().position(|i| *i == o.id).map(|i| way[i]) };
+            if let Some(to) = to {
+                o.moving |= o.at != to;
+                o.at = to;
+            }
+            if o.id == id {
+                (o.size, o.stretched) = (size, true);
+            }
+        }
+        h.top = Some(id);
+        self.keep_places(h, id, &base, now);
+    }
+
+    // -- on their way -------------------------------------------------------
+
+    /// One step for all that move.
+    fn animate(&mut self, el: &ActiveEventLoop, h: &mut Host, now: Instant, wake: &mut Vec<Instant>) {
+        let target = h.carried().filter(|d| !d.resizes).and_then(|d| h.all.iter().find(|o| o.id == d.id)).map(|o| (o.at, h.screens[o.screen].scale));
+        if h.landing.is_none() && target.is_none() && !h.all.iter().any(|o| o.moving) {
+            h.stepped = None;
+            return;
+        }
+        if let Some(due) = h.stepped.map(|t| t + FRAME).filter(|t| now < *t) {
+            return wake.push(due);
+        }
+        // (the first step is as long as a picture is shown; and after a pause nothing leaps)
+        let dt = h.stepped.replace(now).map_or(1.0 / 60.0, |t| (now - t).as_secs_f32()).clamp(0.001, 0.05);
+        let mut all = std::mem::take(&mut h.all);
+        for o in all.iter_mut().filter(|o| o.moving) {
+            let (goal, held) = (h.goal(o), h.carried().filter(|d| d.id == o.id).map(|d| d.resizes));
+            let news = if h.still && held.is_none() {
+                o.motion.jump(&goal);
+                true
+            } else {
+                o.motion.step(&goal, held == Some(false), held == Some(true), dt)
+            };
+            if held.is_none() && o.motion.is_at(&goal) && !o.leaves {
+                self.rest(o, &h.screens[o.screen]);
+            } else if news || o.dirty || o.drawn != o.size || self.surfaces.get(&o.window).is_some_and(|s| s.is_due()) {
+                o.roomy |= !o.motion.only_glides(&goal);
+                self.paint_moving(o, &h.screens[o.screen]);
+            }
+        }
+        all.retain(|o| {
+            let gone = o.leaves && o.motion.gone();
+            if gone {
+                self.surfaces.remove(&o.window);
+            }
+            !gone
+        });
+        h.all = all;
+        self.show_landing(el, h, target, dt);
+        if h.landing.is_some() || h.all.iter().any(|o| o.moving) {
+            self.moves = true;
+            wake.push(if cfg!(windows) { now } else { now + FRAME });
+        }
+    }
+
+    /// It is where it belongs, and is drawn there as ever.
+    fn rest(&mut self, o: &mut One, screen: &Screen) {
+        (o.moving, o.roomy, o.stretched, o.shot, o.before, o.dirty) = (false, false, false, None, None, true);
+        self.place_widget(o, screen);
+        self.paint_widget(o);
+    }
+
+    /// The outline goes where it will be; without `to` it fades.
+    fn show_landing(&mut self, el: &ActiveEventLoop, h: &mut Host, to: Option<(Area, f64)>, dt: f32) {
+        if let (None, Some((at, scale))) = (&h.landing, to) {
+            match Surface::desktop(el, "creative-island widget place", window_place(at, scale)) {
+                Ok(mut s) => {
+                    s.scale = scale;
+                    s.keep_place();
+                    h.landing = Some(Landing { window: s.id(), motion: Motion::new(numbers(at), false), to: at, scale });
+                    h.top = h.carried().map(|d| d.id);
+                    self.surfaces.insert(s.id(), s);
+                }
+                Err(e) => return eprintln!("creative-island: could not show where a widget goes: {e}"),
+            }
+        }
+        let Some(l) = &mut h.landing else { return };
+        if let Some((at, scale)) = to {
+            if scale != l.scale {
+                l.motion = Motion::new(numbers(at), false);
+            }
+            (l.to, l.scale) = (at, scale);
+        }
+        let goal = Goal { seen: to.is_some(), ..at_rest(l.to) };
+        let news = if h.still { l.motion.jump(&goal); true } else { l.motion.step(&goal, false, false, dt) };
+        let gone = to.is_none() && l.motion.gone();
+        if let Some(s) = self.surfaces.get_mut(&l.window).filter(|_| news && !gone) {
+            let [x, y, ..] = l.motion.at();
+            s.scale = l.scale;
+            s.place(window_place(Area { x: x.round() as i32, y: y.round() as i32, ..l.to }, l.scale));
+            let (r, seen) = (plate(l.to, pad(AROUND, l.scale), l.scale), l.motion.seen());
+            let theme = theme::choose(&self.settings.theme, self.system_dark);
+            s.paint(true, &mut self.text, |p, _, (w, h)| {
+                p.clear((0.0, 0.0, w, h));
+                crate::widgets::draw_landing(p, &theme, r, seen);
+                (0.0, 0.0, w, h)
+            });
+            if !s.shown {
+                s.show(true);
+                s.click_areas(&[], false);
+                h.top = h.held.as_ref().map(|d| d.id);
+            }
+        }
+        if gone {
+            self.surfaces.remove(&l.window);
+            h.landing = None;
+        }
+    }
+
+    /// Draw one where it is on its way: its plate, with pictures of what is on it.
+    fn paint_moving(&mut self, o: &mut One, screen: &Screen) {
+        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let scale = screen.scale;
+        let [x, y, w, high] = o.motion.at();
+        let cx = &self.island.cx;
+        if o.drawn != o.size {
+            let old = o.shot.take().or_else(|| crate::widgets::content(&mut self.text, &theme, cx, o.widget.as_mut(), o.drawn, scale as f32));
+            // (in the middle of the last change it goes on from what is to be seen)
+            o.before = match (o.before.take(), old) {
+                (Some(b), Some(a)) if o.motion.mix() < 1.0 => crate::widgets::motion::blend(&b, &a, o.motion.mix()),
+                (_, old) => old,
+            };
+            o.drawn = o.size;
+            o.motion.mix_anew();
+        }
+        if o.shot.is_none() || o.dirty {
+            o.shot = crate::widgets::content(&mut self.text, &theme, cx, o.widget.as_mut(), o.size, scale as f32);
+        }
+        if o.motion.mix() >= 1.0 {
+            o.before = None;
+        }
+        o.dirty = false;
+        let Some(s) = self.surfaces.get_mut(&o.window) else { return };
+        s.scale = scale;
+        let at = Area { x: x.round() as i32, y: y.round() as i32, w: w.round() as i32, h: high.round() as i32 };
+        // (its window keeps one size on the way: another one takes time)
+        let (pad, room) = if o.roomy {
+            let all = o.kind.sizes.iter().map(|s| screen.size(*s)).fold((o.at.w, o.at.h), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+            o.hits.clear();
+            (pad(ROOM, scale), all)
+        } else {
+            (pad(AROUND, scale), (o.at.w, o.at.h))
+        };
+        o.pads(pad, scale);
+        s.place(Place { x: at.x - pad, y: at.y - pad, w: (room.0 + 2 * pad) as u32, h: (room.1 + 2 * pad) as u32 });
+        s.keep_place();
+        let r = Rect::new(pad as f32 / scale as f32, pad as f32 / scale as f32, w / scale as f32, high / scale as f32);
+        s.click_areas(&[r], false);
+        let dark = theme.bg_top.1 < 0.5;
+        if o.pane.as_ref().is_none_or(|p| p.made.1 != dark || !covers(p.made.0, wider(at, pad.min(16)))) {
+            let ((over, share), made) = (glass::tint(&theme), wider(at, 110));
+            o.pane = o.behind.as_ref().and_then(|b| b.cut(made)).and_then(|b| Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made: (made, dark) }));
+        }
+        let glass = o.pane.as_ref().map(|p| (&p.picture, (p.corner.0 - at.x + pad, p.corner.1 - at.y + pad)));
+        let Some(shot) = &o.shot else { return };
+        let look = Moving {
+            plate: r, zoom: if o.stretched { 1.0 } else { o.motion.zoom() }, lift: o.motion.lift(), seen: o.motion.seen(), content: shot,
+            before: o.before.as_ref().map(|b| (b, o.motion.mix())), fills: o.widget.fills(), stretched: o.stretched && o.motion.lift() > 0.0, glass,
+        };
+        let took = s.paint(true, &mut self.text, |p, _, (w, h)| {
+            p.clear((0.0, 0.0, w, h));
+            crate::widgets::draw_moving(p, &theme, &look);
+            (0.0, 0.0, w, h)
+        });
+        if let Some(took) = took {
+            self.count_frame(took);
+        }
     }
 
     // -- the list -----------------------------------------------------------
@@ -530,15 +902,30 @@ impl App {
         let known: Vec<_> = h.list.get().known().map(|(p, k)| (p.clone(), k)).collect();
         let places = arrange(&known.iter().map(|(p, _)| (&p.spot, p.size)).collect::<Vec<_>>(), &h.screens);
         let there: Vec<_> = known.into_iter().zip(places).filter_map(|((p, k), a)| Some((p, k, a?))).collect();
-        for o in std::mem::take(&mut h.all) {
-            if there.iter().any(|(p, ..)| p.id == o.id) { h.all.push(o) } else { self.surfaces.remove(&o.window); }
+        let known: Vec<u32> = h.list.get().known().map(|(p, _)| p.id).collect();
+        for mut o in std::mem::take(&mut h.all) {
+            if there_is(&there, o.id) {
+                o.leaves = false;
+                h.all.push(o);
+            } else if !known.contains(&o.id) && h.screens.get(o.screen).is_some_and(|s| s.contains((o.at.x as f64, o.at.y as f64))) {
+                // (taken away by someone: it fades. With its screen it just goes.)
+                (o.leaves, o.moving) = (true, true);
+                h.all.push(o);
+            } else {
+                self.surfaces.remove(&o.window);
+            }
         }
-        if h.menu.as_ref().is_some_and(|m| !h.all.iter().any(|o| o.id == m.id)) {
+        if h.held.as_ref().is_some_and(|d| !h.all.iter().any(|o| o.id == d.id && !o.leaves)) {
+            h.held = None;
+        }
+        if h.menu.as_ref().is_some_and(|m| !h.all.iter().any(|o| o.id == m.id && !o.leaves)) {
             self.close_menu(h);
         }
         self.close_note();
         // (who is held stays with the pointer)
-        let held = h.held.as_ref().filter(|d| d.moves).map(|d| d.id);
+        let held = h.carried().map(|d| d.id);
+        let comes = h.begun && !h.still;
+        h.begun = true;
         for (p, kind, (screen, at)) in there.into_iter().filter(|(p, ..)| Some(p.id) != held) {
             let i = match h.all.iter().position(|o| o.id == p.id) {
                 Some(i) => i,
@@ -548,7 +935,8 @@ impl App {
                         self.surfaces.insert(window, s);
                         h.all.push(One {
                             id: p.id, window, kind, widget: (kind.make)(), size: p.size, screen, at, pointer: None, hits: Vec::new(), looks: String::new(), wake: None, dirty: true,
-                            behind: None, pane: None,
+                            behind: None, pane: None, moving: comes, motion: Motion::new(numbers(at), !comes), roomy: comes, stretched: false, pad: 0, around: 0.0,
+                            shot: None, before: None, drawn: p.size, leaves: false,
                         });
                         h.looked = None; // (find out how it looks)
                         h.all.len() - 1
@@ -565,10 +953,15 @@ impl App {
             o.widget.set(&p.data);
             h.see(i);
             let o = &mut h.all[i];
-            self.place_widget(o, &h.screens[screen]);
+            o.moving |= !o.motion.is_at(&at_rest(at)) || o.drawn != o.size;
+            if !o.moving {
+                self.place_widget(o, &h.screens[screen]);
+            }
             if self.surfaces.get(&o.window).is_some_and(|s| !s.shown) {
                 // (on Windows it comes with its picture; elsewhere one can't paint on it before)
-                if cfg!(windows) {
+                if o.moving && cfg!(windows) {
+                    self.paint_moving(o, &h.screens[screen]);
+                } else if cfg!(windows) {
                     self.paint_widget(o);
                 }
                 if let Some(s) = self.surfaces.get_mut(&o.window) {
@@ -576,35 +969,44 @@ impl App {
                 }
             }
         }
+        // (one that has just come is to make way, too)
+        if let Some(id) = held {
+            let all = h.others(id);
+            h.held.iter_mut().for_each(|d| d.base = all.clone());
+        }
     }
 
     // -- windows ------------------------------------------------------------
 
-    fn place_widget(&mut self, o: &One, screen: &Screen) {
+    fn place_widget(&mut self, o: &mut One, screen: &Screen) {
+        o.pads(pad(AROUND, screen.scale), screen.scale);
         let Some(s) = self.surfaces.get_mut(&o.window) else { return };
         s.scale = screen.scale;
         s.place(window_place(o.at, screen.scale));
         s.keep_place();
-        let (w, h) = (o.at.w as f64 / screen.scale, o.at.h as f64 / screen.scale);
-        s.click_areas(&[Rect::new(AROUND, AROUND, w as f32, h as f32)], false);
+        s.click_areas(&[plate(o.at, o.pad, screen.scale)], false);
     }
 
     fn paint_widget(&mut self, o: &mut One) {
-        o.dirty = false;
+        if o.moving {
+            o.dirty = true; // (its next step is on its way)
+            return;
+        }
+        (o.dirty, o.drawn) = (false, o.size);
         let theme = theme::choose(&self.settings.theme, self.system_dark);
         let Some(s) = self.surfaces.get_mut(&o.window) else { return };
         let cx = &self.island.cx;
         let made = (o.at, theme.bg_top.1 < 0.5);
         if o.pane.as_ref().is_none_or(|p| p.made != made) {
-            let ((over, share), around) = (glass::tint(&theme), (AROUND as f64 * s.scale).round() as i32);
+            let (over, share) = glass::tint(&theme);
             o.pane = o.behind.as_ref().and_then(|b| b.cut(o.at)).and_then(|b| {
-                Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x - o.at.x + around, b.part.y - o.at.y + around), made })
+                Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made })
             });
         }
-        let glass = o.pane.as_ref().map(|p| (&p.picture, p.corner));
+        let glass = o.pane.as_ref().map(|p| (&p.picture, (p.corner.0 - o.at.x + o.pad, p.corner.1 - o.at.y + o.pad)));
+        let r = plate(o.at, o.pad, s.scale);
         let took = s.paint(true, &mut self.text, |p, _, (w, h)| {
             p.clear((0.0, 0.0, w, h));
-            let r = Rect::new(AROUND, AROUND, w - 2.0 * AROUND, h - 2.0 * AROUND);
             o.hits = crate::widgets::draw(p, &theme, cx, o.widget.as_mut(), r, o.size, o.pointer, o.kind.sizes.len() > 1, glass);
             (0.0, 0.0, w, h)
         });
@@ -680,14 +1082,16 @@ impl App {
 
     /// Whether this is the window of a widget or of its menu.
     pub(super) fn is_widget(&self, id: WindowId) -> bool {
-        self.widgets.all.iter().any(|o| o.window == id) || self.widgets.menu.as_ref().is_some_and(|m| m.window == id)
+        self.widgets.all.iter().any(|o| o.window == id) || self.widgets.landing.as_ref().is_some_and(|l| l.window == id) || self.widgets.menu.as_ref().is_some_and(|m| m.window == id)
     }
 
     pub(super) fn widget_event(&mut self, id: WindowId, ev: WindowEvent) {
         let now = Instant::now();
         let mut h = std::mem::take(&mut self.widgets);
         match h.all.iter().position(|o| o.window == id) {
+            Some(i) if h.all[i].leaves => {}
             Some(i) => self.event_on_widget(&mut h, i, ev, now),
+            None if h.landing.as_ref().is_some_and(|l| l.window == id) => {}
             None => self.event_on_menu(&mut h, ev, now),
         }
         // (what was asked for meanwhile)
@@ -699,6 +1103,7 @@ impl App {
         let Some(s) = self.surfaces.get_mut(&h.all[i].window) else { return };
         let (scale, pos) = (s.scale, s.pos);
         let points = |x: f64, y: f64| ((x / scale) as f32, (y / scale) as f32);
+        let id = h.all[i].id;
         let o = &mut h.all[i];
         match ev {
             WindowEvent::Resized(_) if s.as_painted() => {}
@@ -714,7 +1119,7 @@ impl App {
             WindowEvent::Moved(p) => s.pos = (p.x as f64, p.y as f64),
             WindowEvent::CursorMoved { position: p, .. } => {
                 let at = Some(points(p.x, p.y));
-                o.dirty |= o.under(at) != o.under(o.pointer) || o.pointer.is_none();
+                o.dirty |= !o.moving && (o.under(at) != o.under(o.pointer) || o.pointer.is_none());
                 if o.on_handle(at) != o.on_handle(o.pointer) {
                     s.window.set_cursor(if o.on_handle(at) { CursorIcon::NwseResize } else { CursorIcon::Default });
                 }
@@ -725,7 +1130,7 @@ impl App {
                 }
             }
             WindowEvent::CursorLeft { .. } => {
-                o.dirty |= o.pointer.is_some();
+                o.dirty |= !o.moving && o.pointer.is_some();
                 o.pointer = None;
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
@@ -734,11 +1139,15 @@ impl App {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
-                self.let_go(h, platform::cursor_position(scale), now);
+                if h.held.as_ref().is_some_and(|d| d.finger.is_none()) {
+                    self.let_go(h, platform::cursor_position(scale), now);
+                }
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => {
-                if h.held.is_none() {
-                    h.wants_menu = platform::cursor_position(scale).map(|at| (o.id, at));
+                if h.carried().is_some() {
+                    (h.held, h.changed) = (None, true); // (thought better of it: all go back)
+                } else if h.held.is_none() {
+                    h.wants_menu = platform::cursor_position(scale).map(|at| (id, at));
                 }
             }
             WindowEvent::Touch(f) => {
@@ -763,11 +1172,14 @@ impl App {
     }
 
     fn press_widget(&mut self, h: &mut Host, i: usize, at: (f64, f64), finger: Option<u64>, now: Instant) {
+        // (nobody saw how the last one was let go: that one goes back)
+        h.changed |= h.carried().is_some();
         self.close_menu(h);
         self.close_note();
         let (o, scale) = (&h.all[i], h.screens[h.all[i].screen].scale);
         let resizes = o.on_handle(o.pointer);
-        let a = o.at;
+        // (caught on its way it is held where it is)
+        let a = if o.moving && !resizes { let [x, y, ..] = o.motion.at(); Area { x: x as i32, y: y as i32, ..o.at } } else { o.at };
         let grip = if resizes {
             (((a.x + a.w) as f64 - at.0) / scale, ((a.y + a.h) as f64 - at.1) / scale)
         } else {
@@ -775,6 +1187,7 @@ impl App {
         };
         h.held = Some(Held {
             id: o.id, from: at, grip, resizes, pressed: o.under(o.pointer), moves: false, finger, since: now, now: None, stepped: None, checked: now, missed: false,
+            home: (o.screen, o.at, o.size), base: Vec::new(), hand: (0.0, 0.0), waits: None, slow: at, full: false,
         });
     }
 
@@ -805,8 +1218,8 @@ impl App {
         self.close_menu(h);
         match what {
             Item::Size(size) => {
-                if let Some((screen, at)) = h.one(id).filter(|o| o.size != size).map(|o| (o.screen, o.at)) {
-                    self.settle(h, id, size, screen, at, now);
+                if h.one(id).is_some_and(|o| o.size != size) {
+                    self.resize(h, id, size, now);
                 }
             }
             Item::Choose => self.widget_do(h, id, Do::Choose, now),
@@ -817,13 +1230,22 @@ impl App {
 }
 
 impl One {
+    /// Its plate is there in its window from now on; so is the pointer, which rests.
+    fn pads(&mut self, pad: i32, scale: f64) {
+        let around = pad as f32 / scale as f32;
+        if let Some((x, y)) = self.pointer.as_mut().filter(|_| around != self.around) {
+            (*x, *y) = (*x + around - self.around, *y + around - self.around);
+        }
+        (self.pad, self.around) = (pad, around);
+    }
+
     fn under(&self, at: Option<(f32, f32)>) -> Option<Rect> {
         at.and_then(|(x, y)| hit_at(&self.hits, x, y)).map(|h| h.rect)
     }
 
     fn on_handle(&self, at: Option<(f32, f32)>) -> bool {
         let (w, h) = self.size.points();
-        let corner = Rect::new(AROUND + w as f32 - HANDLE, AROUND + h as f32 - HANDLE, HANDLE, HANDLE);
+        let corner = Rect::new(self.around + w as f32 - HANDLE, self.around + h as f32 - HANDLE, HANDLE, HANDLE);
         self.kind.sizes.len() > 1 && at.is_some_and(|(x, y)| corner.contains(x, y))
     }
 }
@@ -835,9 +1257,32 @@ fn read_photo(path: std::path::PathBuf, size: (u32, u32), tx: crate::model::Tx) 
     });
 }
 
+fn there_is(all: &[(crate::widgets::Placed, &'static Kind, (usize, Area))], id: u32) -> bool {
+    all.iter().any(|(p, ..)| p.id == id)
+}
+
+/// Around a plate, in whole pixels.
+pub(super) fn pad(points: f32, scale: f64) -> i32 {
+    (points as f64 * scale).round() as i32
+}
+
+/// The plate in its window (points).
+pub(super) fn plate(a: Area, pad: i32, scale: f64) -> Rect {
+    let p = |v: i32| (v as f64 / scale) as f32;
+    Rect::new(p(pad), p(pad), p(a.w), p(a.h))
+}
+
+fn wider(a: Area, by: i32) -> Area {
+    Area { x: a.x - by, y: a.y - by, w: a.w + 2 * by, h: a.h + 2 * by }
+}
+
+fn covers(a: Area, b: Area) -> bool {
+    a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h
+}
+
 /// The window around a plate: with room for its shadow.
 pub(super) fn window_place(a: Area, scale: f64) -> Place {
-    let around = (AROUND as f64 * scale).round() as i32;
+    let around = pad(AROUND, scale);
     Place { x: a.x - around, y: a.y - around, w: (a.w + 2 * around) as u32, h: (a.h + 2 * around) as u32 }
 }
 
@@ -853,25 +1298,23 @@ mod tests {
     #[test]
     fn to_the_screen_with_the_pointer() {
         let two = [screen(0, 1.0), screen(1920, 2.0)];
-        let none = |_| Vec::new();
-        assert_eq!(follow((900.0, 500.0), (60.0, 40.0), Size::Small, 0, &two, none), (0, Area { x: 840, y: 460, w: 160, h: 160 }));
+        assert_eq!(follow((900.0, 500.0), (60.0, 40.0), Size::Small, 0, &two), (0, Area { x: 840, y: 460, w: 160, h: 160 }));
         // held at the same point of it, which is twice as large there
-        assert_eq!(follow((2500.0, 500.0), (60.0, 40.0), Size::Small, 0, &two, none), (1, Area { x: 2380, y: 420, w: 320, h: 320 }));
+        assert_eq!(follow((2500.0, 500.0), (60.0, 40.0), Size::Small, 0, &two), (1, Area { x: 2380, y: 420, w: 320, h: 320 }));
         // between the screens there may be nothing: it stays on its own
-        assert_eq!(follow((900.0, 1500.0), (60.0, 40.0), Size::Small, 0, &two, none), (0, Area { x: 840, y: 904, w: 160, h: 160 }));
-        // it snaps to those that are there
-        let other = |i: usize| if i == 0 { vec![Area { x: 300, y: 300, w: 160, h: 160 }] } else { Vec::new() };
-        assert_eq!(follow((480.0, 305.0), (0.0, 0.0), Size::Small, 0, &two, other).1, Area { x: 476, y: 300, w: 160, h: 160 });
+        assert_eq!(follow((900.0, 1500.0), (60.0, 40.0), Size::Small, 0, &two), (0, Area { x: 840, y: 1460, w: 160, h: 160 }));
     }
 
     #[test]
     fn its_corner_gives_the_size() {
         let (at, sizes) = (Area { x: 100, y: 100, w: 320, h: 320 }, [Size::Small, Size::Medium, Size::Large]);
-        let to = |x: f64, y: f64| stretch((x, y), (10.0, 10.0), at, 2.0, &sizes);
-        assert_eq!(to(400.0, 400.0), Some(Size::Small), "where it was taken");
-        assert_eq!(to(700.0, 420.0), Some(Size::Medium));
-        assert_eq!(to(700.0, 700.0), Some(Size::Large));
-        assert_eq!(to(0.0, 0.0), Some(Size::Small));
+        let to = |x: f64, y: f64| stretch((x, y), (10.0, 10.0), at, 2.0, &sizes, Size::Small);
+        assert_eq!(to(400.0, 400.0), (Size::Small, (160.0, 160.0)), "where it was taken");
+        assert_eq!(to(700.0, 420.0), (Size::Medium, (310.0, 170.0)), "the plate is where the hand is");
+        assert_eq!(to(700.0, 700.0).0, Size::Large);
+        let (size, (w, h)) = to(0.0, 3000.0);
+        assert!(size == Size::Large || size == Size::Small);
+        assert!((134.0..160.0).contains(&w) && (336.0..=362.0).contains(&h), "it gives way a little: {w} {h}");
     }
 
     #[test]

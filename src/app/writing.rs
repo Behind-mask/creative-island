@@ -9,7 +9,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::WindowId;
 
-use super::widgets::{window_place, AROUND};
+use super::widgets::{pad, plate, window_place, AROUND};
 use super::{latin_with, App};
 use crate::dock::modules::notes;
 use crate::i18n::t;
@@ -65,8 +65,7 @@ impl App {
                 }
                 if let Some(s) = self.surfaces.get_mut(&window) {
                     s.show(true);
-                    let (w, h) = (at.w as f64 / scale, at.h as f64 / scale);
-                    s.click_areas(&[Rect::new(AROUND, AROUND, w as f32, h as f32)], false);
+                    s.click_areas(&[plate(at, pad(AROUND, scale), scale)], false);
                     s.window.set_ime_allowed(true);
                     platform::take_keyboard(&s.window);
                 }
@@ -112,7 +111,8 @@ impl App {
         let Some(s) = self.surfaces.get_mut(&w.window) else { return };
         s.paint(true, &mut self.text, |p, _, (wide, high)| {
             p.clear((0.0, 0.0, wide, high));
-            let r = Rect::new(AROUND, AROUND, wide - 2.0 * AROUND, high - 2.0 * AROUND);
+            let around = pad(AROUND, p.scale as f64) as f32 / p.scale;
+            let r = Rect::new(around, around, wide - 2.0 * around, high - 2.0 * around);
             crate::widgets::write_on(p, &theme, &mut w.field, r, now);
             (0.0, 0.0, wide, high)
         });

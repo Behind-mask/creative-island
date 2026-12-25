@@ -298,9 +298,10 @@ Turn on **Widgets** in the tray menu, or add one in the Settings under **Widgets
 all windows. There are fifteen kinds: clock, date, month, agenda, world clock, weather, water, prayer times, music,
 tasks, notes, photo, shortcuts, battery and system.
 
-- **Drag** a widget to move it, also to another screen. It snaps to the screen's edges and to other widgets, with
-  the same gap everywhere. Two never lie on each other: let go on another one, it goes to the nearest free place.
-- **Drag its right lower corner** to change its size.
+- **Drag** a widget to move it, also to another screen. An outline shows where it will be: in line with the
+  screen's edges and other widgets, with the same gap everywhere. Hold it over another widget and that one makes way,
+  or they change places. A right click meanwhile puts all back.
+- **Drag its right lower corner** to change its size. It stays where it is, and its neighbours move aside.
 - **Right-click** it for its sizes, to add another one, or to remove it. (With a finger: hold it still.)
 - Each keeps its distance from the nearest corner of its screen, also with another resolution or scale. When its
   screen is gone, it waits for it; the Settings can bring it to the main screen.
