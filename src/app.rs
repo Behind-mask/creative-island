@@ -1340,6 +1340,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.pinned_are(all);
             }
             AppEvent::Background(all) => self.background_is(all),
+            AppEvent::Apps(all) => self.apps_are(all),
             AppEvent::Jumps(key, all) => self.jumps_are(&key, all),
             AppEvent::Binned(b) => {
                 if let Some((file, why)) = b.left.first() {
@@ -1541,7 +1542,7 @@ impl ApplicationHandler<AppEvent> for App {
         if let Some(job) = self.island.cx.talk.job.take() {
             crate::ask::start(job, self.tx.clone());
         }
-        if let Some(m) = self.island.wants_month(self.widgets.wants_month()).filter(|m| self.month != Some(*m)) {
+        if let Some(m) = self.island.wants_month(self.widgets.wants_month() || self.dock_wants_month()).filter(|m| self.month != Some(*m)) {
             if let Some(c) = &self.cal_tx {
                 self.month = Some(m);
                 let _ = c.send(calendar::Ask::Month(m));

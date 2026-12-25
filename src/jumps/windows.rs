@@ -84,6 +84,31 @@ fn from_start_menu(file: &str) -> Vec<String> {
     all.filter(|(f, _)| f.eq_ignore_ascii_case(file)).map(|(_, id)| id.clone()).collect()
 }
 
+/// The programs of the Start menu: how the Dock knows them, and their names.
+pub fn installed() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let Some(folder) = crate::shell::imp::item("shell:AppsFolder") else { return found };
+    let Ok(all) = (unsafe { folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) }) else { return found };
+    loop {
+        let (mut one, mut n) = ([None], 0);
+        if unsafe { all.Next(&mut one, Some(&mut n)) }.is_err() || n == 0 {
+            return found;
+        }
+        let Some(item) = one[0].take().and_then(|i| i.cast::<IShellItem2>().ok()) else { continue };
+        let Some(id) = property(&item, &PKEY_AppUserModel_ID) else { continue };
+        let Some(name) = unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY) }.ok().and_then(taken).filter(|n| !n.is_empty()) else { continue };
+        let file = property(&item, &PKEY_Link_TargetParsingPath).map(|t| crate::shell::imp::in_full(&t));
+        let key = match file {
+            _ if id.contains('!') => format!("id:{id}"),
+            // (help files, web pages and the like are no programs)
+            Some(f) if !f.to_lowercase().ends_with(".exe") => continue,
+            Some(f) if property(&item, &PKEY_Link_Arguments).is_none() => format!("file:{f}"),
+            _ => format!("id:{id}"),
+        };
+        found.push((key, name));
+    }
+}
+
 fn start_menu() -> Option<Entries> {
     let mut found = Vec::new();
     let folder: IShellItem = crate::shell::imp::item("shell:AppsFolder")?;

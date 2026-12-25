@@ -183,9 +183,30 @@ impl X {
     }
 }
 
-/// Its .desktop file: named like the class, but often without its capitals.
+/// Its .desktop file: named like the class, but often without its capitals. Else one that says that
+/// its windows have this class.
 pub(crate) fn entry(class: &str) -> Option<crate::apps::App> {
+    named(class).or_else(|| crate::apps::listed().into_iter().find(|l| l.class.eq_ignore_ascii_case(class)).map(|l| l.app))
+}
+
+fn named(class: &str) -> Option<crate::apps::App> {
     [class.to_string(), class.to_lowercase()].iter().find_map(|id| crate::apps::by_id(id))
+}
+
+/// All programs, by the class their windows will have, if that leads back to them.
+pub fn installed() -> Vec<Program> {
+    let all = crate::apps::listed();
+    let leads_to = |class: &str| named(class).or_else(|| all.iter().find(|l| l.class.eq_ignore_ascii_case(class)).map(|l| l.app.clone()));
+    all.iter().map(|l| {
+        let its = !l.class.is_empty() && leads_to(&l.class).is_some_and(|a| a.start == l.app.start);
+        Program { key: if its { l.class.clone() } else { l.id.clone() }, name: l.app.name.clone(), icon: None }
+    }).collect()
+}
+
+/// The picture its .desktop file names.
+pub fn icon(key: &str) -> Option<Arc<Art>> {
+    let file = crate::apps::icon(&entry(key)?)?;
+    Art::new(crate::icons::open(&file)?).map(Arc::new)
 }
 
 /// What its .desktop file calls it, or its class with a capital.
@@ -229,9 +250,9 @@ pub fn look_once() -> State {
     X::new().map(|x| x.look(&mut Known::default())).unwrap_or_default()
 }
 
-/// (its picture comes from its window, once it runs)
+/// (its window may have another picture, once it runs)
 pub fn describe(key: &str) -> Program {
-    Program { key: key.into(), name: name(key), icon: None }
+    Program { key: key.into(), name: name(key), icon: icon(key) }
 }
 
 /// There is no list of these here.

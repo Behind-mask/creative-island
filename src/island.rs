@@ -706,6 +706,7 @@ impl Island {
             Action::GoTo(p) => self.open_on(p),
             Action::StartTimer(s) => self.cx.timer.start(self.cx.now, s),
             Action::StartPomodoro => self.cx.timer.start_pomodoro(self.cx.now, ""),
+            Action::PauseTimer => self.cx.timer.pause(self.cx.now),
             Action::Capture => return Some(Outcome::Capture),
             Action::Settings(s) => return Some(Outcome::Settings(s)),
             Action::Control(d) => return Some(Outcome::Control(d)),

@@ -46,6 +46,28 @@ pub fn by_id(id: &str) -> Option<App> {
     system::by_id(id)
 }
 
+/// What a .desktop file says about its program.
+#[cfg(unix)]
+pub struct Listed {
+    pub app: App,
+    /// The file's name, without the ending.
+    pub id: String,
+    /// The class of its windows, or empty.
+    pub class: String,
+}
+
+/// All programs that belong in a menu.
+#[cfg(unix)]
+pub fn listed() -> Vec<Listed> {
+    system::listed()
+}
+
+/// The file with its picture (.png), if there is one.
+#[cfg(unix)]
+pub fn icon(a: &App) -> Option<std::path::PathBuf> {
+    system::icon(a)
+}
+
 /// What the shell calls the program with this "app user model" name.
 #[cfg(windows)]
 pub fn shell_name(id: &str) -> String {
@@ -168,6 +190,40 @@ mod system {
             }
         }
         out
+    }
+
+    pub fn listed() -> Vec<super::Listed> {
+        // (a file in an earlier folder stands for those with the same name in later ones)
+        let (mut out, mut seen) = (Vec::new(), std::collections::HashSet::new());
+        for f in folders().iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
+            let path = f.path();
+            let Some(id) = path.file_name().and_then(|n| n.to_str()?.strip_suffix(".desktop")).map(String::from) else { continue };
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            if let Some(app) = names(&text, &path.to_string_lossy()).pop() {
+                out.push(super::Listed { app, id, class: value(&text, "StartupWMClass").unwrap_or("").into() });
+            }
+        }
+        out
+    }
+
+    pub fn icon(a: &App) -> Option<PathBuf> {
+        let text = std::fs::read_to_string(&a.start).ok()?;
+        let named = value(&text, "Icon").filter(|n| !n.is_empty())?;
+        if named.starts_with('/') {
+            return Some(PathBuf::from(named)).filter(|p| p.is_file());
+        }
+        let file = format!("{}.png", named.strip_suffix(".png").unwrap_or(named));
+        if file.contains('/') {
+            return None;
+        }
+        // (the first that is large enough; pictures made of lines, .svg, are not read)
+        const SIZES: [u32; 9] = [128, 256, 96, 512, 64, 72, 48, 1024, 32];
+        let all: Vec<PathBuf> = folders().iter().filter_map(|d| d.parent().map(Path::to_path_buf)).collect();
+        let themed = SIZES.iter().flat_map(|s| all.iter().map(move |d| d.join(format!("icons/hicolor/{s}x{s}/apps"))));
+        themed.chain(all.iter().map(|d| d.join("pixmaps"))).map(|d| d.join(&file)).find(|p| p.is_file())
     }
 
     pub fn by_id(id: &str) -> Option<App> {
