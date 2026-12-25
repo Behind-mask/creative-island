@@ -273,6 +273,9 @@ pub fn screen_name(m: &winit::monitor::MonitorHandle) -> String {
     m.name().unwrap_or_default()
 }
 
+/// Lay these right below each other: that is up to the window manager here.
+pub fn stack(_: &[&Window]) {}
+
 /// The window manager keeps widgets where they belong.
 pub fn keep_on_desktop(_: &[&Window]) {}
 
