@@ -110,6 +110,11 @@ pub(super) fn xid(window: &Window) -> Option<XWindow> {
     }
 }
 
+/// Show or hide an overlay.
+pub fn show(window: &Window, on: bool) {
+    window.set_visible(on);
+}
+
 /// Before the window first shows: above others, on all desktops, not in task bars.
 pub fn prepare_window(window: &Window, kind: Kind) {
     if kind == Kind::Ordinary {

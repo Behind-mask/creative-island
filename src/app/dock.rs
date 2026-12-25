@@ -19,7 +19,7 @@ use crate::model::{AppEvent, Tx};
 use crate::platform::{self, genie::Genie, reserve::Reserved, thumbs::Picture};
 use crate::settings::Settings;
 use crate::shell::{self, Area, Art, Do, Program, State, Watch};
-use crate::surface::{Kind, Place, Surface};
+use crate::surface::{Place, Surface};
 use crate::ui::theme;
 
 /// How often to look whether the pointer is at the screen's edge, while the Dock is hidden: when it
@@ -437,12 +437,9 @@ impl App {
             self.paint_dock(d, false);
         }
         if step.visible != shown {
-            let w = self.surfaces.get_mut(&d.id)?;
-            w.shown = step.visible;
-            w.window.set_visible(step.visible);
-            if step.visible {
-                platform::prepare_window(&w.window, Kind::Overlay); // some systems reset these when showing
-                w.click_areas_again();
+            self.surfaces.get_mut(&d.id)?.show(step.visible);
+            // (there a window that is not on the screen can't be painted on)
+            if step.visible && cfg!(unix) {
                 self.paint_dock(d, true);
             }
         }

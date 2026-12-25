@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, UpdateLayeredWindowIndirect, GWL_EXSTYLE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
-    SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetWindowPos, ShowWindow, GWL_STYLE, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
@@ -90,6 +90,15 @@ fn set_ex_style(window: &Window, click_through: Option<bool>) -> bool {
             SetWindowLongPtrW(h, GWL_EXSTYLE, new as isize);
         }
         old & WS_EX_LAYERED.0 == 0
+    }
+}
+
+/// Show or hide an overlay. Not with winit: that shows it first and then writes all its styles
+/// anew, as those of an ordinary window. Without its picture it was a black box then, as large as
+/// the window, until it was painted again.
+pub fn show(window: &Window, on: bool) {
+    if let Some(h) = hwnd(window) {
+        let _ = unsafe { ShowWindow(h, if on { SW_SHOWNA } else { SW_HIDE }) };
     }
 }
 
@@ -301,9 +310,69 @@ impl Drop for Presenter {
 }
 
 #[cfg(test)]
-#[test]
-fn no_frame_is_left() {
-    // what winit gives the pill, on the screen; the rest stays
-    assert_eq!(without_frame(0x16CB_0000), 0x9600_0000 & !WS_CAPTION.0);
-    assert_eq!(without_frame(without_frame(0x16CB_0000)), without_frame(0x16CB_0000));
+mod tests {
+    use std::time::Duration;
+
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    use winit::platform::pump_events::EventLoopExtPumpEvents;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    use super::*;
+    use crate::surface::{Place, Surface};
+
+    #[test]
+    fn no_frame_is_left() {
+        // what winit gives the pill, on the screen; the rest stays
+        assert_eq!(without_frame(0x16CB_0000), 0x9600_0000 & !WS_CAPTION.0);
+        assert_eq!(without_frame(without_frame(0x16CB_0000)), without_frame(0x16CB_0000));
+    }
+
+    struct One(Option<Surface>);
+
+    impl winit::application::ApplicationHandler for One {
+        fn resumed(&mut self, el: &winit::event_loop::ActiveEventLoop) {
+            self.0 = Surface::overlay(el, "creative-island test", Some(Place { x: 60, y: 60, w: 64, h: 24 })).ok();
+        }
+
+        fn window_event(&mut self, _: &winit::event_loop::ActiveEventLoop, _: winit::window::WindowId, _: winit::event::WindowEvent) {}
+    }
+
+    /// The pill was a black box, as large as its window, for a moment each time it came back.
+    /// A small window on the screen: cargo test an_overlay_comes_back -- --ignored
+    #[test]
+    #[ignore]
+    fn an_overlay_comes_back_with_its_picture() {
+        let mut el = winit::event_loop::EventLoop::builder().with_any_thread(true).build().unwrap();
+        let mut one = One(None);
+        el.pump_app_events(Some(Duration::ZERO), &mut one);
+        let s = one.0.as_mut().unwrap();
+        let mut text = crate::draw::TextEngine::new();
+        s.paint(true, &mut text, |p, _, (w, h)| {
+            p.round_rect(0.0, 0.0, w, h, 6.0, (0.5, 0.6, 0.7), 1.0);
+            (0.0, 0.0, w, h)
+        });
+        let id = hwnd(&s.window).unwrap().0 as usize;
+        // someone who looks all the time whether it is on the screen as an ordinary window
+        let bare = |change: &mut dyn FnMut(bool)| {
+            let (ends, seen) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            let (e, y) = (ends.clone(), seen.clone());
+            let eye = std::thread::spawn(move || {
+                let h = HWND(id as *mut _);
+                while !e.load(Ordering::Relaxed) {
+                    let layered = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32 & WS_EX_LAYERED.0 != 0;
+                    y.fetch_or(!layered && unsafe { IsWindowVisible(h) }.as_bool(), Ordering::Relaxed);
+                }
+            });
+            for on in [true, false, true, false] {
+                change(on);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            ends.store(true, Ordering::Relaxed);
+            eye.join().unwrap();
+            seen.load(Ordering::Relaxed)
+        };
+        assert!(!bare(&mut |on| s.show(on)), "it lost its picture");
+        // (that says something: winit's way is noticed)
+        assert!(bare(&mut |on| s.window.set_visible(on)));
+    }
 }
