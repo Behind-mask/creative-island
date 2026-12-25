@@ -17,6 +17,8 @@ pub(crate) use self::windows::installed;
 
 use crate::model::{AppEvent, Tx};
 
+/// So many files that were used lately are looked at in all.
+const FILES: usize = 60;
 /// At most so many of each kind.
 const MOST: usize = 10;
 
@@ -59,6 +61,13 @@ pub fn ask(key: String, tx: Tx) {
     let _ = std::thread::Builder::new().name("jumps".into()).spawn(move || {
         let all = imp::ask(&key);
         let _ = tx.send_event(AppEvent::Jumps(key, all));
+    });
+}
+
+/// Sends `AppEvent::RecentFiles` with the files that were used lately, whatever opened them.
+pub fn ask_recent(tx: Tx) {
+    let _ = std::thread::Builder::new().name("recent files".into()).spawn(move || {
+        let _ = tx.send_event(AppEvent::RecentFiles(imp::files()));
     });
 }
 

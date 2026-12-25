@@ -847,6 +847,12 @@ fn desktop(rows: &mut Rows, shown: &Shown) {
     let s = shown.settings;
     rows.switch("top", Some("top.hint"), s.topbar, Act::Flip(|s| &mut s.topbar));
     rows.switch("top.load", Some("top.load_hint"), s.topbar_load, Act::Flip(|s| &mut s.topbar_load));
+    rows.choice("start.side", &[
+        ("dock.edge.left", Act::Change(|s| s.start_side = "left".into())),
+        ("start.centre", Act::Change(|s| s.start_side = "centre".into())),
+        ("dock.edge.right", Act::Change(|s| s.start_side = "right".into())),
+    ], ["left", "centre", "right"].iter().position(|v| *v == s.start_side).unwrap_or(1));
+    rows.note(t("start.hint"));
     rows.switch("stage", Some("stage.hint"), s.stage, Act::Flip(|s| &mut s.stage));
     let open = |rows: &mut Rows, title: &str, hint: &str, what: Command| {
         let w = rows.ui.p.text_width(t("notify.open"), 9.5, true) + 28.0;

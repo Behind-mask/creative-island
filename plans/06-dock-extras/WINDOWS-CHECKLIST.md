@@ -54,3 +54,18 @@ Turn on Settings › Desktop › Top bar. About 15 minutes. **Save your work bef
 | 32 | Scale 150 %, a second screen, main screen changed to the other one | Sharp, and always on the main screen | |
 | 33 | Turn the bar off; quit the app | Windows use the whole height again | |
 | 34 | Dock menu › Task Manager; the System module's card; the System widget | The Task Manager opens | |
+
+# The Start menu (06-05)
+
+Add the module "Start menu" to the Dock with the + button. About 10 minutes.
+
+| # | Do this | This should happen | Result |
+|---|---|---|---|
+| 35 | Click the module | The menu opens and can be typed in at once; names are there at once the second time, icons a moment later | |
+| 36 | Type the beginning of a program's name, press Enter | It opens and has the keyboard | |
+| 37 | Type "7*12", press Enter, paste somewhere | 84 | |
+| 38 | Recent files | The files used last, no folders or settings pages; a click opens them | |
+| 39 | Make a group in the Dock, look at Groups | It is there | |
+| 40 | Click elsewhere; press Esc; click the module again | The menu closes each time | |
+| 41 | Settings › Desktop: left, centre, right; the Dock at each edge; 150 % | It opens there, next to the Dock and the task bar, whole and sharp | |
+| 42 | Restart, Shut down, Sign out: press Cancel | Nothing happens | |

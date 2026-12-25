@@ -99,6 +99,8 @@ pub struct Settings {
     /// The bar at the top of the main screen; and whether it says how busy the computer is.
     pub topbar: bool,
     pub topbar_load: bool,
+    /// Where the Start menu opens: "left", "centre" or "right".
+    pub start_side: String,
     /// How the words of a song look in Standby: "kinetic", "poster" or "stacked".
     pub standby_lyrics: String,
     /// Hide the pill while a program is full screen.
@@ -234,6 +236,7 @@ impl Default for Settings {
             stage: false,
             topbar: false,
             topbar_load: true,
+            start_side: "centre".into(),
             standby_lyrics: "kinetic".into(),
             hide_in_fullscreen: true,
             timer_sound: true,

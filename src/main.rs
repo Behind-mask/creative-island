@@ -63,6 +63,7 @@ mod sysinfo;
 mod tasks;
 mod teleprompter;
 mod timer;
+mod startmenu;
 mod topbar;
 mod transfer;
 mod tray;

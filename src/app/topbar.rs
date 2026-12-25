@@ -52,7 +52,7 @@ struct Open {
 }
 
 /// Do this beside the app; only what went wrong is told.
-fn beside(tx: &Tx, f: impl FnOnce() -> Result<(), String> + Send + 'static) {
+pub(super) fn beside(tx: &Tx, f: impl FnOnce() -> Result<(), String> + Send + 'static) {
     let tx = tx.clone();
     let _ = std::thread::Builder::new().name("system".into()).spawn(move || {
         if let Err(e) = f() {
@@ -295,16 +295,20 @@ impl App {
 
     /// (on the bar itself, a click does something else)
     fn clicked_beside(&self, b: &Bar) -> bool {
+        self.pressed_beside(|w| w == b.id || b.menu.as_ref().is_some_and(|m| w == m.id))
+    }
+
+    /// A mouse button is down, and not on one of these windows of ours.
+    pub(super) fn pressed_beside(&self, these: impl Fn(WindowId) -> bool) -> bool {
         if !platform::button_held() {
             return false;
         }
         let Some((x, y)) = platform::cursor_position(self.scale()) else { return false };
-        let on = |id: WindowId| self.surfaces.get(&id).is_some_and(|s| {
+        !self.surfaces.iter().any(|(id, s)| s.shown && these(*id) && {
             let size = s.window.inner_size();
             let (x, y) = (x - s.pos.0, y - s.pos.1);
             x >= 0.0 && y >= 0.0 && x < size.width as f64 && y < size.height as f64
-        });
-        !on(b.id) && !b.menu.as_ref().is_some_and(|m| on(m.id))
+        })
     }
 
     fn bar_act(&mut self, state: &State, a: Act) {

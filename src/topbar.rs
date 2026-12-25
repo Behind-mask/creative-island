@@ -186,7 +186,7 @@ pub struct Menu {
 }
 
 impl End {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         t(match self {
             End::Restart => "top.restart",
             End::Off => "top.off",
