@@ -250,7 +250,7 @@ impl App {
                 return;
             }
         };
-        self.system_dark = surface.window.theme().map(|t| t == winit::window::Theme::Dark);
+        self.system_dark = platform::is_dark().or(surface.window.theme().map(|t| t == winit::window::Theme::Dark));
         self.notch = Some(surface.id());
         self.surfaces.insert(surface.id(), surface);
         self.place(el);
@@ -711,7 +711,7 @@ impl App {
                 s.scale = scale_factor;
                 w.dirty = true;
             }
-            WindowEvent::ThemeChanged(t) => return self.desktop_is(t == winit::window::Theme::Dark),
+            WindowEvent::ThemeChanged(t) => return self.desktop_is(platform::is_dark().unwrap_or(t == winit::window::Theme::Dark)),
             WindowEvent::DroppedFile(path) => return self.import_calendar(&path),
             WindowEvent::Focused(false) => w.lost_keyboard(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -1159,7 +1159,7 @@ impl App {
                 }
                 self.island.touch();
             }
-            WindowEvent::ThemeChanged(t) => self.desktop_is(t == winit::window::Theme::Dark),
+            WindowEvent::ThemeChanged(t) => self.desktop_is(platform::is_dark().unwrap_or(t == winit::window::Theme::Dark)),
             WindowEvent::Moved(p) => {
                 if let Some(n) = self.notch_mut() {
                     n.pos = (p.x as f64, p.y as f64);
