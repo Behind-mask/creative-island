@@ -494,6 +494,11 @@ impl SettingsWindow {
         }
         rows.y = at(order.len()) + GAP;
         rows.switch("pages.last", Some("pages.last_hint"), s.open_last_page, Act::Flip(|s| &mut s.open_last_page));
+        rows.choice("pages.arrows", &[
+            ("pages.arrows.sides", Act::Change(|s| s.page_arrows = "sides".into())),
+            ("pages.arrows.bottom", Act::Change(|s| s.page_arrows = "bottom".into())),
+            ("pages.arrows.hidden", Act::Change(|s| s.page_arrows = "hidden".into())),
+        ], ["sides", "bottom", "hidden"].iter().position(|a| *a == s.page_arrows).unwrap_or(0));
         rows.choice("home_layout", &[
             ("home.daily", Act::Change(|s| s.home_layout = "daily".into())),
             ("home.work", Act::Change(|s| s.home_layout = "work".into())),
@@ -501,6 +506,9 @@ impl SettingsWindow {
     }
 
     fn shortcuts(&mut self, rows: &mut Rows, shown: &Shown) {
+        if cfg!(windows) {
+            rows.switch("option.win_a", Some("option.win_a_hint"), shown.settings.control_win_a, Act::Flip(|s| &mut s.control_win_a));
+        }
         rows.note(t("shortcut.hint"));
         for name in hotkeys::names() {
             let title = t(match name {
@@ -1086,11 +1094,11 @@ mod tests {
                 }
             }
         }
-        // by dragging: see below; by itself, when a page is left; in the file only; in the Dock's menu
-        changed.extend(["page_order", "last_page", "ask_models", "dock_pins"].map(String::from));
+        // by dragging: see below; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
+        changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "control_tiles"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.extend(["dock_background", "dock_genie"].map(String::from));
+            changed.extend(["dock_background", "dock_genie", "control_win_a"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);

@@ -75,6 +75,14 @@ pub enum Panel {
     Sound,
     /// Which programs may use the camera.
     Camera,
+    NearShare,
+    Energy,
+    Vpn,
+    Accessibility,
+    Colour,
+    CameraEffects,
+    /// The phone that belongs to this computer.
+    Phone,
 }
 
 /// Open it (on Windows; elsewhere each desktop has its own).
@@ -85,6 +93,13 @@ pub fn open_panel(p: Panel) {
         Panel::Bluetooth => "ms-settings:bluetooth",
         Panel::Sound => "ms-settings:sound",
         Panel::Camera => "ms-settings:privacy-webcam",
+        Panel::NearShare => "ms-settings:crossdevice",
+        Panel::Energy => "ms-settings:batterysaver",
+        Panel::Vpn => "ms-settings:network-vpn",
+        Panel::Accessibility => "ms-settings:easeofaccess",
+        Panel::Colour => "ms-settings:display",
+        Panel::CameraEffects => "ms-settings:camera",
+        Panel::Phone => "ms-settings:mobile-devices",
     };
     if cfg!(windows) {
         if let Err(e) = quiet("explorer").arg(page).spawn() {

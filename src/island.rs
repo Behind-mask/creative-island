@@ -51,6 +51,7 @@ const RADIUS: f32 = 40.0; // of the opened notch
 const SIDE: f32 = 44.0; // left and right of a page: the arrows
 const HEADER: f32 = 44.0;
 const FOOTER: f32 = 26.0; // the dots
+const DOTS: f32 = 14.0; // their middle, from the lower edge
 const HUD: Duration = Duration::from_millis(1600);
 const BATTERY: Duration = Duration::from_millis(3000);
 const BATTERY_LOW: Duration = Duration::from_secs(8);
@@ -237,15 +238,20 @@ pub struct Island {
     pub open_on_hover: bool,
     /// Open on the page used last, not on the one that fits what is going on.
     pub open_last_page: bool,
+    pub arrows: Arrows,
     pub top: f32, // gap between the screen's top edge and the pill
     /// The window (points): the pill is in the middle of it.
     pub win: (f32, f32),
     /// The widest the opened notch may be on this screen.
     pub max_w: f32,
+    /// ... and the most it can be high.
+    pub max_h: f32,
     /// The window keeps the size of the opened notch all the time.
     pub fixed_window: bool,
     drawn: Option<(f32, f32, f32, f32)>, // the area painted last time
-    only_moving: bool, // the frame to draw now is only due to what moves by itself on a page
+    only_moving: bool,
+    /// The open page gets another size, and is to be seen meanwhile (`Page::flows`).
+    flows: bool, // the frame to draw now is only due to what moves by itself on a page
     parts: Vec<Pixmap>, // where that is painted
     in_part: bool,      // only a part is painted now
     under: Vec<Under>,  // the turning rings, with what is behind them
@@ -260,17 +266,53 @@ struct Still {
     hits: Vec<Hit<Action>>,
 }
 
+/// Where the arrows to the other pages are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Arrows {
+    Sides,
+    /// Beside the dots.
+    Bottom,
+    Hidden,
+}
+
+impl Arrows {
+    pub fn named(name: &str) -> Arrows {
+        match name {
+            "bottom" => Arrows::Bottom,
+            "hidden" => Arrows::Hidden,
+            _ => Arrows::Sides,
+        }
+    }
+}
+
 /// How the pill moves.
 fn spring(at: f32, speed: f32, to: f32, dt: f32) -> (f32, f32) {
     crate::ui::spring(at, speed, to, 24.0, dt)
 }
 
+/// The room around a page: left and right of it, and below; and the middle of the dots in that.
+#[derive(Clone, Copy)]
+struct Rim {
+    side: f32,
+    foot: f32,
+    dots: f32,
+}
+
+impl Rim {
+    /// Pages say how large they are with this one.
+    const USUAL: Rim = Rim { side: SIDE, foot: FOOTER, dots: DOTS };
+    /// Without arrows at the sides a page begins below its name; beside the dots they need more
+    /// room than those.
+    const BELOW: Rim = Rim { side: 30.0, foot: 38.0, dots: 19.0 };
+    const BARE: Rim = Rim { side: 30.0, ..Rim::USUAL };
+}
+
 /// Where a page draws, in a notch of (w, h) at (x, y).
-fn page_area(page: &dyn Page, x: f32, y: f32, w: f32, h: f32) -> Rect {
+fn page_area(page: &dyn Page, rim: Rim, x: f32, y: f32, w: f32, h: f32) -> Rect {
     if page.bare() {
         return Rect::new(x + 24.0, y + 12.0, w - 48.0, h - 24.0);
     }
-    Rect::new(x + SIDE, y + HEADER, w - 2.0 * SIDE, h - HEADER - FOOTER)
+    Rect::new(x + rim.side, y + HEADER, w - 2.0 * rim.side, h - HEADER - rim.foot)
 }
 
 fn union(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
@@ -379,15 +421,15 @@ impl Island {
             epoch: None,
             fullscreen: false,
             open_on_hover: true,
-            open_last_page: false,
+            open_last_page: false, arrows: Arrows::Sides,
             top: 3.0,
             notes: VecDeque::new(),
             low: LOW,
             win: CLOSED_WIN,
-            max_w: f32::INFINITY,
+            max_w: f32::INFINITY, max_h: f32::INFINITY,
             fixed_window: false,
             drawn: None,
-            only_moving: false,
+            only_moving: false, flows: false,
             parts: Vec::new(),
             in_part: false,
             under: Vec::new(),
@@ -399,7 +441,7 @@ impl Island {
     /// letters have to be made.
     pub fn warm_up(&mut self, scale: f32, text: &mut TextEngine) {
         let (page, win) = (self.page, self.win);
-        self.win = self.pages.iter().map(|p| self.scaled(p.largest(&self.cx))).fold((1.0, 1.0), |a, (w, h, _)| (w.max(a.0), h.max(a.1)));
+        self.win = self.pages.iter().map(|p| self.scaled(self.framed(p.as_ref(), p.largest(&self.cx)))).fold((1.0, 1.0), |a, (w, h, _)| (w.max(a.0), h.max(a.1)));
         let size = |v: f32| (v * scale).ceil() as u32;
         if let Some(mut pm) = Pixmap::new(size(self.win.0), size(self.win.1)) {
             for p in self.shown.clone() {
@@ -436,11 +478,30 @@ impl Island {
 
     /// A page's size on this screen, and how much it is scaled down for that.
     fn fitted(&self, page: &dyn Page) -> (f32, f32, f32) {
-        self.scaled(page.size(&self.cx))
+        self.scaled(self.framed(page, page.size(&self.cx)))
+    }
+
+    /// Whether it is one of several, with dots below it.
+    fn in_row(&self, page: &dyn Page) -> bool {
+        self.shown.len() > 1 && !page.bare() && self.shown.contains(&page.id())
+    }
+
+    fn rim(&self, page: &dyn Page) -> Rim {
+        match self.arrows {
+            Arrows::Bottom if self.in_row(page) => Rim::BELOW,
+            Arrows::Hidden if self.in_row(page) => Rim::BARE,
+            _ => Rim::USUAL,
+        }
+    }
+
+    /// The size of the notch for a page of this size: what the page has for itself stays the same.
+    fn framed(&self, page: &dyn Page, (w, h): (f32, f32)) -> (f32, f32) {
+        let rim = self.rim(page);
+        (w - 2.0 * (SIDE - rim.side), h - FOOTER + rim.foot)
     }
 
     fn scaled(&self, (w, h): (f32, f32)) -> (f32, f32, f32) {
-        let f = (self.max_w / w).min(1.0);
+        let f = (self.max_w / w).min(self.max_h / h).min(1.0);
         (w * f, h * f, f)
     }
 
@@ -453,7 +514,7 @@ impl Island {
         }
         // (the open page may grow at any moment)
         let size = |p: &dyn Page| if self.fixed_window || p.id() == self.page { p.largest(&self.cx) } else { p.size(&self.cx) };
-        self.pages.iter().map(|p| self.scaled(size(p.as_ref()))).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
+        self.pages.iter().map(|p| self.scaled(self.framed(p.as_ref(), size(p.as_ref())))).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
     }
 
     /// Open it, on the page that fits what the pill shows.
@@ -627,6 +688,25 @@ impl Island {
         self.dirty = true;
     }
 
+    /// Open the Control Center, or close it.
+    pub fn toggle_control(&mut self) {
+        if self.shows(PageId::Control) { self.toggle_open() } else { self.open_on(PageId::Control) }
+    }
+
+    /// The Control Center's tiles from the settings. What was just held is let go where it was.
+    pub fn set_tiles(&mut self, saved: &[String]) {
+        let new = pages::control::tiles(saved);
+        if new != self.cx.tiles {
+            self.release(false);
+            self.cx.tiles = new;
+        }
+    }
+
+    /// Someone has not hidden this page.
+    pub fn has(&self, p: PageId) -> bool {
+        self.shown.contains(&p)
+    }
+
     /// Open Ask, or close it.
     pub fn toggle_ask(&mut self) {
         if self.expanded && self.page == PageId::Ask { self.toggle_open() } else { self.open_on(PageId::Ask) }
@@ -768,7 +848,7 @@ impl Island {
             self.stop_typing();
             self.leave_page();
             self.page = to;
-            self.held = None;
+            (self.held, self.cx.press) = (None, None);
             self.dirty = true;
         }
     }
@@ -1151,6 +1231,8 @@ impl Island {
             self.dirty = true;
         }
         self.summoned &= self.expanded && !self.inside;
+        self.cx.full = self.fullscreen;
+        self.cx.side = self.rim(self.current()).side;
         let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.cx.dropping || self.wants_keyboard() || (self.expanded && self.current().holds(&self.cx));
         if self.expanded && (stays || self.mode != Some(Mode::Open)) {
             self.leave_since = None; // or a level or message is in its place: wait for it to end
@@ -1184,6 +1266,9 @@ impl Island {
         });
 
         let (mode, size) = self.decide(now);
+        // (it was open and at rest, on this page)
+        let stands = mode == Some(Mode::Open) && self.mode == mode && self.slide == 0.0;
+        self.flows = stands && self.current().flows(&self.cx) && (self.flows || !self.moving);
         if mode.is_some() {
             self.content = mode;
         }
@@ -1451,6 +1536,9 @@ impl Island {
         if let (Some(Action::Shelf(pages::shelf::Do::Open(path))), None) = (hit.as_ref().map(|h| h.action(x, y)), &self.finger) {
             self.grab = Some((path, (x, y)));
         }
+        // (what is pressed may show it)
+        self.cx.press = hit.as_ref().filter(|h| !h.is_drag()).map(|_| (x / f, y / f));
+        self.dirty |= self.cx.press.is_some();
         self.held = hit.filter(|h| h.is_drag());
         self.pull(x, y, e)
     }
@@ -1475,6 +1563,7 @@ impl Island {
     /// slider or selected text: then it is no click.
     pub fn release(&mut self, done: bool) -> (bool, Option<Outcome>) {
         let mut what = None;
+        self.dirty |= self.cx.press.take().is_some();
         let held = self.held.take().is_some();
         if held {
             self.dirty = true;
@@ -1662,6 +1751,7 @@ impl Island {
             Action::Turn(by) => self.turn(by),
             Action::Unpin => self.toggle_pin(),
             Action::Silence => return Some(Outcome::Silence),
+            Action::Settings(s) => return self.done(Some(Outcome::Settings(s))),
             Action::OpenApp(id) => return Some(Outcome::OpenApp(id)),
             Action::After(a) => return Some(Outcome::After(a)),
             Action::Back => return self.done(Some(Outcome::Back)),
@@ -1677,7 +1767,10 @@ impl Island {
     /// Do the shell's part of what a page asks for; the rest is for the app.
     fn done(&mut self, out: Option<Outcome>) -> Option<Outcome> {
         match out {
-            Some(Outcome::OpenUrl(_) | Outcome::Settings(_) | Outcome::Panel(_) | Outcome::Pick(_) | Outcome::OpenPath(_) | Outcome::Start(_)) => self.expanded = false,
+            Some(Outcome::Settings(_)) => (self.expanded, self.pinned) = (false, false), // (or it would cover them)
+            Some(Outcome::OpenUrl(_) | Outcome::Panel(_) | Outcome::Pick(_) | Outcome::OpenPath(_) | Outcome::Start(_)) => self.expanded = false,
+            // (what Windows shows then is not to be covered)
+            Some(Outcome::Control(crate::control::Do::Cast | crate::control::Do::Project)) => self.expanded = false,
             Some(Outcome::GoTo(p)) => {
                 self.go(p);
                 return None;
@@ -1753,8 +1846,8 @@ impl Island {
         }
         let (x, y, w, _, _) = self.pill_rect();
         let (_, _, f) = self.fitted(self.current());
-        let (pw, ph) = self.current().size(&self.cx);
-        let area = page_area(self.current(), (x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
+        let (pw, ph) = self.framed(self.current(), self.current().size(&self.cx));
+        let area = page_area(self.current(), self.rim(self.current()), (x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
         let rects = self.current().moving_parts(&self.cx, area);
         // (one that began or ended needs the page around it, too)
         if self.current().spinners(&self.cx).len() != self.under.len() {
@@ -1832,7 +1925,7 @@ impl Island {
         // the content fades in once the pill has (nearly) its new size
         let (tw, th) = (self.target[0], self.target[1]);
         let off = ((tw - w).abs() / tw.max(1.0)).max((th - h).abs() / th.max(1.0));
-        let a = alpha * (1.0 - off * 4.0).max(0.0);
+        let a = if self.flows { alpha } else { alpha * (1.0 - off * 4.0).max(0.0) };
         let cut = self.content == Some(Mode::Open) && a > 0.02 && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5);
         // from the black pill to the notch: how far it is open
         if self.mode == Some(Mode::Open) {
@@ -1874,7 +1967,7 @@ impl Island {
         }
         let Some(content) = self.content else { return };
         // while it grows: a picture of the page, made before anything has moved far
-        let grows = content == Mode::Open && self.mode == self.content && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5) && !whole;
+        let grows = content == Mode::Open && self.mode == self.content && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5) && !whole && !self.flows;
         if grows {
             self.keep_still(p);
         } else {
@@ -2129,20 +2222,20 @@ impl Island {
         let (_, _, f) = self.fitted(self.current());
         // on a small screen everything is drawn smaller, in the page's own measures
         p.scale *= f;
-        let (pw, ph) = self.current().size(&self.cx);
+        let (pw, ph) = self.framed(self.current(), self.current().size(&self.cx));
         // (while it still grows, the page is already where it will be)
         let (x, y) = ((x + w / 2.0) / f - pw / 2.0, y / f);
         let theme = self.theme;
         let mut ui = Ui::new(p, &theme, a, self.pointer.map(|(x, y)| (x / f, y / f)));
 
-        let bare = self.current().bare();
+        let (bare, rim) = (self.current().bare(), self.rim(self.current()));
         let cy = y + 24.0;
         let mid = x + pw / 2.0;
         if !bare {
         let date = day(self.cx.time);
         // the date's left end
         let left = match self.current().header_from(&self.cx) {
-            Some(from) => x + from + if self.cx.battery.is_some() { 28.0 } else { 0.0 },
+            Some(from) => x + from - SIDE + rim.side + if self.cx.battery.is_some() { 28.0 } else { 0.0 },
             None => {
                 ui.label(self.page.title(), x + 30.0, cy, 10.5, true, theme.text, None, Align::Left);
                 mid - 20.0 - ui.p.text_width(&date, 10.5, false) / 2.0
@@ -2158,26 +2251,40 @@ impl Island {
         if self.pinned {
             ui.icon_button(Icon::Pin, x + pw - 34.0, cy, 24.0, None, t("shell.unpin"), Some(Action::Unpin));
         }
+        // (from the right end)
+        let mut at = x + pw - if self.pinned { 64.0 } else { 34.0 };
+        ui.icon_button(Icon::Gear, at, cy, 24.0, None, t("tray.settings"), Some(Action::Settings(self.page.section())));
+        at -= 30.0;
         if self.pages.iter().any(|p| p.id() == PageId::Ask) {
-            let from = if self.pinned { 64.0 } else { 34.0 };
-            ui.icon_button(Icon::Search, x + pw - from, cy, 24.0, None, t("ask"), Some(Action::GoTo(PageId::Ask)));
+            ui.icon_button(Icon::Search, at, cy, 24.0, None, t("ask"), Some(Action::GoTo(PageId::Ask)));
+            at -= 30.0;
+        }
+        for (i, (icon, name, next, act)) in self.current().header_buttons(&self.cx).into_iter().enumerate() {
+            ui.icon_button(icon, at - 30.0 * i as f32, cy, 24.0, next.then_some(theme.accents.control), name, Some(act));
         }
         }
 
-        let page = page_area(self.current(), x, y, pw, ph);
+        let page = page_area(self.current(), rim, x, y, pw, ph);
         ui.a = a * (1.0 - self.slide.abs());
         let area = Rect { x: page.x + 24.0 * self.slide, ..page };
         let i = self.pages.iter().position(|p| p.id() == self.page).unwrap_or(0);
         self.pages[i].draw(&mut ui, &self.cx, area);
 
         ui.a = a;
-        if self.shown.len() > 1 && !bare && self.shown.contains(&self.page) {
-            let cy = page.y + page.h / 2.0;
-            ui.icon_button(Icon::ChevronLeft, x + 22.0, cy, 24.0, None, t("shell.previous_page"), Some(Action::Turn(-1)));
-            ui.icon_button(Icon::ChevronRight, x + pw - 22.0, cy, 24.0, None, t("shell.next_page"), Some(Action::Turn(1)));
+        if self.in_row(self.current()) {
             let names: Vec<&str> = self.shown.iter().map(|p| p.title()).collect();
             let at = self.shown.iter().position(|p| *p == self.page).unwrap_or(0);
-            ui.dots(mid, y + ph - 14.0, &names, at, |i| Action::GoTo(self.shown[i]));
+            let low = y + ph - rim.dots;
+            let wide = ui.dots(mid, low, &names, at, |i| Action::GoTo(self.shown[i]));
+            let places = match self.arrows {
+                Arrows::Sides => Some((x + 22.0, x + pw - 22.0, page.y + page.h / 2.0, 24.0)),
+                Arrows::Bottom => Some((mid - wide / 2.0 - 20.0, mid + wide / 2.0 + 20.0, low, 20.0)),
+                Arrows::Hidden => None,
+            };
+            if let Some((left, right, cy, d)) = places {
+                ui.icon_button(Icon::ChevronLeft, left, cy, d, None, t("shell.previous_page"), Some(Action::Turn(-1)));
+                ui.icon_button(Icon::ChevronRight, right, cy, d, None, t("shell.next_page"), Some(Action::Turn(1)));
+            }
         }
 
         self.hits = std::mem::take(&mut ui.hits);
@@ -2190,7 +2297,7 @@ impl Island {
             self.begin_turning(p, f, a * (1.0 - self.slide.abs()));
         }
         // it has grown or shrunk while it drew itself
-        self.dirty |= self.current().size(&self.cx) != (pw, ph);
+        self.dirty |= self.framed(self.current(), self.current().size(&self.cx)) != (pw, ph);
     }
 }
 

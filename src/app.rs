@@ -250,7 +250,7 @@ impl App {
                 return;
             }
         };
-        self.system_dark = surface.window.theme().map(|t| t == winit::window::Theme::Dark);
+        self.system_dark = platform::is_dark().or(surface.window.theme().map(|t| t == winit::window::Theme::Dark));
         self.notch = Some(surface.id());
         self.surfaces.insert(surface.id(), surface);
         self.place(el);
@@ -282,6 +282,7 @@ impl App {
         let mon = el.primary_monitor().or_else(|| el.available_monitors().next())?;
         let (mp, ms, scale) = (mon.position(), mon.size(), mon.scale_factor());
         self.island.max_w = ms.width as f32 / scale as f32 - 16.0;
+        self.island.max_h = ms.height as f32 / scale as f32 - 24.0;
         let (w, h) = self.island.window_size();
         // an even width, so that the middle stays the middle
         let w = ((w as f64 * scale / 2.0).ceil() as u32 * 2).min(ms.width);
@@ -353,7 +354,14 @@ impl App {
         }
         self.island.open_on_hover = s.open_on != "click";
         self.island.open_last_page = s.open_last_page;
+        self.island.arrows = crate::island::Arrows::named(&s.page_arrows);
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
+        // (someone who has hidden the page keeps Windows' own)
+        platform::take_win_a(s.control_win_a && self.island.has(PageId::Control), &self.tx);
+        // (not each time: someone may hold one just now)
+        if old.is_none_or(|o| o.control_tiles != s.control_tiles) {
+            self.island.set_tiles(&s.control_tiles);
+        }
         if !s.hide_in_fullscreen {
             self.island.fullscreen = false;
         }
@@ -704,7 +712,7 @@ impl App {
                 s.scale = scale_factor;
                 w.dirty = true;
             }
-            WindowEvent::ThemeChanged(t) => return self.desktop_is(t == winit::window::Theme::Dark),
+            WindowEvent::ThemeChanged(t) => return self.desktop_is(platform::is_dark().unwrap_or(t == winit::window::Theme::Dark)),
             WindowEvent::DroppedFile(path) => return self.import_calendar(&path),
             WindowEvent::Focused(false) => w.lost_keyboard(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -1023,6 +1031,7 @@ impl App {
                 let home_layout = if on { "work" } else { "daily" }.into();
                 self.change_settings(Settings { home_layout, ..self.settings.clone() });
             }
+            Some(Outcome::Tiles(control_tiles)) => self.change_settings(Settings { control_tiles, ..self.settings.clone() }),
             Some(Outcome::Silence) => self.play(None),
             Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
             Some(Outcome::OpenApp(id)) => crate::apps::open_id(&id),
@@ -1151,7 +1160,7 @@ impl App {
                 }
                 self.island.touch();
             }
-            WindowEvent::ThemeChanged(t) => self.desktop_is(t == winit::window::Theme::Dark),
+            WindowEvent::ThemeChanged(t) => self.desktop_is(platform::is_dark().unwrap_or(t == winit::window::Theme::Dark)),
             WindowEvent::Moved(p) => {
                 if let Some(n) = self.notch_mut() {
                     n.pos = (p.x as f64, p.y as f64);
@@ -1353,6 +1362,7 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(Shortcut::Capture) => self.command(Command::Capture, el),
                 None => {}
             },
+            AppEvent::ControlCenter => self.island.toggle_control(),
             AppEvent::Command(c) => self.command(c, el),
         }
     }
