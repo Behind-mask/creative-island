@@ -7,7 +7,7 @@ use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, FillRect, PAINTSTRUCT};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClientRect, IsWindowVisible, PostMessageW, ShowWindow, ShowWindowAsync, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WM_PAINT, WS_OVERLAPPEDWINDOW,
+    FindWindowExW, GetClientRect, IsWindowVisible, RemovePropW, PostMessageW, ShowWindow, ShowWindowAsync, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WM_PAINT, WS_OVERLAPPEDWINDOW,
 };
 
 use super::*;
@@ -225,6 +225,37 @@ impl Drop for Other {
         let _ = self.program.kill();
         let _ = self.program.wait();
     }
+}
+
+/// Windows takes a window of ours that covers the screen for no full-screen program: the pill and
+/// the Dock went away for it, and came back with a flash.
+#[test]
+#[ignore]
+fn a_pane_is_no_full_screen_program() {
+    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY};
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let _ = unsafe { GetMonitorInfoW(MonitorFromRect(&RECT::default(), MONITOR_DEFAULTTONEAREST), &mut info) };
+    let screen = area(info.rcMonitor);
+    let full = |p: &Pane| {
+        // (nothing is on it to see)
+        p.picture(&Canvas::new(screen.w, screen.h).unwrap(), screen, None);
+        p.show(0);
+        let t = Instant::now();
+        let mut full = false;
+        while !full && t.elapsed() < Duration::from_millis(400) {
+            full = unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_BUSY);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        p.hide();
+        std::thread::sleep(Duration::from_millis(300));
+        full
+    };
+    let p = Pane::new().unwrap();
+    assert!(!full(&p));
+    // (that says something: without its mark it is one. Not so while the screen is locked)
+    let _ = unsafe { RemovePropW(p.0, w!("NonRudeHWND")) };
+    assert!(full(&p));
 }
 
 /// Our windows of this test that are shown.

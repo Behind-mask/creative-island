@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use tiny_skia::{Pixmap, PixmapMut};
 use windows::core::{w, BOOL};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmFlush, DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmSetWindowAttribute, DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties, DWMWA_CLOAK, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWINDOWATTRIBUTE,
@@ -47,7 +47,7 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowPlacement, GetWindowThreadProcessId, IsIconic, IsWindow,
-    PeekMessageW, PostThreadMessageW, RegisterClassW, SetWindowPos, SystemParametersInfoW, UpdateLayeredWindowIndirect, ANIMATIONINFO,
+    PeekMessageW, PostThreadMessageW, RegisterClassW, SetPropW, SetWindowPos, SystemParametersInfoW, UpdateLayeredWindowIndirect, ANIMATIONINFO,
     EVENT_SYSTEM_MINIMIZESTART, HWND_TOPMOST, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, SPI_GETANIMATION, SPI_GETCLIENTAREAANIMATION,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA,
     UPDATELAYEREDWINDOWINFO, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED,
@@ -608,6 +608,8 @@ impl Pane {
             CreateWindowExW(ex, class, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, None, None)
         }.ok()?;
         set(h, DWMWA_TRANSITIONS_FORCEDISABLED, true);
+        // (it may cover the whole screen, which Windows would take for a full-screen program)
+        let _ = unsafe { SetPropW(h, w!("NonRudeHWND"), Some(HANDLE(1 as *mut _))) };
         Some(Pane(h))
     }
 
