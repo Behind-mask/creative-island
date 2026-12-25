@@ -29,8 +29,8 @@ const NECK: f32 = 0.84;
 /// A window has so long to go away, or to come back.
 const PATIENCE: Duration = Duration::from_millis(300);
 /// ... and so long to paint itself, under the picture, when it is back; then that fades.
-const PAINTS: Duration = Duration::from_millis(90);
-const FADES: Duration = Duration::from_millis(110);
+const PAINTS: Duration = Duration::from_millis(120);
+const FADES: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way {
@@ -394,9 +394,11 @@ struct Shade {
     beyond: f32,
     into: f32,
     reach: f32,
+    /// How dark it is at the edge.
+    dark: f32,
     /// The pixels beside the picture, and those between them where there is no picture.
     before: Range<i32>,
-    between: Range<i32>,
+    middle: Range<i32>,
     after: Range<i32>,
 }
 
@@ -405,7 +407,7 @@ impl Shade {
     #[inline(always)]
     fn dark(&self, d: f32) -> u32 {
         let k = (1.0 - d / self.reach).max(0.0);
-        (k * k * DARK * 255.0) as u32
+        (k * k * self.dark * 255.0) as u32
     }
 
     /// The same, so far beside one of the sides.
@@ -479,7 +481,7 @@ impl Line {
         if let Some(s) = &self.shade {
             out.each(&s.before, |u, p| under(p, s.beside(s.a.0 - u as f32 - 0.5, s.a.1)));
             let all = s.dark(s.beyond);
-            out.each(&s.between, |_, p| under(p, all));
+            out.each(&s.middle, |_, p| under(p, all));
             out.each(&s.after, |u, p| under(p, s.beside(u as f32 + 0.5 - s.b.0, s.b.1)));
         }
     }
@@ -541,7 +543,7 @@ pub fn frame(picture: PixmapRef, from: Rect, to: Rect, edge: Edge, t: f32, point
     let lines: Vec<Line> = vs.clone().map(line).collect();
     // where anything is, across
     let ends = lines.iter().flat_map(|l| {
-        let s = l.shade.iter().flat_map(|s| [&s.before, &s.between, &s.after]);
+        let s = l.shade.iter().flat_map(|s| [&s.before, &s.middle, &s.after]);
         s.chain(std::iter::once(&l.us)).filter(|r| !r.is_empty())
     });
     let us = ends.clone().map(|r| r.start).min().unwrap_or(0)..ends.map(|r| r.end).max().unwrap_or(0);
@@ -575,8 +577,9 @@ fn shade(f: &Funnel, v: f32, (more, reach, inner): (f32, f32, f32), covered: boo
     // (also a little way into the picture: its corners are round)
     let mid = (a.0 + b.0) / 2.0;
     let (before, after) = (pixels(a.0 - far(a.1), (a.0 + inner).min(mid), n), pixels((b.0 - inner).max(mid), b.0 + far(b.1), n));
-    let between = if covered { 0..0 } else { before.end..after.start.max(before.end) };
-    Some(Shade { a, b, beyond, into, reach, after: after.start.max(between.end).max(before.end)..after.end.max(before.end), before, between })
+    let middle = if covered { 0..0 } else { before.end..after.start.max(before.end) };
+    let dark = between(DARK_AT_REST, DARK, f.bend);
+    Some(Shade { a, b, beyond, into, reach, dark, after: after.start.max(middle.end).max(before.end)..after.end.max(before.end), before, middle })
 }
 
 /// The pixels from `a` to `b` that exist.
@@ -619,10 +622,13 @@ const SMALL: usize = 100_000;
 /// So many lines at a time: what they need of the picture is still at hand for the next column.
 const FEW: usize = 16;
 /// The shadow (points): how far it reaches, how much lower it is than the picture, and how dark it
-/// is at the edge. So far from its sides a picture may have round corners.
+/// is at the edge, while the window flies and in its place: there it is much like the one that
+/// Windows gives it, which goes and comes with the window. So far from its sides a picture may
+/// have round corners.
 const REACH: f32 = 26.0;
 const LOW: f32 = 5.0;
 const DARK: f32 = 0.30;
+const DARK_AT_REST: f32 = 0.18;
 const INNER: f32 = 10.0;
 
 #[cfg(test)]

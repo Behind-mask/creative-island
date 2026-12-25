@@ -19,10 +19,10 @@
 //! off, when the app quits or crashes, from the guard when it was killed, and at the next start.
 //!
 //! Put away with a click in the Dock, a window is covered with its own picture before it goes.
-//! With its own button, it is gone when we hear of it (some 2 ms later): the stage takes its place
-//! at once, but for one frame the desktop may show through. Only code inside of every program
-//! could prevent that, which we don't want. One that is brought back in another way than by the
-//! Dock just appears.
+//! With its own button, it is gone when we hear of it (some 2 ms later): its picture, or the stage
+//! while there is none yet, takes its place at once, but for one frame the desktop may show
+//! through. Only code inside of every program could prevent that, which we don't want. One that is
+//! brought back in another way than by the Dock just appears.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -227,19 +227,21 @@ impl<T> Post<T> {
     }
 }
 
-/// Start a thread that can be sent messages: `run` begins with its own number.
-fn thread<T: Send + 'static>(name: &str, run: impl FnOnce(Receiver<T>, Post<T>) + Send + 'static) -> Result<(Post<T>, JoinHandle<()>), String> {
+/// Start a thread that can be sent messages, once it has what it needs.
+fn thread<T: Send + 'static, N>(
+    name: &str, needs: impl FnOnce(Receiver<T>, Post<T>) -> Option<N> + Send + 'static, run: impl FnOnce(N) + Send + 'static,
+) -> Result<(Post<T>, JoinHandle<()>), String> {
     let (to, inbox) = channel();
     let (tell, ready) = channel();
     let own = to.clone();
     let handle = std::thread::Builder::new().name(name.into()).spawn(move || {
         let _ = unsafe { PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE) }; // (from now on it can be sent messages)
         let me = unsafe { GetCurrentThreadId() };
-        if tell.send(me).is_ok() {
-            run(inbox, Post { to: own, thread: me });
+        if let Some(n) = needs(inbox, Post { to: own, thread: me }).filter(|_| tell.send(me).is_ok()) {
+            run(n);
         }
     }).map_err(|e| e.to_string())?;
-    let thread = ready.recv().map_err(|_| "no thread for the genie effect")?;
+    let thread = ready.recv().map_err(|_| "no window for the genie effect")?;
     Ok((Post { to, thread }, handle))
 }
 
@@ -261,7 +263,7 @@ impl Genie {
 
     fn with(note: PathBuf, tell: Tell) -> Result<Genie, String> {
         let to = note.clone();
-        let (orders, worker) = thread("genie", move |inbox, me| work(inbox, me, to, tell))?;
+        let (orders, worker) = thread("genie", move |inbox, me| Worker::new(inbox, me, to, tell), work)?;
         Ok(Genie { orders, worker: Some(worker), note })
     }
 
@@ -336,8 +338,7 @@ enum Ask {
 }
 
 /// The second thread: takes pictures, one after the other.
-fn take(inbox: Receiver<Ask>, orders: Post<Order>) {
-    let Some(stage) = Pane::stage() else { return };
+fn take(inbox: Receiver<Ask>, stage: Pane, orders: Post<Order>) {
     let mut stands: Option<Thumbnail> = None;
     let mut m = MSG::default();
     while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {
@@ -420,8 +421,7 @@ impl Drop for Hook {
     }
 }
 
-fn work(inbox: Receiver<Order>, me: Post<Order>, note: PathBuf, tell: Tell) {
-    let Some(mut w) = Worker::new(inbox, me, note, tell) else { return };
+fn work(mut w: Worker) {
     super::urgent();
     let mut m = MSG::default();
     // (the hook is called while it waits here)
@@ -508,8 +508,8 @@ struct Worker {
     calm: Calm,
     /// What we have put away ourselves just now: that is no news.
     ours: Vec<(u64, Instant)>,
-    /// Those that wait for their picture, since when.
-    waiting: Vec<(Flight, Instant)>,
+    /// Those that wait for their picture.
+    waiting: Vec<Flight>,
     flying: Vec<Flying>,
     /// The one that is expected to fly next, with its first picture; the one whose picture is
     /// being taken for that; and who comes after it.
@@ -534,7 +534,7 @@ static FRAMES: std::sync::Mutex<Vec<(Instant, Duration)>> = std::sync::Mutex::ne
 impl Worker {
     fn new(inbox: Receiver<Order>, me: Post<Order>, note: PathBuf, tell: Tell) -> Option<Worker> {
         let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, None, Some(heard), 0, 0, WINEVENT_OUTOFCONTEXT) };
-        let (pictures, taker) = thread("genie pictures", move |inbox, _| take(inbox, me)).ok()?;
+        let (pictures, taker) = thread("genie pictures", |inbox, _| Some((inbox, Pane::stage()?)), move |(inbox, stage)| take(inbox, stage, me)).ok()?;
         Some(Worker {
             inbox,
             pictures,
@@ -643,31 +643,33 @@ impl Worker {
 
     /// Take its picture now, so that it can fly at once.
     fn expect(&mut self, f: Flight) {
-        if self.ready.as_ref().is_some_and(|r| r.fits(f)) || self.expected == Some(f) || self.flying.iter().any(|o| o.id == f.id) || self.icon(f).is_none() {
+        if self.ready.as_ref().is_some_and(|r| r.fits(f)) || self.expected == Some(f) {
             return;
         }
-        if self.expected.is_some() || !self.waiting.is_empty() {
+        // (nothing gets in the way of what flies; and once that has landed, it may go back)
+        if self.expected.is_some() || !self.waiting.is_empty() || !self.flying.is_empty() {
             self.next = Some(f);
-        } else if self.ask(f) {
+        } else if self.icon(f).is_some() && self.ask(f) {
             self.expected = Some(f);
         }
     }
 
     fn go(&mut self, f: Flight) {
-        let now = Instant::now();
         if let Some(o) = self.flying.iter_mut().find(|o| o.id == f.id) {
-            if let Some(way) = o.trip.turn(f.way, now) {
+            if let Some(way) = o.trip.turn(f.way, Instant::now()) {
                 // (its picture may have begun to fade)
                 o.paint(o.trip.at(), true, false);
                 self.plainly(Flight { way, ..f });
             }
             return;
         }
-        if let Some(i) = self.waiting.iter().position(|(o, _)| o.id == f.id) {
+        if let Some(i) = self.waiting.iter().position(|o| o.id == f.id) {
             // (the other way before it has even begun)
-            if self.waiting[i].0.way != f.way {
+            if self.waiting[i].way != f.way {
                 self.waiting.remove(i);
                 self.plainly(f);
+            } else {
+                self.waiting[i].gone |= f.gone;
             }
             return;
         }
@@ -679,7 +681,7 @@ impl Worker {
         }
         // (it may be on its way already)
         if self.expected.take_if(|e| (e.id, e.way) == (f.id, f.way)).is_some() || self.ask(f) {
-            self.waiting.push((f, now));
+            self.waiting.push(f);
         } else {
             self.plainly(f);
         }
@@ -690,13 +692,18 @@ impl Worker {
         self.show_picture(id, shot);
         // (whatever became of it, nothing has to stand for the window any more)
         let _ = self.pictures.send(Ask::Done);
+        self.go_on();
+    }
+
+    /// What had to wait may be made ready now.
+    fn go_on(&mut self) {
         if let Some(f) = self.next.take() {
             self.expect(f);
         }
     }
 
     fn show_picture(&mut self, id: u64, shot: Option<Shot>) {
-        let waits = self.waiting.iter().position(|(f, _)| f.id == id).map(|i| self.waiting.remove(i).0);
+        let waits = self.waiting.iter().position(|f| f.id == id).map(|i| self.waiting.remove(i));
         let expected = self.expected.take_if(|e| e.id == id);
         let Some(f) = waits.or(expected) else { return };
         let sky = self.spare.take().or_else(Pane::sky);
@@ -719,13 +726,17 @@ impl Worker {
     fn launch(&mut self, f: Flight, mut new: Flying) {
         new.trip = Trip::begin(f.way, f.gone, self.every, Instant::now());
         new.sky.show(&self.layout.over, None);
-        if f.way == Way::In && !f.gone {
+        let leaves = f.way == Way::In && !f.gone;
+        if leaves {
             self.plainly(f);
-            // (most are gone in a moment)
-            until(PROMPT, || new.away());
         }
-        if self.flying.is_empty() {
-            self.beat = Beat::new(self.every);
+        // (those that are on their way already are not to wait for this one)
+        if !self.flying.is_empty() {
+            return self.flying.push(new);
+        }
+        self.beat = Beat::new(self.every);
+        if leaves {
+            until(PROMPT, || new.away()); // (most are gone in a moment)
         }
         // (its next picture at once: the first one is on the screen soon, and that waits for nobody)
         self.step(new, self.every);
@@ -741,6 +752,9 @@ impl Worker {
         if let Some(time) = self.beat.next(started) {
             for f in std::mem::take(&mut self.flying) {
                 self.step(f, time);
+            }
+            if self.flying.is_empty() {
+                self.go_on();
             }
         }
         #[cfg(test)]
@@ -799,7 +813,7 @@ impl Worker {
                 plainly(f.id, Way::Out);
             }
         }
-        for (f, _) in std::mem::take(&mut self.waiting) {
+        for f in std::mem::take(&mut self.waiting) {
             self.plainly(f);
         }
         self.over();

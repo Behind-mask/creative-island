@@ -353,6 +353,35 @@ fn real_genie() {
     assert_eq!(place_of(handle(o.id), t.size().unwrap(), None), Some(from));
 }
 
+/// Two windows on their way at the same time, each to its icon; and many that go at once.
+#[test]
+#[ignore]
+fn real_genie_with_two() {
+    let (a, b, d) = (Other::new(), Other::new(), TestDir::new("genie-two"));
+    let f = Flown::new(d.0.join("genie.txt"));
+    let spots = [&a, &b].map(|o| o.layout().spots[0]);
+    f.g.set(Layout { spots: spots.to_vec(), ..Default::default() });
+    std::thread::sleep(Duration::from_millis(200));
+    let told = |n: usize| (0..n).map(|_| f.told.recv_timeout(Duration::from_secs(3)).unwrap()).collect::<Vec<_>>();
+    f.g.minimise(b.id);
+    std::thread::sleep(Duration::from_millis(200));
+    f.g.minimise(a.id);
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!((shown(), a.iconic(), b.iconic()), (2, true, true), "both fly");
+    // (it only says once that nothing flies any more)
+    assert_eq!(told(3), [Some((b.id, ICON)), Some((a.id, ICON)), None]);
+    println!("two at once: {}", even());
+    f.g.show(a.id);
+    f.g.show(b.id);
+    assert_eq!(told(3), [Some((a.id, ICON)), Some((b.id, ICON)), None]);
+    assert_eq!((shown(), a.iconic(), b.iconic()), (0, false, false));
+    // "show the desktop": one of them flies, and no picture stays behind
+    let _ = [&a, &b].map(|o| unsafe { ShowWindowAsync(handle(o.id), SW_SHOWMINNOACTIVE) });
+    assert!(matches!(told(2)[..], [Some(_), None]));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!((shown(), a.iconic(), b.iconic()), (0, true, true));
+}
+
 /// With its own button, and other things that happen.
 #[test]
 #[ignore]
@@ -400,6 +429,19 @@ fn real_genie_by_itself() {
     f.g.show(o.id);
     f.over(o.id);
     assert!(shown() == 0 && !o.iconic());
+    // landed, it is made ready for the way back; and what is expected in vain is forgotten
+    f.g.minimise(o.id);
+    std::thread::sleep(Duration::from_millis(100));
+    f.g.expect(o.id, Way::Out);
+    f.over(o.id);
+    std::thread::sleep(Duration::from_millis(150));
+    let t = Instant::now();
+    f.g.show(o.id);
+    while shown() == 0 && t.elapsed() < Duration::from_secs(1) {
+        std::hint::spin_loop();
+    }
+    assert!(t.elapsed() < Duration::from_millis(20), "{:?}", t.elapsed());
+    f.over(o.id);
     // one that hangs does not hold us up
     let _ = unsafe { PostMessageW(Some(handle(o.id)), WM_APP, WPARAM(0), LPARAM(0)) };
     std::thread::sleep(Duration::from_millis(50));
