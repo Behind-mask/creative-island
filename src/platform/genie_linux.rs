@@ -7,6 +7,11 @@ pub fn id(_: &winit::window::Window) -> u64 {
     0
 }
 
+/// Whether windows are animated: nobody tells us here.
+pub fn allowed() -> bool {
+    true
+}
+
 pub struct Genie;
 
 impl Genie {

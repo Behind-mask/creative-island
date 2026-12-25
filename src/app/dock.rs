@@ -175,9 +175,9 @@ fn at_buttons((x, y): (f64, f64), window: Area, scale: f64) -> bool {
     (right - BUTTONS.0 * scale..right).contains(&x) && (top..top + BUTTONS.1 * scale).contains(&y)
 }
 
-/// The window that flies to a Dock at this place, or from it: the last to set out.
-fn own(all: &[Flies], dock: Area) -> Option<u64> {
-    all.iter().rev().find(|f| dock.meets(&f.icon)).map(|f| f.id)
+/// The windows that fly to a Dock at this place, or from it: the last to set out at the end.
+fn own(all: &[Flies], dock: Area) -> Vec<u64> {
+    all.iter().filter(|f| dock.meets(&f.icon)).map(|f| f.id).collect()
 }
 
 impl Docked {
@@ -212,6 +212,8 @@ impl App {
             (d.looked, d.news) = (Some(now), true);
             self.follow_screens(el, &mut d);
             d.frugal = self.settings.dock_glass && glass::saving_power();
+            let still = !platform::genie::allowed();
+            d.all.iter_mut().for_each(|o| o.dock.set_still(still));
         }
         if d.folder != self.settings.dock_background {
             d.folder = self.settings.dock_background;
@@ -530,7 +532,7 @@ impl App {
     pub(super) fn flies(&mut self, all: Vec<Flies>) {
         let ways: Vec<(u64, Way)> = all.iter().map(|f| (f.id, f.way)).collect();
         for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
-            one.dock.flies(&ways, own(&all, one.at), Instant::now());
+            one.dock.flies(&ways, &own(&all, one.at), Instant::now());
         }
     }
 
@@ -762,9 +764,9 @@ mod tests {
         let icon = |x| Area { x, y: 1100, w: 69, h: 69 };
         let (one, two) = (Area { x: 600, y: 990, w: 720, h: 210 }, Area { x: 2520, y: 990, w: 720, h: 210 });
         let (a, b, c) = (Flies { id: 1, way: Way::In, icon: icon(700) }, Flies { id: 2, way: Way::Out, icon: icon(2600) }, Flies { id: 3, way: Way::In, icon: icon(800) });
-        assert_eq!([own(&[a], one), own(&[a], two)], [Some(1), None]);
-        assert_eq!([own(&[a, b], one), own(&[a, b], two)], [Some(1), Some(2)], "the first is not let go for the second");
-        assert_eq!([own(&[a, b, c], one), own(&[b, c], one), own(&[b], one), own(&[], two)], [Some(3), Some(3), None, None]);
+        assert_eq!([own(&[a], one), own(&[a], two)], [vec![1], vec![]]);
+        assert_eq!([own(&[a, b], one), own(&[a, b], two)], [vec![1], vec![2]], "the first is not let go for the second");
+        assert_eq!([own(&[a, b, c], one), own(&[b, c], one), own(&[b], one), own(&[], two)], [vec![1, 3], vec![3], vec![], vec![]]);
     }
 
     #[test]
