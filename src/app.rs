@@ -238,6 +238,13 @@ impl App {
     }
 
     /// Pixels in a point on the notch's screen.
+    /// How much larger than usual someone wants the notch: all of it is worked out in points, and
+    /// these are so much larger then. So everything is as sharp as before.
+    fn size(&self) -> f64 {
+        let p = self.settings.notch_size;
+        if p.is_finite() { (p / 100.0).clamp(0.7, 1.6) } else { 1.0 }
+    }
+
     fn scale(&self) -> f64 {
         self.notch().map_or(1.0, |n| n.scale)
     }
@@ -245,7 +252,7 @@ impl App {
     fn start(&mut self, el: &ActiveEventLoop) {
         self.island.fixed_window = !platform::RESIZES;
         let at = self.top_centre(el);
-        let surface = match Surface::overlay(el, "creative-island", at) {
+        let mut surface = match Surface::overlay(el, "creative-island", at) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("creative-island: could not open the window: {e}");
@@ -254,6 +261,7 @@ impl App {
             }
         };
         self.system_dark = platform::is_dark().or(surface.window.theme().map(|t| t == winit::window::Theme::Dark));
+        surface.scale *= self.size();
         self.notch = Some(surface.id());
         self.surfaces.insert(surface.id(), surface);
         self.place(el);
@@ -283,7 +291,7 @@ impl App {
     /// The window at the top centre of the main screen, as large as the island needs it now.
     fn top_centre(&mut self, el: &ActiveEventLoop) -> Option<Place> {
         let mon = el.primary_monitor().or_else(|| el.available_monitors().next())?;
-        let (mp, ms, scale) = (mon.position(), mon.size(), mon.scale_factor());
+        let (mp, ms, scale) = (mon.position(), mon.size(), mon.scale_factor() * self.size());
         self.island.max_w = ms.width as f32 / scale as f32 - 16.0;
         self.island.max_h = ms.height as f32 / scale as f32 - 24.0;
         let (w, h) = self.island.window_size();
@@ -291,6 +299,15 @@ impl App {
         let w = ((w as f64 * scale / 2.0).ceil() as u32 * 2).min(ms.width);
         let h = (h as f64 * scale).ceil() as u32;
         Some(Place { x: mp.x + (ms.width as i32 - w as i32) / 2, y: mp.y, w, h })
+    }
+
+    fn resize_notch(&mut self) {
+        let size = self.size();
+        if let Some(n) = self.notch_mut() {
+            n.scale = n.window.scale_factor() * size;
+            n.again();
+        }
+        self.text.forget();
     }
 
     /// Keep the window at the top centre of the main screen (screens come and go) and as
@@ -370,6 +387,10 @@ impl App {
             self.island.fullscreen = false;
         }
         self.island.touch();
+        if old.is_some_and(|o| o.notch_size != s.notch_size) {
+            self.resize_notch();
+        }
+        let s = &self.settings;
         if old.is_some_and(|o| o.calendars != s.calendars) {
             if let Some(c) = &self.cal_tx {
                 let _ = c.send(calendar::Ask::Links(s.calendars.clone()));
@@ -915,7 +936,7 @@ impl App {
             }
         }
         // (something of the system's is hidden: never without it)
-        if self.dock.is_some() || self.notify.is_some() {
+        if self.dock.is_some() || self.notify.is_some() || self.settings.show_keys && platform::hides_popup() {
             let _ = platform::guard::ensure();
         }
         for w in self.island.cx.keep() {
@@ -1165,8 +1186,9 @@ impl App {
                 self.island.touch();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let size = self.size();
                 if let Some(n) = self.notch_mut() {
-                    n.scale = scale_factor;
+                    n.scale = scale_factor * size;
                 }
                 self.island.touch();
             }
@@ -1427,6 +1449,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
         }
         let mut step = self.island.step(now);
+        platform::pill_tells(self.island.can_tell());
         let (areas, beside) = self.island.click_areas();
         if let Some(n) = self.notch_mut() {
             n.click_areas(&areas, beside);

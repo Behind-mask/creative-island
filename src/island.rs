@@ -977,11 +977,16 @@ impl Island {
         }
     }
 
+    /// A short notice has a place now. (An open page is not covered: someone may type there.)
+    pub fn can_tell(&self) -> bool {
+        !self.expanded || self.pinned && self.fullscreen
+    }
+
     /// Caps Lock, Num Lock or the keyboard's language has changed.
     pub fn keyboard(&mut self, k: crate::model::Keyboard) {
         use crate::model::Keyboard::*;
-        if self.expanded {
-            return; // (someone types in it: it is not to be covered)
+        if !self.can_tell() {
+            return;
         }
         let (on, label) = match k {
             Caps(on) => (on, t(if on { "keys.caps_on" } else { "keys.caps_off" }).to_string()),

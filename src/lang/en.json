@@ -473,6 +473,7 @@
   "option.show_keys": "Caps Lock and keyboard language",
   "option.show_keys_hint": "The laptop maker's own notice is hidden meanwhile",
   "pages.dots": "A dot for each page",
+  "notch_size": "Size of the notch",
   "control.edit": "Arrange the tiles",
   "control.done": "Done",
   "control.usual": "The usual tiles",

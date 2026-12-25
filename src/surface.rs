@@ -158,6 +158,11 @@ impl Surface {
         }
     }
 
+    /// Everything on it is to be painted anew: it is another size, or another scale.
+    pub fn again(&mut self) {
+        self.pixmap = None;
+    }
+
     /// It has a new place or size, which it gets when it is painted.
     pub fn is_due(&self) -> bool {
         self.due

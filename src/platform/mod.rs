@@ -27,7 +27,19 @@ mod keys;
 #[cfg(windows)]
 pub mod maker_popup;
 #[cfg(windows)]
-pub use keys::watch_keys;
+pub use keys::{pill_tells, watch_keys};
+
+/// Something of the laptop's maker is put out of sight now and then.
+#[cfg(windows)]
+pub fn hides_popup() -> bool {
+    maker_popup::there()
+}
+#[cfg(not(windows))]
+pub fn hides_popup() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn pill_tells(_on: bool) {}
 
 /// Only Windows has a Control Center of its own behind these keys.
 #[cfg(not(windows))]

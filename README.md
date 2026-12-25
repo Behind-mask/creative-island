@@ -314,6 +314,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "glances": true,
   "theme": "dark",
   "top_gap": 0.0,
+  "notch_size": 100,
   "hide_in_fullscreen": true,
   "timer_sound": true,
   "pomodoro_focus": 25,

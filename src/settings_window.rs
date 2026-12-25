@@ -36,6 +36,8 @@ const GLASSES: [f64; 9] = [100.0, 150.0, 200.0, 250.0, 300.0, 330.0, 400.0, 500.
 const BEFORE: [f64; 6] = [0.0, 5.0, 10.0, 15.0, 20.0, 30.0];
 const EVERY: [f64; 8] = [15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0];
 const DOCK_SIZES: [f64; 9] = [32.0, 36.0, 40.0, 46.0, 52.0, 58.0, 64.0, 72.0, 80.0];
+/// In percent.
+const NOTCH_SIZES: [f64; 9] = [80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0];
 const GAPS: [f64; 13] = [0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 60.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -740,6 +742,7 @@ fn appearance(rows: &mut Rows, shown: &Shown) {
     ], (s.open_on == "click") as usize);
     rows.switch("pin", None, shown.pinned, Act::Ask(Ask::TogglePin));
     let gap = s.top_gap as f64;
+    rows.number("notch_size", s.notch_size, tf("percent", &[("n", &s.notch_size.round().to_string())]), &NOTCH_SIZES, |v| Act::Set(|s| &mut s.notch_size, v));
     rows.number("top_gap", gap, tn("points", gap.round().max(0.0) as u64), &GAPS, |v| Act::TopGap(v as f32));
     rows.heading(t("idle"));
     let clock = if s.shows_clock() { Act::Change(|s| s.idle_style = "hidden".into()) } else { Act::Change(|s| s.idle_style = "clock".into()) };

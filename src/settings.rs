@@ -60,6 +60,8 @@ pub struct Settings {
     pub theme: String,
     /// Gap in points between the top of the screen and the pill. 0: it hangs from the edge.
     pub top_gap: f32,
+    /// How large the pill and its pages are, in percent.
+    pub notch_size: f64,
     /// Show the open programs at the bottom of the screen.
     pub dock: bool,
     /// Windows pour into their icon when they are put away (Windows only).
@@ -200,6 +202,7 @@ impl Default for Settings {
             glances: true,
             theme: "dark".into(),
             top_gap: 0.0,
+            notch_size: 100.0,
             dock: false,
             dock_genie: false,
             dock_glass: true,

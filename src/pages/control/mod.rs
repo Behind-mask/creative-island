@@ -92,6 +92,14 @@ fn more_in_windows(p: Panel) -> Option<list::Group> {
     }] })
 }
 
+/// The same below something that is no list. Returns the room it takes.
+fn end_line(ui: &mut Ui<Action>, place: Rect, p: Panel) -> f32 {
+    let Some(g) = more_in_windows(p) else { return 0.0 };
+    let r = Rect { y: place.y + place.h - list::ROW, h: list::ROW, ..place };
+    list::draw(ui, &mut list::Scroll::default(), r, &[g], &mut |_, _| {}, &mut |_, _| {});
+    list::ROW + GAP
+}
+
 /// Nothing to list: why, and what can be done about it.
 struct Blank {
     icon: Icon,
@@ -292,7 +300,10 @@ impl Control {
             }
             if let Some(b) = blank {
                 let from = if groups.is_empty() { 0.0 } else { rows.h + GAP };
-                let below = Rect { y: place.y + from, h: place.h - from, ..place };
+                let mut below = Rect { y: place.y + from, h: place.h - from, ..place };
+                if groups.is_empty() {
+                    below.h -= end_line(ui, place, if s.kind == Kind::Wifi { Panel::Wifi } else { Panel::Bluetooth });
+                }
                 draw_blank(ui, below, b.icon, b.title, &b.text, b.button.map(|(l, s)| (l, Action::Near(s))));
             }
         }
@@ -320,7 +331,8 @@ impl Control {
         }
         if groups.is_empty() {
             self.scroll.away();
-            draw_blank(ui, place, Icon::Speaker(0), t("control.no_output"), "", None);
+            let h = place.h - end_line(ui, place, Panel::Sound);
+            draw_blank(ui, Rect { h, ..place }, Icon::Speaker(0), t("control.no_output"), "", None);
         } else {
             list::draw(ui, &mut self.scroll, place, &groups, &mut |_, _| {}, &mut |_, _| {});
         }

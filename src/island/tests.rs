@@ -46,8 +46,11 @@ impl Run {
     }
 
     pub(super) fn draw(&mut self) -> Pixmap {
-        let mut pm = Pixmap::new(self.i.win.0 as u32, self.i.win.1 as u32).unwrap();
-        self.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut self.text), true);
+        // (letters are not quite as wide at each size: NOTCH_SCALE=0.8 cargo test every_language_fits)
+        static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        let s = *SCALE.get_or_init(|| std::env::var("NOTCH_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0));
+        let mut pm = Pixmap::new((self.i.win.0 * s) as u32, (self.i.win.1 * s) as u32).unwrap();
+        self.i.draw(&mut Painter::new(pm.as_mut(), s, &mut self.text), true);
         pm
     }
 

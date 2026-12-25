@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// The programs that show one: Lenovo's (seen on a ThinkBook with Windows 11, build 26300).
 const MAKERS: [&str; 1] = ["FnHotkeyUtility.exe"];
 /// So long its message shows, and a little more (ms).
-pub const SHOWS: u32 = 5500;
+pub const SHOWS: u32 = 4400;
 
 /// The window, once it was found.
 static FOUND: AtomicU64 = AtomicU64::new(0);
@@ -43,10 +43,14 @@ fn program(h: HWND) -> Option<String> {
     String::from_utf16_lossy(&text[..n as usize]).rsplit('\\').next().map(str::to_string)
 }
 
-unsafe extern "system" fn see(h: HWND, to: LPARAM) -> BOOL {
+fn is_it(h: HWND) -> bool {
     let mut name = [0u16; 32];
     let n = unsafe { GetClassNameW(h, &mut name) }.max(0) as usize;
-    let it = looks_like_it(&String::from_utf16_lossy(&name[..n]), ex_style(h)) && program(h).is_some_and(|p| MAKERS.iter().any(|m| m.eq_ignore_ascii_case(&p)));
+    looks_like_it(&String::from_utf16_lossy(&name[..n]), ex_style(h)) && program(h).is_some_and(|p| MAKERS.iter().any(|m| m.eq_ignore_ascii_case(&p)))
+}
+
+unsafe extern "system" fn see(h: HWND, to: LPARAM) -> BOOL {
+    let it = is_it(h);
     if it {
         unsafe { *(to.0 as *mut u64) = h.0 as u64 };
     }
@@ -56,7 +60,7 @@ unsafe extern "system" fn see(h: HWND, to: LPARAM) -> BOOL {
 /// None: this computer has none.
 fn find() -> Option<HWND> {
     let known = HWND(FOUND.load(Ordering::Relaxed) as *mut _);
-    if !known.is_invalid() && unsafe { IsWindow(Some(known)) }.as_bool() {
+    if !known.is_invalid() && unsafe { IsWindow(Some(known)) }.as_bool() && is_it(known) {
         return Some(known);
     }
     let mut found = 0u64;
@@ -79,6 +83,11 @@ fn anew(h: HWND) {
         SetWindowLongPtrW(h, GWL_EXSTYLE, (ex & !WS_EX_LAYERED.0) as isize);
         SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0) as isize);
     }
+}
+
+/// Whether this computer has one, as far as is known.
+pub fn there() -> bool {
+    FOUND.load(Ordering::Relaxed) != 0
 }
 
 /// Find it beforehand: that takes a moment.

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SNATIVELANGUAGENAME};
+use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SNATIVEDISPLAYNAME};
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardLayoutList, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_CONTROL,
@@ -36,6 +36,10 @@ const OPEN: u32 = WM_APP;
 const LOCK_DOWN: u32 = WM_APP + 1;
 const LOCK_UP: u32 = WM_APP + 2;
 const LANGUAGE: u32 = WM_APP + 3;
+const BEFORE: u32 = WM_APP + 4;
+const SAMPLE: u32 = WM_APP + 5;
+/// The pill can show a notice now. (Otherwise the maker's popup is to.)
+static TELLS: AtomicBool = AtomicBool::new(true);
 /// So long after the keys another language is in use (ms).
 const CHANGES: u32 = 150;
 /// The thread that is asked; 0: there is none.
@@ -108,17 +112,35 @@ fn lock_or_language(key: VIRTUAL_KEY, up: bool, several: bool) -> Option<u32> {
     match (key, up) {
         (VK_CAPITAL | VK_NUMLOCK, false) => Some(LOCK_DOWN),
         (VK_CAPITAL | VK_NUMLOCK, true) => Some(LOCK_UP),
-        (VK_LSHIFT | VK_RSHIFT | VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU, true) if several => Some(LANGUAGE),
+        (VK_LSHIFT | VK_RSHIFT | VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU, _) if several => Some(if up { LANGUAGE } else { BEFORE }),
         _ => None,
     }
 }
 
-/// The language of the keyboard in the program in front: its number, and its own name for itself.
-fn language() -> Option<(u16, String)> {
-    let id = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)).0 as usize as u16 };
+/// The window in front and the keyboard's layout there. None: some programs don't say.
+fn layout() -> Option<(usize, usize)> {
+    let h = unsafe { GetForegroundWindow() };
+    let thread = if h.is_invalid() { 0 } else { unsafe { GetWindowThreadProcessId(h, None) } };
+    let l = if thread == 0 { 0 } else { unsafe { GetKeyboardLayout(thread) }.0 as usize };
+    (l != 0).then_some((h.0 as usize, l))
+}
+
+/// A layout's language, by its own name and with the country: "English (United Kingdom)".
+fn language(layout: usize) -> Option<String> {
     let mut name = [0u16; 128];
-    let n = unsafe { GetLocaleInfoW(id as u32, LOCALE_SNATIVELANGUAGENAME, Some(&mut name)) };
-    (n > 1).then(|| (id, String::from_utf16_lossy(&name[..n as usize - 1])))
+    let n = unsafe { GetLocaleInfoW(layout as u16 as u32, LOCALE_SNATIVEDISPLAYNAME, Some(&mut name)) };
+    (n > 1).then(|| String::from_utf16_lossy(&name[..n as usize - 1]))
+}
+
+/// How Caps Lock and Num Lock are.
+fn locks() -> [bool; 2] {
+    [VK_CAPITAL, VK_NUMLOCK].map(|k| unsafe { GetKeyState(k.0 as i32) } & 1 != 0)
+}
+
+fn tell_language(layout: usize) {
+    if let Some(name) = language(layout) {
+        tell(AppEvent::Keyboard(Keyboard::Language(name)));
+    }
 }
 
 fn tell(e: AppEvent) {
@@ -144,7 +166,8 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
         let anew = SetTimer(None, 0, AGAIN, None);
         // (when the maker's popup may show again; when to look at the language)
         let (mut popup, mut look) = (0, 0);
-        let mut last = language().map(|l| l.0);
+        // (how it was before the keys went down, and how the locks were told last)
+        let (mut before, mut told) = (None, locks());
         maker_popup::prepare();
         let _ = ready.send(GetCurrentThreadId());
         let mut m = MSG::default();
@@ -162,23 +185,34 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
                 }
                 WM_TIMER if m.wParam.0 == look => {
                     let _ = KillTimer(None, std::mem::take(&mut look));
-                    if let Some((id, name)) = language().filter(|l| Some(l.0) != last) {
-                        last = Some(id);
-                        tell(AppEvent::Keyboard(Keyboard::Language(name)));
+                    // (another window may have another one: that is no change)
+                    let (was, now) = (before.take(), layout());
+                    if let (Some((h, a)), Some((g, b))) = (was, now) {
+                        if h == g && a != b {
+                            tell_language(b);
+                        }
                     }
                 }
                 OPEN => {
                     no_start_menu();
                     tell(AppEvent::ControlCenter);
                 }
-                LOCK_DOWN => {
+                LOCK_DOWN if TELLS.load(Ordering::Relaxed) => {
                     maker_popup::veil();
                     popup = SetTimer(None, popup, maker_popup::SHOWS, None);
                 }
+                SAMPLE => told = locks(),
+                BEFORE => before = before.or_else(layout),
                 LOCK_UP => {
-                    let key = VIRTUAL_KEY(m.wParam.0 as u16);
-                    let on = GetKeyState(key.0 as i32) & 1 != 0;
-                    tell(AppEvent::Keyboard(if key == VK_CAPITAL { Keyboard::Caps(on) } else { Keyboard::Num(on) }));
+                    // (only what has changed: some programs take these keys for something else)
+                    let now = locks();
+                    if now[0] != told[0] {
+                        tell(AppEvent::Keyboard(Keyboard::Caps(now[0])));
+                    }
+                    if now[1] != told[1] {
+                        tell(AppEvent::Keyboard(Keyboard::Num(now[1])));
+                    }
+                    told = now;
                 }
                 LANGUAGE => look = SetTimer(None, look, CHANGES, None),
                 _ => {}
@@ -190,14 +224,22 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
     }
 }
 
+/// Whether the pill can show a notice now.
+pub fn pill_tells(on: bool) {
+    TELLS.store(on, Ordering::Relaxed);
+}
+
 /// From now on Win+A is ours (`AppEvent::ControlCenter`), or Windows' again; and `AppEvent::Keyboard`
 /// tells of Caps Lock, Num Lock and the language, or not.
 pub fn watch_keys(win_a: bool, locks: bool, tx: &Tx) {
     let _ = TX.set(Mutex::new(tx.clone()));
     WIN_A.store(win_a, Ordering::Relaxed);
     SEVERAL.store(unsafe { GetKeyboardLayoutList(None) } > 1, Ordering::Relaxed);
-    if LOCKS.swap(locks, Ordering::Relaxed) && !locks {
-        maker_popup::give_back();
+    match (LOCKS.swap(locks, Ordering::Relaxed), locks, THREAD.load(Ordering::Relaxed)) {
+        (true, false, _) => maker_popup::give_back(),
+        // (they may have changed while nobody listened)
+        (false, true, id) if id != 0 => _ = unsafe { PostThreadMessageW(id, SAMPLE, WPARAM(0), LPARAM(0)) },
+        _ => {}
     }
     match (win_a || locks, THREAD.load(Ordering::Relaxed)) {
         (true, 0) => {
@@ -224,6 +266,8 @@ fn takes_only_what_is_ours() {
     assert_eq!(take(true, false, true, false), Take::Open);
     assert_eq!([take(true, false, true, true), take(true, false, false, true), take(true, true, false, true)], [Take::Yes, Take::Yes, Take::Yes]);
     assert_eq!([lock_or_language(VK_CAPITAL, false, false), lock_or_language(VK_NUMLOCK, true, false)], [Some(LOCK_DOWN), Some(LOCK_UP)]);
-    assert_eq!([lock_or_language(VK_LSHIFT, true, true), lock_or_language(VK_LSHIFT, true, false), lock_or_language(VK_LSHIFT, false, true), lock_or_language(VK_A, true, true)], [Some(LANGUAGE), None, None, None]);
+    assert_eq!([lock_or_language(VK_LSHIFT, true, true), lock_or_language(VK_LSHIFT, true, false), lock_or_language(VK_LSHIFT, false, true), lock_or_language(VK_A, true, true)], [Some(LANGUAGE), None, Some(BEFORE), None]);
+    assert_eq!([language(0x0409_0409), language(0x0809_0809)].map(|l| l.unwrap().contains('(')), [true, true], "with the country");
+    assert_ne!(language(0x0409_0409), language(0x0809_0809));
     assert_eq!([take(true, true, true, false), take(false, false, true, false), take(false, true, true, true)], [Take::No, Take::No, Take::No]);
 }
