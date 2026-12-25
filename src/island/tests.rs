@@ -2623,6 +2623,8 @@ fn every_list_fits(r: &mut Run, lang: &str) {
     let fits = |r: &mut Run, what: &str| {
         r.i.touch();
         r.ms(50);
+        let screens: Vec<String> = r.i.cx.control.state.screens.iter().map(|s| s.name.clone()).collect();
+        r.text.cut.retain(|s| !screens.contains(s)); // (not ours to shorten)
         assert!(r.text.cut.is_empty(), "{lang} {what}: {:?}", r.text.cut);
     };
     r.i.cx.control.state.radios.bluetooth = Some(true);
@@ -2660,7 +2662,6 @@ fn every_list_fits(r: &mut Run, lang: &str) {
         r.i.cx.control.state.screens = (0..n).map(|i| crate::control::Screen { id: i, ..two[(i as usize).min(1)].clone() }).collect();
         r.i.touch();
         r.ms(50);
-        r.text.cut.retain(|s| *s != two[1].name); // (not ours to shorten)
         fits(r, &format!("{n} screens"));
     }
     r.i.cx.control.state.screens = two;
