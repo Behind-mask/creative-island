@@ -111,11 +111,13 @@ struct Places {
     record: (f32, f32),
 }
 
-fn places(vinyl: bool, area: Rect) -> Places {
-    let left = area.x + if vinyl { RECORD } else { COVER + 24.0 };
-    // 16 from the notch's left and top edges, which are 44 from the page's own
-    let c = 16.0 - 44.0 + RECORD / 2.0;
-    Places { left, top: area.y + (area.h - COVER) / 2.0, record: (area.x + c, area.y + c) }
+fn places(cx: &Cx, area: Rect) -> Places {
+    let left = area.x + if cx.vinyl { RECORD } else { COVER + 24.0 };
+    // 16 from the notch's left and top edges, the top one 44 from the page's own; nearer where there
+    // is less room at the side: the title is to have some air, too
+    let side = if cx.side < 40.0 { 13.0 } else { 16.0 };
+    let half = RECORD / 2.0;
+    Places { left, top: area.y + (area.h - COVER) / 2.0, record: (area.x + side - cx.side + half, area.y + 16.0 - 44.0 + half) }
 }
 
 /// The cassette, and what is at its right: the texts and, perhaps, the words.
@@ -249,7 +251,7 @@ impl Page for Music {
             return self.draw_cassette(ui, cx, m, area);
         }
         let (text, dim) = (ui.theme.text, ui.theme.dim);
-        let at = places(cx.vinyl, area);
+        let at = places(cx, area);
         let top = at.top;
         match &m.art {
             _ if cx.vinyl => self.draw_record(ui, m, cx.now, at.record),
@@ -325,7 +327,7 @@ impl Page for Music {
             return [Some(more(cassette::window(p.tape), 1.0)), times.then_some(row), p.words.filter(|_| words)].into_iter().flatten().collect();
         }
         // the row with the times and the wave, and the record
-        let at = places(cx.vinyl, area);
+        let at = places(cx, area);
         let mut parts = vec![Rect::new(at.left - 2.0, at.top + 61.0, area.x + area.w - at.left + 4.0, 20.0)];
         if cx.vinyl {
             let half = RECORD / 2.0 + 1.0;

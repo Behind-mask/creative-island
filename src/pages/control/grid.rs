@@ -754,27 +754,28 @@ fn draw_plain(ui: &mut Ui<Action>, l: &Look, r: Rect, k: f32, f: &Face, t: f32, 
         let tall = l.size.1 > 1;
         let x = if tall { r.x + 16.0 } else { sign.x + s + 11.0 };
         let [gx, _, gs] = sign_place(l.tile, l.size, g.w, g.h);
-        let w = g.w - if tall { 16.0 } else { gx + gs + 11.0 } - if split && !tall { 22.0 } else { 10.0 };
+        let w = g.w - if tall { 16.0 } else { gx + gs + 11.0 } - 12.0;
+        // (the arrow is on the line of the name; what it is connected to has the other for itself)
+        let first = if split && !tall { w - 16.0 } else { w };
         let (cy, size) = if tall { (r.y + r.h - 38.0, 11.5) } else { (r.y + r.h / 2.0 - if f.sub.is_empty() { 0.0 } else { 8.5 }, 9.5) };
-        let one = ui.p.text_width(&f.name, 8.0, true) <= w - 1.0;
+        let one = ui.p.text_width(&f.name, 8.0, true) <= first - 1.0;
         if one || tall {
-            ui.name(&f.name, x, cy, size, fg, w);
+            ui.name(&f.name, x, cy, size, fg, first);
             if !f.sub.is_empty() {
-                // (it is below the arrow, and may go on there)
-                let w = if split && !tall { w + 14.0 } else { w };
-                let small = ui.fitting(&f.sub, 8.5, false, w);
+                let small = ui.readable(&f.sub, 8.5, false, w);
                 ui.label(&f.sub, x, cy + if tall { 20.0 } else { 17.0 }, small, false, dim, Some(w), Align::Left);
             }
         } else {
             // (a long name takes both lines: whether it is on is to be seen anyway)
-            let lines = ui.p.wrapped(&f.name, w, 2, 8.5);
+            let lines = ui.p.wrapped(&f.name, first, 2, 8.5);
             let from = r.y + r.h / 2.0 - 7.0 * (lines.len() as f32 - 1.0);
             for (i, line) in lines.iter().enumerate() {
-                ui.name(line, x, from + 14.0 * i as f32, 8.5, fg, w);
+                ui.name(line, x, from + 14.0 * i as f32, 8.5, fg, first);
             }
         }
         if split {
-            ui.p.icon(Icon::ChevronRight, r.x + r.w - 20.0, if tall { r.y + 24.0 } else { r.y + r.h / 2.0 - 6.0 }, 12.0, dim, ui.a);
+            let y = if tall { r.y + 31.0 } else if one { cy } else { r.y + r.h / 2.0 };
+            ui.p.icon(Icon::ChevronRight, r.x + r.w - 23.0, y - 5.5, 11.0, dim, ui.a);
         }
     }
     ui.a = was;
@@ -816,7 +817,7 @@ fn draw_level(ui: &mut Ui<Action>, l: &Look, r: Rect, v: &super::Level, live: bo
                 ui.p.icon(Icon::ChevronRight, x + w + 2.0, r.y + 20.0 - arrow / 2.0, arrow, fg, ui.a);
             }
             if v.named {
-                let size = ui.fitting(&v.name, 7.5, false, g.w - 10.0);
+                let size = ui.readable(&v.name, 7.5, false, g.w - 10.0);
                 // (a monitor's own name may be cut off: it is not ours to shorten)
                 ui.label(&v.name, cx, r.y + 36.0, size, false, fg, Some(g.w - 10.0), Align::Center);
             }
@@ -828,7 +829,7 @@ fn draw_level(ui: &mut Ui<Action>, l: &Look, r: Rect, v: &super::Level, live: bo
             }
             let x = r.x + sx + s + 10.0;
             if v.named && l.size.0 > 2 {
-                ui.label(&v.name, x, cy, 9.0, false, fg, Some((g.w - 14.0 - arrow - w - 20.0 - sx - s).max(10.0)), Align::Left);
+                ui.label(&v.name, x, cy, 9.0, false, fg, Some((g.w - 14.0 - arrow - w - 26.0 - sx - s).max(10.0)), Align::Left);
             }
         }
         ui.a = was;
@@ -886,7 +887,7 @@ fn draw_media(ui: &mut Ui<Action>, cx: &Cx, l: &Look, r: Rect, t: f32, live: boo
         None => (crate::i18n::t("music.none"), ""),
     };
     let (buttons, wide) = (104.0, l.goal.w);
-    let (x, cy, w) = if tall { (r.x + 14.0, r.y + 66.0, wide - 28.0) } else { (ax + d + 11.0, r.y + r.h / 2.0 - if sub.is_empty() { 0.0 } else { 8.5 }, wide - d - 34.0 - buttons) };
+    let (x, cy, w) = if tall { (r.x + 14.0, r.y + 66.0, wide - 28.0) } else { (ax + d + 11.0, r.y + r.h / 2.0 - if sub.is_empty() { 0.0 } else { 8.5 }, wide - d - 44.0 - buttons) };
     let size = ui.fitting(title, 9.5, true, w).max(8.0);
     let colour = if m.is_some() { th.text } else { th.dim };
     if m.is_none() && ui.p.text_width(title, size, true) > w {
@@ -898,7 +899,7 @@ fn draw_media(ui: &mut Ui<Action>, cx: &Cx, l: &Look, r: Rect, t: f32, live: boo
     }
     // (the artist stands beside the cover where there is room)
     if !sub.is_empty() {
-        let (x, cy, w) = if tall { (ax + d + 9.0, ay + d / 2.0, wide - d - 34.0) } else { (x, cy + 17.0, w) };
+        let (x, cy, w) = if tall { (ax + d + 9.0, ay + d / 2.0, wide - d - 37.0) } else { (x, cy + 17.0, w) };
         ui.label(sub, x, cy, 8.5, false, th.dim, Some(w), Align::Left);
     }
     let (mid, by) = if tall { (r.x + r.w / 2.0, r.y + r.h - 24.0) } else { (r.x + r.w - 10.0 - buttons / 2.0, r.y + r.h / 2.0) };

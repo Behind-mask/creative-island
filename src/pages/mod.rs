@@ -316,6 +316,8 @@ pub struct Cx {
     pub press: Option<(f32, f32)>,
     /// A program fills the screen.
     pub full: bool,
+    /// How far a page is from the notch's left and right edge.
+    pub side: f32,
 }
 
 impl Cx {
@@ -324,7 +326,7 @@ impl Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
             remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
-            transfer: None, dropping: false, listening: false, tiles: control::tiles(&[]), press: None, full: false,
+            transfer: None, dropping: false, listening: false, tiles: control::tiles(&[]), press: None, full: false, side: 44.0,
         }
     }
 

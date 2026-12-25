@@ -574,7 +574,7 @@ fn tiles_never_lie_on_each_other() {
 fn page_arrows_go_where_one_wants_them() {
     let mut r = Run::new(Island::new());
     control_open(&mut r);
-    let (x, _, w, h, _) = r.i.pill_rect();
+    let (x, _, w, ..) = r.i.pill_rect();
     let dots = |r: &Run| r.i.hits.iter().filter(|h| h.rect.h == 5.0).map(|h| h.rect).collect::<Vec<_>>();
     assert!(hit(&r, "Next page").x > x + w - 40.0 && hit(&r, "Previous page").x < x + 40.0);
     for arrows in [Arrows::Bottom, Arrows::Hidden] {
@@ -589,6 +589,7 @@ fn page_arrows_go_where_one_wants_them() {
         }
         let (a, b) = (hit(&r, "Previous page"), hit(&r, "Next page"));
         let (first, last) = (all[0], all[all.len() - 1]);
+        let h = r.i.pill_rect().3;
         assert!(a.x + a.w < first.x - 4.0 && b.x > last.x + last.w + 4.0 && a.y > h - 30.0 && a.y + a.h <= h, "{a:?} {first:?}");
         let page = r.i.page();
         r.press("Next page");
@@ -603,6 +604,72 @@ fn page_arrows_go_where_one_wants_them() {
     r.point(0.0, 20.0);
     r.i.roll(1.0, r.t);
     assert_ne!(r.i.page(), page);
+}
+
+/// In all three ways each page has the same room for itself, begins below its name, and nothing is
+/// closer to anything else than it should be.
+#[test]
+fn every_page_has_its_room_with_each_kind_of_arrows() {
+    let mut r = Run::new(Island::new());
+    r.i.set_media(Some(media(true)));
+    cities(&mut r);
+    control_open(&mut r);
+    sound(&mut r);
+    for p in r.i.shown.clone() {
+        r.i.arrows = Arrows::Sides;
+        r.i.go(p);
+        r.ms(700);
+        let area = |r: &Run| {
+            let (x, y, w, h, _) = r.i.pill_rect();
+            (page_area(r.i.current(), r.i.rim(r.i.current()), x, y, w, h), (x, y, w, h))
+        };
+        let usual = area(&r).0;
+        for arrows in [Arrows::Sides, Arrows::Bottom, Arrows::Hidden] {
+            r.i.arrows = arrows;
+            r.i.touch();
+            r.ms(700);
+            let (a, (x, _, w, h)) = area(&r);
+            assert!((a.w - usual.w).abs() < 0.1 && (a.h - usual.h).abs() < 0.1, "{p:?} {arrows:?}: {a:?} {usual:?}");
+            let side = if arrows == Arrows::Sides { 44.0 } else { 30.0 };
+            assert!((a.x - x - side).abs() < 0.1 && (x + w - a.x - a.w - side).abs() < 0.1, "{p:?} {arrows:?}");
+            // the row below: as much air above as below it, or nearly, and never less than 8
+            let row: Vec<Rect> = r.i.hits.iter().filter(|h| h.rect.h == 5.0 || arrows == Arrows::Bottom && h.label.ends_with(" page")).map(|h| h.rect).collect();
+            let (top, low) = row.iter().fold((f32::MAX, 0.0f32), |(t, l), r| (t.min(r.y), l.max(r.y + r.h)));
+            let (above, below) = (top - a.y - a.h, h - low);
+            assert!(above >= 8.0 && below >= 8.0 && (above - below).abs() < 3.0, "{p:?} {arrows:?}: {above} above, {below} below");
+            assert!(w <= r.i.win.0 && h <= r.i.win.1);
+        }
+    }
+}
+
+/// All pages in all three ways: UI_GALLERY=/some/folder cargo test arrows_gallery -- --ignored
+#[test]
+#[ignore]
+fn arrows_gallery() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let mut r = Run::new(Island::new());
+    r.i.set_media(Some(media(true)));
+    r.i.cx.battery = Some((0.84, false));
+    cities(&mut r);
+    control_open(&mut r);
+    sound(&mut r);
+    for pages in [[PageId::Control, PageId::Home], [PageId::Music, PageId::Calendar], [PageId::Focus, PageId::Weather], [PageId::Tasks, PageId::Water]] {
+        let mut all = Pixmap::new(1020 * 3, 900).unwrap();
+        all.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
+        for (i, p) in pages.into_iter().enumerate() {
+            r.i.go(p);
+            for (j, arrows) in [Arrows::Sides, Arrows::Bottom, Arrows::Hidden].into_iter().enumerate() {
+                r.i.arrows = arrows;
+                r.i.touch();
+                r.frames(900);
+                let pm = r.draw();
+                let (x, _, w, _, _) = r.i.pill_rect();
+                let at = j as i32 * 1020 + ((1020.0 - w) / 2.0 - x) as i32;
+                all.draw_pixmap(at, i as i32 * 450, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            }
+        }
+        image::save_buffer(dir.join(format!("arrows-{}.png", pages[0].key())), all.data(), all.width(), all.height(), image::ColorType::Rgba8).unwrap();
+    }
 }
 
 /// Edit mode opens like a drawer: the tiles stay in sight, and never fade.
@@ -662,6 +729,41 @@ fn a_tile_plays_when_it_is_switched() {
     }
     assert!(parts > 25 && whole < 6, "{parts} {whole}");
     assert_eq!(r.i.current().frame_every(&r.i.cx), None);
+}
+
+/// However long the names are that others give: they never reach the arrow or the buttons.
+#[test]
+fn long_names_keep_away_from_the_arrow() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    r.frames(300);
+    let arrow = |r: &mut Run, tile: &str| {
+        let t = hit(r, tile);
+        let pm = r.draw();
+        // (what is dark on the lit tile, at the arrow and just left of it)
+        let ink = |x0: f32, x1: f32, y0: f32, y1: f32| {
+            let mut n = 0;
+            for y in y0 as u32..y1 as u32 {
+                for x in x0 as u32..x1 as u32 {
+                    n += (pm.pixel(x, y).unwrap().red() < 150) as u32;
+                }
+            }
+            n
+        };
+        let mid = t.y + t.h / 2.0;
+        (ink(t.x + t.w - 24.0, t.x + t.w - 11.0, mid - 16.0, mid), ink(t.x + t.w - 32.0, t.x + t.w - 25.0, mid - 16.0, mid), ink(t.x + t.w - 11.0, t.x + t.w - 2.0, mid - 20.0, mid + 20.0))
+    };
+    for name in ["Home", "Grandmother's Upstairs Network 5G Extended", "WWWWWWWWWWWWWWWWWWWWWWWWWWWW"] {
+        r.i.cx.control.state.network = Some(name.into());
+        r.i.cx.control.state.devices = vec![name.into()];
+        r.i.touch();
+        r.frames(200);
+        for tile in ["Wi-Fi: show all", "Bluetooth: show all"] {
+            let (there, before, after) = arrow(&mut r, tile);
+            assert!(there > 5, "{tile}: the arrow is there");
+            assert_eq!((before, after), (0, 0), "{tile} with {name}: nothing is close to it, or to the edge");
+        }
+    }
 }
 
 /// Win+A.
@@ -2216,7 +2318,25 @@ fn control_gallery() {
         click(&mut r, i18n::t("control.done"));
         r.frames(900);
         save(&mut r, "large");
+        // names that are not ours, and have no end
+        let state = r.i.cx.control.state.clone();
+        let long = "Grandmother's Upstairs Network 5G Extended";
+        r.i.cx.control.state.network = Some(long.into());
+        r.i.cx.control.state.devices = vec!["Alexandra's Noise Cancelling Headphones".into()];
+        r.i.cx.control.state.screens[0].name = "UltraWide Studio Display 34".into();
+        r.i.cx.control.state.screens[0].built_in = false;
+        r.i.set_media(Some(MediaInfo { title: "An Evening by the Sea, Remastered (Live at the Old Town Hall)".into(), artist: "The Long Named Orchestra of the North".into(), art: None, ..media(true) }));
+        for (name, tiles) in [
+            ("long", ["wifi 2x1", "bluetooth 2x1", "media 4x1", "brightness 4x1", "volume 2x1", "airplane 2x1", "captions 2x1", "nearby_sharing 2x1", "microphone 2x1"]),
+            ("long-tall", ["wifi 2x2", "bluetooth 2x2", "media 2x2", "brightness 1x2", "volume 1x2", "brightness2 1x2", "", "", ""]),
+        ] {
+            r.i.cx.tiles = crate::pages::control::tiles(&tiles.map(String::from));
+            r.i.touch();
+            r.frames(700);
+            save(&mut r, name);
+        }
         (r.i.cx.tiles, r.i.cx.media) = (keep, None);
+        r.i.cx.control.state = state;
         r.i.act(Action::Near(pages::control::Step::Tiles(pages::control::Tiles::Usual)));
         r.frames(600);
         let two = r.i.cx.control.state.screens.clone();

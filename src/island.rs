@@ -51,6 +51,7 @@ const RADIUS: f32 = 40.0; // of the opened notch
 const SIDE: f32 = 44.0; // left and right of a page: the arrows
 const HEADER: f32 = 44.0;
 const FOOTER: f32 = 26.0; // the dots
+const DOTS: f32 = 14.0; // their middle, from the lower edge
 const HUD: Duration = Duration::from_millis(1600);
 const BATTERY: Duration = Duration::from_millis(3000);
 const BATTERY_LOW: Duration = Duration::from_secs(8);
@@ -289,12 +290,29 @@ fn spring(at: f32, speed: f32, to: f32, dt: f32) -> (f32, f32) {
     crate::ui::spring(at, speed, to, 24.0, dt)
 }
 
+/// The room around a page: left and right of it, and below; and the middle of the dots in that.
+#[derive(Clone, Copy)]
+struct Rim {
+    side: f32,
+    foot: f32,
+    dots: f32,
+}
+
+impl Rim {
+    /// Pages say how large they are with this one.
+    const USUAL: Rim = Rim { side: SIDE, foot: FOOTER, dots: DOTS };
+    /// Without arrows at the sides a page begins below its name; beside the dots they need more
+    /// room than those.
+    const BELOW: Rim = Rim { side: 30.0, foot: 38.0, dots: 19.0 };
+    const BARE: Rim = Rim { side: 30.0, ..Rim::USUAL };
+}
+
 /// Where a page draws, in a notch of (w, h) at (x, y).
-fn page_area(page: &dyn Page, x: f32, y: f32, w: f32, h: f32) -> Rect {
+fn page_area(page: &dyn Page, rim: Rim, x: f32, y: f32, w: f32, h: f32) -> Rect {
     if page.bare() {
         return Rect::new(x + 24.0, y + 12.0, w - 48.0, h - 24.0);
     }
-    Rect::new(x + SIDE, y + HEADER, w - 2.0 * SIDE, h - HEADER - FOOTER)
+    Rect::new(x + rim.side, y + HEADER, w - 2.0 * rim.side, h - HEADER - rim.foot)
 }
 
 fn union(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
@@ -423,7 +441,7 @@ impl Island {
     /// letters have to be made.
     pub fn warm_up(&mut self, scale: f32, text: &mut TextEngine) {
         let (page, win) = (self.page, self.win);
-        self.win = self.pages.iter().map(|p| self.scaled(p.largest(&self.cx))).fold((1.0, 1.0), |a, (w, h, _)| (w.max(a.0), h.max(a.1)));
+        self.win = self.pages.iter().map(|p| self.scaled(self.framed(p.as_ref(), p.largest(&self.cx)))).fold((1.0, 1.0), |a, (w, h, _)| (w.max(a.0), h.max(a.1)));
         let size = |v: f32| (v * scale).ceil() as u32;
         if let Some(mut pm) = Pixmap::new(size(self.win.0), size(self.win.1)) {
             for p in self.shown.clone() {
@@ -460,7 +478,26 @@ impl Island {
 
     /// A page's size on this screen, and how much it is scaled down for that.
     fn fitted(&self, page: &dyn Page) -> (f32, f32, f32) {
-        self.scaled(page.size(&self.cx))
+        self.scaled(self.framed(page, page.size(&self.cx)))
+    }
+
+    /// Whether it is one of several, with dots below it.
+    fn in_row(&self, page: &dyn Page) -> bool {
+        self.shown.len() > 1 && !page.bare() && self.shown.contains(&page.id())
+    }
+
+    fn rim(&self, page: &dyn Page) -> Rim {
+        match self.arrows {
+            Arrows::Bottom if self.in_row(page) => Rim::BELOW,
+            Arrows::Hidden if self.in_row(page) => Rim::BARE,
+            _ => Rim::USUAL,
+        }
+    }
+
+    /// The size of the notch for a page of this size: what the page has for itself stays the same.
+    fn framed(&self, page: &dyn Page, (w, h): (f32, f32)) -> (f32, f32) {
+        let rim = self.rim(page);
+        (w - 2.0 * (SIDE - rim.side), h - FOOTER + rim.foot)
     }
 
     fn scaled(&self, (w, h): (f32, f32)) -> (f32, f32, f32) {
@@ -477,7 +514,7 @@ impl Island {
         }
         // (the open page may grow at any moment)
         let size = |p: &dyn Page| if self.fixed_window || p.id() == self.page { p.largest(&self.cx) } else { p.size(&self.cx) };
-        self.pages.iter().map(|p| self.scaled(size(p.as_ref()))).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
+        self.pages.iter().map(|p| self.scaled(self.framed(p.as_ref(), size(p.as_ref())))).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
     }
 
     /// Open it, on the page that fits what the pill shows.
@@ -1195,6 +1232,7 @@ impl Island {
         }
         self.summoned &= self.expanded && !self.inside;
         self.cx.full = self.fullscreen;
+        self.cx.side = self.rim(self.current()).side;
         let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.cx.dropping || self.wants_keyboard() || (self.expanded && self.current().holds(&self.cx));
         if self.expanded && (stays || self.mode != Some(Mode::Open)) {
             self.leave_since = None; // or a level or message is in its place: wait for it to end
@@ -1806,8 +1844,8 @@ impl Island {
         }
         let (x, y, w, _, _) = self.pill_rect();
         let (_, _, f) = self.fitted(self.current());
-        let (pw, ph) = self.current().size(&self.cx);
-        let area = page_area(self.current(), (x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
+        let (pw, ph) = self.framed(self.current(), self.current().size(&self.cx));
+        let area = page_area(self.current(), self.rim(self.current()), (x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
         let rects = self.current().moving_parts(&self.cx, area);
         // (one that began or ended needs the page around it, too)
         if self.current().spinners(&self.cx).len() != self.under.len() {
@@ -2182,20 +2220,20 @@ impl Island {
         let (_, _, f) = self.fitted(self.current());
         // on a small screen everything is drawn smaller, in the page's own measures
         p.scale *= f;
-        let (pw, ph) = self.current().size(&self.cx);
+        let (pw, ph) = self.framed(self.current(), self.current().size(&self.cx));
         // (while it still grows, the page is already where it will be)
         let (x, y) = ((x + w / 2.0) / f - pw / 2.0, y / f);
         let theme = self.theme;
         let mut ui = Ui::new(p, &theme, a, self.pointer.map(|(x, y)| (x / f, y / f)));
 
-        let bare = self.current().bare();
+        let (bare, rim) = (self.current().bare(), self.rim(self.current()));
         let cy = y + 24.0;
         let mid = x + pw / 2.0;
         if !bare {
         let date = day(self.cx.time);
         // the date's left end
         let left = match self.current().header_from(&self.cx) {
-            Some(from) => x + from + if self.cx.battery.is_some() { 28.0 } else { 0.0 },
+            Some(from) => x + from - SIDE + rim.side + if self.cx.battery.is_some() { 28.0 } else { 0.0 },
             None => {
                 ui.label(self.page.title(), x + 30.0, cy, 10.5, true, theme.text, None, Align::Left);
                 mid - 20.0 - ui.p.text_width(&date, 10.5, false) / 2.0
@@ -2221,17 +2259,17 @@ impl Island {
         }
         }
 
-        let page = page_area(self.current(), x, y, pw, ph);
+        let page = page_area(self.current(), rim, x, y, pw, ph);
         ui.a = a * (1.0 - self.slide.abs());
         let area = Rect { x: page.x + 24.0 * self.slide, ..page };
         let i = self.pages.iter().position(|p| p.id() == self.page).unwrap_or(0);
         self.pages[i].draw(&mut ui, &self.cx, area);
 
         ui.a = a;
-        if self.shown.len() > 1 && !bare && self.shown.contains(&self.page) {
+        if self.in_row(self.current()) {
             let names: Vec<&str> = self.shown.iter().map(|p| p.title()).collect();
             let at = self.shown.iter().position(|p| *p == self.page).unwrap_or(0);
-            let low = y + ph - 14.0;
+            let low = y + ph - rim.dots;
             let wide = ui.dots(mid, low, &names, at, |i| Action::GoTo(self.shown[i]));
             let places = match self.arrows {
                 Arrows::Sides => Some((x + 22.0, x + pw - 22.0, page.y + page.h / 2.0, 24.0)),
@@ -2254,7 +2292,7 @@ impl Island {
             self.begin_turning(p, f, a * (1.0 - self.slide.abs()));
         }
         // it has grown or shrunk while it drew itself
-        self.dirty |= self.current().size(&self.cx) != (pw, ph);
+        self.dirty |= self.framed(self.current(), self.current().size(&self.cx)) != (pw, ph);
     }
 }
 

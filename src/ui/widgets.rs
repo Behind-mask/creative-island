@@ -25,6 +25,13 @@ impl<A> Ui<'_, '_, A> {
         (size * (w - 1.0) / self.p.text_width(s, size, bold).max(1.0)).clamp(size.min(6.5), size)
     }
 
+    /// The same for a name that is not ours: where even the smallest letters don't help, it is cut
+    /// off at a size one can read.
+    pub fn readable(&mut self, s: &str, size: f32, bold: bool, w: f32) -> f32 {
+        let small = self.fitting(s, size, bold, w);
+        if self.p.text_width(s, small, bold) > w { size.min(8.0) } else { small }
+    }
+
     /// Bold text from `x` on, a little smaller where it would not fit.
     #[allow(clippy::too_many_arguments)]
     pub fn name(&mut self, s: &str, x: f32, cy: f32, size: f32, rgb: Rgb, w: f32) -> f32 {
