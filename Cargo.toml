@@ -29,7 +29,7 @@ getrandom = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
-x11rb = { version = "0.13", features = ["shape", "xfixes"] }
+x11rb = { version = "0.13", features = ["composite", "damage", "render", "shape", "xfixes"] }
 libc = "0.2"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 

@@ -11,7 +11,7 @@ use winit::window::WindowId;
 
 use super::App;
 use crate::dock::layout::{Edge, ICON};
-use crate::dock::{members, Act, Dock, Hide, Target};
+use crate::dock::{members, Act, Dock, Hide, Step, Target};
 use crate::genie::{Flies, Layout, Spot, Way};
 use crate::glass::{self, Behind};
 use crate::jumps::Jump;
@@ -31,6 +31,9 @@ const EDGE: f64 = 3.0;
 const CLOSE: f64 = 160.0;
 /// How often to look where files are that are held over it.
 const HELD: Duration = Duration::from_millis(16);
+/// On Linux: the least time from one picture of a Dock to the next. There the X server answers each of
+/// them, and that wakes the app: without a limit it would draw again at once for as long as it moves.
+const FRAME: Duration = Duration::from_millis(16);
 /// Screens come and go.
 const SCREENS: Duration = Duration::from_secs(1);
 /// What is expected is said again when the pointer still moves there after so long.
@@ -109,6 +112,8 @@ struct Docked {
     /// What the genie was told to expect, and when; the pointer has moved since.
     expected: Option<(Do, Instant)>,
     stirs: bool,
+    /// When it last had something new to draw.
+    drawn: Option<Instant>,
 }
 
 /// All programs that are pinned, those in groups too.
@@ -167,6 +172,11 @@ fn from_edge((x, y): (f64, f64), room: Area, edge: Edge, along: (i32, i32)) -> O
         Edge::Right => (y, (room.x + room.w) as f64 - x),
     };
     (a >= along.0 as f64 && a < along.1 as f64 && far > 0.0).then_some(far)
+}
+
+/// When the next picture is due, if it is too early for one.
+fn too_early(drawn: Option<Instant>, now: Instant) -> Option<Instant> {
+    drawn.map(|t| t + FRAME).filter(|t| now < *t)
 }
 
 /// Whether a point is where a window has its own buttons, with `scale` pixels in a point.
@@ -365,7 +375,7 @@ impl App {
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false });
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false, drawn: None });
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
@@ -464,7 +474,14 @@ impl App {
                 d.tinted = Some(dark);
             }
         }
-        let step = d.dock.step(now);
+        // (on Windows the app waits for the screen instead)
+        let step = match too_early(d.drawn, now).filter(|_| cfg!(unix)) {
+            Some(due) => Step { redraw: false, visible: self.surfaces.get(&d.id)?.shown, wake: Some(due) },
+            None => d.dock.step(now),
+        };
+        if step.redraw {
+            d.drawn = Some(now);
+        }
         let ask = d.dock.untitled();
         if !ask.is_empty() {
             d.dock.set_titles(&ask.into_iter().map(|id| (id, shell::title(id))).collect::<Vec<_>>());
@@ -505,7 +522,7 @@ impl App {
         let px = |v: f32| (v as f64 * own).round() as i32;
         for (id, r) in d.dock.pictures() {
             if !d.pictures.iter().any(|(i, _)| *i == id) {
-                d.pictures.extend(Picture::new(&w.window, id).map(|p| (id, p)));
+                d.pictures.extend(Picture::new(&w.window, id, &self.tx).map(|p| (id, p)));
             }
             if let Some((_, p)) = d.pictures.iter_mut().find(|(i, _)| *i == id) {
                 p.place(px(r.x), px(r.y), px(r.w), px(r.h));
@@ -544,6 +561,13 @@ impl App {
             if b.is_none() {
                 one.dock.set_glass(None);
             }
+        }
+    }
+
+    /// How a window looks now: on Linux we paint that ourselves.
+    pub(super) fn thumb_is(&mut self, id: u64, p: Arc<tiny_skia::Pixmap>) {
+        for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
+            one.dock.set_picture(id, &p);
         }
     }
 
@@ -743,6 +767,23 @@ mod tests {
     fn saved_pins_are_kept() {
         let all = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(with_saved(&all(&["a", "b"]), all(&["c", "a"])), all(&["a", "b", "c"]));
+    }
+
+    #[test]
+    fn no_more_pictures_than_the_screen_shows() {
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        assert_eq!(too_early(None, t), None, "the first one at once");
+        // woken every millisecond while it moves
+        let (mut drawn, mut all) = (None, 0);
+        for n in 0..160 {
+            match too_early(drawn, ms(n)) {
+                Some(due) => assert!(due > ms(n) && due <= ms(n) + FRAME),
+                None => (drawn, all) = (Some(ms(n)), all + 1),
+            }
+        }
+        assert_eq!(all, 10);
+        assert_eq!(too_early(drawn, ms(500)), None);
     }
 
     #[test]

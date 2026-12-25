@@ -185,7 +185,8 @@ one in use.
   puts its only one away.
 - **Rest the pointer** on an icon to see its windows, live. Click one to go to it, or the cross to close
   it. A window that was put away shows the program's icon instead. (**Window previews** in the Settings
-  turns this off. On Linux there are only the titles and icons.)
+  turns this off. On Linux this needs a compositor, as most desktops have; without one there are only
+  the titles and icons.)
 - **Right-click** a program to keep it in the Dock, or to take it out again. A pinned program stays
   when you close it, and a click starts it. The same menu closes all its windows.
 - **Drag** an icon to give it another place.

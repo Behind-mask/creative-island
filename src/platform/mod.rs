@@ -109,19 +109,12 @@ pub mod taskbar {
 pub mod reserve;
 #[cfg(windows)]
 pub mod toast;
-/// Live pictures of other windows. On Linux that would need a compositor's help: there are none.
+/// Live pictures of other windows.
 #[cfg(windows)]
 pub mod thumbs;
 #[cfg(unix)]
-pub mod thumbs {
-    pub struct Picture;
-    impl Picture {
-        pub fn new(_: &winit::window::Window, _: u64) -> Option<Picture> {
-            None
-        }
-        pub fn place(&mut self, _: i32, _: i32, _: i32, _: i32) {}
-    }
-}
+#[path = "thumbs_linux.rs"]
+pub mod thumbs;
 /// Gives back what is hidden of the system, whatever happens to the app.
 #[cfg(windows)]
 pub mod guard;
@@ -164,3 +157,20 @@ fn what_asking_costs() {
 #[cfg_attr(windows, path = "genie_windows.rs")]
 #[cfg_attr(unix, path = "genie_linux.rs")]
 pub mod genie;
+
+/// As large as fits into a room (x, y, width, height), in its middle. Never larger than it is itself.
+fn fit((w, h): (i32, i32), (x, y, rw, rh): (i32, i32, i32, i32)) -> [i32; 4] {
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let k = (rw as f32 / w).min(rh as f32 / h).min(1.0);
+    let (tw, th) = (((w * k).round() as i32).max(1), ((h * k).round() as i32).max(1));
+    [x + (rw - tw) / 2, y + (rh - th) / 2, tw, th]
+}
+
+#[cfg(test)]
+#[test]
+fn keeps_its_shape() {
+    assert_eq!(fit((1600, 900), (10, 20, 160, 120)), [10, 35, 160, 90]);
+    assert_eq!(fit((300, 900), (0, 0, 160, 120)), [60, 0, 40, 120]);
+    assert_eq!(fit((80, 40), (0, 0, 160, 120)), [40, 40, 80, 40], "a small window stays small");
+    assert_eq!(fit((0, 0), (0, 0, 10, 10)), [4, 4, 1, 1]);
+}
