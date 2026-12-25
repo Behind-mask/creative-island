@@ -183,6 +183,17 @@ pub fn set_geometry(window: &Window, x: i32, y: i32, w: u32, h: u32) {
     let _ = c.conn.flush();
 }
 
+/// Like a panel, or a notification again. Window managers keep notifications off the edges that are
+/// reserved (Xfce pushes them away), but not panels.
+pub fn as_panel(window: &Window, on: bool) {
+    let (Some(c), Some(id)) = (self::x(), xid(window)) else { return };
+    let what = atom(if on { "_NET_WM_WINDOW_TYPE_DOCK" } else { "_NET_WM_WINDOW_TYPE_NOTIFICATION" });
+    if let (Some(name), Some(what)) = (atom("_NET_WM_WINDOW_TYPE"), what) {
+        let _ = c.conn.change_property32(PropMode::REPLACE, id, name, AtomEnum::ATOM, &[what]);
+        let _ = c.conn.flush();
+    }
+}
+
 /// Above the others that are always on top.
 pub fn raise(window: &Window) {
     let (Some(c), Some(id)) = (self::x(), xid(window)) else { return };

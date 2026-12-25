@@ -40,6 +40,8 @@ pub(super) struct Bar {
     /// The menu is to be opened, or closed.
     toggle: bool,
     looked: Option<Instant>,
+    /// The notch was put above it: with these two on the screen.
+    above: Option<(bool, bool)>,
     dark: Option<bool>,
     dirty: bool,
 }
@@ -78,10 +80,11 @@ impl App {
                 match Surface::overlay(el, "creative-island top bar", None) {
                     Ok(s) => {
                         let id = s.id();
+                        platform::as_panel(&s.window, true);
                         self.surfaces.insert(id, s);
                         self.topbar = Some(Bar {
                             id, _watch: Watch::start(self.tx.clone()), reserved: None, screen: None, state: State::default(), net: Net::default(), facts: Facts::default(),
-                            hits: Vec::new(), pointer: None, pressed: None, menu: None, toggle: false, looked: None, dark: None, dirty: true,
+                            hits: Vec::new(), pointer: None, pressed: None, menu: None, toggle: false, looked: None, above: None, dark: None, dirty: true,
                         });
                     }
                     Err(e) => {
@@ -102,6 +105,10 @@ impl App {
         self.close_bar_menu(&mut b);
         b.reserved = None;
         self.surfaces.remove(&b.id);
+        if let Some(n) = self.notch_mut() {
+            platform::as_panel(&n.window, false);
+            n.may_go_back();
+        }
     }
 
     fn run_bar(&mut self, el: &ActiveEventLoop, b: &mut Bar, now: Instant) -> Instant {
@@ -161,15 +168,21 @@ impl App {
             if !shown {
                 self.close_bar_menu(b);
             }
-            // the notch is above it
-            if let Some(n) = self.notch() {
-                platform::raise(&n.window);
-            }
         }
         if let Some(s) = self.surfaces.get(&b.id) {
             b.reserved = b.reserved.take().or_else(|| Reserved::new(&s.window));
             if let Some(r) = &mut b.reserved {
                 r.set(screen, Side::Top, high, now);
+            }
+        }
+        // the notch is above it, and stays at the edge of the screen
+        let above = Some((shown, self.notch().is_some_and(|n| n.shown)));
+        if above != b.above {
+            b.above = above;
+            if let Some(n) = self.notch_mut() {
+                platform::as_panel(&n.window, true);
+                platform::raise(&n.window);
+                n.may_go_back();
             }
         }
     }

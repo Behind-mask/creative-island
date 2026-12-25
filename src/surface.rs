@@ -202,6 +202,11 @@ impl Surface {
         self.tried = Some(top);
     }
 
+    /// The window manager lets it to its place now, though it did not before.
+    pub fn may_go_back(&mut self) {
+        self.tried = None;
+    }
+
     /// Where it takes clicks and touches (points: x, y, width, height); elsewhere they go to the
     /// window below. `pointer_beside`: the pointer is over the window, but not on those.
     pub fn click_areas(&mut self, areas: &[crate::ui::Rect], pointer_beside: bool) {

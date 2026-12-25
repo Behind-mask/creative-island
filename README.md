@@ -225,6 +225,18 @@ one in use.
 - On Linux it needs X11, and your desktop's own panel stays. A pinned program has a letter instead of
   its icon until it runs, when its picture is not a PNG.
 
+### Top bar
+
+Turn on **Top bar** in the tray menu or under **Settings › Desktop**. At the left it names the program in use; at the
+right it shows processor, memory, network speed, connection, battery and the clock. Windows leave room for it, and a
+program that fills the whole screen hides it.
+
+- The sign at the left opens the **system menu**: Task Manager, Force quit, Settings, Lock, Sleep, Restart, Shut down
+  and Sign out. Force quit and the last three ask first.
+- A click on processor, memory or network opens the **Task Manager** (also in the Dock's menu, and by a click on the
+  System module's card). On the clock it opens the calendar, on the battery or connection the Control Center.
+- On Linux it needs X11, and a task manager of your desktop. Your desktop's own panel at the top would be below or above it.
+
 ### Weather and prayer times
 
 Both need your city: search for it, or press **Find my city**. Nothing is asked of any web

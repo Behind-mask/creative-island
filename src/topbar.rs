@@ -17,7 +17,7 @@ pub const HIGH: f32 = 28.0;
 pub const AROUND: f32 = 6.0;
 const PAD: f32 = 6.0;
 const LINE: f32 = 30.0;
-const WIDE: f32 = 236.0;
+const WIDE: f32 = 264.0;
 /// So many programs fit into the menu.
 const MOST: usize = 12;
 /// A menu nobody has touched for so long goes.
@@ -325,10 +325,10 @@ impl Menu {
                 let (x, w) = (m.x + 16.0, m.w - 32.0);
                 ui.name(&title, x, m.y + 24.0, 11.0, th.text, w);
                 ui.p.text_block(why, x, m.y + 38.0, w, 2, 9.5, false, th.dim, 1.0);
-                let b = (w - 8.0) / 2.0;
+                let (no, b) = (92.0, w - 100.0);
                 let y = m.y + m.h - 44.0;
-                ui.button(Rect::new(x, y, b, 30.0), t("timer.cancel"), Pick::Cancel);
-                ui.filled_button(Rect::new(x + b + 8.0, y, b, 30.0), yes, th.accents.calendar, Some(Pick::Do(act)));
+                ui.button(Rect::new(x, y, no, 30.0), t("timer.cancel"), Pick::Cancel);
+                ui.filled_button(Rect::new(x + no + 8.0, y, b, 30.0), yes, th.accents.calendar, Some(Pick::Do(act)));
             }
         }
         self.hits = ui.hits;

@@ -241,6 +241,9 @@ pub fn cursor_position(_scale: f64) -> Option<(f64, f64)> {
     Some((p.x as f64, p.y as f64))
 }
 
+/// (only window managers on Linux tell them apart)
+pub fn as_panel(_: &Window, _: bool) {}
+
 /// Above the others that are always on top.
 pub fn raise(window: &Window) {
     use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
