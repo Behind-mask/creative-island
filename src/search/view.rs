@@ -129,6 +129,7 @@ impl View {
         (self.typed, self.dirty) = (typed, true);
     }
 
+    #[cfg(test)]
     pub fn typed(&self) -> &str {
         &self.typed
     }

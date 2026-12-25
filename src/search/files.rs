@@ -6,9 +6,18 @@ use std::sync::mpsc::{channel, Sender};
 
 use crate::model::{AppEvent, Tx};
 
-/// So many at most.
+/// So many at most; and so many are asked for, because some of them are of no use.
+const MOST: usize = 24;
 #[cfg(windows)]
-const MOST: u32 = 24;
+const ASKED: usize = 80;
+
+/// What programs keep for themselves: nobody looks for a file there.
+fn is_inside(p: &std::path::Path) -> bool {
+    p.parent().is_some_and(|d| d.components().any(|c| {
+        let c = c.as_os_str().to_string_lossy();
+        c.starts_with('.') && c != "." && c != ".." || ["node_modules", "__pycache__", "AppData", "site-packages"].iter().any(|n| c.eq_ignore_ascii_case(n))
+    }))
+}
 
 /// Ask for files with these words in their names; the number comes back with them.
 pub struct Files(Sender<(u64, Vec<String>)>);
@@ -28,6 +37,7 @@ impl Files {
                     eprintln!("creative-island: Windows' index does not answer: {e}");
                     Vec::new()
                 });
+                let found = found.into_iter().filter(|p| !is_inside(p)).take(MOST).collect();
                 if tx.send_event(AppEvent::Files(now.0, found)).is_err() {
                     return;
                 }
@@ -51,7 +61,7 @@ fn parts(wanted: &str) -> Vec<String> {
 #[cfg(windows)]
 fn question(parts: &[String]) -> String {
     let names: Vec<String> = parts.iter().map(|w| format!("CONTAINS(System.FileName, '\"{w}*\"')")).collect();
-    format!("SELECT TOP {MOST} System.ItemPathDisplay FROM SYSTEMINDEX WHERE SCOPE='file:' AND {} ORDER BY System.DateModified DESC", names.join(" AND "))
+    format!("SELECT TOP {ASKED} System.ItemPathDisplay FROM SYSTEMINDEX WHERE SCOPE='file:' AND {} ORDER BY System.DateModified DESC", names.join(" AND "))
 }
 
 #[cfg(windows)]
@@ -99,7 +109,7 @@ mod imp {
             }
             let rows = dispatch(&rows?)?;
             // (all in one text; it fails when there are none)
-            let Ok(text) = call(&rows, "GetString", &[VARIANT::from(2i32), VARIANT::from(MOST as i32), VARIANT::from("\t"), VARIANT::from("\n"), VARIANT::from("")]) else { return Ok(Vec::new()) };
+            let Ok(text) = call(&rows, "GetString", &[VARIANT::from(2i32), VARIANT::from(ASKED as i32), VARIANT::from("\t"), VARIANT::from("\n"), VARIANT::from("")]) else { return Ok(Vec::new()) };
             let text = String::from_utf16_lossy(&BSTR::try_from(&text)?);
             Ok(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect())
         }
@@ -133,6 +143,13 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn not_what_programs_keep() {
+        let inside = |s: &str| is_inside(std::path::Path::new(s));
+        assert!(inside("/home/a/web/node_modules/x/report.ts") && inside("/home/a/.cache/report") && inside("/a/__pycache__/report.pyc"));
+        assert!(!inside("/home/a/report.pdf") && !inside("/home/a/.report") && !inside("../report"));
+    }
 
     #[test]
     fn only_words_get_into_the_question() {

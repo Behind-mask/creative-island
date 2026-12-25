@@ -126,7 +126,8 @@ impl Wanted {
         let near = |of: &str| {
             let of: Vec<char> = of.chars().collect();
             // (only its beginning may be typed yet; the first letter is almost never the wrong one)
-            let ends = typed.len().saturating_sub(most)..=(typed.len() + most).min(of.len());
+            // (of a short word that would be half of all there is: only the whole one counts)
+            let ends = if typed.len() < 6 { of.len() } else { typed.len().saturating_sub(most) }..=(typed.len() + most).min(of.len());
             // (a whole word is meant more likely than the beginning of one)
             (of.first() == typed.first()).then(|| ends.filter_map(|n| Some(60 * mistakes(&typed, &of[..n], most)? as i32 + if n < of.len() { 35 } else { 0 })).min()).flatten()
         };
@@ -208,6 +209,7 @@ mod tests {
         assert!(best("xq", ALL).is_empty() && best("zzzzzz", ALL).is_empty() && Wanted::new("  ").is_none());
         // short words are taken as they are
         assert!(!best("pai", ALL).contains(&"Word"));
+        assert_eq!(best("calc", &["Reset the cache", "Calculator"]), ["Calculator"]);
     }
 
     #[test]
