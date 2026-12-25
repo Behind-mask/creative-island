@@ -31,7 +31,9 @@ impl Widget for Weather {
         let (x, w) = (left.x + PAD, left.w - 2.0 * PAD);
         let name_size = ui.readable(&city.name, 10.5, true, w);
         ui.label(&city.name, x, r.y + 27.0, name_size, true, th.dim, Some(w), Align::Left);
-        ui.label(&degrees(f.now), x, r.y + 67.0, 32.0, true, th.text, Some(w - 44.0), Align::Left);
+        let now = degrees(f.now);
+        let large = ui.fitting(&now, 32.0, true, w - 46.0);
+        ui.label(&now, x, r.y + 67.0, large, true, th.text, Some(w - 44.0), Align::Left);
         sky(ui, f.code, f.light, x + w - 42.0, r.y + 46.0, 42.0);
         let words = look(f.code, f.light).1;
         let word_size = ui.fitting(words, 10.5, true, w);

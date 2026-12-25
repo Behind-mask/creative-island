@@ -57,8 +57,10 @@ fn two(ui: &mut Ui<Action>, x: f32, w: f32, first: &str, second: &str) {
 fn words(ui: &mut Ui<Action>, x: f32, w: f32, s: &str) {
     let c = ui.theme.dim;
     let all = ui.p.wrapped(s, w, 2, 8.5);
+    // (another system's letters may be wider: a long word then gets smaller ones)
+    let size = all.iter().map(|l| ui.fitting(l, 8.5, false, w)).fold(8.5, f32::min);
     for (i, line) in all.iter().enumerate() {
-        ui.label(line, x, MID + 13.0 * (i as f32 - (all.len() as f32 - 1.0) / 2.0), 8.5, false, c, Some(w), Align::Left);
+        ui.label(line, x, MID + 13.0 * (i as f32 - (all.len() as f32 - 1.0) / 2.0), size, false, c, Some(w), Align::Left);
     }
 }
 
