@@ -569,6 +569,42 @@ fn tiles_never_lie_on_each_other() {
     }
 }
 
+/// The arrows to the other pages: at the sides, beside the dots, or not at all.
+#[test]
+fn page_arrows_go_where_one_wants_them() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    let (x, _, w, h, _) = r.i.pill_rect();
+    let dots = |r: &Run| r.i.hits.iter().filter(|h| h.rect.h == 5.0).map(|h| h.rect).collect::<Vec<_>>();
+    assert!(hit(&r, "Next page").x > x + w - 40.0 && hit(&r, "Previous page").x < x + 40.0);
+    for arrows in [Arrows::Bottom, Arrows::Hidden] {
+        r.i.arrows = arrows;
+        r.i.touch();
+        r.ms(50);
+        let all = dots(&r);
+        assert_eq!(all.len(), r.i.shown.len(), "the dots stay");
+        if arrows == Arrows::Hidden {
+            assert!(!labels(&r).iter().any(|l| l == "Next page" || l == "Previous page"));
+            continue;
+        }
+        let (a, b) = (hit(&r, "Previous page"), hit(&r, "Next page"));
+        let (first, last) = (all[0], all[all.len() - 1]);
+        assert!(a.x + a.w < first.x - 4.0 && b.x > last.x + last.w + 4.0 && a.y > h - 30.0 && a.y + a.h <= h, "{a:?} {first:?}");
+        let page = r.i.page();
+        r.press("Next page");
+        r.ms(600);
+        assert_ne!(r.i.page(), page);
+        r.press("Previous page");
+        r.ms(600);
+        assert_eq!(r.i.page(), page);
+    }
+    // the wheel still turns the pages
+    let page = r.i.page();
+    r.point(0.0, 20.0);
+    r.i.roll(1.0, r.t);
+    assert_ne!(r.i.page(), page);
+}
+
 /// Edit mode opens like a drawer: the tiles stay in sight, and never fade.
 #[test]
 fn it_grows_without_fading() {
@@ -2155,6 +2191,11 @@ fn control_gallery() {
         save(&mut r, "overview");
         sound(&mut r);
         save(&mut r, "overview-mic");
+        r.i.arrows = Arrows::Bottom;
+        r.i.touch();
+        r.ms(50);
+        save(&mut r, "arrows-below");
+        r.i.arrows = Arrows::Sides;
         click(&mut r, i18n::t("control.edit"));
         r.frames(700);
         save(&mut r, "edit");

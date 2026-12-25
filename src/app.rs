@@ -354,6 +354,7 @@ impl App {
         }
         self.island.open_on_hover = s.open_on != "click";
         self.island.open_last_page = s.open_last_page;
+        self.island.arrows = crate::island::Arrows::named(&s.page_arrows);
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
         platform::take_win_a(s.control_win_a && self.island.has(PageId::Control), &self.tx);

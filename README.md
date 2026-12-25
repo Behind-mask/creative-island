@@ -332,6 +332,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "open_on": "hover",
   "page_order": ["home", "music", "focus", "water", "shelf", "tasks", "calendar", "prayer", "finance", "reminder", "weather"],
   "hidden_pages": [],
+  "page_arrows": "sides",
   "open_last_page": false,
   "ask_provider": "gemini",
   "ask_models": {},
@@ -364,7 +365,8 @@ ten in the evening). `prayer_before` reminds so many minutes early as well (0: n
 `prayer_sound` is `tone`, `none` or the path of a sound file. `home_layout` is `daily` or `work`.
 
 `open_on` is `hover` (rest the pointer on the pill, or click it) or `click`. `page_order` and
-`hidden_pages` arrange the pages of the opened notch; with `open_last_page` it opens on the
+`hidden_pages` arrange the pages of the opened notch; `page_arrows` puts the arrows to the other pages
+at the `"sides"`, at the `"bottom"` beside the dots, or leaves them out (`"hidden"`); with `open_last_page` it opens on the
 page you used last.
 
 `shortcuts` work in any program: `toggle_pin` keeps the notch open until you press it again,

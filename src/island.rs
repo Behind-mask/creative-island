@@ -237,6 +237,7 @@ pub struct Island {
     pub open_on_hover: bool,
     /// Open on the page used last, not on the one that fits what is going on.
     pub open_last_page: bool,
+    pub arrows: Arrows,
     pub top: f32, // gap between the screen's top edge and the pill
     /// The window (points): the pill is in the middle of it.
     pub win: (f32, f32),
@@ -262,6 +263,25 @@ struct Still {
     scale: f32,
     what: Pixmap,
     hits: Vec<Hit<Action>>,
+}
+
+/// Where the arrows to the other pages are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Arrows {
+    Sides,
+    /// Beside the dots.
+    Bottom,
+    Hidden,
+}
+
+impl Arrows {
+    pub fn named(name: &str) -> Arrows {
+        match name {
+            "bottom" => Arrows::Bottom,
+            "hidden" => Arrows::Hidden,
+            _ => Arrows::Sides,
+        }
+    }
 }
 
 /// How the pill moves.
@@ -383,7 +403,7 @@ impl Island {
             epoch: None,
             fullscreen: false,
             open_on_hover: true,
-            open_last_page: false,
+            open_last_page: false, arrows: Arrows::Sides,
             top: 3.0,
             notes: VecDeque::new(),
             low: LOW,
@@ -2209,12 +2229,19 @@ impl Island {
 
         ui.a = a;
         if self.shown.len() > 1 && !bare && self.shown.contains(&self.page) {
-            let cy = page.y + page.h / 2.0;
-            ui.icon_button(Icon::ChevronLeft, x + 22.0, cy, 24.0, None, t("shell.previous_page"), Some(Action::Turn(-1)));
-            ui.icon_button(Icon::ChevronRight, x + pw - 22.0, cy, 24.0, None, t("shell.next_page"), Some(Action::Turn(1)));
             let names: Vec<&str> = self.shown.iter().map(|p| p.title()).collect();
             let at = self.shown.iter().position(|p| *p == self.page).unwrap_or(0);
-            ui.dots(mid, y + ph - 14.0, &names, at, |i| Action::GoTo(self.shown[i]));
+            let low = y + ph - 14.0;
+            let wide = ui.dots(mid, low, &names, at, |i| Action::GoTo(self.shown[i]));
+            let places = match self.arrows {
+                Arrows::Sides => Some((x + 22.0, x + pw - 22.0, page.y + page.h / 2.0, 24.0)),
+                Arrows::Bottom => Some((mid - wide / 2.0 - 20.0, mid + wide / 2.0 + 20.0, low, 20.0)),
+                Arrows::Hidden => None,
+            };
+            if let Some((left, right, cy, d)) = places {
+                ui.icon_button(Icon::ChevronLeft, left, cy, d, None, t("shell.previous_page"), Some(Action::Turn(-1)));
+                ui.icon_button(Icon::ChevronRight, right, cy, d, None, t("shell.next_page"), Some(Action::Turn(1)));
+            }
         }
 
         self.hits = std::mem::take(&mut ui.hits);

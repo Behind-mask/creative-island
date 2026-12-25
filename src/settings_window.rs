@@ -494,6 +494,11 @@ impl SettingsWindow {
         }
         rows.y = at(order.len()) + GAP;
         rows.switch("pages.last", Some("pages.last_hint"), s.open_last_page, Act::Flip(|s| &mut s.open_last_page));
+        rows.choice("pages.arrows", &[
+            ("pages.arrows.sides", Act::Change(|s| s.page_arrows = "sides".into())),
+            ("pages.arrows.bottom", Act::Change(|s| s.page_arrows = "bottom".into())),
+            ("pages.arrows.hidden", Act::Change(|s| s.page_arrows = "hidden".into())),
+        ], ["sides", "bottom", "hidden"].iter().position(|a| *a == s.page_arrows).unwrap_or(0));
         rows.choice("home_layout", &[
             ("home.daily", Act::Change(|s| s.home_layout = "daily".into())),
             ("home.work", Act::Change(|s| s.home_layout = "work".into())),

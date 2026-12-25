@@ -94,6 +94,9 @@ pub struct Settings {
     pub page_order: Vec<String>,
     /// Pages not to show.
     pub hidden_pages: Vec<String>,
+    /// Where the arrows to the pages before and after are: at the "sides", at the "bottom" beside
+    /// the dots, or "hidden" (the wheel, a swipe and the dots still turn the pages).
+    pub page_arrows: String,
     /// Open on the page used last instead of the one that fits what is going on.
     pub open_last_page: bool,
     pub last_page: String,
@@ -209,6 +212,7 @@ impl Default for Settings {
             open_on: "hover".into(),
             page_order: Vec::new(),
             hidden_pages: Vec::new(),
+            page_arrows: "sides".into(),
             open_last_page: false,
             last_page: String::new(),
             shortcuts: crate::hotkeys::defaults(),
