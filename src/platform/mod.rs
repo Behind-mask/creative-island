@@ -24,13 +24,27 @@ mod level_popup;
 #[cfg(windows)]
 pub use level_popup::*;
 #[cfg(windows)]
-mod win_a;
+mod keys;
 #[cfg(windows)]
-pub use win_a::take_win_a;
+pub mod maker_popup;
+#[cfg(windows)]
+pub use keys::{pill_tells, watch_keys};
+
+/// Something of the laptop's maker is put out of sight now and then.
+#[cfg(windows)]
+pub fn hides_popup() -> bool {
+    maker_popup::there()
+}
+#[cfg(not(windows))]
+pub fn hides_popup() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn pill_tells(_on: bool) {}
 
 /// Only Windows has a Control Center of its own behind these keys.
 #[cfg(not(windows))]
-pub fn take_win_a(_on: bool, _tx: &crate::model::Tx) {}
+pub fn watch_keys(_win_a: bool, _locks: bool, _tx: &crate::model::Tx) {}
 
 /// The system's own volume and brightness popup, which would show beside the pill's bar: only
 /// Windows' is known how to put away.

@@ -86,6 +86,8 @@ pub struct App {
     pointer_rests: Option<((f64, f64), Instant)>,
     next_slow: Instant,
     slow_count: u32,
+    meter: crate::audio_meter::Meter,
+    warnings: crate::accessories::Warnings,
     pending: Vec<Command>,
     quit: bool,
     hotkeys: Option<Hotkeys>,
@@ -233,6 +235,8 @@ impl App {
             pointer_rests: None,
             next_slow: now,
             slow_count: 0,
+            meter: crate::audio_meter::Meter::new(),
+            warnings: Default::default(),
             pending: first.into_iter().collect(),
             quit: false,
             hotkeys: None,
@@ -268,7 +272,14 @@ impl App {
         self.surfaces.get_mut(&self.notch?)
     }
 
-    /// Pixels in a point on the notch's screen.
+    /// How much larger than usual someone wants the notch: all of it is worked out in points, and
+    /// these are so much larger then. So everything is as sharp as before.
+    fn size(&self) -> f64 {
+        let p = self.settings.notch_size;
+        if p.is_finite() { (p / 100.0).clamp(0.7, 1.6) } else { 1.0 }
+    }
+
+    /// Pixels in a point of the notch.
     fn scale(&self) -> f64 {
         self.notch().map_or(1.0, |n| n.scale)
     }
@@ -276,7 +287,7 @@ impl App {
     fn start(&mut self, el: &ActiveEventLoop) {
         self.island.fixed_window = !platform::RESIZES;
         let at = self.top_centre(el);
-        let surface = match Surface::overlay(el, "creative-island", at) {
+        let mut surface = match Surface::overlay(el, "creative-island", at) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("creative-island: could not open the window: {e}");
@@ -285,6 +296,7 @@ impl App {
             }
         };
         self.system_dark = platform::is_dark().or(surface.window.theme().map(|t| t == winit::window::Theme::Dark));
+        surface.scale *= self.size();
         self.notch = Some(surface.id());
         self.surfaces.insert(surface.id(), surface);
         self.place(el);
@@ -294,6 +306,7 @@ impl App {
         platform::watch_level_popup();
         brightness::start(self.tx.clone());
         battery::start(self.tx.clone());
+        crate::accessories::start(self.tx.clone());
         self.cal_tx = Some(calendar::start(self.tx.clone(), self.settings.calendars.clone()));
         self.autostart = sys::autostart_enabled();
         match Tray::new(self.tx.clone()) {
@@ -314,7 +327,7 @@ impl App {
     /// The window at the top centre of the main screen, as large as the island needs it now.
     fn top_centre(&mut self, el: &ActiveEventLoop) -> Option<Place> {
         let mon = el.primary_monitor().or_else(|| el.available_monitors().next())?;
-        let (mp, ms, scale) = (mon.position(), mon.size(), mon.scale_factor());
+        let (mp, ms, scale) = (mon.position(), mon.size(), mon.scale_factor() * self.size());
         self.island.max_w = ms.width as f32 / scale as f32 - 16.0;
         self.island.max_h = ms.height as f32 / scale as f32 - 24.0;
         let (w, h) = self.island.window_size();
@@ -322,6 +335,15 @@ impl App {
         let w = ((w as f64 * scale / 2.0).ceil() as u32 * 2).min(ms.width);
         let h = (h as f64 * scale).ceil() as u32;
         Some(Place { x: mp.x + (ms.width as i32 - w as i32) / 2, y: mp.y, w, h })
+    }
+
+    fn resize_notch(&mut self) {
+        let size = self.size();
+        if let Some(n) = self.notch_mut() {
+            n.scale = n.window.scale_factor() * size;
+            n.again();
+        }
+        self.text.forget();
     }
 
     /// Keep the window at the top centre of the main screen (screens come and go) and as
@@ -390,9 +412,10 @@ impl App {
         self.island.open_on_hover = s.open_on != "click";
         self.island.open_last_page = s.open_last_page;
         self.island.arrows = crate::island::Arrows::named(&s.page_arrows);
+        self.island.dots = s.page_dots;
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
-        platform::take_win_a(s.control_win_a && self.island.has(PageId::Control), &self.tx);
+        platform::watch_keys(s.control_win_a && self.island.has(PageId::Control), s.show_keys, &self.tx);
         // (not each time: someone may hold one just now)
         if old.is_none_or(|o| o.control_tiles != s.control_tiles) {
             self.island.set_tiles(&s.control_tiles);
@@ -401,6 +424,10 @@ impl App {
             self.island.fullscreen = false;
         }
         self.island.touch();
+        if old.is_some_and(|o| o.notch_size != s.notch_size) {
+            self.resize_notch();
+        }
+        let s = &self.settings;
         if old.is_some_and(|o| o.calendars != s.calendars) {
             if let Some(c) = &self.cal_tx {
                 let _ = c.send(calendar::Ask::Links(s.calendars.clone()));
@@ -959,8 +986,14 @@ impl App {
                 self.ask_near(control::Near::Sound(a));
             }
         }
+        // (later, if it can't be seen now)
+        if self.settings.show_battery && self.standby.is_none() && self.island.can_warn() {
+            if let Some(c) = self.warnings.update(&self.island.cx.control.charges, self.settings.battery_low) {
+                self.island.runs_low(c);
+            }
+        }
         // (something of the system's is hidden: never without it)
-        if self.dock.is_some() || self.notify.is_some() {
+        if self.dock.is_some() || self.notify.is_some() || self.settings.show_keys && platform::hides_popup() {
             let _ = platform::guard::ensure();
         }
         self.keep_widgets(false);
@@ -1211,8 +1244,9 @@ impl App {
                 self.island.touch();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let size = self.size();
                 if let Some(n) = self.notch_mut() {
-                    n.scale = scale_factor;
+                    n.scale = scale_factor * size;
                 }
                 self.island.touch();
             }
@@ -1385,6 +1419,7 @@ impl ApplicationHandler<AppEvent> for App {
                     self.announce(t("control.failed"), &e, "volume", "");
                 }
             }
+            AppEvent::Accessories(all) => self.island.charges(all),
             AppEvent::Battery(r) => {
                 self.island.set_battery(sysinfo::battery()); // the ring in the header, too
                 let alert = self.battery.update(r, self.settings.battery_low);
@@ -1446,6 +1481,7 @@ impl ApplicationHandler<AppEvent> for App {
                 None => {}
             },
             AppEvent::ControlCenter => self.island.toggle_control(),
+            AppEvent::Keyboard(k) => self.island.keyboard(k),
             AppEvent::Command(c) => self.command(c, el),
         }
     }
@@ -1501,7 +1537,10 @@ impl ApplicationHandler<AppEvent> for App {
                 st.polls += 1;
             }
         }
+        self.meter.listen(self.island.shows_bars());
+        self.island.loud = self.meter.level();
         let mut step = self.island.step(now);
+        platform::pill_tells(self.island.can_tell());
         let (areas, beside) = self.island.click_areas();
         if let Some(n) = self.notch_mut() {
             n.click_areas(&areas, beside);

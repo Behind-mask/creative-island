@@ -66,6 +66,10 @@ fn entries(all: &Objects) -> Vec<Entry> {
     }).collect()
 }
 
+pub fn charges() -> Vec<Device> {
+    merge(entries(&bus::system().and_then(|c| objects(&c)).unwrap_or_default()))
+}
+
 pub fn connected() -> Vec<String> {
     let all = bus::system().and_then(|c| objects(&c)).unwrap_or_default();
     merge(entries(&all)).into_iter().filter(|d| d.connected).map(|d| d.name).collect()

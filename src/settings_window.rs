@@ -36,6 +36,8 @@ const GLASSES: [f64; 9] = [100.0, 150.0, 200.0, 250.0, 300.0, 330.0, 400.0, 500.
 const BEFORE: [f64; 6] = [0.0, 5.0, 10.0, 15.0, 20.0, 30.0];
 const EVERY: [f64; 8] = [15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0];
 const DOCK_SIZES: [f64; 9] = [32.0, 36.0, 40.0, 46.0, 52.0, 58.0, 64.0, 72.0, 80.0];
+/// In percent.
+const NOTCH_SIZES: [f64; 9] = [80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0];
 const GAPS: [f64; 13] = [0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 60.0];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -432,6 +434,9 @@ impl SettingsWindow {
                 rows.switch("option.lyrics_backup", None, shown.settings.lyrics_backup, Act::Flip(|s| &mut s.lyrics_backup));
                 rows.switch("option.show_volume", None, shown.settings.show_volume, Act::Flip(|s| &mut s.show_volume));
                 rows.switch("option.show_brightness", None, shown.settings.show_brightness, Act::Flip(|s| &mut s.show_brightness));
+                if cfg!(windows) {
+                    rows.switch("option.show_keys", Some("option.show_keys_hint"), shown.settings.show_keys, Act::Flip(|s| &mut s.show_keys));
+                }
                 rows.switch("option.show_battery", None, shown.settings.show_battery, Act::Flip(|s| &mut s.show_battery));
                 let low = shown.settings.battery_low;
                 let text = if low == 0 { t("never").into() } else { tf("percent", &[("n", &low.to_string())]) };
@@ -471,8 +476,14 @@ impl SettingsWindow {
     }
 
     fn pages(&mut self, rows: &mut Rows, shown: &Shown) {
-        rows.note(t("pages.hint"));
         let s = shown.settings;
+        rows.choice("pages.arrows", &[
+            ("pages.arrows.sides", Act::Change(|s| s.page_arrows = "sides".into())),
+            ("pages.arrows.bottom", Act::Change(|s| s.page_arrows = "bottom".into())),
+            ("pages.arrows.hidden", Act::Change(|s| s.page_arrows = "hidden".into())),
+        ], ["sides", "bottom", "hidden"].iter().position(|a| *a == s.page_arrows).unwrap_or(0));
+        rows.switch("pages.dots", None, s.page_dots, Act::Flip(|s| &mut s.page_dots));
+        rows.note(t("pages.hint"));
         let order = match &self.dragged {
             Some(d) => d.order.clone(),
             None => arrange(&shown.pages, &s.page_order, &[]),
@@ -507,11 +518,6 @@ impl SettingsWindow {
         }
         rows.y = at(order.len()) + GAP;
         rows.switch("pages.last", Some("pages.last_hint"), s.open_last_page, Act::Flip(|s| &mut s.open_last_page));
-        rows.choice("pages.arrows", &[
-            ("pages.arrows.sides", Act::Change(|s| s.page_arrows = "sides".into())),
-            ("pages.arrows.bottom", Act::Change(|s| s.page_arrows = "bottom".into())),
-            ("pages.arrows.hidden", Act::Change(|s| s.page_arrows = "hidden".into())),
-        ], ["sides", "bottom", "hidden"].iter().position(|a| *a == s.page_arrows).unwrap_or(0));
         rows.choice("home_layout", &[
             ("home.daily", Act::Change(|s| s.home_layout = "daily".into())),
             ("home.work", Act::Change(|s| s.home_layout = "work".into())),
@@ -749,6 +755,7 @@ fn appearance(rows: &mut Rows, shown: &Shown) {
     ], (s.open_on == "click") as usize);
     rows.switch("pin", None, shown.pinned, Act::Ask(Ask::TogglePin));
     let gap = s.top_gap as f64;
+    rows.number("notch_size", s.notch_size, tf("percent", &[("n", &s.notch_size.round().to_string())]), &NOTCH_SIZES, |v| Act::Set(|s| &mut s.notch_size, v));
     rows.number("top_gap", gap, tn("points", gap.round().max(0.0) as u64), &GAPS, |v| Act::TopGap(v as f32));
     rows.heading(t("idle"));
     let clock = if s.shows_clock() { Act::Change(|s| s.idle_style = "hidden".into()) } else { Act::Change(|s| s.idle_style = "clock".into()) };
@@ -1171,7 +1178,7 @@ mod tests {
         changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "control_tiles"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.extend(["dock_background", "dock_genie", "control_win_a"].map(String::from));
+            changed.extend(["dock_background", "dock_genie", "control_win_a", "show_keys"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);

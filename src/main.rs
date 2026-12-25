@@ -5,9 +5,11 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window on Windows
 
+mod accessories;
 mod app;
 mod apps;
 mod ask;
+mod audio_meter;
 mod battery;
 mod brightness;
 mod calendar;
