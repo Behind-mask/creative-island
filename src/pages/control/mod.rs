@@ -156,7 +156,8 @@ fn side(cx: &Cx, kind: Kind) -> Option<Side> {
             // (of several the emptiest: that one is to be charged next)
             let low = cx.control.charges.iter().filter(|c| all.contains(&c.name)).min_by_key(|c| c.percent);
             let one = match low {
-                Some(c) => tf("bluetooth.battery", &[("state", &c.name), ("percent", &percent(c.percent as f32 / 100.0))]),
+                // (the charge first: of a long name the end is cut off)
+                Some(c) => tf("bluetooth.charge", &[("name", &c.name), ("percent", &percent(c.percent as f32 / 100.0))]),
                 None => all[0].clone(),
             };
             Some(if all.len() == 1 { one } else { tf("bluetooth.more", &[("name", &one), ("n", &(all.len() - 1).to_string())]) })
