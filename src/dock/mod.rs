@@ -81,6 +81,8 @@ const FRAME: Duration = Duration::from_millis(16);
 const SLIDES: f32 = 21.0;
 const SWELLS: f32 = 30.0;
 const ROOMS: f32 = 24.0;
+/// So long the pointer is on something until a click there is expected.
+const AIMS: Duration = Duration::from_millis(70);
 /// How long the pointer rests at the screen's edge until a hidden Dock comes.
 const RESTS: Duration = Duration::from_millis(120);
 /// How long it stays after the pointer has left.
@@ -309,6 +311,8 @@ pub struct Dock {
     grown: Glide,
     /// 0: it is there, 1: gone.
     away: Glide,
+    /// What a click would do with a window now, and since when.
+    aims: Option<(Do, Instant)>,
     /// Something covers its place, or a program fills the screen.
     covered: bool,
     full: bool,
@@ -1284,12 +1288,33 @@ impl Dock {
             self.width = need;
             self.dirty = true;
         }
+        let next = self.next();
+        if self.aims.map(|(d, _)| d) != next {
+            self.aims = next.map(|d| (d, now));
+        }
+        let aims = self.aims.map(|(_, since)| since + AIMS).filter(|t| now < *t);
         self.last = moving.then_some(now);
         let visible = self.away.at < 1.0;
         let redraw = (moving || std::mem::take(&mut self.dirty)) && visible;
         let stays = if self.panel != Panel::None { Some(lingers) } else { self.called.then_some(STAYS) };
         let ends = stays.filter(|_| self.pointer.is_none()).and_then(|s| Some(self.left? + s));
-        Step { redraw, visible, wake: if moving { Some(now + FRAME) } else { [ends, look, joins].into_iter().flatten().min() } }
+        Step { redraw, visible, wake: if moving { Some(now + FRAME) } else { [ends, look, joins, aims].into_iter().flatten().min() } }
+    }
+
+    /// What a click would do with a window, where the pointer is now.
+    fn next(&self) -> Option<Do> {
+        let (x, y) = self.pointer.filter(|_| !self.files && !self.shifted && self.dragged.is_none())?;
+        if let Some(i) = self.part_at(x, y) {
+            let card = self.cards.get(i).filter(|_| matches!(self.panel, Panel::Preview(_)) && !self.on_cross(i, x, y))?;
+            return Some(Do::Show(card.id));
+        }
+        let e = self.entries.get(self.icon_at(x, y)?).filter(|e| !e.is_fixed() && !e.is_group())?;
+        self.state.click(&e.program.key)
+    }
+
+    /// The same, once the pointer has been there for a moment: a click is likely.
+    pub fn expects(&self, now: Instant) -> Option<Do> {
+        self.aims.filter(|(_, since)| now >= *since + AIMS).map(|(d, _)| d)
     }
 
     /// Returns the part that is different now. `full`: all of the window is to be drawn.

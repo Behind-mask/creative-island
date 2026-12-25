@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
@@ -173,6 +174,12 @@ pub fn fullscreen_app(_own: Option<&Window>) -> bool {
         Ok(s) => s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE,
         Err(_) => false,
     }
+}
+
+/// What this thread does is on the screen in a moment: it goes before what others do. Only for
+/// threads that have little to do.
+pub fn urgent() {
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
 
 /// Wait until the screen shows its next picture. False: it did not wait (there is no screen now).

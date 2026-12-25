@@ -6,7 +6,10 @@
 //! the window is in the picture, and it also works for windows that are minimised already: DWM
 //! keeps what they last showed.
 //!
-//! The effect itself is painted on a second window of ours, the sky, with `crate::genie`. (DWM
+//! Copying takes DWM two frames. A second thread does it, so that nothing that flies has to wait
+//! for it, and it is done beforehand when someone is about to click: `Genie::expect`.
+//!
+//! The effect itself is painted on another window of ours, the sky, with `crate::genie`. (DWM
 //! can't bend its pictures. Cut into strips they would do as a funnel, but with hard steps at the
 //! sides.)
 //!
@@ -29,13 +32,13 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tiny_skia::{Pixmap, PixmapMut};
+use tiny_skia::{Pixmap, PixmapMut, PixmapRef};
 use windows::core::{w, BOOL};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmFlush, DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmSetWindowAttribute, DwmUnregisterThumbnail,
-    DwmUpdateThumbnailProperties, DWMWA_CLOAK, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWINDOWATTRIBUTE,
-    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
+    DwmFlush, DwmGetCompositionTimingInfo, DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmSetWindowAttribute,
+    DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWMWA_CLOAK, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWINDOWATTRIBUTE, DWM_THUMBNAIL_PROPERTIES, DWM_TIMING_INFO, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromRect, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
@@ -46,26 +49,32 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowPlacement, GetWindowThreadProcessId, IsIconic, IsWindow,
-    PeekMessageW, PostThreadMessageW, RegisterClassW, SetPropW, SetWindowPos, SystemParametersInfoW, UpdateLayeredWindowIndirect, ANIMATIONINFO,
-    EVENT_SYSTEM_MINIMIZESTART, HWND_TOPMOST, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, SPI_GETANIMATION, SPI_GETCLIENTAREAANIMATION,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA,
-    UPDATELAYEREDWINDOWINFO, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetTopWindow, GetWindow, GetWindowPlacement,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, RegisterClassW,
+    SetLayeredWindowAttributes, SetPropW, SetTimer, SetWindowPos, SystemParametersInfoW, UpdateLayeredWindowIndirect, ANIMATIONINFO,
+    EVENT_SYSTEM_MINIMIZESTART, GW_HWNDNEXT, HWND_TOPMOST, LWA_ALPHA, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, SPI_GETANIMATION,
+    SPI_GETCLIENTAREAANIMATION, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_TIMER,
+    WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::genie::{frame, half, moment, Edge, Layout, Painted, Way};
+use crate::genie::{frame, reach, turned, Beat, Edge, Layout, Next, Painted, Trip, Way};
 use crate::shell::{act, Area, Do};
 use crate::ui::Rect;
 
 /// PW_RENDERFULLCONTENT: with what DWM draws.
 const EVERYTHING: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
-/// A window has so long to go away, or to come back.
-const PATIENCE: Duration = Duration::from_millis(300);
-/// ... and so long to paint itself, under the picture, when it is back.
-const PAINTS: Duration = Duration::from_millis(150);
+/// A window may take so long to go before the next picture is made.
+const PROMPT: Duration = Duration::from_millis(10);
 /// Windows that are minimised within this time go together.
 const AT_ONCE: Duration = Duration::from_millis(200);
+/// So many fly at the same time at most.
+const FLOCK: usize = 3;
+/// A picture that was taken beforehand is kept for so long; one of a window that is in use is good
+/// for only so long.
+const KEPT: Duration = Duration::from_secs(4);
+const FRESH: Duration = Duration::from_millis(800);
 /// More pixels than this are too much to paint (three large screens).
 const LARGEST: i64 = 30_000_000;
 
@@ -189,63 +198,104 @@ pub fn end() {
 
 enum Order {
     Layout(Layout),
+    /// A click would do this now.
+    Expect(u64, Way),
     Fly(u64, Way),
+    /// The picture of this window that was asked for; None: there is none.
+    Picture(u64, Option<Shot>),
     Stop,
 }
 
-/// Waits on a thread of its own, and costs nothing then. All comes back when it is dropped.
-pub struct Genie {
-    orders: Sender<Order>,
+/// Messages to a thread of ours that has windows.
+struct Post<T> {
+    to: Sender<T>,
     thread: u32,
+}
+
+impl<T> Clone for Post<T> {
+    fn clone(&self) -> Self {
+        Post { to: self.to.clone(), thread: self.thread }
+    }
+}
+
+impl<T> Post<T> {
+    /// Gives it back when the thread is gone.
+    fn send(&self, what: T) -> Result<(), T> {
+        self.to.send(what).map_err(|e| e.0)?;
+        let _ = unsafe { PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0)) };
+        Ok(())
+    }
+}
+
+/// Start a thread that can be sent messages: `run` begins with its own number.
+fn thread<T: Send + 'static>(name: &str, run: impl FnOnce(Receiver<T>, Post<T>) + Send + 'static) -> Result<(Post<T>, JoinHandle<()>), String> {
+    let (to, inbox) = channel();
+    let (tell, ready) = channel();
+    let own = to.clone();
+    let handle = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let _ = unsafe { PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE) }; // (from now on it can be sent messages)
+        let me = unsafe { GetCurrentThreadId() };
+        if tell.send(me).is_ok() {
+            run(inbox, Post { to: own, thread: me });
+        }
+    }).map_err(|e| e.to_string())?;
+    let thread = ready.recv().map_err(|_| "no thread for the genie effect")?;
+    Ok((Post { to, thread }, handle))
+}
+
+/// Tells into which icon a window flies now, or out of which; None: none flies any more.
+pub type Tell = Box<dyn Fn(Option<(u64, Area)>) + Send>;
+
+/// Waits on threads of its own, and costs nothing then. All comes back when it is dropped.
+pub struct Genie {
+    orders: Post<Order>,
     worker: Option<JoinHandle<()>>,
     note: PathBuf,
 }
 
 impl Genie {
-    pub fn start() -> Result<Genie, String> {
+    pub fn start(tell: Tell) -> Result<Genie, String> {
         super::guard::ensure()?;
-        Genie::with(note())
+        Genie::with(note(), tell)
     }
 
-    fn with(note: PathBuf) -> Result<Genie, String> {
-        let (orders, inbox) = channel();
-        let (tell, ready) = channel();
+    fn with(note: PathBuf, tell: Tell) -> Result<Genie, String> {
         let to = note.clone();
-        let worker = std::thread::Builder::new().name("genie".into()).spawn(move || work(inbox, to, tell)).map_err(|e| e.to_string())?;
-        let thread = ready.recv().map_err(|_| "no window for the genie effect")?;
-        Ok(Genie { orders, thread, worker: Some(worker), note })
+        let (orders, worker) = thread("genie", move |inbox, me| work(inbox, me, to, tell))?;
+        Ok(Genie { orders, worker: Some(worker), note })
     }
 
     /// Where windows and icons are now. Call it whenever that has changed; it does not wait.
     pub fn set(&self, layout: Layout) {
-        self.send(Order::Layout(layout));
+        let _ = self.orders.send(Order::Layout(layout));
+    }
+
+    /// Someone may be about to put this window away, or to bring it back: then it is quicker.
+    pub fn expect(&self, id: u64, way: Way) {
+        let _ = self.orders.send(Order::Expect(id, way));
     }
 
     /// Put a window away. Should the effect not be possible, it is done without.
     pub fn minimise(&self, id: u64) {
-        self.send(Order::Fly(id, Way::In));
+        self.fly(id, Way::In);
     }
 
     /// Bring a window to the front, out of its icon if it is minimised.
     pub fn show(&self, id: u64) {
-        self.send(Order::Fly(id, Way::Out));
+        self.fly(id, Way::Out);
     }
 
-    fn send(&self, o: Order) {
-        if let Err(e) = self.orders.send(o) {
-            // (its thread is gone)
-            if let Order::Fly(id, way) = e.0 {
-                plainly(id, way);
-            }
-            return;
+    fn fly(&self, id: u64, way: Way) {
+        // (its thread may be gone)
+        if self.orders.send(Order::Fly(id, way)).is_err() {
+            plainly(id, way);
         }
-        let _ = unsafe { PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0)) };
     }
 }
 
 impl Drop for Genie {
     fn drop(&mut self) {
-        self.send(Order::Stop);
+        let _ = self.orders.send(Order::Stop);
         if let Some(w) = self.worker.take() {
             let _ = w.join();
         }
@@ -255,6 +305,93 @@ impl Drop for Genie {
 
 fn plainly(id: u64, way: Way) {
     act(if way == Way::In { Do::Minimise(id) } else { Do::Show(id) });
+}
+
+// ---- pictures of windows ----
+
+/// What a window looks like (its colours in Windows' order), and where it is or will be again.
+struct Shot {
+    canvas: Canvas,
+    /// The same, turned for a Dock at the side.
+    turned: Option<Pixmap>,
+    at: Area,
+    /// Pixels in a point there.
+    point: f32,
+    taken: Instant,
+}
+
+impl Shot {
+    fn picture(&self) -> Option<PixmapRef<'_>> {
+        self.turned.as_ref().map(|t| t.as_ref()).or_else(|| self.canvas.picture())
+    }
+}
+
+enum Ask {
+    /// `seen`: where it was when it was last seen. `stands`: the stage takes the place of the
+    /// window, which is gone, behind these windows of ours.
+    Take { id: u64, seen: Option<Area>, edge: Edge, stands: Option<Vec<u64>> },
+    /// The sky has taken over.
+    Done,
+    Stop,
+}
+
+/// The second thread: takes pictures, one after the other.
+fn take(inbox: Receiver<Ask>, orders: Post<Order>) {
+    let Some(stage) = Pane::stage() else { return };
+    let mut stands: Option<Thumbnail> = None;
+    let mut m = MSG::default();
+    while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {
+        unsafe { DispatchMessageW(&m) };
+        while let Ok(ask) = inbox.try_recv() {
+            if stands.take().is_some() {
+                stage.hide();
+            }
+            match ask {
+                Ask::Take { id, seen, edge, stands: over } => {
+                    let live = Thumbnail::new(&stage, handle(id));
+                    let shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, over.as_deref()));
+                    match over {
+                        Some(_) if shot.is_some() => stands = live,
+                        _ => {
+                            drop(live);
+                            stage.hide();
+                        }
+                    }
+                    if orders.send(Order::Picture(id, shot)).is_err() {
+                        return;
+                    }
+                }
+                Ask::Done => {}
+                Ask::Stop => return,
+            }
+        }
+    }
+}
+
+fn shoot(stage: &Pane, live: &Thumbnail, id: u64, seen: Option<Area>, edge: Edge, over: Option<&[u64]>) -> Option<Shot> {
+    let h = handle(id);
+    let size = live.size()?;
+    let at = if unsafe { IsIconic(h) }.as_bool() { place_of(h, size, seen)? } else { visible(h)? };
+    if at.w <= 0 || at.h <= 0 || at.w as i64 * at.h as i64 > LARGEST {
+        return None;
+    }
+    live.fill(at.w, at.h);
+    stage.cloak(over.is_none());
+    stage.show(over.unwrap_or_default(), Some(at));
+    let mut canvas = Canvas::new(at.w, at.h)?;
+    let done = unsafe { PrintWindow(stage.0, canvas.dc, EVERYTHING) }.as_bool();
+    let mut pixels = canvas.pixels()?;
+    // (None: nothing at all)
+    if !done || pixels.data_mut().as_chunks::<4>().0.iter().all(|p| p[..3] == [0; 3]) {
+        return None;
+    }
+    // (the stage is on the same screen by now)
+    let dpi = unsafe { GetDpiForWindow(stage.0) }.max(96);
+    cut_corners(&mut pixels, 8 * dpi / 96);
+    let turned = if edge.stands() { Some(turned(canvas.picture()?, edge)?) } else { None };
+    // (then the first one is not needed any more)
+    let canvas = if turned.is_some() { Canvas::new(1, 1)? } else { canvas };
+    Some(Shot { canvas, turned, at, point: dpi as f32 / 96.0, taken: Instant::now() })
 }
 
 // ---- its thread ----
@@ -283,23 +420,23 @@ impl Drop for Hook {
     }
 }
 
-fn work(inbox: Receiver<Order>, note: PathBuf, tell: Sender<u32>) {
+fn work(inbox: Receiver<Order>, me: Post<Order>, note: PathBuf, tell: Tell) {
+    let Some(mut w) = Worker::new(inbox, me, note, tell) else { return };
+    super::urgent();
     let mut m = MSG::default();
-    let _ = unsafe { PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE) }; // (from now on it can be sent messages)
-    let Some(mut w) = Worker::new(inbox, note) else { return };
-    if tell.send(unsafe { GetCurrentThreadId() }).is_err() {
-        return;
-    }
     // (the hook is called while it waits here)
     while !w.stops && unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {
-        unsafe { DispatchMessageW(&m) };
-        w.do_all();
+        w.message(&m);
+        w.listen();
+        while !w.flying.is_empty() && !w.stops {
+            w.frame();
+            w.listen();
+        }
     }
-    // (from what we know ourselves: the note is for when we can't do this)
-    w.calm.end(&Real);
+    w.end();
 }
 
-/// What is to be done with a window; or, when it was put away without us, only to be shown: then
+/// A window that is to fly, or was put away without us and is only to be shown on its way: then
 /// nothing may be done to it, it may have hidden itself since.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Flight {
@@ -308,81 +445,169 @@ struct Flight {
     gone: bool,
 }
 
-/// Whether this order is new: a second click comes while the first one is still being done.
-fn is_new(f: Flight, flies: Option<Flight>, waiting: &[Flight]) -> bool {
-    let same = |o: &Flight| (o.id, o.way) == (f.id, f.way);
-    match waiting.last() {
-        Some(last) => !same(last),
-        None => !flies.as_ref().is_some_and(same),
+/// A window on its way: its picture, and the sky it is painted on.
+struct Flying {
+    id: u64,
+    trip: Trip,
+    shot: Shot,
+    from: Rect,
+    to: Rect,
+    edge: Edge,
+    sky: Pane,
+    canvas: Canvas,
+    /// Where the sky is, and where something is painted on it.
+    all: Area,
+    last: Painted,
+}
+
+impl Flying {
+    /// With its first picture on the sky, which nobody sees yet.
+    fn new(f: Flight, shot: Shot, icon: Area, edge: Edge, sky: Pane, every: Duration) -> Option<Flying> {
+        let all = room(shot.at, icon, (reach(shot.point)).ceil() as i32);
+        if all.w as i64 * all.h as i64 > LARGEST {
+            return None;
+        }
+        let (canvas, trip) = (Canvas::new(all.w, all.h)?, Trip::begin(f.way, f.gone, every, Instant::now()));
+        let mut new = Flying { id: f.id, trip, from: rect(shot.at), to: rect(icon), edge, shot, sky, canvas, all, last: (0, 0, 0, 0) };
+        new.paint(trip.at(), true, true);
+        Some(new)
+    }
+
+    fn paint(&mut self, t: f32, shadow: bool, anew: bool) {
+        self.canvas.clear(self.last);
+        let (point, origin) = (if shadow { self.shot.point } else { 0.0 }, (self.all.x, self.all.y));
+        let now = match (self.shot.picture(), self.canvas.pixels()) {
+            (Some(p), Some(mut onto)) => frame(p, self.from, self.to, self.edge, t, point, &mut onto, origin),
+            _ => (0, 0, 0, 0),
+        };
+        self.sky.picture(&self.canvas, self.all, Some(both(self.last, now)).filter(|_| !anew));
+        self.last = now;
+    }
+
+    fn away(&self) -> bool {
+        away(self.id)
+    }
+
+    /// Made ready for this, and still what the window looks like.
+    fn fits(&self, f: Flight) -> bool {
+        let good = if f.way == Way::In { FRESH } else { KEPT };
+        (self.id, self.trip.way) == (f.id, f.way) && self.shot.taken.elapsed() < good && (away(f.id) || visible(handle(f.id)) == Some(self.shot.at))
     }
 }
 
 struct Worker {
     inbox: Receiver<Order>,
+    pictures: Post<Ask>,
+    taker: Option<JoinHandle<()>>,
+    tell: Tell,
     note: PathBuf,
-    stage: Pane,
-    sky: Pane,
     _hook: Hook,
-    /// Windows to fly, in the order they came.
-    waiting: Vec<Flight>,
     layout: Layout,
     /// Where windows were when they were last seen.
     areas: HashMap<u64, Area>,
     calm: Calm,
     /// What we have put away ourselves just now: that is no news.
     ours: Vec<(u64, Instant)>,
+    /// Those that wait for their picture, since when.
+    waiting: Vec<(Flight, Instant)>,
+    flying: Vec<Flying>,
+    /// The one that is expected to fly next, with its first picture; the one whose picture is
+    /// being taken for that; and who comes after it.
+    ready: Option<Flying>,
+    expected: Option<Flight>,
+    next: Option<Flight>,
+    /// The Dock knows that something flies.
+    told: bool,
+    /// When the last one went by itself.
+    went: Option<Instant>,
+    beat: Beat,
+    every: Duration,
+    /// A sky for the next one.
+    spare: Option<Pane>,
     stops: bool,
-    /// How long the last flight's frames took to paint and to show, in ms.
-    frames: Vec<(f64, f64)>,
 }
 
+/// When the last pictures were begun, and how long each took.
+#[cfg(test)]
+static FRAMES: std::sync::Mutex<Vec<(Instant, Duration)>> = std::sync::Mutex::new(Vec::new());
+
 impl Worker {
-    fn new(inbox: Receiver<Order>, note: PathBuf) -> Option<Worker> {
+    fn new(inbox: Receiver<Order>, me: Post<Order>, note: PathBuf, tell: Tell) -> Option<Worker> {
         let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, None, Some(heard), 0, 0, WINEVENT_OUTOFCONTEXT) };
+        let (pictures, taker) = thread("genie pictures", move |inbox, _| take(inbox, me)).ok()?;
         Some(Worker {
             inbox,
+            pictures,
+            taker: Some(taker),
+            tell,
             note,
-            stage: Pane::new()?,
-            sky: Pane::new()?,
             _hook: Hook(hook),
-            waiting: Vec::new(),
             layout: Layout::default(),
             areas: HashMap::new(),
             calm: Calm::default(),
             ours: Vec::new(),
+            waiting: Vec::new(),
+            flying: Vec::new(),
+            ready: None,
+            expected: None,
+            next: None,
+            told: false,
+            went: None,
+            beat: Beat::new(Duration::ZERO),
+            every: Duration::ZERO,
+            spare: Some(Pane::sky()?),
             stops: false,
-            frames: Vec::new(),
         })
     }
 
-    /// Listen to what is new, without waiting. `flies`: this one is on its way, since then.
-    fn listen(&mut self, flies: Option<(Flight, Instant)>) {
+    fn message(&mut self, m: &MSG) {
+        self.stops |= m.message == WM_QUIT;
+        if m.message == WM_TIMER && m.hwnd.is_invalid() {
+            // (what was made ready is not kept for long)
+            let _ = unsafe { KillTimer(None, m.wParam.0) };
+            if self.ready.as_ref().is_some_and(|r| r.shot.taken.elapsed() >= KEPT) {
+                self.ready = None;
+            }
+        }
+        unsafe { DispatchMessageW(m) };
+    }
+
+    /// Listen to what is new, without waiting.
+    fn listen(&mut self) {
         let mut m = MSG::default();
         while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
-            self.stops |= m.message == WM_QUIT;
-            unsafe { DispatchMessageW(&m) };
+            self.message(&m);
         }
         while let Ok(o) = self.inbox.try_recv() {
             match o {
                 Order::Layout(l) => self.set(l),
-                Order::Fly(id, way) => {
-                    let new = Flight { id, way, gone: false };
-                    if is_new(new, flies.map(|f| f.0), &self.waiting) {
-                        self.waiting.push(new);
-                    }
-                }
+                Order::Expect(id, way) => self.expect(Flight { id, way, gone: false }),
+                Order::Fly(id, way) => self.go(Flight { id, way, gone: false }),
+                Order::Picture(id, shot) => self.picture(id, shot),
                 Order::Stop => self.stops = true,
             }
         }
         self.ours.retain(|(_, t)| t.elapsed() < Duration::from_secs(1));
-        // (many that go at once can't all fly)
-        let busy = flies.is_some_and(|(_, since)| since.elapsed() < AT_ONCE);
-        for id in WENT.take().into_iter().filter(|_| !busy) {
-            let known = self.calm.has(id) && self.layout.spots.iter().any(|s| s.id == id);
-            let ours = flies.is_some_and(|f| f.0.id == id) || self.ours.iter().any(|o| o.0 == id);
-            if known && !ours && !self.waiting.iter().any(|f| (f.id, f.way) == (id, Way::In)) {
-                self.waiting.push(Flight { id, way: Way::In, gone: true });
+        let mut new = None;
+        for id in WENT.take() {
+            if let Some(f) = self.flying.iter_mut().find(|f| f.id == id) {
+                f.trip.went();
+            } else if self.calm.has(id) && !self.ours.iter().any(|o| o.0 == id) {
+                new = Some(id);
             }
+        }
+        // (many at once, as with "show the desktop", can't all fly: only the last one does)
+        if let Some(id) = new.filter(|_| self.went.is_none_or(|t| t.elapsed() > AT_ONCE)) {
+            self.went = Some(Instant::now());
+            self.go(Flight { id, way: Way::In, gone: true });
+        }
+        self.over();
+    }
+
+    /// Say so when nothing flies any more.
+    fn over(&mut self) {
+        if self.flying.is_empty() && self.waiting.is_empty() && std::mem::take(&mut self.told) {
+            (self.tell)(None);
         }
     }
 
@@ -401,23 +626,158 @@ impl Worker {
         self.layout = l;
     }
 
-    fn do_all(&mut self) {
-        loop {
-            self.listen(None);
-            let Some(last) = self.waiting.pop() else { return };
-            // many at once ("show the desktop"): only the last one flies
-            for f in std::mem::take(&mut self.waiting) {
+    /// The window's icon, if it can fly.
+    fn icon(&self, f: Flight) -> Option<Area> {
+        let icon = self.layout.spots.iter().find(|s| s.id == f.id)?.icon;
+        let away = away(f.id);
+        // (one that went by itself may be back already)
+        let can = if f.way == Way::In { f.gone == away } else { away };
+        (can && self.calm.has(f.id) && allowed()).then_some(icon)
+    }
+
+    fn ask(&self, f: Flight) -> bool {
+        let stands = f.gone.then(|| self.layout.over.clone());
+        let ask = Ask::Take { id: f.id, seen: self.areas.get(&f.id).copied(), edge: self.layout.edge, stands };
+        self.pictures.send(ask).is_ok()
+    }
+
+    /// Take its picture now, so that it can fly at once.
+    fn expect(&mut self, f: Flight) {
+        if self.ready.as_ref().is_some_and(|r| r.fits(f)) || self.expected == Some(f) || self.flying.iter().any(|o| o.id == f.id) || self.icon(f).is_none() {
+            return;
+        }
+        if self.expected.is_some() || !self.waiting.is_empty() {
+            self.next = Some(f);
+        } else if self.ask(f) {
+            self.expected = Some(f);
+        }
+    }
+
+    fn go(&mut self, f: Flight) {
+        let now = Instant::now();
+        if let Some(o) = self.flying.iter_mut().find(|o| o.id == f.id) {
+            if let Some(way) = o.trip.turn(f.way, now) {
+                // (its picture may have begun to fade)
+                o.paint(o.trip.at(), true, false);
+                self.plainly(Flight { way, ..f });
+            }
+            return;
+        }
+        if let Some(i) = self.waiting.iter().position(|(o, _)| o.id == f.id) {
+            // (the other way before it has even begun)
+            if self.waiting[i].0.way != f.way {
+                self.waiting.remove(i);
                 self.plainly(f);
             }
-            if self.stops || self.fly(last).is_none() {
-                self.plainly(last);
+            return;
+        }
+        let Some(icon) = self.icon(f).filter(|_| self.waiting.len() + self.flying.len() < FLOCK) else { return self.plainly(f) };
+        (self.tell)(Some((f.id, icon)));
+        self.told = true;
+        if let Some(r) = self.ready.take_if(|r| r.fits(f)) {
+            return self.launch(f, r);
+        }
+        // (it may be on its way already)
+        if self.expected.take_if(|e| (e.id, e.way) == (f.id, f.way)).is_some() || self.ask(f) {
+            self.waiting.push((f, now));
+        } else {
+            self.plainly(f);
+        }
+    }
+
+    /// A picture has come.
+    fn picture(&mut self, id: u64, shot: Option<Shot>) {
+        self.show_picture(id, shot);
+        // (whatever became of it, nothing has to stand for the window any more)
+        let _ = self.pictures.send(Ask::Done);
+        if let Some(f) = self.next.take() {
+            self.expect(f);
+        }
+    }
+
+    fn show_picture(&mut self, id: u64, shot: Option<Shot>) {
+        let waits = self.waiting.iter().position(|(f, _)| f.id == id).map(|i| self.waiting.remove(i).0);
+        let expected = self.expected.take_if(|e| e.id == id);
+        let Some(f) = waits.or(expected) else { return };
+        let sky = self.spare.take().or_else(Pane::sky);
+        let new = shot.zip(self.icon(f)).zip(sky).and_then(|((shot, icon), sky)| {
+            self.every = period();
+            Flying::new(f, shot, icon, self.layout.edge, sky, self.every)
+        });
+        match new {
+            Some(new) if waits.is_some() => self.launch(f, new),
+            Some(new) => {
+                self.ready = Some(new);
+                unsafe { SetTimer(None, 0, KEPT.as_millis() as u32 + 50, None) };
             }
-            self.stage.hide();
-            self.sky.hide();
+            None if waits.is_some() => self.plainly(f),
+            None => {}
+        }
+    }
+
+    /// From now on its picture stands for the window.
+    fn launch(&mut self, f: Flight, mut new: Flying) {
+        new.trip = Trip::begin(f.way, f.gone, self.every, Instant::now());
+        new.sky.show(&self.layout.over, None);
+        if f.way == Way::In && !f.gone {
+            self.plainly(f);
+            // (most are gone in a moment)
+            until(PROMPT, || new.away());
+        }
+        if self.flying.is_empty() {
+            self.beat = Beat::new(self.every);
+        }
+        // (its next picture at once: the first one is on the screen soon, and that waits for nobody)
+        self.step(new, self.every);
+    }
+
+    /// Wait until the screen has shown the last pictures, and make the next ones of all that fly.
+    fn frame(&mut self) {
+        let waits = Instant::now();
+        if unsafe { DwmFlush() }.is_err() || waits.elapsed() < Duration::from_micros(200) {
+            std::thread::sleep(self.every / 2); // (there is no screen just now)
+        }
+        let started = Instant::now();
+        if let Some(time) = self.beat.next(started) {
+            for f in std::mem::take(&mut self.flying) {
+                self.step(f, time);
+            }
+        }
+        #[cfg(test)]
+        FRAMES.lock().unwrap().push((started, started.elapsed()));
+    }
+
+    fn step(&mut self, mut f: Flying, time: Duration) {
+        let id = f.id;
+        // (a window that is no more does not come back)
+        if f.trip.way == Way::Out && !unsafe { IsWindow(Some(handle(id))) }.as_bool() {
+            return self.land(f);
+        }
+        let Next { paint, seen, tell, over } = f.trip.step(time, f.away(), Instant::now());
+        if over {
+            self.land(f);
+        } else {
+            if let Some((t, shadow)) = paint {
+                f.paint(t, shadow, false);
+            }
+            if let Some(s) = seen {
+                f.sky.fade(s);
+            }
+            self.flying.push(f);
+        }
+        if let Some(way) = tell {
+            self.plainly(Flight { id, way, gone: false });
+        }
+    }
+
+    /// It is over: keep the sky for the next one, without what is on it.
+    fn land(&mut self, f: Flying) {
+        f.sky.hide();
+        if self.spare.is_none() {
             // (the system keeps the picture of a hidden window: a small one will do)
             if let Some(c) = Canvas::new(1, 1) {
-                self.stage.picture(&c, Area { x: 0, y: 0, w: 1, h: 1 }, None);
-                self.sky.picture(&c, Area { x: 0, y: 0, w: 1, h: 1 }, None);
+                f.sky.picture(&c, Area { x: 0, y: 0, w: 1, h: 1 }, None);
+                self.spare = Some(f.sky);
             }
         }
     }
@@ -432,93 +792,45 @@ impl Worker {
         plainly(f.id, f.way);
     }
 
-    /// None: it can't, and nothing has been done.
-    fn fly(&mut self, flight: Flight) -> Option<()> {
-        let Flight { id, way, gone } = flight;
-        let (h, since) = (handle(id), Instant::now());
-        let icon = self.layout.spots.iter().find(|s| s.id == id)?.icon;
-        let minimised = unsafe { IsIconic(h) }.as_bool();
-        if gone && !minimised {
-            return None; // (it is back already)
-        }
-        if !self.calm.has(id) || !allowed() || way == Way::Out && !minimised {
-            return None;
-        }
-        let edge = self.layout.edge;
-        let picture = Thumbnail::new(&self.stage, h)?;
-        let size = picture.size()?;
-        let from = if minimised { place_of(h, size, self.areas.get(&id).copied())? } else { visible(h)? };
-        let all = around(from, icon);
-        if from.w <= 0 || from.h <= 0 || all.w as i64 * all.h as i64 > LARGEST {
-            return None;
-        }
-        let mut canvas = Canvas::new(all.w, all.h)?;
-        // on the way in, the stage stands for the window from now on; else nobody is to see it
-        self.stage.cloak(way == Way::Out);
-        self.stage.picture(&canvas, from, None);
-        self.stage.show(self.layout.dock);
-        picture.fill(from.w, from.h);
-        let whole = self.stage.copy(from.w, from.h, 8 * unsafe { GetDpiForWindow(h) } / 96)?;
-        // (columns take longer than rows)
-        let small = if edge == Edge::Bottom { None } else { half(&whole) };
-        let (from, to) = (rect(from), rect(icon));
-        let mut last: Painted = (0, 0, 0, 0);
-        let mut paint = |sky: &Pane, t: f32| {
-            canvas.clear(last);
-            let picture = small.as_ref().filter(|_| t > 0.0).unwrap_or(&whole);
-            let now = canvas.pixels().map_or((0, 0, 0, 0), |mut p| frame(picture, from, to, edge, t, &mut p, (all.x, all.y)));
-            sky.picture(&canvas, all, Some(both(last, now)));
-            last = now;
-        };
-        self.frames.clear();
-        paint(&self.sky, if way == Way::In { 0.0 } else { 1.0 });
-        self.sky.show(self.layout.dock);
-        // (both are to be on the screen before the first one goes)
-        let _ = unsafe { DwmFlush() };
-        let _ = unsafe { DwmFlush() };
-        self.stage.hide();
-        drop(picture);
-        if way == Way::In && !minimised {
-            self.plainly(flight);
-            // one that hangs stays where it is
-            if !until(|| unsafe { IsIconic(h) }.as_bool()) {
-                return Some(());
+    /// Nothing is left half done.
+    fn end(&mut self) {
+        for f in std::mem::take(&mut self.flying) {
+            if f.trip.way == Way::Out && f.away() {
+                plainly(f.id, Way::Out);
             }
         }
-        let begun = Instant::now();
-        while let Some(t) = moment(begun.elapsed(), way) {
-            self.listen(Some((flight, since)));
-            if self.stops || !self.waiting.is_empty() {
-                break; // (what comes next is more important)
-            }
-            let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
-            let started = Instant::now();
-            paint(&self.sky, t);
-            let took = ms(started);
-            let _ = unsafe { DwmFlush() };
-            self.frames.push((took, ms(started)));
+        for (f, _) in std::mem::take(&mut self.waiting) {
+            self.plainly(f);
         }
-        if way == Way::Out {
-            paint(&self.sky, 0.0);
-            act(Do::Show(id));
-            if self.waiting.is_empty() && !self.stops && until(|| !unsafe { IsIconic(h) }.as_bool()) {
-                std::thread::sleep(PAINTS);
-            }
+        self.over();
+        self.ready = None;
+        let _ = self.pictures.send(Ask::Stop);
+        if let Some(t) = self.taker.take() {
+            let _ = t.join();
         }
-        Some(())
+        // (from what we know ourselves: the note is for when we can't do this)
+        self.calm.end(&Real);
     }
 }
 
 /// Whether it became so before long.
-fn until(so: impl Fn() -> bool) -> bool {
+fn until(patience: Duration, so: impl Fn() -> bool) -> bool {
     let begun = Instant::now();
     while !so() {
-        if begun.elapsed() > PATIENCE {
+        if begun.elapsed() > patience {
             return false;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
     true
+}
+
+/// How long the screen shows one picture.
+fn period() -> Duration {
+    let mut t = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+    let _ = unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut t) };
+    let (n, d) = (t.rateRefresh.uiNumerator, t.rateRefresh.uiDenominator);
+    if n == 0 || d == 0 { Duration::from_micros(16_667) } else { Duration::from_secs_f64(d as f64 / n as f64) }
 }
 
 // ---- places ----
@@ -540,6 +852,18 @@ fn around(a: Area, b: Area) -> Area {
     Area { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
 }
 
+/// Where a window is painted that flies to this icon: with room for its shadow, but not beyond its
+/// screen.
+fn room(from: Area, icon: Area, shadow: i32) -> Area {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let r = RECT { left: from.x, top: from.y, right: from.x + from.w, bottom: from.y + from.h };
+    let there = unsafe { GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut info) }.as_bool();
+    let both = around(from, icon);
+    let most = if there { around(both, area(info.rcMonitor)) } else { both };
+    let (x, y) = ((both.x - shadow).max(most.x), (both.y - shadow).max(most.y));
+    Area { x, y, w: (both.x + both.w + shadow).min(most.x + most.w) - x, h: (both.y + both.h + shadow).min(most.y + most.h) - y }
+}
+
 /// Both parts of a picture.
 fn both(a: Painted, b: Painted) -> Painted {
     if a.2 == 0 {
@@ -550,6 +874,11 @@ fn both(a: Painted, b: Painted) -> Painted {
     }
     let (x, y) = (a.0.min(b.0), a.1.min(b.1));
     (x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y)
+}
+
+/// Whether it is minimised, or has hidden itself.
+fn away(id: u64) -> bool {
+    unsafe { IsIconic(handle(id)).as_bool() || !IsWindowVisible(handle(id)).as_bool() }
 }
 
 /// Its frame, without the shadow.
@@ -596,12 +925,25 @@ fn set(h: HWND, what: DWMWINDOWATTRIBUTE, on: bool) -> bool {
 struct Pane(HWND);
 
 impl Pane {
-    fn new() -> Option<Pane> {
+    /// One to paint on.
+    fn sky() -> Option<Pane> {
+        Pane::new(false)
+    }
+
+    /// One for live pictures: it has none of its own, which would cost time.
+    fn stage() -> Option<Pane> {
+        let p = Pane::new(true)?;
+        unsafe { SetLayeredWindowAttributes(p.0, COLORREF(0), 255, LWA_ALPHA) }.ok()?;
+        Some(p)
+    }
+
+    fn new(bare: bool) -> Option<Pane> {
         unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             unsafe { DefWindowProcW(h, m, w, l) }
         }
         let class = w!("creative-island genie");
         let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let ex = if bare { ex | WS_EX_NOREDIRECTIONBITMAP } else { ex };
         let h = unsafe {
             // (the second time it is there already)
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: class, ..Default::default() });
@@ -613,10 +955,10 @@ impl Pane {
         Some(Pane(h))
     }
 
-    /// Directly behind this window (0: before all others).
-    fn show(&self, behind: u64) {
-        let after = if behind != 0 && unsafe { IsWindow(Some(handle(behind))) }.as_bool() { handle(behind) } else { HWND_TOPMOST };
-        let _ = unsafe { SetWindowPos(self.0, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+    /// Directly behind these windows of ours (none: before all others); at another place, too.
+    fn show(&self, behind: &[u64], at: Option<Area>) {
+        let (a, how) = (at.unwrap_or_default(), if at.is_some() { SWP_NOACTIVATE } else { SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE });
+        let _ = unsafe { SetWindowPos(self.0, Some(lowest(behind).unwrap_or(HWND_TOPMOST)), a.x, a.y, a.w, a.h, how | SWP_SHOWWINDOW) };
     }
 
     fn hide(&self) {
@@ -630,35 +972,26 @@ impl Pane {
 
     /// It gets this place, and the canvas from its corner on. `part`: only that is new.
     fn picture(&self, c: &Canvas, at: Area, part: Option<Painted>) {
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
         let (place, size, from) = (POINT { x: at.x, y: at.y }, SIZE { cx: at.w, cy: at.h }, POINT::default());
         let part = part.map(|p| RECT { left: p.0 as i32, top: p.1 as i32, right: (p.0 + p.2) as i32, bottom: (p.1 + p.3) as i32 });
-        let _ = unsafe {
-            UpdateLayeredWindowIndirect(self.0, &UPDATELAYEREDWINDOWINFO {
-                cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
-                pptDst: &place,
-                psize: &size,
-                hdcSrc: c.dc,
-                pptSrc: &from,
-                pblend: &blend,
-                dwFlags: ULW_ALPHA,
-                prcDirty: part.as_ref().map_or(std::ptr::null(), |p| p),
-                ..Default::default()
-            })
-        };
+        self.update(1.0, &UPDATELAYEREDWINDOWINFO {
+            pptDst: &place,
+            psize: &size,
+            hdcSrc: c.dc,
+            pptSrc: &from,
+            prcDirty: part.as_ref().map_or(std::ptr::null(), |p| p),
+            ..Default::default()
+        });
     }
 
-    /// What DWM shows on it, with round corners (pixels). None: nothing at all.
-    fn copy(&self, w: i32, h: i32, round: u32) -> Option<Pixmap> {
-        let mut c = Canvas::new(w, h)?;
-        let done = unsafe { PrintWindow(self.0, c.dc, EVERYTHING) }.as_bool();
-        let mut pm = Pixmap::new(w as u32, h as u32)?;
-        pm.data_mut().copy_from_slice(c.pixels()?.data_mut());
-        if !done || pm.data().as_chunks::<4>().0.iter().all(|p| p[..3] == [0; 3]) {
-            return None;
-        }
-        cut_corners(&mut pm, round);
-        Some(pm)
+    /// Show only so much of its picture, 0 to 1.
+    fn fade(&self, seen: f32) {
+        self.update(seen, &UPDATELAYEREDWINDOWINFO::default());
+    }
+
+    fn update(&self, seen: f32, how: &UPDATELAYEREDWINDOWINFO) {
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (seen * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let _ = unsafe { UpdateLayeredWindowIndirect(self.0, &UPDATELAYEREDWINDOWINFO { cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32, pblend: &blend, dwFlags: ULW_ALPHA, ..*how }) };
     }
 }
 
@@ -668,8 +1001,23 @@ impl Drop for Pane {
     }
 }
 
+/// The one of these windows that all others of them are before.
+fn lowest(of: &[u64]) -> Option<HWND> {
+    let mut last = None;
+    let mut h = unsafe { GetTopWindow(None) }.ok();
+    // (the limit is for windows coming and going meanwhile)
+    for _ in 0..2000 {
+        let Some(at) = h.filter(|h| !h.is_invalid()) else { break };
+        if of.contains(&(at.0 as u64)) {
+            last = Some(at);
+        }
+        h = unsafe { GetWindow(at, GW_HWNDNEXT) }.ok();
+    }
+    last
+}
+
 /// A copied picture is solid, and black where the window's round corners let something through.
-fn cut_corners(pm: &mut Pixmap, round: u32) {
+fn cut_corners(pm: &mut PixmapMut, round: u32) {
     let (w, h) = (pm.width(), pm.height());
     let (all, _) = pm.data_mut().as_chunks_mut::<4>();
     all.iter_mut().for_each(|p| p[3] = 255);
@@ -731,6 +1079,12 @@ impl Canvas {
         unsafe { std::slice::from_raw_parts_mut(self.bits, self.size.0 as usize * self.size.1 as usize * 4) }
     }
 
+    fn picture(&self) -> Option<PixmapRef<'_>> {
+        // SAFETY: as above.
+        let bytes = unsafe { std::slice::from_raw_parts(self.bits, self.size.0 as usize * self.size.1 as usize * 4) };
+        PixmapRef::from_bytes(bytes, self.size.0, self.size.1)
+    }
+
     fn pixels(&mut self) -> Option<PixmapMut<'_>> {
         let (w, h) = self.size;
         PixmapMut::from_bytes(self.bytes(), w, h)
@@ -743,6 +1097,9 @@ impl Canvas {
         }
     }
 }
+
+// SAFETY: a memory DC and its bitmap may be used by any thread, by one at a time.
+unsafe impl Send for Canvas {}
 
 impl Drop for Canvas {
     fn drop(&mut self) {

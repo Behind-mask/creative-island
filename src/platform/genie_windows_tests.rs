@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 
-use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Graphics::Dwm::DWMWA_CLOAKED;
 use windows::Win32::Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, FillRect, PAINTSTRUCT};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -78,16 +78,6 @@ fn nothing_is_calm_without_a_note() {
     assert_eq!((f.calls.get(), c.has(1)), (0, false));
 }
 
-#[test]
-fn a_second_click_is_no_second_order() {
-    let f = |id, way| Flight { id, way, gone: false };
-    let (go, back) = (f(1, Way::In), f(1, Way::Out));
-    assert!(is_new(go, None, &[]) && !is_new(go, Some(go), &[]) && is_new(back, Some(go), &[]));
-    assert!(!is_new(back, Some(go), &[back]) && is_new(go, Some(go), &[back]) && is_new(f(2, Way::In), Some(go), &[]));
-    // (one that went by itself is on its way: putting it away once more is nothing new either)
-    assert!(!is_new(go, Some(Flight { gone: true, ..go }), &[]));
-}
-
 /// Also when its note is gone.
 #[test]
 fn all_comes_back_from_memory() {
@@ -133,7 +123,7 @@ fn round_corners_are_see_through() {
         // (the top left one is black; at the bottom right the window has none)
         *p = if i == 0 { [0; 4] } else { [200, 200, 200, 0] };
     }
-    cut_corners(&mut pm, 12);
+    cut_corners(&mut pm.as_mut(), 12);
     let at = |x: usize, y: usize| <[u8; 4]>::try_from(&pm.data()[(y * 60 + x) * 4..][..4]).unwrap();
     assert_eq!((at(0, 0), at(1, 1), at(30, 0), at(12, 12)), ([0; 4], [0; 4], [200, 200, 200, 255], [200, 200, 200, 255]));
     assert_eq!([at(59, 0), at(59, 39)], [[200, 200, 200, 255]; 2]);
@@ -191,6 +181,8 @@ fn genie_child() {
     }
 }
 
+const ICON: Area = Area { x: 900, y: 1120, w: 72, h: 72 };
+
 struct Other {
     program: Child,
     _until: ChildStdin,
@@ -216,7 +208,7 @@ impl Other {
 
     fn layout(&self) -> Layout {
         let area = visible(handle(self.id)).unwrap();
-        Layout { spots: vec![Spot { id: self.id, minimised: self.iconic(), area, icon: Area { x: 900, y: 1120, w: 72, h: 72 } }], ..Default::default() }
+        Layout { spots: vec![Spot { id: self.id, minimised: self.iconic(), area, icon: ICON }], ..Default::default() }
     }
 }
 
@@ -240,7 +232,7 @@ fn a_pane_is_no_full_screen_program() {
     let full = |p: &Pane| {
         // (nothing is on it to see)
         p.picture(&Canvas::new(screen.w, screen.h).unwrap(), screen, None);
-        p.show(0);
+        p.show(&[], None);
         let t = Instant::now();
         let mut full = false;
         while !full && t.elapsed() < Duration::from_millis(400) {
@@ -251,23 +243,24 @@ fn a_pane_is_no_full_screen_program() {
         std::thread::sleep(Duration::from_millis(300));
         full
     };
-    let p = Pane::new().unwrap();
+    let p = Pane::sky().unwrap();
     assert!(!full(&p));
     // (that says something: without its mark it is one. Not so while the screen is locked)
     let _ = unsafe { RemovePropW(p.0, w!("NonRudeHWND")) };
     assert!(full(&p));
 }
 
-/// Our windows of this test that are shown.
+/// Our windows of this test that someone can see.
 fn panes() -> Vec<Pane> {
     let mut last = None;
     std::iter::from_fn(|| {
         last = unsafe { FindWindowExW(None, last, w!("creative-island genie"), None) }.ok().filter(|h| !h.is_invalid());
         last
     }).filter(|h| {
-        let mut pid = 0;
+        let (mut pid, mut hidden) = (0, 0u32);
         unsafe { GetWindowThreadProcessId(*h, Some(&mut pid)) };
-        pid == std::process::id() && unsafe { IsWindowVisible(*h) }.as_bool()
+        let _ = unsafe { DwmGetWindowAttribute(*h, DWMWA_CLOAKED, &mut hidden as *mut _ as *mut _, 4) };
+        pid == std::process::id() && hidden == 0 && unsafe { IsWindowVisible(*h) }.as_bool()
     }).map(Pane).collect()
 }
 
@@ -275,88 +268,146 @@ fn shown() -> usize {
     panes().into_iter().map(std::mem::forget).count() // (they are not ours to close)
 }
 
-/// There and back, each step looked at: UI_GALLERY=/some/folder cargo test real_genie -- --ignored --nocapture
+/// The effect, and what it tells the Dock.
+struct Flown {
+    g: Genie,
+    told: Receiver<Option<(u64, Area)>>,
+}
+
+impl Flown {
+    fn new(note: PathBuf) -> Flown {
+        let (tell, told) = channel();
+        Flown { g: Genie::with(note, Box::new(move |f| _ = tell.send(f))).unwrap(), told }
+    }
+
+    /// Wait until nothing flies any more; it says so once, and which icon it was before that.
+    fn over(&self, id: u64) {
+        let next = || self.told.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(next(), Some((id, ICON)));
+        assert_eq!(next(), None);
+    }
+}
+
+/// How even the pictures of the last flight came.
+fn even() -> String {
+    let all = std::mem::take(&mut *FRAMES.lock().unwrap());
+    let gaps: Vec<f64> = all.windows(2).map(|w| (w[1].0 - w[0].0).as_secs_f64() * 1000.0).collect();
+    let mut took: Vec<f64> = all.iter().map(|f| f.1.as_secs_f64() * 1000.0).collect();
+    took.sort_by(f64::total_cmp);
+    format!(
+        "{} pictures, {:.1} to {:.1} ms apart, each took {:.1} ms (at most {:.1})", all.len(),
+        gaps.iter().copied().fold(f64::MAX, f64::min), gaps.iter().copied().fold(0.0, f64::max), took[took.len() / 2], took[took.len() - 1]
+    )
+}
+
+/// There and back, each looked at on its way: UI_GALLERY=/some/folder cargo test real_genie -- --ignored --nocapture
 #[test]
 #[ignore]
 fn real_genie() {
     let (o, d) = (Other::new(), TestDir::new("genie-real"));
-    let (_orders, inbox) = channel();
-    let mut w = Worker::new(inbox, d.0.join("genie.txt")).unwrap();
-    w.set(o.layout());
-    assert!(w.calm.has(o.id), "another program's window can be calmed");
-    // (that says something: another attribute is refused)
+    let f = Flown::new(d.0.join("genie.txt"));
+    // (another program's window can be calmed. That says something: another attribute is refused)
     assert!(!set(handle(o.id), DWMWA_CLOAK, true));
     let from = visible(handle(o.id)).unwrap();
-    for (name, way) in [("in", Way::In), ("out", Way::Out), ("again", Way::In)] {
+    f.g.set(o.layout());
+    std::thread::sleep(Duration::from_millis(200));
+    for (name, way, expected) in [("in", Way::In, false), ("out", Way::Out, false), ("in, expected", Way::In, true), ("out, expected", Way::Out, true)] {
+        if expected {
+            f.g.expect(o.id, way);
+            std::thread::sleep(Duration::from_millis(150));
+            assert_eq!((shown(), o.iconic()), (0, way == Way::Out), "nobody sees that it is made ready");
+        }
         // someone who looks at the sky meanwhile
         let look = std::env::var_os("UI_GALLERY").map(|dir| std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(330));
             for p in panes() {
                 let mut r = RECT::default();
                 let _ = unsafe { GetClientRect(p.0, &mut r) };
-                if let Some(mut pm) = p.copy(r.right, r.bottom, 0) {
-                    pm.data_mut().as_chunks_mut::<4>().0.iter_mut().for_each(|c| c.swap(0, 2));
-                    pm.save_png(PathBuf::from(&dir).join(format!("real-genie-{name}.png"))).unwrap();
-                }
+                let mut c = Canvas::new(r.right, r.bottom).unwrap();
+                let _ = unsafe { PrintWindow(p.0, c.dc, EVERYTHING) };
+                let mut pm = c.pixels().unwrap().to_owned();
+                pm.data_mut().as_chunks_mut::<4>().0.iter_mut().for_each(|c| *c = [c[2], c[1], c[0], 255]);
+                pm.save_png(PathBuf::from(&dir).join(format!("real-genie-{name}.png"))).unwrap();
                 std::mem::forget(p);
             }
         }));
+        FRAMES.lock().unwrap().clear();
         let t = Instant::now();
-        assert!(w.fly(Flight { id: o.id, way, gone: false }).is_some(), "{name}");
-        let all = t.elapsed();
-        w.stage.hide();
-        w.sky.hide();
+        if way == Way::In { f.g.minimise(o.id) } else { f.g.show(o.id) }
+        while shown() == 0 && t.elapsed() < Duration::from_secs(1) {
+            std::hint::spin_loop();
+        }
+        let first = t.elapsed();
+        f.over(o.id);
+        println!("{name}: something is to be seen after {:.0} ms, over after {:.0}; {}", first.as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0, even());
         assert_eq!((o.iconic(), shown()), (way == Way::In, 0), "{name}");
-        let mut f = w.frames.clone();
-        f.sort_by(|a, b| a.0.total_cmp(&b.0));
-        println!("{name}: {} ms in all, {} frames, painting {:.1} ms (at most {:.1})", all.as_millis(), f.len(), f[f.len() / 2].0, f[f.len() - 1].0);
         if let Some(l) = look {
             l.join().unwrap();
         }
     }
     // where it comes back, without having seen it before
-    let t = Thumbnail::new(&w.stage, handle(o.id)).unwrap();
+    f.g.minimise(o.id);
+    f.over(o.id);
+    let stage = Pane::stage().unwrap();
+    let t = Thumbnail::new(&stage, handle(o.id)).unwrap();
     assert_eq!(place_of(handle(o.id), t.size().unwrap(), None), Some(from));
 }
 
-/// With its own button, and all of it on its own thread.
+/// With its own button, and other things that happen.
 #[test]
 #[ignore]
 fn real_genie_by_itself() {
     let (o, d) = (Other::new(), TestDir::new("genie-itself"));
     let note = d.0.join("genie.txt");
-    let g = Genie::with(note.clone()).unwrap();
-    g.set(o.layout());
+    let f = Flown::new(note.clone());
+    f.g.set(o.layout());
     std::thread::sleep(Duration::from_millis(200));
     assert!(note.exists() && shown() == 0);
     // (the window does it, as with its button)
-    let _ = unsafe { ShowWindowAsync(handle(o.id), SW_SHOWMINNOACTIVE) };
+    let itself = || _ = unsafe { ShowWindowAsync(handle(o.id), SW_SHOWMINNOACTIVE) };
+    itself();
     let t = Instant::now();
     while shown() == 0 && t.elapsed() < Duration::from_secs(1) {
         std::hint::spin_loop();
     }
     println!("something is in its place {:.1} ms after the click", t.elapsed().as_secs_f64() * 1000.0);
     assert!(shown() > 0);
-    std::thread::sleep(Duration::from_millis(1000));
+    // (from now on until it is over there is always something)
+    while !matches!(f.told.try_recv(), Ok(None)) {
+        assert!(shown() > 0 || f.told.recv_timeout(Duration::from_millis(20)) == Ok(None), "after {:?}", t.elapsed());
+        if t.elapsed() > Duration::from_millis(400) {
+            assert_eq!(f.told.recv_timeout(Duration::from_secs(1)), Ok(None));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(shown() == 0 && o.iconic());
-    // back, and away again in the middle of it
-    g.show(o.id);
+    // back, and away again in the middle of it: the same picture turns around
+    f.g.show(o.id);
     std::thread::sleep(Duration::from_millis(250));
-    assert!(shown() == 1);
-    g.minimise(o.id);
-    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!((shown(), o.iconic()), (1, true));
+    f.g.minimise(o.id);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!((shown(), o.iconic()), (1, true), "it has not come back for that");
+    f.over(o.id);
     assert!(shown() == 0 && o.iconic());
-    g.show(o.id);
-    std::thread::sleep(Duration::from_millis(1200));
+    f.g.show(o.id);
+    f.over(o.id);
+    assert!(shown() == 0 && !o.iconic());
+    // away, and wanted back at once
+    f.g.minimise(o.id);
+    std::thread::sleep(Duration::from_millis(220));
+    f.g.show(o.id);
+    f.over(o.id);
     assert!(shown() == 0 && !o.iconic());
     // one that hangs does not hold us up
     let _ = unsafe { PostMessageW(Some(handle(o.id)), WM_APP, WPARAM(0), LPARAM(0)) };
     std::thread::sleep(Duration::from_millis(50));
     let t = Instant::now();
-    g.minimise(o.id);
-    std::thread::sleep(Duration::from_millis(700));
-    assert!(shown() == 0, "after {:?}", t.elapsed());
+    f.g.minimise(o.id);
+    f.over(o.id);
+    assert!(shown() == 0 && t.elapsed() < Duration::from_millis(700), "after {:?}", t.elapsed());
     std::thread::sleep(Duration::from_millis(1500));
-    drop(g);
+    drop(f);
     assert!(!note.exists());
 }

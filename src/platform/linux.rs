@@ -347,6 +347,9 @@ pub fn fullscreen_app(own: Option<&Window>) -> bool {
         .is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|a| a == full)))
 }
 
+/// (a program may not put itself before others here)
+pub fn urgent() {}
+
 /// There is no simple way to wait for the screen here: the timer has to do.
 pub fn next_frame() -> bool {
     false
