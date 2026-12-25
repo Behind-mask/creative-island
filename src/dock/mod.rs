@@ -402,6 +402,8 @@ pub struct Dock {
     /// The program that is held down, and where along the Dock that was; and which button of a widget.
     pressed: Option<(String, f32)>,
     on_button: Option<usize>,
+    /// The pointer is a finger.
+    finger: bool,
     /// It is being moved to another place; the pins as they were before.
     dragged: Option<Vec<String>>,
     /// ... over this one, since when; and whether it was there long enough to join it.
@@ -1300,6 +1302,10 @@ impl Dock {
         self.panel().is_some_and(|p| Dock::cross(self.card(p, i)).contains(x, y))
     }
 
+    pub fn set_finger(&mut self, on: bool) {
+        self.finger = on;
+    }
+
     /// Whether someone wants as little movement as possible.
     pub fn set_still(&mut self, on: bool) {
         self.still = on;
@@ -1506,7 +1512,7 @@ impl Dock {
         }
         // (a little longer than the Dock itself: one looks for something in it)
         let lingers = if matches!(self.panel, Panel::Preview(_)) { LINGERS } else { 3 * STAYS };
-        if self.panel != Panel::None && self.pointer.is_none() && self.left.is_none_or(|l| now >= l + lingers) {
+        if self.panel != Panel::None && self.carried().is_none() && self.pointer.is_none() && self.left.is_none_or(|l| now >= l + lingers) {
             self.set_panel(Panel::None);
         }
         let look = self.look_after_previews(now);
@@ -2795,7 +2801,8 @@ mod tests {
                 r.d.set_pointer(Some((p.0 + 5.0, p.1 + 1.0)), r.t);
                 assert!(r.d.carried().is_none(), "a click may shake a little");
                 r.d.set_pointer(Some((p.0 + 20.0, p.1 + 4.0)), r.t);
-                assert_eq!(r.d.carried().map(|c| c.over), Some(Over::Gallery));
+                r.ms(200);
+                assert_eq!((r.d.carried().map(|c| c.over), &r.d.panel), (Some(Over::Gallery), &Panel::Add), "it stays open meanwhile");
                 p
             };
             // let go on the gallery: nothing
@@ -2821,6 +2828,33 @@ mod tests {
                 assert_eq!((pins(&r).as_str(), r.d.entries.len()), ("a", 3));
             }
             assert_eq!(r.d.release(), Some(Act::Drop));
+            // (one that is there already keeps its place)
+            r.d.set_pins(&["a", "module:weather", "module:clock"].map(String::from), &["a"].map(program));
+            r.ms(600);
+            take(&mut r, "Widgets weather");
+            r.d.carry_to((-300.0, -300.0), r.t);
+            r.ms(300);
+            for to in ["module:clock", "a"] {
+                let to = own_middle(&r, to);
+                r.d.carry_to(to, r.t);
+                r.ms(300);
+            }
+            r.d.carry_to((-300.0, -300.0), r.t);
+            assert_eq!((pins(&r).as_str(), r.d.release()), ("a module:weather module:clock", Some(Act::Drop)));
+            // a finger scrolls or taps, but takes nothing along
+            r.d.show_gallery(r.t);
+            r.ms(500);
+            r.d.set_finger(true);
+            let p = part(&r, "Widgets weather");
+            r.d.set_pointer(Some(p), r.t);
+            r.d.press();
+            r.d.set_pointer(Some((p.0 + 30.0, p.1)), r.t);
+            assert!(r.d.carried().is_none());
+            r.d.release();
+            r.d.set_finger(false);
+            r.d.set_panel(Panel::None);
+            r.d.set_pins(&["a".to_string()], &["a"].map(program));
+            r.ms(900);
             // ... or stays there
             take(&mut r, "Widgets battery");
             r.d.carry_to((-300.0, -300.0), r.t);

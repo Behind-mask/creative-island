@@ -141,8 +141,9 @@ pub struct Carried {
     pub picture: Option<Arc<Pixmap>>,
     pub size: (f32, f32),
     pub grip: (f32, f32),
-    /// What was pinned before.
+    /// What was pinned before, and how all stood.
     before: Vec<String>,
+    order: Vec<String>,
 }
 
 /// What the gallery shows.
@@ -418,7 +419,7 @@ impl Dock {
 
     /// What is held down in the gallery is taken along, once the pointer has moved a little.
     pub(super) fn begin_carry(&mut self, at: Option<(f32, f32)>) -> Option<()> {
-        let ((x, y), (fx, fy)) = (at?, self.add.from.filter(|_| self.panel == Panel::Add)?);
+        let ((x, y), (fx, fy)) = (at?, self.add.from.filter(|_| self.panel == Panel::Add && !self.finger)?);
         let held = self.pressed.as_ref()?.0.clone();
         if (x - fx).hypot(y - fy) * self.zoom < DRAG {
             return None;
@@ -447,7 +448,7 @@ impl Dock {
             }
         };
         let grip = ((from.0 - corner.0).clamp(0.0, size.0), (from.1 - corner.1).clamp(0.0, size.1));
-        self.add.carried = Some(Carried { program, kind, over: Over::Gallery, picture, size, grip, before: self.pins() });
+        self.add.carried = Some(Carried { program, kind, over: Over::Gallery, picture, size, grip, before: self.pins(), order: self.entries.iter().map(|e| e.program.key.clone()).collect() });
         (self.pressed, self.pointer, self.add.from, self.dirty) = (None, None, None, true);
         Some(())
     }
@@ -467,9 +468,9 @@ impl Dock {
         }
         let end = self.shape().is_some_and(|s| Rect::new(s.x - NEAR, s.y - NEAR, s.w + 2.0 * NEAR, s.h + 2.0 * NEAR).contains(x, y));
         // (a member of a group stays there)
-        let program = c.program.filter(|p| end && !self.entries.iter().any(|e| e.is_group() && e.has(&p.key)));
+        let program = c.program.clone().filter(|p| end && !self.entries.iter().any(|e| e.is_group() && e.has(&p.key)));
         let Some(p) = program else {
-            self.put_back(&c.before);
+            self.put_back(&c);
             return self.set_over(Over::Elsewhere);
         };
         self.along = x - self.size().0 / 2.0;
@@ -505,13 +506,16 @@ impl Dock {
     }
 
     /// It is not over the Dock (any more).
-    fn put_back(&mut self, before: &[String]) {
+    fn put_back(&mut self, c: &Carried) {
         if self.dragged.take().is_some() {
             for e in &mut self.entries {
-                e.pinned = before.contains(&e.program.key);
+                e.pinned = c.before.contains(&e.program.key);
                 e.going = !e.pinned && !e.is_fixed() && e.windows == 0;
             }
             (self.pressed, self.onto, self.joins, self.dirty) = (None, None, false, true);
+            // (what is new meanwhile comes after the others, but the bin stays at the end)
+            let place = |e: &Entry| (e.is_fixed(), c.order.iter().position(|k| *k == e.program.key).unwrap_or(usize::MAX));
+            self.rearrange(|all| all.sort_by_key(place));
         }
         self.pointer = None;
     }
@@ -531,7 +535,7 @@ impl Dock {
     /// Nobody holds it any more, and it goes nowhere.
     pub fn let_carried_go(&mut self) {
         if let Some(c) = self.add.carried.take() {
-            self.put_back(&c.before);
+            self.put_back(&c);
             self.dirty = true;
         }
     }

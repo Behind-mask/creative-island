@@ -293,6 +293,10 @@ impl Widget for Card {
         let c = &cx.tools.saved().currency;
         format!("{} {} {} {} {:?}", c.from, c.to(), c.amount, c.rates.read, cx.tools.currency.choosing)
     }
+
+    fn refresh(&mut self, cx: &mut Cx) {
+        cx.ask_rates();
+    }
 }
 
 /// For the one in the Dock: from, to, and what one of the first is.

@@ -114,6 +114,8 @@ struct Veil {
     stepped: Instant,
     /// The widgets are above it (how many that were).
     above: usize,
+    /// It takes clicks: what is below it can't be seen.
+    blocks: bool,
 }
 
 /// The outline where the one that is held will be, in a window below the others.
@@ -480,6 +482,9 @@ impl App {
             if !screens.is_empty() && (first || screens != h.screens) {
                 if screens != h.screens {
                     h.held = None;
+                    if let Some(v) = h.veil.take() {
+                        self.surfaces.remove(&v.window);
+                    }
                 }
                 (h.screens, h.changed) = (screens, true);
                 self.refresh_settings_window();
@@ -570,11 +575,19 @@ impl App {
 
     /// Show the desktop of this screen, with its widgets, above all windows. `until`: that long.
     fn unveil(&mut self, h: &mut Host, screen: usize, until: Option<Instant>, now: Instant) {
+        // (window managers on Linux keep widgets below everything, also below this)
+        if !cfg!(windows) {
+            return;
+        }
         match &mut h.veil {
             Some(v) if v.screen == screen => v.until = until,
             old => {
                 if let Some(v) = old.take() {
                     self.surfaces.remove(&v.window);
+                    // (those on that screen go back below its windows)
+                    let held = h.held.as_ref().map(|d| d.id);
+                    let all: Vec<_> = h.all.iter().filter(|o| Some(o.id) != held).filter_map(|o| Some(&*self.surfaces.get(&o.window)?.window)).collect();
+                    platform::keep_on_desktop(&all);
                 }
                 h.wants_veil = Some((screen, until, now));
             }
@@ -589,7 +602,7 @@ impl App {
                 Ok(mut w) => {
                     w.scale = s.scale;
                     w.keep_place();
-                    h.veil = Some(Veil { window: w.id(), screen, seen: 0.0, drawn: -1.0, picture: None, until, stepped: now, above: 0 });
+                    h.veil = Some(Veil { window: w.id(), screen, seen: 0.0, drawn: -1.0, picture: None, until, stepped: now, above: 0, blocks: false });
                     self.surfaces.insert(w.id(), w);
                 }
                 Err(e) => eprintln!("creative-island: could not show the desktop: {e}"),
@@ -613,7 +626,7 @@ impl App {
                 if v.picture.is_none() {
                     // (behind the Dock it looks the same: made of the wallpaper)
                     let (over, share) = glass::tint(&theme);
-                    let seen = h.seen.iter().find(|o| o.part == h.screens[v.screen].all).and_then(|o| o.behind.as_ref());
+                    let seen = h.screens.get(v.screen).and_then(|s| h.seen.iter().find(|o| o.part == s.all)).and_then(|o| o.behind.as_ref());
                     v.picture = seen.and_then(|b| glass::pane(b, over, share * 0.6));
                 }
                 let k = v.seen * v.seen * (3.0 - 2.0 * v.seen);
@@ -639,6 +652,13 @@ impl App {
                     self.count_frame(took);
                 }
             }
+        }
+        let blocks = on && v.until.is_some();
+        if let Some(s) = self.surfaces.get_mut(&v.window).filter(|_| blocks != v.blocks) {
+            let a = h.screens.get(v.screen).map(|s| s.all).unwrap_or_default();
+            let all = Rect::new(0.0, 0.0, (a.w as f64 / s.scale) as f32, (a.h as f64 / s.scale) as f32);
+            s.click_areas(if blocks { std::slice::from_ref(&all) } else { &[] }, false);
+            v.blocks = blocks;
         }
         // (the outline, the widgets, what is held, and the Dock above them all)
         let number = h.all.len() + 1 + h.landing.is_some() as usize * 1000;
@@ -1275,7 +1295,7 @@ impl App {
 
     /// Whether this is the window of a widget or of its menu.
     pub(super) fn is_widget(&self, id: WindowId) -> bool {
-        self.widgets.all.iter().any(|o| o.window == id) || self.widgets.landing.as_ref().is_some_and(|l| l.window == id) || self.widgets.menu.as_ref().is_some_and(|m| m.window == id)
+        self.widgets.all.iter().any(|o| o.window == id) || self.widgets.veil.as_ref().is_some_and(|v| v.window == id) || self.widgets.landing.as_ref().is_some_and(|l| l.window == id) || self.widgets.menu.as_ref().is_some_and(|m| m.window == id)
     }
 
     pub(super) fn widget_event(&mut self, id: WindowId, ev: WindowEvent) {
@@ -1285,6 +1305,12 @@ impl App {
             Some(i) if h.all[i].leaves => {}
             Some(i) => self.event_on_widget(&mut h, i, ev, now),
             None if h.landing.as_ref().is_some_and(|l| l.window == id) => {}
+            None if h.veil.as_ref().is_some_and(|v| v.window == id) => {
+                // (a click on it: back to the windows)
+                if let (WindowEvent::MouseInput { state: ElementState::Pressed, .. } | WindowEvent::Touch(_), Some(v)) = (&ev, &mut h.veil) {
+                    v.until = v.until.map(|t| t.min(now));
+                }
+            }
             None => self.event_on_menu(&mut h, ev, now),
         }
         // (what was asked for meanwhile)

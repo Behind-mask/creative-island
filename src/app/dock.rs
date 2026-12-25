@@ -138,7 +138,7 @@ struct Docked {
     drawn: Option<Instant>,
     /// How the modules looked when they were drawn, by their keys: what they showed, the theme and
     /// the pixels; and when to look at them again.
-    faces: HashMap<&'static str, (String, bool, u32, Option<usize>)>,
+    faces: HashMap<&'static str, (String, bool, u32, Option<usize>, bool)>,
     /// Which button of a widget the pointer is on, by where they are.
     keys: HashMap<&'static str, Vec<Rect>>,
     shots: HashMap<(&'static str, bool), Shot>,
@@ -609,7 +609,8 @@ impl App {
         let on = d.dock.on_tile();
         let over = |m: &modules::Module, keys: &HashMap<&'static str, Vec<Rect>>| on.filter(|(o, _)| *o == m).and_then(|(_, (x, y))| keys.get(m.key)?.iter().rposition(|r| r.contains(x, y)));
         // (a button lights up at once)
-        let lights = here.iter().any(|m| d.faces.get(m.key).is_some_and(|f| f.3 != over(m, &d.keys)));
+        // (and so does another form or size)
+        let lights = here.iter().any(|m| d.faces.get(m.key).is_some_and(|f| f.3 != over(m, &d.keys) || f.2 != pixels || f.4 != d.dock.is_long(m)));
         if look || lights {
             self.island.cx.now = now;
             for m in &here {
@@ -617,7 +618,7 @@ impl App {
                     m.refresh(&mut self.island.cx);
                 }
                 let lies = d.dock.is_long(m);
-                let made = (format!("{lies} {}", m.looks(&self.island.cx, lies)), dark, pixels, over(m, &d.keys));
+                let made = (m.looks(&self.island.cx, lies), dark, pixels, over(m, &d.keys), lies);
                 if d.faces.get(m.key) != Some(&made) {
                     let at = made.3.and(on.map(|(_, at)| at));
                     if let Some(f) = modules::picture(m, &self.island.cx, &theme, &mut self.text, d.own as f32, lies, at) {
@@ -630,7 +631,13 @@ impl App {
             if look {
                 // (a clock changes when the second does)
                 let whole = Duration::from_secs_f64(1.0 - time.rem_euclid(1.0)) + Duration::from_millis(5);
-                d.next_faces = Some(now + if here.iter().any(|m| m.key == "clock") { whole } else { LOOK_AT_MODULES });
+                let soon = here.iter().any(|m| m.key == "system") && self.island.cx.load.waits();
+                let clock = here.iter().any(|m| m.key == "clock");
+                d.next_faces = Some(now + match () {
+                    _ if soon => crate::sysinfo::SOON.min(whole) + Duration::from_millis(5),
+                    _ if clock => whole,
+                    _ => LOOK_AT_MODULES,
+                });
             }
         }
         let more = self.run_shots(d, &theme, now);
@@ -721,8 +728,11 @@ impl App {
             if let Some(g) = d.ghost.take() {
                 self.surfaces.remove(&g);
             }
-            // (let go over the desktop: `Act::Drop` has said so)
-            (d.handed, d.held) = (false, None);
+            // (let go over the desktop, that has been told already; otherwise it goes back)
+            if std::mem::take(&mut d.handed) {
+                self.ask_widgets(Ask::Back);
+            }
+            d.held = None;
             return None;
         };
         let one = &mut d.all[i];
@@ -754,7 +764,8 @@ impl App {
         // elsewhere its picture goes with the pointer
         let scale = one.screen.scale;
         match &c.picture {
-            Some(p) if !hands && c.over != Over::Dock => {
+            // (on Linux a widget stays below the windows also while it is held)
+            Some(p) if (!hands || cfg!(unix)) && c.over != Over::Dock => {
                 let (w, h) = ((c.size.0 + 2.0 * SHADE) as f64 * scale, (c.size.1 + 2.0 * SHADE) as f64 * scale);
                 let from = |v: f64, grip: f32| (v - (grip + SHADE) as f64 * scale).round() as i32;
                 let at = Place { x: from(to.0, c.grip.0), y: from(to.1, c.grip.1), w: w.ceil() as u32, h: h.ceil() as u32 };
@@ -1068,6 +1079,7 @@ impl App {
             }
             WindowEvent::CursorMoved { position: p, .. } => {
                 d.stirs = true;
+                d.dock.set_finger(false);
                 d.files &= !d.dropped.is_empty(); // (it does not come while something is dragged)
                 d.dock.set_pointer(Some(points(p.x, p.y)), now);
             }
@@ -1080,6 +1092,7 @@ impl App {
                 MouseScrollDelta::PixelDelta(p) => -(p.y / s.scale / 40.0) as f32,
             }),
             WindowEvent::Touch(t) => {
+                d.dock.set_finger(true);
                 d.dock.set_pointer(Some(points(t.location.x, t.location.y)), now);
                 match t.phase {
                     TouchPhase::Started => d.dock.press(),
