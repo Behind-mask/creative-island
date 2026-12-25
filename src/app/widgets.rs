@@ -299,6 +299,9 @@ impl Host {
     fn give_way(&mut self, d: &Held, l: &Land) {
         for o in self.all.iter_mut().filter(|o| !o.leaves) {
             let to = if o.id == d.id {
+                if o.screen != l.screen {
+                    (o.dirty, o.before) = (true, None); // (it may have another scale)
+                }
                 (o.screen, o.size) = (l.screen, l.size);
                 l.at
             } else if let Some((_, a)) = l.others.iter().find(|(id, _)| *id == o.id) {
@@ -457,7 +460,10 @@ impl App {
             let screens = screens(el);
             h.still = !platform::genie::allowed();
             if !screens.is_empty() && (first || screens != h.screens) {
-                (h.screens, h.changed, h.held) = (screens, true, None);
+                if screens != h.screens {
+                    h.held = None;
+                }
+                (h.screens, h.changed) = (screens, true);
                 self.refresh_settings_window();
             }
         }
@@ -467,6 +473,9 @@ impl App {
         self.hold(h, now, &mut wake);
         if std::mem::take(&mut h.changed) {
             self.follow_list(el, h);
+            if h.failed {
+                return None; // (the next time all windows go)
+            }
         }
         if look {
             h.look_behind(self.settings.widgets_glass && !glass::saving_power(), &self.tx);
@@ -667,7 +676,13 @@ impl App {
 
     /// Save where this one is, and those that made way for it. (They glide there meanwhile.)
     fn keep_places(&mut self, h: &mut Host, id: u32, base: &[(u32, usize, Area)], now: Instant) {
-        let moved: Vec<_> = h.all.iter().filter(|o| o.id == id || base.iter().any(|(b, _, a)| *b == o.id && *a != o.at)).map(|o| (o.id, o.size, o.screen, o.at)).collect();
+        let here = h.one(id).map(|o| o.screen);
+        // (also those that are not where the list has them, on a smaller screen say: else they and
+        // the ones that moved would change places again)
+        let elsewhere = |o: &One| h.list.get().known().any(|(p, _)| p.id == o.id && h.screens[o.screen].place(&p.spot, p.size) != o.at);
+        let moved: Vec<_> = h.all.iter().filter(|o| !o.leaves)
+            .filter(|o| o.id == id || base.iter().any(|(b, _, a)| *b == o.id && *a != o.at) || Some(o.screen) == here && elsewhere(o))
+            .map(|o| (o.id, o.size, o.screen, o.at)).collect();
         for (id, size, screen, at) in moved {
             h.keep(id, size, screen, at, now);
         }
@@ -909,6 +924,9 @@ impl App {
                 self.surfaces.remove(&o.window);
             }
         }
+        if h.held.as_ref().is_some_and(|d| !h.all.iter().any(|o| o.id == d.id && !o.leaves)) {
+            h.held = None;
+        }
         if h.menu.as_ref().is_some_and(|m| !h.all.iter().any(|o| o.id == m.id && !o.leaves)) {
             self.close_menu(h);
         }
@@ -959,6 +977,11 @@ impl App {
                     s.show(true);
                 }
             }
+        }
+        // (one that has just come is to make way, too)
+        if let Some(id) = held {
+            let all = h.others(id);
+            h.held.iter_mut().for_each(|d| d.base = all.clone());
         }
     }
 
@@ -1249,7 +1272,9 @@ impl App {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
-                self.let_go(h, platform::cursor_position(scale), now);
+                if h.held.as_ref().is_some_and(|d| d.finger.is_none()) {
+                    self.let_go(h, platform::cursor_position(scale), now);
+                }
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => {
                 if h.carried().is_some() {
@@ -1280,12 +1305,14 @@ impl App {
     }
 
     fn press_widget(&mut self, h: &mut Host, i: usize, at: (f64, f64), finger: Option<u64>, now: Instant) {
+        // (nobody saw how the last one was let go: that one goes back)
+        h.changed |= h.carried().is_some();
         self.close_menu(h);
         self.close_note(h);
         let (o, scale) = (&h.all[i], h.screens[h.all[i].screen].scale);
         let resizes = o.on_handle(o.pointer);
         // (caught on its way it is held where it is)
-        let a = if o.moving { let [x, y, ..] = o.motion.at(); Area { x: x as i32, y: y as i32, ..o.at } } else { o.at };
+        let a = if o.moving && !resizes { let [x, y, ..] = o.motion.at(); Area { x: x as i32, y: y as i32, ..o.at } } else { o.at };
         let grip = if resizes {
             (((a.x + a.w) as f64 - at.0) / scale, ((a.y + a.h) as f64 - at.1) / scale)
         } else {
