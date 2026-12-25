@@ -4,12 +4,12 @@
 use std::time::{Duration, Instant};
 
 use tiny_skia::Pixmap;
-use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, Ime, MouseButton, TouchPhase, WindowEvent};
+use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorIcon, WindowId};
 
-use super::{latin_with, App};
+use super::writing::Whose;
+use super::App;
 use crate::glass::{self, Behind};
 use crate::i18n::t;
 use crate::pages::Action;
@@ -19,14 +19,13 @@ use crate::settings::Settings;
 use crate::shell::{self, Area};
 use crate::store::Store;
 use crate::surface::{Place, Surface};
-use crate::ui::textfield::{TextField, Typed};
 use crate::ui::{hit_at, theme, Hit, Rect};
 use crate::widgets::layout::{arrange, nearest_size, Screen};
 use crate::widgets::menu::{Item, Menu};
 use crate::widgets::{photos, Ask, Do, Kind, List, Row, Size, Widget};
 
 /// Around the plate, for its shadow (points).
-const AROUND: f32 = 5.0;
+pub(super) const AROUND: f32 = 5.0;
 /// A press that moves less than this (points) is a click.
 const CLICK: f64 = 5.0;
 /// In the right lower corner: dragging it changes the size (points).
@@ -42,8 +41,6 @@ const FRAME: Duration = Duration::from_millis(16);
 const RESTS: Duration = Duration::from_millis(500);
 /// How often it is looked whether the button is still down.
 const HELD: Duration = Duration::from_millis(500);
-/// Someone who writes has gone elsewhere when the keyboard has been away for so long.
-const GONE: Duration = Duration::from_millis(150);
 
 /// All of them.
 #[derive(Default)]
@@ -61,8 +58,7 @@ pub(super) struct Host {
     /// Open it for this one, here (pixels).
     wants_menu: Option<(u32, (f64, f64))>,
     asks: Vec<Ask>,
-    /// One note is open; or it is to be.
-    writes: Option<Writes>,
+    /// This one's note is to be opened.
     wants_write: Option<u32>,
     /// A picture is being chosen for this one.
     choosing: Option<u32>,
@@ -107,20 +103,6 @@ struct Seen {
     part: Area,
     watch: glass::Watch,
     behind: Option<Behind>,
-}
-
-/// A note that is being written, in a window above the others that has the keyboard.
-struct Writes {
-    id: u32,
-    window: WindowId,
-    since: Instant,
-    field: TextField,
-    /// It has had the keyboard; and has been without since then.
-    had: bool,
-    lost: Option<Instant>,
-    pointer: (f32, f32),
-    pressed: bool,
-    drawn: Option<Instant>,
 }
 
 /// Its menu, in a window above the others.
@@ -248,6 +230,13 @@ impl Host {
         }
     }
 
+    /// Someone writes on this one.
+    pub(super) fn written(&mut self, id: u32, text: String, now: Instant) {
+        if self.list.get().all.iter().any(|p| p.id == id && p.data != text) {
+            self.set_data(id, text, now);
+        }
+    }
+
     fn set_data(&mut self, id: u32, data: String, now: Instant) {
         if let Some(o) = self.one(id) {
             o.widget.set(&data);
@@ -321,7 +310,7 @@ impl App {
             self.run_shown(el, &mut h, now)
         } else {
             self.close_menu(&mut h);
-            self.close_note(&mut h);
+            self.close_widgets_note();
             (h.seen, h.pins) = (Vec::new(), None);
             for o in std::mem::take(&mut h.all) {
                 self.surfaces.remove(&o.window);
@@ -391,9 +380,11 @@ impl App {
             self.open_menu(el, h, id, at, now);
         }
         if let Some(id) = h.wants_write.take() {
-            self.open_note(el, h, id, now);
+            if let Some(o) = h.all.iter().find(|o| o.id == id) {
+                let text = h.list.get().all.iter().find(|p| p.id == id).map(|p| p.data.clone()).unwrap_or_default();
+                self.open_note(el, Whose::Widget(id), &text, o.at, h.screens[o.screen].scale, now);
+            }
         }
-        self.run_note(h, now, &mut wake);
         if h.menu.as_ref().and_then(|m| m.menu.ends()).is_some_and(|t| now >= t) {
             self.close_menu(h);
         }
@@ -450,7 +441,7 @@ impl App {
             }
             d.moves = true;
             self.close_menu(h);
-            self.close_note(h);
+            self.close_note();
         }
         let (screen, at, size) = if d.resizes {
             let s = &h.screens[screen];
@@ -545,7 +536,7 @@ impl App {
         if h.menu.as_ref().is_some_and(|m| !h.all.iter().any(|o| o.id == m.id)) {
             self.close_menu(h);
         }
-        self.close_note(h);
+        self.close_note();
         // (who is held stays with the pointer)
         let held = h.held.as_ref().filter(|d| d.moves).map(|d| d.id);
         for (p, kind, (screen, at)) in there.into_iter().filter(|(p, ..)| Some(p.id) != held) {
@@ -685,134 +676,11 @@ impl App {
     }
 
     /// Lay a window with a text field over the widget: its own never has the keyboard.
-    fn open_note(&mut self, el: &ActiveEventLoop, h: &mut Host, id: u32, now: Instant) {
-        self.close_note(h);
-        let Some(o) = h.all.iter().find(|o| o.id == id) else { return };
-        let text = h.list.get().all.iter().find(|p| p.id == id).map(|p| p.data.clone()).unwrap_or_default();
-        let scale = h.screens[o.screen].scale;
-        match Surface::overlay(el, "creative-island note", Some(window_place(o.at, scale))) {
-            Ok(mut s) => {
-                s.scale = scale;
-                s.keep_place();
-                let window = s.id();
-                self.surfaces.insert(window, s);
-                let mut field = TextField::new(t("widget.notes_hint"), true);
-                field.set_text(&text, &mut self.text);
-                field.focus(true);
-                let mut w = Writes { id, window, since: now, field, had: false, lost: None, pointer: (0.0, 0.0), pressed: false, drawn: None };
-                if cfg!(windows) {
-                    self.paint_note(&mut w, now);
-                }
-                if let Some(s) = self.surfaces.get_mut(&window) {
-                    s.show(true);
-                    let (w, h) = (o.at.w as f64 / scale, o.at.h as f64 / scale);
-                    s.click_areas(&[Rect::new(AROUND, AROUND, w as f32, h as f32)], false);
-                    s.window.set_ime_allowed(true);
-                    platform::take_keyboard(&s.window);
-                }
-                w.drawn = None;
-                h.writes = Some(w);
-            }
-            Err(e) => eprintln!("creative-island: could not open the note: {e}"),
-        }
-    }
-
-    fn run_note(&mut self, h: &mut Host, now: Instant, wake: &mut Vec<Instant>) {
-        let Some(w) = &mut h.writes else { return };
-        let Some(s) = self.surfaces.get(&w.window) else { return };
-        wake.extend(super::make_sure_of_keyboard(s, w.since, now));
-        if platform::has_keyboard(&s.window) {
-            (w.had, w.lost) = (true, None);
-        } else if w.had {
-            let since = *w.lost.get_or_insert(now);
-            if now >= since + GONE {
-                return self.close_note(h);
-            }
-            wake.push(since + GONE);
-        }
-        let every = w.field.frame_every().unwrap_or(LOOK);
-        if w.drawn.is_none_or(|t| now >= t + every) || s.is_due() {
-            self.paint_note(w, now);
-        }
-        wake.extend(w.drawn.map(|t| t + every));
-    }
-
-    fn paint_note(&mut self, w: &mut Writes, now: Instant) {
-        w.drawn = Some(now);
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
-        let Some(s) = self.surfaces.get_mut(&w.window) else { return };
-        s.paint(true, &mut self.text, |p, _, (wide, high)| {
-            p.clear((0.0, 0.0, wide, high));
-            let r = Rect::new(AROUND, AROUND, wide - 2.0 * AROUND, high - 2.0 * AROUND);
-            crate::widgets::write_on(p, &theme, &mut w.field, r, now);
-            (0.0, 0.0, wide, high)
-        });
-        let c = w.field.caret();
-        s.window.set_ime_cursor_area(LogicalPosition::new(c.x, c.y), LogicalSize::new(c.w, c.h));
-    }
-
-    fn close_note(&mut self, h: &mut Host) {
-        if let Some(s) = h.writes.take().and_then(|w| self.surfaces.remove(&w.window)) {
-            platform::release_keyboard(&s.window);
-        }
-    }
-
-    fn event_on_note(&mut self, h: &mut Host, ev: WindowEvent, now: Instant) {
-        let Some(w) = &mut h.writes else { return };
-        let Some(s) = self.surfaces.get(&w.window) else { return };
-        let scale = s.scale;
-        let points = |x: f64, y: f64| ((x / scale) as f32, (y / scale) as f32);
-        match ev {
-            WindowEvent::RedrawRequested => {}
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
-                let key = latin_with(&event, self.mods);
-                // (Enter begins a new line here, with Shift or without)
-                let enter = key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter);
-                if enter {
-                    w.field.insert("\n", &mut self.text);
-                } else if w.field.key(&key, event.text.as_deref(), self.mods, &mut self.clipboard, &mut self.text) == Typed::Leave {
-                    return self.close_note(h);
-                }
-            }
-            WindowEvent::Ime(Ime::Preedit(t, _)) => w.field.compose(&t),
-            WindowEvent::Ime(Ime::Commit(t)) => w.field.insert(&t, &mut self.text),
-            WindowEvent::CursorMoved { position: p, .. } => {
-                let (x, y) = points(p.x, p.y);
-                w.pointer = (x, y);
-                if !w.pressed {
-                    return;
-                }
-                w.field.drag(x, y, &mut self.text);
-            }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                w.pressed = state == ElementState::Pressed;
-                if w.pressed {
-                    if !platform::has_keyboard(&s.window) {
-                        platform::take_keyboard(&s.window);
-                    }
-                    let (x, y) = w.pointer;
-                    w.field.press(x, y, self.mods.shift_key(), now, &mut self.text);
-                }
-            }
-            WindowEvent::Touch(f) if f.phase == TouchPhase::Started => {
-                let (x, y) = points(f.location.x, f.location.y);
-                w.field.press(x, y, false, now, &mut self.text);
-            }
-            _ => return,
-        }
-        w.drawn = None;
-        let (id, text) = (w.id, w.field.text());
-        if h.list.get().all.iter().any(|p| p.id == id && p.data != text) {
-            h.set_data(id, text, now);
-        }
-    }
-
     // -- events -------------------------------------------------------------
 
-    /// Whether this is the window of a widget, of its menu or of a note.
+    /// Whether this is the window of a widget or of its menu.
     pub(super) fn is_widget(&self, id: WindowId) -> bool {
-        self.widgets.all.iter().any(|o| o.window == id) || self.widgets.menu.as_ref().is_some_and(|m| m.window == id) || self.widgets.writes.as_ref().is_some_and(|w| w.window == id)
+        self.widgets.all.iter().any(|o| o.window == id) || self.widgets.menu.as_ref().is_some_and(|m| m.window == id)
     }
 
     pub(super) fn widget_event(&mut self, id: WindowId, ev: WindowEvent) {
@@ -820,7 +688,6 @@ impl App {
         let mut h = std::mem::take(&mut self.widgets);
         match h.all.iter().position(|o| o.window == id) {
             Some(i) => self.event_on_widget(&mut h, i, ev, now),
-            None if h.writes.as_ref().is_some_and(|w| w.window == id) => self.event_on_note(&mut h, ev, now),
             None => self.event_on_menu(&mut h, ev, now),
         }
         // (what was asked for meanwhile)
@@ -897,7 +764,7 @@ impl App {
 
     fn press_widget(&mut self, h: &mut Host, i: usize, at: (f64, f64), finger: Option<u64>, now: Instant) {
         self.close_menu(h);
-        self.close_note(h);
+        self.close_note();
         let (o, scale) = (&h.all[i], h.screens[h.all[i].screen].scale);
         let resizes = o.on_handle(o.pointer);
         let a = o.at;
@@ -969,7 +836,7 @@ fn read_photo(path: std::path::PathBuf, size: (u32, u32), tx: crate::model::Tx) 
 }
 
 /// The window around a plate: with room for its shadow.
-fn window_place(a: Area, scale: f64) -> Place {
+pub(super) fn window_place(a: Area, scale: f64) -> Place {
     let around = (AROUND as f64 * scale).round() as i32;
     Place { x: a.x - around, y: a.y - around, w: (a.w + 2 * around) as u32, h: (a.h + 2 * around) as u32 }
 }

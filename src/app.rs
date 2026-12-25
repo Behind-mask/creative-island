@@ -6,7 +6,9 @@ mod dock;
 mod stage;
 mod standby;
 mod teleprompter;
+mod tools;
 mod widgets;
+mod writing;
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
@@ -19,7 +21,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::window::WindowId;
 
-use crate::capture::{self, select::{Done, Select}, After};
+use crate::capture::{self, loupe::Loupe, select::{Done, Select}, After, Over};
+use crate::dock::modules::tools::News;
 use crate::draw::{Icon, TextEngine};
 use crate::hotkeys::{Fault, Hotkeys, Shortcut};
 use crate::i18n::{self, t};
@@ -95,7 +98,10 @@ pub struct App {
     keys_wait: bool, // off while a new one is chosen
     settings_window: Option<(WindowId, SettingsWindow)>,
     show_section: Option<settings_window::Section>, // open the Settings there
-    select: Option<(WindowId, Select)>, // someone chooses what to take a picture of
+    select: Option<(WindowId, Over)>, // someone chooses what to take a picture of, or a colour
+    pick_at: Option<Instant>, // ... is to be asked for a colour then
+    writes: Option<writing::Writes>, // a note is open to write
+    recorder: Option<crate::dock::modules::memo::Recorder>,
     settings_frame: Instant, // its next one, while the caret blinks
     autostart: bool,
     calendars: CalendarStatus,
@@ -245,6 +251,9 @@ impl App {
             settings_window: None,
             show_section: None,
             select: None,
+            pick_at: None,
+            writes: None,
+            recorder: None,
             settings_frame: now,
             autostart: false,
             calendars: CalendarStatus::default(),
@@ -554,12 +563,34 @@ impl App {
         if capture::by_desktop() {
             return capture::ask_desktop(self.tx.clone());
         }
+        self.freeze(el, false);
+    }
+
+    /// ... to take a colour from.
+    fn pick_colour(&mut self, el: &ActiveEventLoop) {
+        if self.select.is_some() {
+            return;
+        }
+        self.island.close();
+        if capture::by_desktop() {
+            return capture::ask_colour(self.tx.clone());
+        }
+        self.freeze(el, true);
+    }
+
+    /// The screen the pointer is on.
+    fn pointers_screen(&self, el: &ActiveEventLoop) -> Option<winit::monitor::MonitorHandle> {
         let pointer = platform::cursor_position(self.scale());
         let on = |m: &winit::monitor::MonitorHandle| {
             let (p, s) = (m.position(), m.size());
             pointer.is_some_and(|(x, y)| (p.x..p.x + s.width as i32).contains(&(x as i32)) && (p.y..p.y + s.height as i32).contains(&(y as i32)))
         };
-        let Some(mon) = el.available_monitors().find(on).or_else(|| el.primary_monitor()) else { return };
+        el.available_monitors().find(on).or_else(|| el.primary_monitor())
+    }
+
+    fn freeze(&mut self, el: &ActiveEventLoop, colour: bool) {
+        let pointer = platform::cursor_position(self.scale());
+        let Some(mon) = self.pointers_screen(el) else { return };
         let (p, s) = (mon.position(), mon.size());
         let at = Place { x: p.x, y: p.y, w: s.width, h: s.height };
         // our own pill is not to be on it
@@ -578,7 +609,9 @@ impl App {
                 s.keep_place();
                 let (sw, sh) = (at.w as f32 / s.scale as f32, at.h as f32 / s.scale as f32);
                 let from = pointer.map_or((0, 0), |(x, y)| (x as i32 - at.x, y as i32 - at.y));
-                self.select = Some((s.id(), Select::new(shot, s.scale as f32, from)));
+                let scale = s.scale as f32;
+                let over = if colour { Over::Colour(Box::new(Loupe::new(shot.image, scale, from))) } else { Over::Area(Box::new(Select::new(shot, scale, from))) };
+                self.select = Some((s.id(), over));
                 let (window, id) = (s.window.clone(), s.id());
                 self.surfaces.insert(id, s);
                 self.paint_select(true);
@@ -587,9 +620,10 @@ impl App {
                     s.click_areas(&[crate::ui::Rect::new(0.0, 0.0, sw, sh)], false);
                 }
                 window.set_cursor(winit::window::CursorIcon::Crosshair);
+                window.set_cursor_visible(!colour);
                 platform::take_keyboard(&window);
             }
-            Err(e) => self.announce(t("capture.failed"), &e, "crop", ""),
+            Err(e) => self.announce(t(if colour { "picker.failed" } else { "capture.failed" }), &e, "crop", ""),
         }
     }
 
@@ -630,7 +664,7 @@ impl App {
                     TouchPhase::Cancelled => done = Some(Done::Cancel),
                 }
             }
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => done = sel.key(&event.logical_key),
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => (done, again) = sel.key(&event.logical_key),
             _ => {}
         }
         if again && done.is_none() {
@@ -641,8 +675,10 @@ impl App {
         if let Some(s) = self.surfaces.remove(&id) {
             platform::release_keyboard(&s.window);
         }
-        if let Done::Take(area) = done {
-            capture::save(sel.into_image(), area, self.tx.clone());
+        match (done, sel) {
+            (Done::Take(area), Over::Area(sel)) => capture::save(sel.into_image(), area, self.tx.clone()),
+            (Done::Colour(c), _) => self.tool_news(News::Colour(Ok(Some(c)))),
+            _ => {}
         }
     }
 
@@ -1281,6 +1317,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.settings_event(ev);
         } else if self.select.as_ref().is_some_and(|(w, _)| *w == id) {
             self.select_event(ev);
+        } else if self.is_note(id) {
+            self.note_event(ev);
         } else if self.is_dock(id) {
             self.dock_event(id, ev);
         } else if self.is_widget(id) {
@@ -1387,6 +1425,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.widgets.behind_is(part, &b);
                 self.behind_is(part, b);
             }
+            AppEvent::Tool(n) => self.tool_news(n),
             AppEvent::Photo(Ok(p)) => self.widgets.photo_chosen(&p),
             AppEvent::Photo(Err(e)) => self.announce(t("pick.failed"), &e, "", ""),
             AppEvent::PhotoRead(path, size, p) => self.widgets.photo_is(&path, size, &p),
@@ -1489,6 +1528,7 @@ impl ApplicationHandler<AppEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if self.quit {
             platform::replace_level_popup(false);
+            self.recorder = None; // (its file is finished first)
             self.island.cx.keep();
             self.keep_widgets(true);
             self.close_teleprompter();
@@ -1639,7 +1679,7 @@ impl ApplicationHandler<AppEvent> for App {
         let mut wake = step.wake.min(self.next_slow);
         platform::toast::pill_shows(self.island.shows_notes());
         self.moves = step.moving && step.redraw;
-        for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_stage(el, now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
+        for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_tools(el, now), self.run_note(now), self.run_stage(el, now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
             wake = wake.min(t);
         }
         if let Some(every) = self.settings_window.as_ref().and_then(|(_, w)| w.frame_every()) {

@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+use windows::Win32::UI::Shell::{FOLDERID_Music, FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TRANSPARENT,
 };
@@ -31,15 +31,27 @@ pub fn ask_desktop() -> Result<Option<PathBuf>, String> {
     Ok(None)
 }
 
+pub fn ask_colour() -> Result<Option<[u8; 3]>, String> {
+    Ok(None)
+}
+
 pub fn pictures() -> PathBuf {
+    folder(&FOLDERID_Pictures, "Pictures")
+}
+
+pub fn music() -> PathBuf {
+    folder(&FOLDERID_Music, "Music")
+}
+
+fn folder(which: &windows::core::GUID, usual: &str) -> PathBuf {
     let known = unsafe {
-        SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok().and_then(|p| {
+        SHGetKnownFolderPath(which, KF_FLAG_DEFAULT, None).ok().and_then(|p| {
             let s = p.to_string().ok();
             CoTaskMemFree(Some(p.0 as *const c_void));
             s
         })
     };
-    known.map(PathBuf::from).unwrap_or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join("Pictures"))
+    known.map(PathBuf::from).unwrap_or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default().join(usual))
 }
 
 pub fn grab(at: Place) -> Result<Pixmap, String> {

@@ -1,0 +1,191 @@
+//! A note while someone writes on it, one on the desktop or one of the Dock's: a window above the
+//! others that has the keyboard, which those two never have.
+
+use std::time::{Duration, Instant};
+
+use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::event::{ElementState, Ime, MouseButton, TouchPhase, WindowEvent};
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{Key, NamedKey};
+use winit::window::WindowId;
+
+use super::widgets::{window_place, AROUND};
+use super::{latin_with, App};
+use crate::dock::modules::notes;
+use crate::i18n::t;
+use crate::platform;
+use crate::shell::Area;
+use crate::surface::Surface;
+use crate::ui::textfield::{TextField, Typed};
+use crate::ui::{theme, Rect};
+
+/// Someone who writes has gone elsewhere when the keyboard has been away for so long.
+const GONE: Duration = Duration::from_millis(150);
+/// How often the field is drawn when nothing blinks.
+const LOOK: Duration = Duration::from_millis(900);
+
+/// Which note.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Whose {
+    /// The widget with this number.
+    Widget(u32),
+    /// The one with this number in the Dock's module.
+    Dock(u64),
+}
+
+pub(super) struct Writes {
+    whose: Whose,
+    window: WindowId,
+    since: Instant,
+    field: TextField,
+    /// It has had the keyboard; and has been without since then.
+    had: bool,
+    lost: Option<Instant>,
+    pointer: (f32, f32),
+    pressed: bool,
+    drawn: Option<Instant>,
+}
+
+impl App {
+    /// Open it here (pixels, on a screen with this scale).
+    pub(super) fn open_note(&mut self, el: &ActiveEventLoop, whose: Whose, text: &str, at: Area, scale: f64, now: Instant) {
+        self.close_note();
+        match Surface::overlay(el, "creative-island note", Some(window_place(at, scale))) {
+            Ok(mut s) => {
+                s.scale = scale;
+                s.keep_place();
+                let window = s.id();
+                self.surfaces.insert(window, s);
+                let mut field = TextField::new(t("widget.notes_hint"), true);
+                field.set_text(text, &mut self.text);
+                field.focus(true);
+                self.writes = Some(Writes { whose, window, since: now, field, had: false, lost: None, pointer: (0.0, 0.0), pressed: false, drawn: None });
+                if cfg!(windows) {
+                    self.paint_note(now);
+                }
+                if let Some(s) = self.surfaces.get_mut(&window) {
+                    s.show(true);
+                    let (w, h) = (at.w as f64 / scale, at.h as f64 / scale);
+                    s.click_areas(&[Rect::new(AROUND, AROUND, w as f32, h as f32)], false);
+                    s.window.set_ime_allowed(true);
+                    platform::take_keyboard(&s.window);
+                }
+                self.note_again();
+            }
+            Err(e) => eprintln!("creative-island: could not open the note: {e}"),
+        }
+    }
+
+    /// Draw it again soon.
+    fn note_again(&mut self) {
+        if let Some(w) = &mut self.writes {
+            w.drawn = None;
+        }
+    }
+
+    /// Returns when to be called again.
+    pub(super) fn run_note(&mut self, now: Instant) -> Option<Instant> {
+        let w = self.writes.as_mut()?;
+        let s = self.surfaces.get(&w.window)?;
+        let mut wake = super::make_sure_of_keyboard(s, w.since, now);
+        if platform::has_keyboard(&s.window) {
+            (w.had, w.lost) = (true, None);
+        } else if w.had {
+            let since = *w.lost.get_or_insert(now);
+            if now >= since + GONE {
+                self.close_note();
+                return None;
+            }
+            wake = wake.into_iter().chain([since + GONE]).min();
+        }
+        let every = w.field.frame_every().unwrap_or(LOOK);
+        if w.drawn.is_none_or(|t| now >= t + every) || s.is_due() {
+            self.paint_note(now);
+        }
+        wake.into_iter().chain([now + every]).min()
+    }
+
+    fn paint_note(&mut self, now: Instant) {
+        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let Some(w) = &mut self.writes else { return };
+        w.drawn = Some(now);
+        let Some(s) = self.surfaces.get_mut(&w.window) else { return };
+        s.paint(true, &mut self.text, |p, _, (wide, high)| {
+            p.clear((0.0, 0.0, wide, high));
+            let r = Rect::new(AROUND, AROUND, wide - 2.0 * AROUND, high - 2.0 * AROUND);
+            crate::widgets::write_on(p, &theme, &mut w.field, r, now);
+            (0.0, 0.0, wide, high)
+        });
+        let c = w.field.caret();
+        s.window.set_ime_cursor_area(LogicalPosition::new(c.x, c.y), LogicalSize::new(c.w, c.h));
+    }
+
+    pub(super) fn close_note(&mut self) {
+        if let Some(s) = self.writes.take().and_then(|w| self.surfaces.remove(&w.window)) {
+            platform::release_keyboard(&s.window);
+        }
+    }
+
+    /// ... if it is a widget's.
+    pub(super) fn close_widgets_note(&mut self) {
+        if self.writes.as_ref().is_some_and(|w| matches!(w.whose, Whose::Widget(_))) {
+            self.close_note();
+        }
+    }
+
+    pub(super) fn is_note(&self, id: WindowId) -> bool {
+        self.writes.as_ref().is_some_and(|w| w.window == id)
+    }
+
+    pub(super) fn note_event(&mut self, ev: WindowEvent) {
+        let now = Instant::now();
+        let Some(w) = &mut self.writes else { return };
+        let Some(s) = self.surfaces.get(&w.window) else { return };
+        let scale = s.scale;
+        let points = |x: f64, y: f64| ((x / scale) as f32, (y / scale) as f32);
+        match ev {
+            WindowEvent::RedrawRequested => {}
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
+                let key = latin_with(&event, self.mods);
+                // (Enter begins a new line here, with Shift or without)
+                if key == Key::Named(NamedKey::Enter) {
+                    w.field.insert("\n", &mut self.text);
+                } else if w.field.key(&key, event.text.as_deref(), self.mods, &mut self.clipboard, &mut self.text) == Typed::Leave {
+                    return self.close_note();
+                }
+            }
+            WindowEvent::Ime(Ime::Preedit(t, _)) => w.field.compose(&t),
+            WindowEvent::Ime(Ime::Commit(t)) => w.field.insert(&t, &mut self.text),
+            WindowEvent::CursorMoved { position: p, .. } => {
+                let (x, y) = points(p.x, p.y);
+                w.pointer = (x, y);
+                if !w.pressed {
+                    return;
+                }
+                w.field.drag(x, y, &mut self.text);
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                w.pressed = state == ElementState::Pressed;
+                if w.pressed {
+                    if !platform::has_keyboard(&s.window) {
+                        platform::take_keyboard(&s.window);
+                    }
+                    let (x, y) = w.pointer;
+                    w.field.press(x, y, self.mods.shift_key(), now, &mut self.text);
+                }
+            }
+            WindowEvent::Touch(f) if f.phase == TouchPhase::Started => {
+                let (x, y) = points(f.location.x, f.location.y);
+                w.field.press(x, y, false, now, &mut self.text);
+            }
+            _ => return,
+        }
+        w.drawn = None;
+        let text = w.field.text();
+        match w.whose {
+            Whose::Widget(id) => self.widgets.written(id, text, now),
+            Whose::Dock(id) => notes::set(&mut self.island.cx.tools, now, id, text),
+        }
+    }
+}

@@ -20,10 +20,10 @@ pub fn by_desktop() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
-/// org.freedesktop.portal.Screenshot. None: called off.
-pub fn ask_desktop() -> Result<Option<PathBuf>, String> {
+/// Ask org.freedesktop.portal.Screenshot for something. None: called off.
+fn portal(what: &str) -> Result<Option<HashMap<String, OwnedValue>>, String> {
     const REQUEST: &str = "org.freedesktop.portal.Request";
-    let ask = || -> zbus::Result<Option<String>> {
+    let ask = || -> zbus::Result<Option<HashMap<String, OwnedValue>>> {
         let conn = Connection::session()?;
         // listen before asking: the answer may be there at once
         let me = conn.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
@@ -31,19 +31,33 @@ pub fn ask_desktop() -> Result<Option<PathBuf>, String> {
         let path = format!("/org/freedesktop/portal/desktop/request/{me}/{token}");
         let rule = MatchRule::builder().msg_type(Type::Signal).interface(REQUEST)?.member("Response")?.path(path)?.build();
         let mut answers = MessageIterator::for_match_rule(rule, &conn, Some(4))?;
-        let how = HashMap::from([("handle_token", Value::from(token)), ("interactive", Value::from(true))]);
+        let mut how = HashMap::from([("handle_token", Value::from(token))]);
+        if what == "Screenshot" {
+            how.insert("interactive", Value::from(true));
+        }
         let portal = "org.freedesktop.portal.Desktop";
-        conn.call_method(Some(portal), "/org/freedesktop/portal/desktop", Some("org.freedesktop.portal.Screenshot"), "Screenshot", &("", how))?
+        conn.call_method(Some(portal), "/org/freedesktop/portal/desktop", Some("org.freedesktop.portal.Screenshot"), what, &("", how))?
             .body().deserialize::<OwnedObjectPath>()?;
         let Some(answer) = answers.next() else { return Ok(None) };
         let (result, what) = answer?.body().deserialize::<(u32, HashMap<String, OwnedValue>)>()?;
-        Ok(match what.get("uri").map(|v| &**v) {
-            Some(Value::Str(uri)) if result == 0 => Some(uri.to_string()),
-            _ => None,
-        })
+        Ok((result == 0).then_some(what))
     };
-    let uri = ask().map_err(|e| e.to_string())?;
+    ask().map_err(|e| e.to_string())
+}
+
+pub fn ask_desktop() -> Result<Option<PathBuf>, String> {
+    let uri = portal("Screenshot")?.and_then(|w| match w.get("uri").map(|v| &**v) {
+        Some(Value::Str(uri)) => Some(uri.to_string()),
+        _ => None,
+    });
     Ok(uri.and_then(|u| u.strip_prefix("file://").map(|p| PathBuf::from(decoded(p)))))
+}
+
+pub fn ask_colour() -> Result<Option<[u8; 3]>, String> {
+    let Some(what) = portal("PickColor")? else { return Ok(None) };
+    let part = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let colour = what.get("color").and_then(|v| <(f64, f64, f64)>::try_from(v.try_clone().ok()?).ok());
+    Ok(colour.map(|(r, g, b)| [part(r), part(g), part(b)]))
 }
 
 /// "%20" is a space.
@@ -65,11 +79,20 @@ fn decoded(s: &str) -> String {
 }
 
 pub fn pictures() -> PathBuf {
+    folder("PICTURES", "Pictures")
+}
+
+pub fn music() -> PathBuf {
+    folder("MUSIC", "Music")
+}
+
+/// One of the user's folders, as user-dirs.dirs names it.
+fn folder(which: &str, usual: &str) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let config = crate::settings::config_dir().parent().map(|p| p.join("user-dirs.dirs")).unwrap_or_default();
     let text = std::fs::read_to_string(config).unwrap_or_default();
-    let set = text.lines().find_map(|l| l.trim().strip_prefix("XDG_PICTURES_DIR=")).map(|v| v.trim_matches('"').replace("$HOME", &home.to_string_lossy()));
-    set.map(PathBuf::from).filter(|p| p.is_absolute() && p.components().ne(home.components())).unwrap_or(home.join("Pictures"))
+    let set = text.lines().find_map(|l| l.trim().strip_prefix(&format!("XDG_{which}_DIR="))).map(|v| v.trim_matches('"').replace("$HOME", &home.to_string_lossy()));
+    set.map(PathBuf::from).filter(|p| p.is_absolute() && p.components().ne(home.components())).unwrap_or(home.join(usual))
 }
 
 pub fn grab(at: Place) -> Result<Pixmap, String> {

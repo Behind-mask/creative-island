@@ -47,7 +47,7 @@ pub fn drag_out(window: &winit::window::Window, paths: Vec<PathBuf>) {
 }
 
 /// "file:///home/me/a%20b.txt"
-fn uri(p: &Path) -> String {
+pub fn uri(p: &Path) -> String {
     let mut out = String::from("file://");
     for &b in p.as_os_str().as_bytes() {
         if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {

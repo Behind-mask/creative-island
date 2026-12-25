@@ -62,6 +62,8 @@ mod drag_out;
 #[path = "drag_windows.rs"]
 mod drag_out;
 pub use drag_out::drag_out;
+#[cfg(unix)]
+pub use drag_out::uri as file_uri;
 
 /// On Windows the window keeps the size of the opened notch: moving and resizing are two
 /// steps there, which could show.

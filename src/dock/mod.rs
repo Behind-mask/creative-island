@@ -852,6 +852,11 @@ impl Dock {
         self.dirty = true;
     }
 
+    /// Whatever is open above it goes.
+    pub fn close_panel(&mut self) {
+        self.set_panel(Panel::None);
+    }
+
     /// The module whose card is open; and where the pointer is on that (points, in `Drawn`).
     pub fn open_card(&self) -> Option<(&'static modules::Module, Option<(f32, f32)>)> {
         let Panel::Card(k) = &self.panel else { return None };
@@ -2703,7 +2708,9 @@ mod tests {
         const TIME: f64 = 1_798_230_600.0;
         let mut text = TextEngine::new();
         for (name, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
-            for (full, cx) in [("busy", crate::widgets::tests::busy(Instant::now(), TIME)), ("empty", crate::pages::Cx::new(Instant::now(), TIME))] {
+            let mut busy = crate::widgets::tests::busy(Instant::now(), TIME);
+            modules::tests::fill(&mut busy);
+            for (full, cx) in [("busy", busy), ("empty", crate::pages::Cx::new(Instant::now(), TIME))] {
                 let mut r = Run::new(state(Vec::new(), None));
                 r.d.set_plus(true);
                 r.d.set_pins(&modules::ALL.iter().map(|m| m.pin()).collect::<Vec<_>>(), &[]);

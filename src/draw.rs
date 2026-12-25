@@ -107,6 +107,12 @@ pub enum Icon {
     Pen,
     Star(bool), // filled
     Stop,
+    Dropper,
+    /// One for the other: two arrows.
+    Exchange,
+    Picture,
+    /// A sound that was recorded.
+    Tape,
 }
 
 impl Icon {
@@ -1186,6 +1192,24 @@ impl<'a> Painter<'a> {
                 if full { self.fill(poly(&pts), rgb, a) } else { self.stroke(poly(&pts), 1.3 * k, rgb, a) }
             }
             Icon::Stop => self.round_rect(x + 2.6 * k, y + 2.6 * k, 10.8 * k, 10.8 * k, 2.2 * k, rgb, a),
+            Icon::Dropper => {
+                self.fill(poly(&[(9.6, 4.6), (11.6, 2.4), (13.6, 2.4), (13.6, 4.4), (11.4, 6.4)]), rgb, a);
+                self.stroke(lines(&[&[(8.0, 4.4), (11.6, 8.0)]]), 1.9 * k, rgb, a);
+                self.stroke(lines(&[&[(8.9, 6.2), (3.4, 11.7), (3.0, 13.0), (4.3, 12.6), (9.8, 7.1)]]), 1.3 * k, rgb, a);
+            }
+            Icon::Exchange => {
+                self.stroke(lines(&[&[(2.0, 5.4), (13.4, 5.4)], &[(10.2, 2.2), (13.6, 5.4)], &[(14.0, 10.6), (2.6, 10.6)], &[(5.8, 13.8), (2.4, 10.6)]]), 1.6 * k, rgb, a);
+            }
+            Icon::Picture => {
+                self.stroke(rounded(x + 1.6 * k, y + 2.8 * k, 12.8 * k, 10.4 * k, 2.2 * k), 1.5 * k, rgb, a);
+                self.circle(x + 5.4 * k, y + 6.4 * k, 1.3 * k, rgb, a);
+                self.fill(poly(&[(3.0, 12.0), (6.6, 8.6), (8.4, 10.2), (10.8, 7.2), (13.4, 10.4), (13.4, 12.0)]), rgb, a);
+            }
+            Icon::Tape => {
+                for (i, h) in [3.0, 7.0, 12.0, 8.0, 4.0].into_iter().enumerate() {
+                    self.round_rect(x + (1.6 + 2.8 * i as f32) * k, y + (8.0 - h / 2.0) * k, 1.6 * k, h * k, 0.8 * k, rgb, a);
+                }
+            }
             Icon::Heart => self.fill(curve((8.0, 14.2), &[
                 [(2.0, 9.6), (1.2, 7.0), (1.2, 5.2)], [(1.2, 3.0), (2.8, 1.8), (4.5, 1.8)],
                 [(6.0, 1.8), (7.3, 2.6), (8.0, 4.0)], [(8.7, 2.6), (10.0, 1.8), (11.5, 1.8)],

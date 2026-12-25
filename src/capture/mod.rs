@@ -7,6 +7,7 @@
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(unix, path = "linux.rs")]
 mod imp;
+pub mod loupe;
 pub mod select;
 
 use std::path::{Path, PathBuf};
@@ -43,6 +44,50 @@ impl Area {
 
     pub fn contains(self, (x, y): (i32, i32)) -> bool {
         (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+}
+
+/// What lies over the frozen screen.
+pub enum Over {
+    Area(Box<select::Select>),
+    Colour(Box<loupe::Loupe>),
+}
+
+impl Over {
+    pub fn moved(&mut self, to: (i32, i32)) -> bool {
+        match self {
+            Over::Area(s) => s.moved(to),
+            Over::Colour(l) => l.moved(to),
+        }
+    }
+
+    pub fn press(&mut self) {
+        match self {
+            Over::Area(s) => s.press(),
+            Over::Colour(l) => l.press(),
+        }
+    }
+
+    pub fn release(&mut self) -> Option<select::Done> {
+        match self {
+            Over::Area(s) => s.release(),
+            Over::Colour(l) => l.release(),
+        }
+    }
+
+    /// What it is over with, and whether to draw it again.
+    pub fn key(&mut self, k: &winit::keyboard::Key) -> (Option<select::Done>, bool) {
+        match self {
+            Over::Area(s) => (s.key(k), false),
+            Over::Colour(l) => l.key(k),
+        }
+    }
+
+    pub fn draw(&mut self, p: &mut crate::draw::Painter, theme: &crate::ui::theme::Theme, full: bool) -> (f32, f32, f32, f32) {
+        match self {
+            Over::Area(s) => s.draw(p, theme, full),
+            Over::Colour(l) => l.draw(p, full),
+        }
     }
 }
 
@@ -92,6 +137,13 @@ pub fn ask_desktop(tx: Tx) {
         if let Some(done) = done.transpose() {
             let _ = tx.send_event(AppEvent::Captured(done));
         }
+    });
+}
+
+/// The desktop lets someone take a colour, where we can't look at the screen.
+pub fn ask_colour(tx: Tx) {
+    let _ = std::thread::Builder::new().name("colour".into()).spawn(move || {
+        let _ = tx.send_event(AppEvent::Tool(crate::dock::modules::tools::News::Colour(imp::ask_colour())));
     });
 }
 
@@ -170,6 +222,11 @@ fn small(image: &Pixmap) -> Pixmap {
     let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
     to.draw_pixmap(0, 0, image.as_ref(), &paint, place, None);
     to
+}
+
+/// The user's folder for music and recordings.
+pub fn music() -> PathBuf {
+    imp::music()
 }
 
 /// Where the system keeps its own pictures of the screen.

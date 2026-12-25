@@ -220,6 +220,8 @@ pub enum Action {
     Finance(finance::Do),
     /// On a widget: for its window.
     Widget(crate::widgets::Do),
+    /// On a tool in the Dock.
+    Tool(crate::dock::modules::tools::Do),
     /// To the page before, or close the notch.
     Back,
     // on a reminder in the pill
@@ -336,6 +338,8 @@ pub struct Cx {
     pub full: bool,
     /// How far a page is from the notch's left and right edge.
     pub side: f32,
+    /// The tools in the Dock.
+    pub tools: crate::dock::modules::tools::Tools,
 }
 
 impl Cx {
@@ -344,7 +348,7 @@ impl Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
             remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
-            transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0,
+            transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0, tools: Default::default(),
         }
     }
 
@@ -368,7 +372,9 @@ impl Cx {
         self.finance.load(finance);
         let (shelf, i) = Store::load("shelf", 1);
         self.shelf.load(shelf);
-        [a, b, c, d, e, f, g, h, i].into_iter().flatten().collect()
+        let (tools, j) = Store::load("dock-tools", 1);
+        self.tools.load(tools);
+        [a, b, c, d, e, f, g, h, i, j].into_iter().flatten().collect()
     }
 
     /// Bring the files up to date (each at most once a second). Returns what went wrong.
@@ -377,7 +383,7 @@ impl Cx {
         let now = self.now;
         [self.timer.file().flush(now), self.water.file().flush(now), self.note.file().flush(now), self.tasks.file().flush(now),
          self.places.file().flush(now), self.weather.file().flush(now), self.prayer.file().flush(now),
-         self.finance.file().flush(now), self.shelf.file().flush(now)].into_iter().filter_map(Result::err).collect()
+         self.finance.file().flush(now), self.shelf.file().flush(now), self.tools.file().flush(now)].into_iter().filter_map(Result::err).collect()
     }
 
     /// Ask for what the open page needs and is too old.
@@ -402,6 +408,13 @@ impl Cx {
     pub fn ask_weather(&mut self, p: crate::place::Place) {
         if self.weather.due(&p, self.time) {
             self.asks.push(Ask::Weather(p));
+        }
+    }
+
+    /// Exchange rates, if they are too old.
+    pub fn ask_rates(&mut self) {
+        if crate::dock::modules::currency::due(&mut self.tools, self.time) {
+            self.asks.push(Ask::Rates);
         }
     }
 
@@ -437,6 +450,7 @@ impl Cx {
                 }
             }
             Answer::Prayer(q, table) => self.prayer.answer(self.now, self.time, &q, table),
+            Answer::Rates(r) => crate::dock::modules::currency::answer(&mut self.tools, self.now, self.time, r),
             Answer::Weather(p, f) => self.weather.answer(self.now, self.time, &p, f),
         }
     }
@@ -455,6 +469,7 @@ impl Cx {
             Action::TaskDone(id, on) => self.tasks.set_done(self.now, self.time, *id, *on),
             Action::Snooze(k) => self.remind.snooze(*k, self.time),
             Action::Dismiss => {}
+            Action::Tool(d) => self.tools.act(self.now, self.time, d),
             _ => return false,
         }
         true
