@@ -845,6 +845,8 @@ fn widgets(rows: &mut Rows, shown: &Shown) {
 fn desktop(rows: &mut Rows, shown: &Shown) {
     use crate::model::Command;
     let s = shown.settings;
+    rows.switch("top", Some("top.hint"), s.topbar, Act::Flip(|s| &mut s.topbar));
+    rows.switch("top.load", Some("top.load_hint"), s.topbar_load, Act::Flip(|s| &mut s.topbar_load));
     rows.switch("stage", Some("stage.hint"), s.stage, Act::Flip(|s| &mut s.stage));
     let open = |rows: &mut Rows, title: &str, hint: &str, what: Command| {
         let w = rows.ui.p.text_width(t("notify.open"), 9.5, true) + 28.0;

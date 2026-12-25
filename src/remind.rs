@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::days;
+use crate::dock::modules::{repeat, tools};
 use crate::draw::{Icon, Rgb};
 use crate::i18n::{t, tf, tn};
 use crate::prayer;
@@ -26,6 +27,8 @@ pub enum Kind {
     /// One of the five prayers: now, or in some minutes.
     Prayer(usize),
     PrayerSoon(usize),
+    /// A round of the Dock's repeat timer is over.
+    Repeat,
 }
 
 /// The hours in which repeating reminders may come, in minutes after midnight. They may go
@@ -108,6 +111,14 @@ fn bell(cx: &Cx, kind: Kind) -> Option<Bell> {
             body: tf("reminder.repeats", &[("time", &crate::i18n::duration(cx.note.minutes() as f64 * 60.0))]),
             buttons: vec![snooze, (t("done"), Action::Dismiss)],
         },
+        Kind::Repeat => Bell {
+            kind,
+            icon: Icon::Again,
+            colour: rgb(0xE8743B),
+            title: t("tool.repeat").into(),
+            body: repeat::words(&cx.tools.saved().repeat),
+            buttons: vec![(t("stopwatch.stop"), Action::Tool(tools::Do::Repeat(repeat::Do::Stop))), (t("done"), Action::Dismiss)],
+        },
         Kind::Prayer(i) | Kind::PrayerSoon(i) => {
             let city = cx.places.home()?;
             let now = matches!(kind, Kind::Prayer(_));
@@ -175,7 +186,7 @@ fn prayers(cx: &Cx) -> impl Iterator<Item = (Kind, f64)> {
 fn planned(cx: &Cx) -> Vec<(Kind, f64)> {
     let h = &cx.remind.hours;
     cx.water.next(h).map(|at| (Kind::Water, at)).into_iter().chain(cx.note.next().map(|at| (Kind::Note, at)))
-        .chain(prayers(cx))
+        .chain(prayers(cx)).chain(cx.tools.saved().repeat.next.map(|at| (Kind::Repeat, at)))
         .chain(cx.tasks.untold().map(|(id, due, at)| (if due { Kind::Due(id) } else { Kind::Start(id) }, at))).collect()
 }
 
@@ -199,6 +210,7 @@ pub fn due(cx: &mut Cx) -> Vec<Bell> {
                     continue;
                 }
             }
+            Kind::Repeat => repeat::rung(&mut cx.tools, cx.now, time),
             Kind::Tasks => {}
         }
         if !quiet || !matches!(k, Kind::Water | Kind::Note) {
@@ -276,6 +288,24 @@ mod tests {
         }
         assert_eq!(rang.len(), 9 + 14, "{rang:?}");
         assert_eq!((rang[0].as_str(), rang[8].as_str(), rang[9].as_str()), ("13:00", "21:00", "08:00"));
+    }
+
+    /// Someone started it: it also rings at night, and once after a long sleep.
+    #[test]
+    fn the_repeat_timer() {
+        let (mut c, noon) = cx();
+        c.water.remind = false;
+        let night = noon + 12.0 * 3600.0;
+        c.time = night;
+        c.act(&Action::Tool(tools::Do::Repeat(repeat::Do::Every(5))));
+        c.act(&Action::Tool(tools::Do::Repeat(repeat::Do::Start)));
+        assert_eq!((at(&mut c, night + 299.0), wake(&c)), (vec![], Some(night + 300.0)));
+        assert_eq!(at(&mut c, night + 300.0), [Kind::Repeat]);
+        assert_eq!(at(&mut c, night + 301.0), []);
+        assert_eq!(at(&mut c, night + 7300.0), [Kind::Repeat]);
+        assert_eq!(wake(&c), Some(night + 7500.0));
+        c.act(&Action::Tool(tools::Do::Repeat(repeat::Do::Stop)));
+        assert_eq!((at(&mut c, night + 9000.0), wake(&c)), (vec![], None));
     }
 
     #[test]

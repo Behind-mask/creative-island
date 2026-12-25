@@ -22,6 +22,7 @@ enum Act {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Done {
     Take(Area),
+    Colour([u8; 3]),
     Cancel,
 }
 
@@ -178,7 +179,7 @@ impl Select {
 }
 
 /// This part of `from` to the same place of a picture as large.
-fn copy(to: &mut [u8], from: &Pixmap, part: Area) {
+pub(super) fn copy(to: &mut [u8], from: &Pixmap, part: Area) {
     let all = from.width() as usize * 4;
     if to.len() != from.data().len() {
         return; // (the window has another size for a moment)

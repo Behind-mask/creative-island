@@ -789,6 +789,16 @@ impl App {
     }
 
     /// Do what a module is for.
+    /// Their cards and lists go.
+    pub(super) fn close_dock_panels(&mut self) {
+        self.dock.iter_mut().flat_map(|d| &mut d.all).for_each(|o| o.dock.close_panel());
+    }
+
+    /// The modules may look different: draw them at once.
+    pub(super) fn dock_modules_again(&mut self) {
+        self.dock.iter_mut().flat_map(|d| &mut d.all).for_each(|o| o.next_faces = None);
+    }
+
     fn module_do(&mut self, a: Action) {
         let now = Instant::now();
         match a {
@@ -801,8 +811,7 @@ impl App {
                 self.outcome(out);
             }
         }
-        // (it shows at once)
-        self.dock.iter_mut().flat_map(|d| &mut d.all).for_each(|o| o.next_faces = None);
+        self.dock_modules_again();
     }
 
     fn ask_background(&self, d: &Docks) {

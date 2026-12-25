@@ -175,6 +175,8 @@ pub enum AppEvent {
     Photo(Result<std::path::PathBuf, String>),
     /// ... and what it looks like in this size; None: it can't be read.
     PhotoRead(std::path::PathBuf, (u32, u32), Option<Pixmap>),
+    /// For the tools in the Dock.
+    Tool(crate::dock::modules::tools::News),
     /// Programs that run without a window.
     Background(Vec<crate::shell::Program>),
     /// All programs on this computer, for the Dock's + panel.
@@ -185,6 +187,8 @@ pub enum AppEvent {
     Binned(crate::drop::Binned),
     /// A program could not open the files dropped on it, and why.
     NotOpened(String),
+    /// Something the system was asked for did not work.
+    Failed(String),
     /// What is behind the part of the screen that `glass::Watch` was asked for; None: nobody knows.
     Behind(crate::shell::Area, Option<crate::glass::Behind>),
     /// How the window with this number looks now, for the preview (Linux).

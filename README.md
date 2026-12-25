@@ -203,6 +203,10 @@ one in use.
   prayer, agenda, tasks, microphone, Pomodoro, water and sun. Drag one to give it another place, right-click it to open
   its page or to take it out. A click opens a card with more; the microphone is muted at once, and the Pomodoro starts,
   pauses and goes on. The sun's times are worked out on your computer, from the city you chose.
+- **Tools** are modules too. **Colour picker**: point at anything on the screen and click; its HEX is copied. **Currency**
+  with the central banks' rates. **Voice memo** records into *Voice memos* in your music folder (on Linux it needs `parec`
+  or `arecord`). **Repeat timer** rings every so many minutes until you stop it. **Notes**, and **Wallpaper** to choose
+  another picture for the desktop.
 - The Dock is a plate of **glass** with your wallpaper behind it. While Windows saves power, or its transparency
   effects are off, it is a plain colour.
 - **Icons**: the programs' own, all in the same shape, or your own pictures from a folder.
@@ -221,6 +225,18 @@ one in use.
 - On Linux it needs X11, and your desktop's own panel stays. A pinned program has a letter instead of
   its icon until it runs, when its picture is not a PNG.
 
+### Top bar
+
+Turn on **Top bar** in the tray menu or under **Settings › Desktop**. At the left it names the program in use; at the
+right it shows processor, memory, network speed, connection, battery and the clock. Windows leave room for it, and a
+program that fills the whole screen hides it.
+
+- The sign at the left opens the **system menu**: Task Manager, Force quit, Settings, Lock, Sleep, Restart, Shut down
+  and Sign out. Force quit and the last three ask first.
+- A click on processor, memory or network opens the **Task Manager** (also in the Dock's menu, and by a click on the
+  System module's card). On the clock it opens the calendar, on the battery or connection the Control Center.
+- On Linux it needs X11, and a task manager of your desktop. Your desktop's own panel at the top would be below or above it.
+
 ### Weather and prayer times
 
 Both need your city: search for it, or press **Find my city**. Nothing is asked of any web
@@ -232,6 +248,7 @@ service before you do one of the two. After that:
 | [BigDataCloud](https://www.bigdatacloud.com) | only your internet address, as every website does | when you press **Find my city** |
 | [myQuran](https://api.myquran.com) (Kemenag) | which regency | for prayer times in Indonesia, about once a month |
 | [e-Solat](https://www.e-solat.gov.my) (JAKIM) | which zone | for prayer times in Malaysia, about once a year |
+| [Frankfurter](https://frankfurter.dev) | nothing but the question for today's rates | while the Dock's currency module is there, at most every six hours |
 
 For other countries there is no official source here: write the five times yourself (the pen on
 the page). You can do that in Indonesia and Malaysia, too. In Malaysia the app guesses the zone
@@ -364,6 +381,8 @@ The window keeps the settings in a small text file, which you can also edit by h
   "widgets": false,
   "widgets_glass": true,
   "stage": false,
+  "topbar": false,
+  "topbar_load": true,
   "standby_lyrics": "kinetic",
   "hide_in_fullscreen": true,
   "timer_sound": true,

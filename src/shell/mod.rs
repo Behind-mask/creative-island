@@ -225,6 +225,11 @@ pub fn put_in(id: u64, to: Area, full: bool, small: Option<Area>) {
     imp::put_in(id, to, full, small);
 }
 
+/// End the programs of these windows at once, whatever they are doing.
+pub fn kill(ids: &[u64]) -> Result<(), String> {
+    imp::kill(ids)
+}
+
 /// Does not wait for the other program.
 pub fn act(d: Do) {
     imp::act(d);

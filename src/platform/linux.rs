@@ -183,6 +183,23 @@ pub fn set_geometry(window: &Window, x: i32, y: i32, w: u32, h: u32) {
     let _ = c.conn.flush();
 }
 
+/// Like a panel: below notifications, as which our other windows go, and it may be at an edge that
+/// is reserved. (Xfce pushes other windows away from there, but for the one that reserves it.)
+pub fn as_panel(window: &Window) {
+    let (Some(c), Some(id)) = (self::x(), xid(window)) else { return };
+    if let (Some(name), Some(what)) = (atom("_NET_WM_WINDOW_TYPE"), atom("_NET_WM_WINDOW_TYPE_DOCK")) {
+        let _ = c.conn.change_property32(PropMode::REPLACE, id, name, AtomEnum::ATOM, &[what]);
+        let _ = c.conn.flush();
+    }
+}
+
+/// Above the others that are always on top.
+pub fn raise(window: &Window) {
+    let (Some(c), Some(id)) = (self::x(), xid(window)) else { return };
+    let _ = c.conn.configure_window(id, &ConfigureWindowAux::new().stack_mode(x11rb::protocol::xproto::StackMode::ABOVE));
+    let _ = c.conn.flush();
+}
+
 /// All screens together, in pixels.
 pub(super) fn desktop_size() -> Option<(i32, i32)> {
     let x = x()?;

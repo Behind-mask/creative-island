@@ -3,7 +3,14 @@
 //!
 //! A new one is a line in `ALL`, a face in `face` and what it depends on in `looks`.
 
+pub mod currency;
+pub mod memo;
+pub mod notes;
+pub mod picker;
+pub mod repeat;
 pub mod sun;
+pub mod tools;
+pub mod wallpaper;
 
 use chrono::{Datelike, Timelike};
 use tiny_skia::Pixmap;
@@ -44,9 +51,12 @@ enum Card {
     /// The widget with this key.
     Widget(&'static str, Size),
     Sun,
+    /// One of the tools, in this size.
+    Tool(Size, fn() -> Box<dyn Widget>),
 }
 
 const M: Size = Size::Medium;
+const L: Size = Size::Large;
 
 pub const ALL: &[Module] = &[
     Module { key: "clock", title: "widget.clock", icon: Icon::Alarm, page: None, card: Some(Card::Widget("clock", M)) },
@@ -61,6 +71,12 @@ pub const ALL: &[Module] = &[
     Module { key: "pomodoro", title: "pomodoro", icon: Icon::Watch, page: Some(PageId::Focus), card: None },
     Module { key: "water", title: "page.water", icon: Icon::Drop, page: Some(PageId::Water), card: Some(Card::Widget("water", M)) },
     Module { key: "sun", title: "dock.sun", icon: Icon::Sun, page: None, card: Some(Card::Sun) },
+    Module { key: "picker", title: "tool.picker", icon: Icon::Dropper, page: None, card: Some(Card::Tool(M, || Box::new(picker::Card))) },
+    Module { key: "currency", title: "tool.currency", icon: Icon::Exchange, page: None, card: Some(Card::Tool(L, || Box::new(currency::Card))) },
+    Module { key: "memo", title: "tool.memo", icon: Icon::Tape, page: None, card: Some(Card::Tool(M, || Box::<memo::Card>::default())) },
+    Module { key: "repeat", title: "tool.repeat", icon: Icon::Again, page: None, card: Some(Card::Tool(M, || Box::new(repeat::Card))) },
+    Module { key: "notes", title: "widget.notes", icon: Icon::Pen, page: None, card: Some(Card::Tool(L, || Box::new(notes::Card))) },
+    Module { key: "wallpaper", title: "tool.wallpaper", icon: Icon::Picture, page: None, card: Some(Card::Tool(L, || Box::new(wallpaper::Card))) },
 ];
 
 /// Whether this pin is a module, also one of a newer version.
@@ -100,6 +116,7 @@ impl Module {
         let s = match self.card? {
             Card::Widget(_, s) => s,
             Card::Sun => Size::Small,
+            Card::Tool(s, _) => s,
         }.points();
         Some((s.0 as f32, s.1 as f32))
     }
@@ -109,6 +126,7 @@ impl Module {
         match self.card? {
             Card::Widget(key, size) => Some(((widgets::kind(key)?.make)(), size)),
             Card::Sun => Some((Box::new(sun::Card), Size::Small)),
+            Card::Tool(s, make) => Some((make(), s)),
         }
     }
 
@@ -131,13 +149,14 @@ impl Module {
             }
             "prayer" => cx.ask_prayer(),
             "system" => cx.load.look(cx.now),
+            "currency" => cx.ask_rates(),
             _ => {}
         }
     }
 
     /// Something that is different when its face has to be drawn again.
     pub fn looks(&self, cx: &Cx) -> String {
-        let city = cx.places.home();
+        let (city, tools) = (cx.places.home(), cx.tools.saved());
         match self.key {
             "clock" => format!("{}", cx.time.floor()),
             "music" => format!("{:?}", cx.media.as_ref().map(|m| (m.playing, m.art.as_ref().map(|a| std::sync::Arc::as_ptr(a) as usize)))),
@@ -150,6 +169,11 @@ impl Module {
             "mic" => format!("{:?}", cx.control.sound.state.mic),
             "pomodoro" => format!("{:?} {}", timer(cx).map(|(v, min)| (hundred(v), min)), cx.timer.paused()),
             "water" => format!("{}", hundred(cx.water.part(cx.time))),
+            "picker" => format!("{:?}", tools.colours.first()),
+            "currency" => format!("{:?}", currency::face(cx)),
+            "memo" => format!("{:?}", cx.tools.memo.since.map(|s| (cx.time - s).floor())),
+            "repeat" => format!("{:?}", tools.repeat.left(cx.time).map(|l| ((l / 60.0).ceil(), tools.repeat.part(cx.time).map(hundred)))),
+            "notes" => format!("{}", tools.notes.len()),
             "sun" => format!("{:?} {:?}", city.is_some(), sun::here(cx).and_then(|s| sun::part(s, cx.time)).map(hundred)),
             _ => String::new(),
         }
@@ -271,6 +295,45 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
             ui.ring(MID, MID, RING, 3.5, v, a.water);
             ui.p.icon(Icon::Drop, MID - 8.0, MID - 8.0, 16.0, a.water, 1.0);
         }
+        "picker" => {
+            if let Some(c) = cx.tools.saved().colours.first() {
+                ui.p.circle(MID, MID, RING, picker::rgb(*c), 1.0);
+                ui.p.frame(MID - RING, MID - RING, 2.0 * RING, 2.0 * RING, RING, 1.5, th.text, 0.35);
+                // (what can be seen on it)
+                let bright = 0.3 * c[0] as f32 + 0.59 * c[1] as f32 + 0.11 * c[2] as f32 > 140.0;
+                ui.p.icon(Icon::Dropper, MID - 8.0, MID - 8.0, 16.0, if bright { (0.0, 0.0, 0.0) } else { (1.0, 1.0, 1.0) }, 1.0);
+            } else {
+                sign(ui, Icon::Dropper, a.music);
+            }
+        }
+        "currency" => {
+            let (from, to) = currency::face(cx);
+            ui.small(&from, MID, 11.0, 9.5, th.dim, ICON - 6.0);
+            ui.p.icon(Icon::Exchange, MID - 6.0, MID - 6.0, 12.0, a.tasks, 1.0);
+            ui.small(&to, MID, 33.0, 9.5, th.text, ICON - 6.0);
+        }
+        "memo" => match cx.tools.memo.since {
+            Some(s) => {
+                ui.p.circle(MID, 15.0, 7.0, a.calendar, 1.0);
+                ui.small(&crate::draw::mmss((cx.time - s).max(0.0).floor()), MID, 33.0, 9.5, th.text, ICON - 5.0);
+            }
+            None => sign(ui, Icon::Tape, a.calendar),
+        },
+        "repeat" => {
+            let s = &cx.tools.saved().repeat;
+            match (s.left(cx.time), s.part(cx.time)) {
+                (Some(left), Some(v)) => {
+                    ui.ring(MID, MID, RING, 3.5, v, a.focus);
+                    ui.small(&((left / 60.0).ceil() as i32).to_string(), MID, MID, 11.0, th.text, 24.0);
+                }
+                _ => sign(ui, Icon::Again, a.focus),
+            }
+        }
+        "notes" => match cx.tools.saved().notes.len() {
+            0 => sign(ui, Icon::Pen, a.shelf),
+            n => two(ui, Icon::Pen, a.shelf, &n.to_string()),
+        },
+        "wallpaper" => sign(ui, Icon::Picture, a.control),
         "sun" => match sun::here(cx) {
             Some(s) => {
                 sun::way(ui, (MID, 31.0, 16.0), 2.6, sun::part(s, cx.time));
@@ -303,7 +366,7 @@ fn clock(ui: &mut Ui<Action>, time: f64, mid: f32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::time::Instant;
 
     use super::*;
@@ -323,6 +386,30 @@ mod tests {
             }
         }
         assert!(is_module("module:of tomorrow") && of("module:of tomorrow").is_none() && !is_module("firefox"));
+    }
+
+    /// Something in each of the tools.
+    pub fn fill(cx: &mut Cx) {
+        let now = cx.now;
+        for c in [[250, 250, 240], [31, 107, 255], [200, 40, 90], [20, 160, 90], [240, 180, 20], [90, 60, 200], [232, 116, 59]] {
+            picker::keep(&mut cx.tools, now, c);
+        }
+        currency::answer(&mut cx.tools, now, cx.time, Ok(currency::tests::rates()));
+        cx.tools.change(now, |s| {
+            (s.currency.from, s.currency.to, s.currency.amount) = ("EUR".into(), "IDR".into(), "123456789.55".into());
+            s.repeat.minutes = 180;
+            s.notes = (1..=12).map(|id| notes::Note { id, text: format!("Note {id}: call the dentist\n\nMilk, bread, apples and something for the evening, when everyone comes over") }).collect();
+        });
+        cx.tools.memo.all = (0..3).map(|i| memo::Memo { path: "a.wav".into(), made: cx.time - 80_000.0 * i as f64, seconds: 65.0 + 3000.0 * i as f64 }).collect();
+        let all: Vec<std::path::PathBuf> = (0..200).map(|i| format!("/{i:03}.jpg").into()).collect();
+        for (i, p) in all.iter().take(8).enumerate() {
+            let mut pm = Pixmap::new(wallpaper::THUMB.0, wallpaper::THUMB.1).unwrap();
+            pm.fill(tiny_skia::Color::from_rgba8(30 * i as u8, 120, 220 - 20 * i as u8, 255));
+            cx.tools.wallpaper.thumbs.insert(p.clone(), (i != 5).then(|| std::sync::Arc::new(pm)));
+        }
+        cx.tools.change(now, |s| s.wallpaper.now = Some(all[1].clone()));
+        cx.tools.wallpaper.found(all, None);
+        cx.tools.asks.clear();
     }
 
     /// Each one, with and without something to show, in each theme and language.
@@ -363,6 +450,43 @@ mod tests {
             }
         }
         i18n::choose("en");
+    }
+
+    /// Each tool's card: with nothing, with a lot, and what it says while it does something.
+    #[test]
+    fn the_tools_are_not_cut_off() {
+        use tools::Do;
+        let (now, mut text) = (Instant::now(), TextEngine::new());
+        for l in Lang::ALL {
+            i18n::choose(l.code());
+            let mut doing = tools_in_use(now);
+            for d in [Do::Repeat(repeat::Do::Start), Do::Notes(notes::Do::Delete), Do::Currency(currency::Do::Choose(true))] {
+                doing.tools.act(now, TIME, &d);
+            }
+            doing.tools.memo.since = Some(TIME - 4000.0);
+            for cx in [Cx::new(now, TIME), tools_in_use(now), doing] {
+                for m in ALL {
+                    let Some(Card::Tool(size, make)) = m.card else { continue };
+                    let (w, h) = m.card_size().unwrap();
+                    let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+                    let r = crate::ui::Rect::new(0.0, 0.0, w, h);
+                    let hits = widgets::draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &Theme::dark(), &cx, make().as_mut(), r, size, None, false, None);
+                    assert!(text.cut.is_empty(), "{} {}: {:?}", l.code(), m.key, text.cut);
+                    assert!(hits.iter().all(|h| h.rect.x >= 0.0 && h.rect.y >= 0.0 && h.rect.x + h.rect.w <= w && h.rect.y + h.rect.h <= h_of(size)), "{}", m.key);
+                }
+            }
+        }
+        i18n::choose("en");
+    }
+
+    fn h_of(s: Size) -> f32 {
+        s.points().1 as f32
+    }
+
+    fn tools_in_use(now: Instant) -> Cx {
+        let mut cx = busy(now, TIME);
+        fill(&mut cx);
+        cx
     }
 
     #[test]

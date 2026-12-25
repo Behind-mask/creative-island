@@ -10,6 +10,8 @@ pub enum What {
     Picture,
     /// For a widget: it stays where it is.
     Photo,
+    /// For the desktop: it stays where it is, too.
+    Wallpaper,
     Calendar,
     Sound,
 }
@@ -17,7 +19,7 @@ pub enum What {
 impl What {
     fn title(self) -> &'static str {
         t(match self {
-            What::Picture | What::Photo => "pick.picture",
+            What::Picture | What::Photo | What::Wallpaper => "pick.picture",
             What::Calendar => "calendar.import",
             What::Sound => "prayer.choose",
         })
@@ -25,7 +27,7 @@ impl What {
 
     fn endings(self) -> &'static [&'static str] {
         match self {
-            What::Picture | What::Photo => &["*.png", "*.jpg", "*.jpeg", "*.webp"],
+            What::Picture | What::Photo | What::Wallpaper => &["*.png", "*.jpg", "*.jpeg", "*.webp"],
             What::Calendar => &["*.ics", "*.ical"],
             What::Sound => &["*.mp3", "*.ogg", "*.oga", "*.opus", "*.wav", "*.flac", "*.m4a", "*.aac", "*.wma"],
         }
@@ -42,6 +44,7 @@ pub fn start(what: What, tx: Tx) {
                 AppEvent::Picture(file.and_then(read).and_then(|b| crate::note::keep_picture(&b)))
             }
             What::Photo => AppEvent::Photo(file),
+            What::Wallpaper => AppEvent::Tool(crate::dock::modules::tools::News::Paper(file)),
             What::Sound => AppEvent::SoundFile(file.map(|p| p.display().to_string())),
             What::Calendar => AppEvent::CalendarFile(file.and_then(|p| crate::calendar::take_file(&p))),
         });

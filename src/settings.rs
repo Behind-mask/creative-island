@@ -96,6 +96,9 @@ pub struct Settings {
     pub widgets_glass: bool,
     /// Stage Manager: one program at a time has the main screen.
     pub stage: bool,
+    /// The bar at the top of the main screen; and whether it says how busy the computer is.
+    pub topbar: bool,
+    pub topbar_load: bool,
     /// How the words of a song look in Standby: "kinetic", "poster" or "stacked".
     pub standby_lyrics: String,
     /// Hide the pill while a program is full screen.
@@ -229,6 +232,8 @@ impl Default for Settings {
             widgets: false,
             widgets_glass: true,
             stage: false,
+            topbar: false,
+            topbar_load: true,
             standby_lyrics: "kinetic".into(),
             hide_in_fullscreen: true,
             timer_sound: true,

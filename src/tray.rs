@@ -18,6 +18,7 @@ pub enum Item {
     Pomodoro,
     Pin,
     Dock,
+    TopBar,
     Widgets,
     Stage,
     Standby,
@@ -27,9 +28,9 @@ pub enum Item {
 
 impl Item {
     /// From the top; a line goes before those with `true`.
-    const ALL: [(Item, bool); 14] = [
+    const ALL: [(Item, bool); 15] = [
         (Item::Open, false), (Item::Previous, true), (Item::Play, false), (Item::Next, false), (Item::Settings, true), (Item::Finance, false),
-        (Item::Pomodoro, false), (Item::Pin, false), (Item::Dock, false), (Item::Widgets, false), (Item::Stage, false),
+        (Item::Pomodoro, false), (Item::Pin, false), (Item::Dock, false), (Item::TopBar, false), (Item::Widgets, false), (Item::Stage, false),
         (Item::Standby, false), (Item::Teleprompter, false), (Item::Quit, true),
     ];
 
@@ -44,6 +45,7 @@ impl Item {
             Item::Pomodoro => "pomodoro",
             Item::Pin => "pin",
             Item::Dock => "dock",
+            Item::TopBar => "topbar",
             Item::Widgets => "widgets",
             Item::Stage => "stage",
             Item::Standby => "standby",
@@ -69,6 +71,7 @@ impl Item {
             Item::Pomodoro => "pomodoro",
             Item::Pin => "pin",
             Item::Dock => "dock",
+            Item::TopBar => "top",
             Item::Widgets => "widgets",
             Item::Stage => "stage",
             Item::Standby => "standby",
@@ -94,6 +97,7 @@ impl Item {
             Item::Pomodoro => Some(now.pomodoro),
             Item::Pin => Some(now.pinned),
             Item::Dock => Some(now.dock),
+            Item::TopBar => Some(now.topbar),
             Item::Widgets => Some(now.widgets),
             Item::Stage => Some(now.stage),
             Item::Teleprompter => Some(now.teleprompter),
@@ -113,6 +117,7 @@ pub struct Now {
     pub pomodoro: bool,
     pub pinned: bool,
     pub dock: bool,
+    pub topbar: bool,
     pub widgets: bool,
     pub stage: bool,
     /// It is open.
