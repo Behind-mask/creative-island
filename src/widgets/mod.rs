@@ -5,6 +5,7 @@
 
 pub mod layout;
 pub mod menu;
+pub mod motion;
 
 mod clock;
 mod computer;
@@ -25,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use tiny_skia::Pixmap;
 
-use crate::draw::{Align, Icon, Painter};
+use crate::draw::{Align, Icon, Painter, TextEngine};
 use crate::pages::{Action, Cx, PageId};
 use crate::ui::textfield::TextField;
 use crate::ui::theme::Theme;
@@ -79,6 +80,11 @@ impl Size {
 pub trait Widget {
     /// Draw inside `area`, on a plate that is there already.
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect, size: Size);
+
+    /// It covers all of its plate, as a photo does.
+    fn fills(&self) -> bool {
+        false
+    }
 
     /// Something that is different when it has to be drawn again. It is looked at once a second.
     fn looks(&self, cx: &Cx, size: Size) -> String;
@@ -171,12 +177,82 @@ pub fn draw(p: &mut Painter, th: &Theme, cx: &Cx, w: &mut dyn Widget, r: Rect, s
     }
     let mut ui = Ui::new(p, th, 1.0, pointer);
     w.draw(&mut ui, cx, r, size);
+    let hits = ui.hits;
     if resizes && pointer.is_some() {
-        // (along the plate's right lower corner; `arc` counts from the top)
-        let (x, y) = (r.x + r.w - ROUND, r.y + r.h - ROUND);
-        ui.p.arc(x, y, ROUND - 7.0, 100.0, 70.0, 3.0, th.dim, 0.9);
+        handle(p, th, r, false);
     }
-    ui.hits
+    hits
+}
+
+/// Along the plate's right lower corner. (`arc` counts from the top.)
+fn handle(p: &mut Painter, th: &Theme, r: Rect, held: bool) {
+    let (rgb, wide) = if held { (th.text, 4.0) } else { (th.dim, 3.0) };
+    p.arc(r.x + r.w - ROUND, r.y + r.h - ROUND, ROUND - 7.0, 100.0, 70.0, wide, rgb, 0.9);
+}
+
+/// What is on a widget of this size, without its plate: for while it moves.
+pub fn content(text: &mut TextEngine, th: &Theme, cx: &Cx, w: &mut dyn Widget, size: Size, scale: f32) -> Option<Pixmap> {
+    let (wide, high) = (size.points().0 as f32, size.points().1 as f32);
+    let mut pm = Pixmap::new((wide * scale).round() as u32, (high * scale).round() as u32)?;
+    let mut p = Painter::new(pm.as_mut(), scale, text);
+    w.draw(&mut Ui::new(&mut p, th, 1.0, None), cx, Rect::new(0.0, 0.0, wide, high), size);
+    Some(pm)
+}
+
+/// How a widget looks on its way.
+pub struct Moving<'a> {
+    /// Its plate (points), and how much larger it looks.
+    pub plate: Rect,
+    pub zoom: f32,
+    pub lift: f32,
+    pub seen: f32,
+    /// What is on it; and what was on it before, with how much there is of the new one.
+    pub content: &'a Pixmap,
+    pub before: Option<(&'a Pixmap, f32)>,
+    pub fills: bool,
+    /// Someone holds its corner.
+    pub stretched: bool,
+    pub glass: Option<(&'a Pixmap, (i32, i32))>,
+}
+
+pub fn draw_moving(p: &mut Painter, th: &Theme, m: &Moving) {
+    let (s, k, r) = (p.scale, m.zoom, m.plate);
+    let at = Rect::new(r.x + r.w * (1.0 - k) / 2.0, r.y + r.h * (1.0 - k) / 2.0, r.w * k, r.h * k);
+    let round = ROUND * k;
+    match m.glass {
+        Some(g) => p.plate_with(at.x, at.y, at.w, at.h, round, g, (th.edge, th.edge_alpha.max(0.16))),
+        None => p.plate(at.x, at.y, at.w, at.h, round, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha)),
+    }
+    let shape = motion::Shape { x: at.x * s, y: at.y * s, w: at.w * s, h: at.h * s, r: round * s };
+    if m.fills {
+        // (as large as the plate, whatever that is just now)
+        let mut cover = |img: &Pixmap, share: f32| {
+            let (w, h) = (img.width() as f32, img.height() as f32);
+            let z = (shape.w / w).max(shape.h / h);
+            motion::lay(&mut p.pm, img, (shape.x + (shape.w - w * z) / 2.0, shape.y + (shape.h - h * z) / 2.0), z, share, shape);
+        };
+        if let Some((b, _)) = m.before {
+            cover(b, 1.0);
+        }
+        cover(m.content, m.before.map_or(1.0, |(_, k)| k));
+    } else {
+        let mixed = m.before.and_then(|(b, k)| motion::blend(b, m.content, k));
+        motion::lay(&mut p.pm, mixed.as_ref().unwrap_or(m.content), (shape.x, shape.y), k, 1.0, shape);
+    }
+    if m.stretched {
+        p.frame(at.x + 0.75, at.y + 0.75, at.w - 1.5, at.h - 1.5, round, 1.5, th.accents.control, 0.8 * m.lift.min(1.0));
+        handle(p, th, at, true);
+    }
+    if m.lift > 0.0 {
+        motion::shade(&mut p.pm, motion::Shape { y: shape.y + 5.0 * s * m.lift, ..shape }, 20.0 * s, 0.42 * m.lift);
+    }
+    motion::dim(&mut p.pm, m.seen);
+}
+
+/// Where a widget lands that is held.
+pub fn draw_landing(p: &mut Painter, th: &Theme, r: Rect, seen: f32) {
+    p.round_rect(r.x, r.y, r.w, r.h, ROUND, th.text, 0.07 * seen);
+    p.frame(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, ROUND, 1.5, th.text, 0.30 * seen);
 }
 
 /// A note while someone writes on it: the text is where it is on the widget.
@@ -430,6 +506,69 @@ pub mod tests {
                 m.moved(Some((40.0, 60.0)), now);
                 m.draw(&mut Painter::new(pm.as_mut(), scale, &mut text), &th);
                 save(&pm, format!("menu-{look}-{scale}.png"));
+            }
+        }
+    }
+
+    /// Some wallpaper, `SMALLER` times smaller, and the glass of it.
+    fn paper(w: i32, h: i32, th: &Theme) -> Pixmap {
+        let mut small = Pixmap::new(w as u32 / 4, h as u32 / 4).unwrap();
+        let wide = small.width() as usize;
+        for (i, c) in small.data_mut().chunks_exact_mut(4).enumerate() {
+            c.copy_from_slice(&[(i % wide * 200 / wide) as u8 + 40, 120, 200 - (i / wide * 2).min(150) as u8, 255]);
+        }
+        let (over, share) = crate::glass::tint(th);
+        crate::glass::pane(&crate::glass::Behind { part: crate::shell::Area { x: 0, y: 0, w, h }, picture: std::sync::Arc::new(small) }, over, share).unwrap()
+    }
+
+    /// The weather grows from small to medium, picture by picture, and is lifted: UI_GALLERY=/some/folder
+    /// cargo test --release widget_film -- --ignored. Also what one picture of the largest takes.
+    #[test]
+    #[ignore]
+    fn widget_film() {
+        use crate::draw::TextEngine;
+        use motion::{Goal, Motion};
+        let (now, time, mut text, th, s) = (Instant::now(), 1_798_230_600.0, TextEngine::new(), Theme::dark(), 1.5f32);
+        let cx = busy(now, time);
+        let shot = |text: &mut TextEngine, key: &str, size| content(text, &th, &cx, (kind(key).unwrap().make)().as_mut(), size, s).unwrap();
+        let glass = paper(620, 620, &th);
+        let frame = |text: &mut TextEngine, m: &Motion, a: &Pixmap, b: Option<&Pixmap>, stretched: bool| {
+            let [_, _, w, h] = m.at();
+            let mut pm = Pixmap::new(620, 620).unwrap();
+            draw_moving(&mut Painter::new(pm.as_mut(), s, text), &th, &Moving {
+                plate: Rect::new(34.0, 34.0, w / s, h / s), zoom: if stretched { 1.0 } else { m.zoom() }, lift: m.lift(), seen: m.seen(), content: a,
+                before: b.map(|b| (b, m.mix())), fills: false, stretched, glass: Some((&glass, (0, 0))),
+            });
+            pm
+        };
+        let (small, medium, large) = (shot(&mut text, "weather", Size::Small), shot(&mut text, "weather", Size::Medium), shot(&mut text, "weather", Size::Large));
+        let mut m = Motion::new([0.0, 0.0, 240.0, 240.0], true);
+        let hand = Goal { at: [0.0, 0.0, 330.0, 250.0], lifted: true, seen: true };
+        (0..12).for_each(|_| _ = m.step(&hand, false, true, 0.016));
+        let mut film = vec![frame(&mut text, &m, &small, None, true)];
+        m.mix_anew();
+        for i in 0..5 {
+            (0..2).for_each(|_| _ = m.step(&Goal { at: [0.0, 0.0, 380.0 + 25.0 * i as f32, 246.0], ..hand }, false, true, 0.016));
+            film.push(frame(&mut text, &m, &medium, Some(&small), true));
+        }
+        let mut up = Motion::new([0.0, 0.0, 240.0, 240.0], true);
+        (0..15).for_each(|_| _ = up.step(&Goal { at: [0.0, 0.0, 240.0, 240.0], ..hand }, true, false, 0.016));
+        film.push(frame(&mut text, &up, &small, None, false));
+        let mut most = Motion::new([0.0, 0.0, 504.0, 504.0], true);
+        most.step(&Goal { at: [0.0, 0.0, 504.0, 504.0], ..hand }, true, false, 0.05);
+        most.mix_anew();
+        most.step(&Goal { at: [0.0, 0.0, 504.0, 504.0], ..hand }, true, false, 0.05);
+        let took = |f: &mut dyn FnMut()| { let t = Instant::now(); (0..50).for_each(|_| f()); t.elapsed() / 50 };
+        let held = Motion::new([0.0, 0.0, 504.0, 504.0], true);
+        println!("large, mixed and lifted: {:?}", took(&mut || _ = frame(&mut text, &most, &large, Some(&medium), false)));
+        println!("large, gliding: {:?}", took(&mut || _ = frame(&mut text, &held, &large, None, false)));
+        println!("its glass: {:?}", took(&mut || _ = paper(724, 724, &th)));
+        println!("its content: {:?}", took(&mut || _ = content(&mut text, &th, &cx, (kind("weather").unwrap().make)().as_mut(), Size::Large, s)));
+        let mut pm = Pixmap::new(520, 520).unwrap();
+        println!("the usual way: {:?}", took(&mut || _ = draw(&mut Painter::new(pm.as_mut(), s, &mut text), &th, &cx, (kind("weather").unwrap().make)().as_mut(), Rect::new(5.0, 5.0, 336.0, 336.0), Size::Large, None, true, Some((&glass, (0, 0))))));
+        if let Some(dir) = std::env::var_os("UI_GALLERY").map(PathBuf::from) {
+            for (i, f) in film.iter().enumerate() {
+                image::save_buffer(dir.join(format!("film-{i}.png")), f.data(), 620, 620, image::ColorType::Rgba8).unwrap();
             }
         }
     }
