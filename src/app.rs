@@ -37,6 +37,9 @@ const POLL: Duration = Duration::from_millis(33);
 const POLL_FAR: Duration = Duration::from_millis(150); // the pointer is well away from the pill, or rests
 const POINTER_RESTS: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(1);
+/// The Control Center is looked up this many of these after the start: it is to be ready, but not in
+/// the way of what is shown first.
+const WARMS: u32 = 3;
 const BATTERY_EVERY: u32 = 30; // slow checks
 const FOCUS_SETTLES: Duration = Duration::from_millis(150);
 /// A window that has just opened makes sure of the keyboard for so long, and so often.
@@ -281,7 +284,7 @@ impl App {
                 return;
             }
         };
-        self.system_dark = surface.window.theme().map(|t| t == winit::window::Theme::Dark);
+        self.system_dark = platform::is_dark().or(surface.window.theme().map(|t| t == winit::window::Theme::Dark));
         self.notch = Some(surface.id());
         self.surfaces.insert(surface.id(), surface);
         self.place(el);
@@ -313,6 +316,7 @@ impl App {
         let mon = el.primary_monitor().or_else(|| el.available_monitors().next())?;
         let (mp, ms, scale) = (mon.position(), mon.size(), mon.scale_factor());
         self.island.max_w = ms.width as f32 / scale as f32 - 16.0;
+        self.island.max_h = ms.height as f32 / scale as f32 - 24.0;
         let (w, h) = self.island.window_size();
         // an even width, so that the middle stays the middle
         let w = ((w as f64 * scale / 2.0).ceil() as u32 * 2).min(ms.width);
@@ -385,7 +389,14 @@ impl App {
         }
         self.island.open_on_hover = s.open_on != "click";
         self.island.open_last_page = s.open_last_page;
+        self.island.arrows = crate::island::Arrows::named(&s.page_arrows);
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
+        // (someone who has hidden the page keeps Windows' own)
+        platform::take_win_a(s.control_win_a && self.island.has(PageId::Control), &self.tx);
+        // (not each time: someone may hold one just now)
+        if old.is_none_or(|o| o.control_tiles != s.control_tiles) {
+            self.island.set_tiles(&s.control_tiles);
+        }
         if !s.hide_in_fullscreen && self.standby.is_none() {
             self.island.fullscreen = false;
         }
@@ -736,7 +747,7 @@ impl App {
                 s.scale = scale_factor;
                 w.dirty = true;
             }
-            WindowEvent::ThemeChanged(t) => return self.desktop_is(t == winit::window::Theme::Dark),
+            WindowEvent::ThemeChanged(t) => return self.desktop_is(platform::is_dark().unwrap_or(t == winit::window::Theme::Dark)),
             WindowEvent::DroppedFile(path) => return self.import_calendar(&path),
             WindowEvent::Focused(false) => w.lost_keyboard(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -942,6 +953,12 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        if self.slow_count == WARMS && self.island.warm_control() {
+            self.ask_control(control::Ask::Look);
+            if let Some(a) = self.island.cx.control.sound.first(Instant::now()) {
+                self.ask_near(control::Near::Sound(a));
+            }
+        }
         // (something of the system's is hidden: never without it)
         if self.dock.is_some() || self.notify.is_some() {
             let _ = platform::guard::ensure();
@@ -1070,6 +1087,7 @@ impl App {
                 let home_layout = if on { "work" } else { "daily" }.into();
                 self.change_settings(Settings { home_layout, ..self.settings.clone() });
             }
+            Some(Outcome::Tiles(control_tiles)) => self.change_settings(Settings { control_tiles, ..self.settings.clone() }),
             Some(Outcome::Silence) => self.play(None),
             Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
             Some(Outcome::OpenApp(id)) => crate::apps::open_id(&id),
@@ -1198,7 +1216,7 @@ impl App {
                 }
                 self.island.touch();
             }
-            WindowEvent::ThemeChanged(t) => self.desktop_is(t == winit::window::Theme::Dark),
+            WindowEvent::ThemeChanged(t) => self.desktop_is(platform::is_dark().unwrap_or(t == winit::window::Theme::Dark)),
             WindowEvent::Moved(p) => {
                 if let Some(n) = self.notch_mut() {
                     n.pos = (p.x as f64, p.y as f64);
@@ -1426,6 +1444,7 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(Shortcut::Stage) => self.command(Command::Stage, el),
                 None => {}
             },
+            AppEvent::ControlCenter => self.island.toggle_control(),
             AppEvent::Command(c) => self.command(c, el),
         }
     }

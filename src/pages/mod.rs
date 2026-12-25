@@ -113,6 +113,20 @@ impl PageId {
         PageId::ALL.into_iter().find(|p| p.key() == key)
     }
 
+    /// Where its settings are.
+    pub fn section(self) -> Section {
+        match self {
+            PageId::Music => Section::Music,
+            PageId::Focus => Section::Timer,
+            PageId::Water | PageId::Reminder => Section::Reminders,
+            PageId::Calendar => Section::Calendar,
+            PageId::Prayer => Section::Prayer,
+            PageId::Shelf | PageId::Finance => Section::Shelf,
+            PageId::Ask => Section::Ask,
+            _ => Section::General,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         t(match self {
             PageId::Home => "page.home",
@@ -230,6 +244,8 @@ pub enum Outcome {
     OpenUrl(String),
     /// A new length for the Pomodoro cycle's focus rounds, in minutes.
     PomodoroFocus(f64),
+    /// The Control Center's tiles, as they are written down.
+    Tiles(Vec<String>),
     WaterReminders(bool),
     Settings(Section),
     Work(bool),
@@ -312,6 +328,14 @@ pub struct Cx {
     pub listening: bool,
     /// The programs in the Dock, for the widget with shortcuts.
     pub pins: Vec<crate::shell::Program>,
+    /// The Control Center's tiles.
+    pub tiles: Vec<control::Placed>,
+    /// Where a button is held down on the page (its own measures).
+    pub press: Option<(f32, f32)>,
+    /// A program fills the screen.
+    pub full: bool,
+    /// How far a page is from the notch's left and right edge.
+    pub side: f32,
 }
 
 impl Cx {
@@ -320,7 +344,7 @@ impl Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
             remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
-            transfer: None, dropping: false, listening: false, pins: Vec::new(),
+            transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0,
         }
     }
 
@@ -459,6 +483,12 @@ pub trait Page {
         self.size(cx)
     }
 
+    /// When it changes its size, it stays as it is and only shows more or less of itself. Otherwise
+    /// it fades out and in again.
+    fn flows(&self, _cx: &Cx) -> bool {
+        false
+    }
+
     /// Without header, arrows and dots.
     fn bare(&self) -> bool {
         false
@@ -483,6 +513,12 @@ pub trait Page {
     /// the notch's left edge, and its name is left out.
     fn header_from(&self, _cx: &Cx) -> Option<f32> {
         None
+    }
+
+    /// Buttons of its own in the header: a sign, a name, whether it is the thing to do next, and
+    /// what it does.
+    fn header_buttons(&self, _cx: &Cx) -> Vec<(Icon, &'static str, bool, Action)> {
+        Vec::new()
     }
 
     /// Another page is shown now, or the notch has closed.

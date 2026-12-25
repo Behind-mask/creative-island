@@ -25,6 +25,13 @@ impl<A> Ui<'_, '_, A> {
         (size * (w - 1.0) / self.p.text_width(s, size, bold).max(1.0)).clamp(size.min(6.5), size)
     }
 
+    /// The same for a name that is not ours: where even the smallest letters don't help, it is cut
+    /// off at a size one can read.
+    pub fn readable(&mut self, s: &str, size: f32, bold: bool, w: f32) -> f32 {
+        let small = self.fitting(s, size, bold, w);
+        if self.p.text_width(s, small, bold) > w { size.min(8.0) } else { small }
+    }
+
     /// Bold text from `x` on, a little smaller where it would not fit.
     #[allow(clippy::too_many_arguments)]
     pub fn name(&mut self, s: &str, x: f32, cy: f32, size: f32, rgb: Rgb, w: f32) -> f32 {
@@ -225,8 +232,8 @@ impl<A> Ui<'_, '_, A> {
         }
     }
 
-    /// Page dots centred on (cx, cy); the current page's is a short bar.
-    pub fn dots(&mut self, cx: f32, cy: f32, names: &[&str], current: usize, act: impl Fn(usize) -> A) {
+    /// Page dots centred on (cx, cy); the current page's is a short bar. Returns how wide they are.
+    pub fn dots(&mut self, cx: f32, cy: f32, names: &[&str], current: usize, act: impl Fn(usize) -> A) -> f32 {
         const D: f32 = 5.0;
         const BAR: f32 = 20.0;
         const GAP: f32 = 7.0;
@@ -241,6 +248,7 @@ impl<A> Ui<'_, '_, A> {
             self.click(r, name, act(i));
             x += w + GAP;
         }
+        total
     }
 
     /// A row of a list: an icon in the accent colour, a title and a dim text at the right.
@@ -337,7 +345,7 @@ mod tests {
     #[test]
     fn every_dot_can_be_hit() {
         let names = ["1", "2", "3", "4", "5"];
-        let (_, hits) = with_ui(|ui| ui.dots(150.0, 50.0, &names, 1, Do::Pick));
+        let (_, hits) = with_ui(|ui| _ = ui.dots(150.0, 50.0, &names, 1, Do::Pick));
         for (i, h) in hits.iter().enumerate() {
             let x = h.rect.x + h.rect.w / 2.0;
             assert_eq!(act(&hits, x, 50.0), Some(Do::Pick(i)));

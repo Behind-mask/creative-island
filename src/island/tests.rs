@@ -38,6 +38,13 @@ impl Run {
         self.step()
     }
 
+    /// The same, and each frame is drawn: some things only move then.
+    pub(super) fn frames(&mut self, ms: u64) {
+        for _ in 0..ms / 16 {
+            self.ms(16);
+        }
+    }
+
     pub(super) fn draw(&mut self) -> Pixmap {
         let mut pm = Pixmap::new(self.i.win.0 as u32, self.i.win.1 as u32).unwrap();
         self.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut self.text), true);
@@ -425,6 +432,432 @@ fn control_center_asks_before_cutting_the_connection() {
     r.i.go(PageId::Control);
     r.ms(400);
     assert!(!labels(&r).contains(&"Turn off".into()));
+}
+
+/// The tile with this name on the page (its middle), and what it says.
+fn hit(r: &Run, label: &str) -> Rect {
+    r.i.hits.iter().find(|h| h.label == label).unwrap_or_else(|| panic!("no {label} in {:?}", labels(r))).rect
+}
+
+/// Take something at its middle and carry it by so much; `drop`: and let go.
+fn carry(r: &mut Run, label: &str, by: (f32, f32), drop: bool) -> Option<Outcome> {
+    let h = hit(r, label);
+    let (x, y) = (h.x + h.w / 2.0, h.y + h.h / 2.0);
+    r.i.set_pointer(Some((x, y)), r.t);
+    assert!(r.i.press(x, y, false, &mut r.text).is_none());
+    for i in 1..=8 {
+        let at = (x + by.0 * i as f32 / 8.0, y + by.1 * i as f32 / 8.0);
+        r.i.set_pointer(Some(at), r.t);
+        assert!(r.i.pull(at.0, at.1, &mut r.text).is_none());
+        r.frames(32);
+    }
+    if !drop {
+        return None;
+    }
+    let (held, what) = r.i.release(true);
+    assert!(held, "that is no click");
+    r.frames(600);
+    what
+}
+
+/// A click with the mouse, which is there then.
+fn click(r: &mut Run, label: &str) -> Option<Outcome> {
+    let h = hit(r, label);
+    r.i.set_pointer(Some((h.x + h.w / 2.0, h.y + h.h / 2.0)), r.t);
+    r.press(label)
+}
+
+fn tiles_of(o: Option<Outcome>) -> Vec<String> {
+    match o {
+        Some(Outcome::Tiles(t)) => t,
+        o => panic!("{o:?}"),
+    }
+}
+
+#[test]
+fn tiles_are_moved_resized_taken_out_and_put_in() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    sound(&mut r);
+    let keys = |r: &Run| crate::pages::control::written(&r.i.cx.tiles);
+    let usual = keys(&r);
+    let before = hit(&r, "Lock");
+    assert_eq!(click(&mut r, "Arrange the tiles"), None);
+    r.frames(600);
+    // it grew, and nothing on it does what it did
+    assert!(r.i.pill_rect().3 > 500.0, "{:?}", r.i.pill_rect());
+    assert!(!labels(&r).contains(&"Wi-Fi: show all".into()));
+    assert_eq!(hit(&r, "Lock"), before, "nothing has moved");
+    // the lock to the very beginning: all others make room
+    let first = hit(&r, "Wi-Fi");
+    let new = tiles_of(carry(&mut r, "Lock", (first.x + 30.0 - before.x - before.w / 2.0, first.y + 30.0 - before.y - before.h / 2.0), true));
+    assert_eq!((new[0].as_str(), new.len()), ("lock 1x1", usual.len()));
+    assert_eq!(new, keys(&r));
+    assert!((hit(&r, "Lock").x - first.x).abs() < 0.5 && hit(&r, "Wi-Fi").x > first.x + 60.0);
+    // called off: as it was
+    carry(&mut r, "Sleep", (-200.0, -100.0), false);
+    assert_ne!(keys(&r), new);
+    r.i.release(false);
+    assert_eq!(keys(&r), new);
+    r.frames(600);
+    // its corner: wider, and as large as it can be
+    let w = hit(&r, "Wi-Fi");
+    let t = tiles_of(carry(&mut r, "Resize Wi-Fi", (0.0, 70.0), true));
+    assert_eq!(t[1], "wifi 2x2");
+    assert!((hit(&r, "Wi-Fi").h - 2.0 * w.h - 8.0).abs() < 0.5);
+    let t = tiles_of(carry(&mut r, "Resize Wi-Fi", (-90.0, -70.0), true));
+    assert_eq!(t[1], "wifi 1x1");
+    // out with the button, and out by carrying it away; both can be added again
+    assert_eq!(r.i.hits.iter().filter(|h| h.label == "Sleep").count(), 1);
+    let t = tiles_of(r.press("Remove Sleep"));
+    r.frames(600);
+    assert!(!t.contains(&"sleep 1x1".into()));
+    let shelf = hit(&r, "Sleep");
+    assert!(shelf.y > 380.0, "{shelf:?}");
+    let m = hit(&r, "Mirror");
+    let t = tiles_of(carry(&mut r, "Mirror", (0.0, 450.0 - m.y), true));
+    assert!(!t.contains(&"mirror 1x1".into()) && hit(&r, "Mirror").y > 380.0);
+    // in with a click: at the end; or carried to its place
+    let t = tiles_of(carry(&mut r, "Sleep", (0.0, 0.0), true));
+    assert_eq!(t.last().unwrap(), "sleep 1x1");
+    let (m, first) = (hit(&r, "Mirror"), hit(&r, "Lock"));
+    let t = tiles_of(carry(&mut r, "Mirror", (first.x + 30.0 - m.x - m.w / 2.0, first.y + 30.0 - m.y - m.h / 2.0), true));
+    assert_eq!(t[0], "mirror 1x1");
+    // it stays open meanwhile, also without the pointer
+    r.i.set_pointer(None, r.t);
+    r.ms(3000);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+    // the usual ones; and done
+    assert_eq!(r.press("The usual tiles"), Some(Outcome::Tiles(Vec::new())));
+    r.frames(600);
+    assert_eq!(keys(&r), usual);
+    click(&mut r, "Done");
+    r.frames(600);
+    assert!(r.i.pill_rect().3 < 420.0 && labels(&r).contains(&"Wi-Fi: show all".into()));
+    r.i.set_pointer(None, r.t);
+    r.ms(3000);
+    assert_ne!(r.i.mode, Some(Mode::Open));
+}
+
+/// Whatever is held where: never two on one place, none lost, and all come to rest.
+#[test]
+fn tiles_never_lie_on_each_other() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    sound(&mut r);
+    click(&mut r, "Arrange the tiles");
+    r.frames(600);
+    let before = r.i.hits.iter().filter(|h| h.label.starts_with("Remove ")).count();
+    for (i, label) in ["Volume", "Music", "Lock", "Bluetooth"].into_iter().enumerate() {
+        carry(&mut r, label, (97.0 * i as f32 - 200.0, 61.0 * i as f32 - 120.0), true);
+        let all: Vec<Rect> = r.i.hits.iter().filter(|h| h.label.starts_with("Remove ")).map(|h| h.rect).collect();
+        assert_eq!(all.len(), before, "{label}: none is lost");
+        let tiles: Vec<Rect> = r.i.hits.iter().filter(|h| h.is_drag() && !h.label.starts_with("Resize") && h.rect.y < 380.0).map(|h| h.rect).collect();
+        for (i, a) in tiles.iter().enumerate() {
+            for b in &tiles[i + 1..] {
+                let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+                assert!(apart, "{a:?} {b:?}");
+            }
+        }
+        // at rest nothing is drawn any more
+        click(&mut r, "Done");
+        r.point(0.0, 20.0);
+        r.frames(900);
+        assert_eq!(r.i.current().frame_every(&r.i.cx), None, "{label}");
+        r.point(0.0, 100.0);
+        click(&mut r, "Arrange the tiles");
+        r.frames(600);
+    }
+}
+
+/// The arrows to the other pages: at the sides, beside the dots, or not at all.
+#[test]
+fn page_arrows_go_where_one_wants_them() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    let (x, _, w, ..) = r.i.pill_rect();
+    let dots = |r: &Run| r.i.hits.iter().filter(|h| h.rect.h == 5.0).map(|h| h.rect).collect::<Vec<_>>();
+    assert!(hit(&r, "Next page").x > x + w - 40.0 && hit(&r, "Previous page").x < x + 40.0);
+    for arrows in [Arrows::Bottom, Arrows::Hidden] {
+        r.i.arrows = arrows;
+        r.i.touch();
+        r.ms(50);
+        let all = dots(&r);
+        assert_eq!(all.len(), r.i.shown.len(), "the dots stay");
+        if arrows == Arrows::Hidden {
+            assert!(!labels(&r).iter().any(|l| l == "Next page" || l == "Previous page"));
+            continue;
+        }
+        let (a, b) = (hit(&r, "Previous page"), hit(&r, "Next page"));
+        let (first, last) = (all[0], all[all.len() - 1]);
+        let h = r.i.pill_rect().3;
+        assert!(a.x + a.w < first.x - 4.0 && b.x > last.x + last.w + 4.0 && a.y > h - 30.0 && a.y + a.h <= h, "{a:?} {first:?}");
+        let page = r.i.page();
+        r.press("Next page");
+        r.ms(600);
+        assert_ne!(r.i.page(), page);
+        r.press("Previous page");
+        r.ms(600);
+        assert_eq!(r.i.page(), page);
+    }
+    // the wheel still turns the pages
+    let page = r.i.page();
+    r.point(0.0, 20.0);
+    r.i.roll(1.0, r.t);
+    assert_ne!(r.i.page(), page);
+}
+
+/// In all three ways each page has the same room for itself, begins below its name, and nothing is
+/// closer to anything else than it should be.
+#[test]
+fn every_page_has_its_room_with_each_kind_of_arrows() {
+    let mut r = Run::new(Island::new());
+    r.i.set_media(Some(media(true)));
+    cities(&mut r);
+    control_open(&mut r);
+    sound(&mut r);
+    for p in r.i.shown.clone() {
+        r.i.arrows = Arrows::Sides;
+        r.i.go(p);
+        r.ms(700);
+        let area = |r: &Run| {
+            let (x, y, w, h, _) = r.i.pill_rect();
+            (page_area(r.i.current(), r.i.rim(r.i.current()), x, y, w, h), (x, y, w, h))
+        };
+        let usual = area(&r).0;
+        for arrows in [Arrows::Sides, Arrows::Bottom, Arrows::Hidden] {
+            r.i.arrows = arrows;
+            r.i.touch();
+            r.ms(700);
+            let (a, (x, _, w, h)) = area(&r);
+            assert!((a.w - usual.w).abs() < 0.1 && (a.h - usual.h).abs() < 0.1, "{p:?} {arrows:?}: {a:?} {usual:?}");
+            let side = if arrows == Arrows::Sides { 44.0 } else { 30.0 };
+            assert!((a.x - x - side).abs() < 0.1 && (x + w - a.x - a.w - side).abs() < 0.1, "{p:?} {arrows:?}");
+            // the row below: as much air above as below it, or nearly, and never less than 8
+            let row: Vec<Rect> = r.i.hits.iter().filter(|h| h.rect.h == 5.0 || arrows == Arrows::Bottom && h.label.ends_with(" page")).map(|h| h.rect).collect();
+            let (top, low) = row.iter().fold((f32::MAX, 0.0f32), |(t, l), r| (t.min(r.y), l.max(r.y + r.h)));
+            let (above, below) = (top - a.y - a.h, h - low);
+            assert!(above >= 8.0 && below >= 8.0 && (above - below).abs() < 3.0, "{p:?} {arrows:?}: {above} above, {below} below");
+            assert!(w <= r.i.win.0 && h <= r.i.win.1);
+        }
+    }
+}
+
+/// All pages in all three ways: UI_GALLERY=/some/folder cargo test arrows_gallery -- --ignored
+#[test]
+#[ignore]
+fn arrows_gallery() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let mut r = Run::new(Island::new());
+    r.i.set_media(Some(media(true)));
+    r.i.cx.battery = Some((0.84, false));
+    cities(&mut r);
+    control_open(&mut r);
+    sound(&mut r);
+    for pages in [[PageId::Control, PageId::Home], [PageId::Music, PageId::Calendar], [PageId::Focus, PageId::Weather], [PageId::Tasks, PageId::Water]] {
+        let mut all = Pixmap::new(1020 * 3, 900).unwrap();
+        all.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
+        for (i, p) in pages.into_iter().enumerate() {
+            r.i.go(p);
+            for (j, arrows) in [Arrows::Sides, Arrows::Bottom, Arrows::Hidden].into_iter().enumerate() {
+                r.i.arrows = arrows;
+                r.i.touch();
+                r.frames(900);
+                let pm = r.draw();
+                let (x, _, w, _, _) = r.i.pill_rect();
+                let at = j as i32 * 1020 + ((1020.0 - w) / 2.0 - x) as i32;
+                all.draw_pixmap(at, i as i32 * 450, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            }
+        }
+        image::save_buffer(dir.join(format!("arrows-{}.png", pages[0].key())), all.data(), all.width(), all.height(), image::ColorType::Rgba8).unwrap();
+    }
+}
+
+/// Edit mode opens like a drawer: the tiles stay in sight, and never fade.
+#[test]
+fn it_grows_without_fading() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    sound(&mut r);
+    r.ms(600);
+    let t = hit(&r, "Wi-Fi: show all");
+    let (x, y) = ((t.x + t.w - 40.0) as u32, (t.y + 6.0) as u32);
+    let lit = r.draw().pixel(x, y).unwrap();
+    assert!(lit.red() > 200);
+    let mut last = r.i.pill_rect().3;
+    click(&mut r, "Arrange the tiles");
+    let mut steps = 0;
+    for _ in 0..40 {
+        r.t += Duration::from_millis(16);
+        r.step();
+        assert_eq!(r.draw().pixel(x, y).unwrap().alpha(), 255);
+        assert!(r.draw().pixel(x, y).unwrap().red() > 200, "it is lit all the time");
+        let h = r.i.pill_rect().3;
+        assert!(h >= last - 0.01);
+        steps += (h > last + 0.5) as u32;
+        last = h;
+    }
+    assert!(steps > 8, "{steps}");
+}
+
+/// A tile gives way when it is pressed; its sign plays when it is switched, and rests again.
+#[test]
+fn a_tile_plays_when_it_is_switched() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    sound(&mut r);
+    r.frames(600);
+    assert_eq!(r.i.current().frame_every(&r.i.cx), None);
+    let h = hit(&r, "Night light");
+    let (x, y) = (h.x + h.w / 2.0, h.y + h.h / 2.0);
+    r.i.press(x, y, false, &mut r.text);
+    r.ms(100);
+    assert!(r.i.current().frame_every(&r.i.cx).is_some(), "it gives way");
+    r.i.release(true);
+    let what = r.i.click(x, y, false);
+    assert_eq!(what, Some(Outcome::Control(crate::control::Do::Switch(crate::control::quick::Switch::Night, true))));
+    // only that tile is painted again
+    let (w, h) = r.i.win;
+    let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+    let (mut parts, mut whole) = (0, 0);
+    for _ in 0..70 {
+        r.t += Duration::from_millis(16);
+        if r.step().redraw {
+            let part = r.i.only_moving;
+            let d = r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), false);
+            if part && d.2 < 200.0 { parts += 1 } else { whole += 1 }
+        }
+    }
+    assert!(parts > 25 && whole < 6, "{parts} {whole}");
+    assert_eq!(r.i.current().frame_every(&r.i.cx), None);
+}
+
+/// The gear beside the search, on each page: it leads to what belongs to the page.
+#[test]
+fn the_gear_opens_the_settings() {
+    use crate::settings_window::Section;
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    for pinned in [false, true] {
+        r.i.pinned = pinned;
+        for p in r.i.shown.clone() {
+            r.i.go(p);
+            r.ms(600);
+            let gear = r.i.hits.iter().find(|h| matches!(h.action(0.0, 0.0), Action::Settings(_)) && h.rect.y < 40.0).unwrap().rect;
+            let search = r.i.hits.iter().find(|h| h.action(0.0, 0.0) == Action::GoTo(PageId::Ask) && h.rect.y < 40.0).unwrap().rect;
+            assert_eq!((gear.x - search.x, gear.y), (30.0, search.y), "{p:?}");
+            // nothing in the header lies on anything else
+            let all: Vec<Rect> = r.i.hits.iter().map(|h| h.rect).filter(|h| h.y < 40.0 && h.h < 30.0).collect();
+            for (i, a) in all.iter().enumerate() {
+                assert!(all[i + 1..].iter().all(|b| a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y), "{p:?}: {all:?}");
+            }
+        }
+    }
+    for (p, s) in [(PageId::Focus, Section::Timer), (PageId::Control, Section::General)] {
+        r.i.go(p);
+        r.ms(600);
+        let gear = r.i.hits.iter().find(|h| h.rect.y < 40.0 && h.action(0.0, 0.0) == Action::Settings(s)).unwrap().rect;
+        assert_eq!(r.i.click(gear.x + 12.0, gear.y + 12.0, false), Some(Outcome::Settings(s)));
+        r.ms(1200);
+        assert_ne!(r.i.mode, Some(Mode::Open), "out of the way");
+        assert!(!r.i.pinned, "also when it was kept open");
+        r.i.set_pointer(None, r.t);
+        r.ms(300);
+        r.open();
+    }
+}
+
+/// However long the names are that others give: they never reach the arrow or the buttons.
+#[test]
+fn long_names_keep_away_from_the_arrow() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    r.frames(300);
+    let arrow = |r: &mut Run, tile: &str| {
+        let t = hit(r, tile);
+        let pm = r.draw();
+        // (what is dark on the lit tile, at the arrow and just left of it)
+        let ink = |x0: f32, x1: f32, y0: f32, y1: f32| {
+            let mut n = 0;
+            for y in y0 as u32..y1 as u32 {
+                for x in x0 as u32..x1 as u32 {
+                    n += (pm.pixel(x, y).unwrap().red() < 150) as u32;
+                }
+            }
+            n
+        };
+        let mid = t.y + t.h / 2.0;
+        (ink(t.x + t.w - 24.0, t.x + t.w - 11.0, mid - 16.0, mid), ink(t.x + t.w - 32.0, t.x + t.w - 25.0, mid - 16.0, mid), ink(t.x + t.w - 11.0, t.x + t.w - 2.0, mid - 20.0, mid + 20.0))
+    };
+    for name in ["Home", "Grandmother's Upstairs Network 5G Extended", "WWWWWWWWWWWWWWWWWWWWWWWWWWWW"] {
+        r.i.cx.control.state.network = Some(name.into());
+        r.i.cx.control.state.devices = vec![name.into()];
+        r.i.touch();
+        r.frames(200);
+        for tile in ["Wi-Fi: show all", "Bluetooth: show all"] {
+            let (there, before, after) = arrow(&mut r, tile);
+            assert!(there > 5, "{tile}: the arrow is there");
+            assert_eq!((before, after), (0, 0), "{tile} with {name}: nothing is close to it, or to the edge");
+        }
+    }
+}
+
+/// Someone comes back after a while: what was there last is there at once, not an empty page that
+/// loads. The hotspot, which takes the longest, holds up nothing.
+#[test]
+fn it_is_there_at_once() {
+    let mut r = Run::new(Island::new());
+    assert!(r.i.warm_control() && !r.i.warm_control(), "once after the start, before anyone opens it");
+    let mut s = crate::control::tests::state();
+    s.radios.bluetooth = Some(true);
+    s.quick.waits = true;
+    r.i.control(s.clone());
+    r.i.volume(40.0, false, false);
+    sound(&mut r);
+    r.i.toggle_control();
+    r.frames(400);
+    assert_eq!(r.press("Wi-Fi: show all"), None);
+    assert!(!labels(&r).contains(&"Hotspot".into()), "it has its place, and does nothing yet");
+    r.ms(500);
+    networks(&mut r);
+    assert!(labels(&r).contains(&"Attic".into()));
+    r.press("Back");
+    r.ms(500);
+    let place = hit(&r, "Dark mode");
+    s.quick.waits = false;
+    r.i.control(s);
+    r.frames(300);
+    assert!(labels(&r).contains(&"Hotspot".into()) && hit(&r, "Dark mode") == place, "nothing jumps when it is known");
+    r.i.toggle_control();
+    r.ms(900);
+    r.t += Duration::from_secs(1200);
+    r.ms(100);
+    r.i.toggle_control();
+    r.frames(400);
+    assert!(labels(&r).contains(&"Night light".into()));
+    r.press("Wi-Fi: show all");
+    r.ms(300);
+    assert!(labels(&r).contains(&"Attic".into()), "the last list, while it is looked for anew");
+    assert!(matches!(r.i.ask_near()[..], [crate::control::Near::Wifi(crate::control::wifi::Ask::Look { scan: true })]) || r.i.cx.control.wifi.searching(r.t));
+}
+
+/// Win+A.
+#[test]
+fn the_control_center_opens_and_closes_with_its_key() {
+    let mut r = Run::new(Island::new());
+    r.i.toggle_control();
+    r.ms(600);
+    assert!(r.i.shows(PageId::Control) && r.i.mode == Some(Mode::Open));
+    r.ms(3000);
+    assert_eq!(r.i.mode, Some(Mode::Open), "it waits for the pointer");
+    r.i.toggle_control();
+    r.ms(900);
+    assert_ne!(r.i.mode, Some(Mode::Open));
+    r.i.open_on(PageId::Water);
+    r.ms(600);
+    r.i.toggle_control();
+    r.ms(600);
+    assert!(r.i.shows(PageId::Control), "from another page: there");
 }
 
 /// The Control Center is open, with both radios on.
@@ -939,7 +1372,8 @@ fn outputs_and_programs_behind_the_volume() {
     r.ms(50);
     r.press("Back");
     r.ms(600);
-    assert_eq!(r.i.pill_rect().3, 300.0);
+    assert_eq!(r.i.pill_rect().3, r.i.current().size(&r.i.cx).1, "the overview again");
+    assert_ne!(r.i.pill_rect().3, 392.0);
     r.i.go(PageId::Music);
     r.ms(400);
     assert_eq!(r.i.ask_sound(), None);
@@ -1000,7 +1434,8 @@ fn a_new_network_asks_for_its_password() {
     r.ms(50);
     r.press("Back");
     r.ms(600);
-    assert_eq!(r.i.pill_rect().3, 300.0);
+    assert_eq!(r.i.pill_rect().3, r.i.current().size(&r.i.cx).1, "the overview again");
+    assert_ne!(r.i.pill_rect().3, 392.0);
     assert_eq!(r.i.ask_near(), []);
 }
 
@@ -1183,6 +1618,46 @@ fn the_control_center_fits_on_small_screens() {
         let (_, _, pw, ph, _) = r.i.pill_rect();
         assert!(pw <= w && ph <= h, "{pw} x {ph} on {w} x {h}");
     }
+}
+
+/// Arranging needs the most room; and there are more tiles than there is room for when a second
+/// screen comes back.
+#[test]
+fn arranging_on_a_small_screen_and_when_it_is_full() {
+    let mut r = Run::new(Island::new());
+    (r.i.max_w, r.i.max_h) = (853.0 - 16.0, 480.0 - 24.0);
+    control_open(&mut r);
+    sound(&mut r);
+    click(&mut r, "Arrange the tiles");
+    r.frames(600);
+    let (_, _, _, ph, _) = r.i.pill_rect();
+    assert!(ph <= 456.5, "{ph}");
+    // full to the last cell, with one more than there is room for
+    r.i.cx.tiles = crate::pages::control::every(0).concat();
+    r.i.cx.tiles.iter_mut().filter(|p| crate::pages::control::written(&[**p])[0].ends_with("1x1")).take(6).for_each(|p| p.size = (2, 1));
+    r.i.touch();
+    r.frames(600);
+    let all = r.i.cx.tiles.len();
+    let left = r.i.hits.iter().filter(|h| h.label.starts_with("Remove ")).count();
+    assert!(left < all, "{left} of {all}");
+    for label in ["Wi-Fi", "Night light"] {
+        carry(&mut r, label, (60.0, 40.0), true);
+        assert_eq!(r.i.cx.tiles.len(), all, "{label} is not lost");
+    }
+    // someone else changes the settings while one is held
+    carry(&mut r, "Wi-Fi", (90.0, 60.0), false);
+    r.i.set_tiles(&["lock 1x1".into()]);
+    r.i.release(true);
+    assert_eq!(crate::pages::control::written(&r.i.cx.tiles), ["lock 1x1"]);
+    // nothing is drawn while nobody does anything, and it closes in the end
+    r.frames(900);
+    assert_eq!(r.i.current().frame_every(&r.i.cx), None);
+    r.i.set_pointer(None, r.t);
+    r.ms(5000);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+    r.t += Duration::from_secs(130);
+    r.ms(1500);
+    assert_ne!(r.i.mode, Some(Mode::Open));
 }
 
 /// The window has its largest size at once: it must not move while the page grows.
@@ -1524,8 +1999,8 @@ fn a_slider_follows_the_pointer_everywhere() {
     let v = std::rc::Rc::new(std::cell::Cell::new(-1.0));
     let mut r = Run::new(Island::with_pages(vec![Box::new(Slider(v.clone()))]));
     r.open();
-    assert_eq!(r.i.hits.len(), 1, "no arrows or dots with a single page");
-    let at = r.i.hits[0].rect;
+    assert_eq!(r.i.hits.len(), 2, "the slider and the gear: no arrows or dots with a single page");
+    let at = r.i.hits.iter().find(|h| h.is_drag()).unwrap().rect;
     r.i.press(at.x + 50.0, at.y + 10.0, false, &mut r.text);
     assert!((v.get() - 0.25).abs() < 1e-3);
     r.i.set_pointer(None, r.t); // far outside, the button still down
@@ -1895,6 +2370,52 @@ fn control_gallery() {
         save(&mut r, "overview");
         sound(&mut r);
         save(&mut r, "overview-mic");
+        r.i.arrows = Arrows::Bottom;
+        r.i.touch();
+        r.ms(50);
+        save(&mut r, "arrows-below");
+        r.i.arrows = Arrows::Sides;
+        click(&mut r, i18n::t("control.edit"));
+        r.frames(700);
+        save(&mut r, "edit");
+        carry(&mut r, i18n::t("control.lock"), (-120.0, -100.0), false);
+        r.frames(300);
+        save(&mut r, "edit-held");
+        r.i.release(false);
+        for t in ["control.lock", "control.vpn", "control.colour", "control.saver", "control.phone"] {
+            r.press(&i18n::tf("control.remove", &[("name", i18n::t(t))]));
+            r.ms(50);
+        }
+        r.frames(600);
+        save(&mut r, "edit-shelf");
+        let keep = r.i.cx.tiles.clone();
+        r.i.cx.tiles = crate::pages::control::tiles(&["wifi 2x2", "media 4x1", "volume 2x1", "night_light 2x1", "energy_saver 2x1", "brightness 4x1", "power_mode 2x1", "microphone 2x1", "bluetooth 1x1", "airplane 1x1", "volume 1x3"].map(String::from));
+        r.i.cx.control.state.quick.set(crate::control::quick::Switch::Night, true);
+        r.i.set_media(Some(MediaInfo { art: None, ..media(true) }));
+        click(&mut r, i18n::t("control.done"));
+        r.frames(900);
+        save(&mut r, "large");
+        // names that are not ours, and have no end
+        let state = r.i.cx.control.state.clone();
+        let long = "Grandmother's Upstairs Network 5G Extended";
+        r.i.cx.control.state.network = Some(long.into());
+        r.i.cx.control.state.devices = vec!["Alexandra's Noise Cancelling Headphones".into()];
+        r.i.cx.control.state.screens[0].name = "UltraWide Studio Display 34".into();
+        r.i.cx.control.state.screens[0].built_in = false;
+        r.i.set_media(Some(MediaInfo { title: "An Evening by the Sea, Remastered (Live at the Old Town Hall)".into(), artist: "The Long Named Orchestra of the North".into(), art: None, ..media(true) }));
+        for (name, tiles) in [
+            ("long", ["wifi 2x1", "bluetooth 2x1", "media 4x1", "brightness 4x1", "volume 2x1", "airplane 2x1", "captions 2x1", "nearby_sharing 2x1", "microphone 2x1"]),
+            ("long-tall", ["wifi 2x2", "bluetooth 2x2", "media 2x2", "brightness 1x2", "volume 1x2", "brightness2 1x2", "", "", ""]),
+        ] {
+            r.i.cx.tiles = crate::pages::control::tiles(&tiles.map(String::from));
+            r.i.touch();
+            r.frames(700);
+            save(&mut r, name);
+        }
+        (r.i.cx.tiles, r.i.cx.media) = (keep, None);
+        r.i.cx.control.state = state;
+        r.i.act(Action::Near(pages::control::Step::Tiles(pages::control::Tiles::Usual)));
+        r.frames(600);
         let two = r.i.cx.control.state.screens.clone();
         r.i.cx.control.state.screens.push(crate::control::Screen { id: 9, ..two[1].clone() });
         r.i.touch();
@@ -1994,6 +2515,8 @@ fn every_language_fits() {
             for p in r.i.shown.clone() {
                 r.i.go(p);
                 r.ms(500);
+                let screens: Vec<String> = r.i.cx.control.state.screens.iter().map(|s| s.name.clone()).collect();
+                r.text.cut.retain(|s| !screens.contains(s)); // (not ours to shorten)
                 assert!(r.text.cut.is_empty(), "{} {what} {p:?}: {:?}", l.code(), r.text.cut);
             }
         };
@@ -2139,6 +2662,8 @@ fn every_list_fits(r: &mut Run, lang: &str) {
     let fits = |r: &mut Run, what: &str| {
         r.i.touch();
         r.ms(50);
+        let screens: Vec<String> = r.i.cx.control.state.screens.iter().map(|s| s.name.clone()).collect();
+        r.text.cut.retain(|s| !screens.contains(s)); // (not ours to shorten)
         assert!(r.text.cut.is_empty(), "{lang} {what}: {:?}", r.text.cut);
     };
     r.i.cx.control.state.radios.bluetooth = Some(true);
@@ -2146,12 +2671,36 @@ fn every_list_fits(r: &mut Run, lang: &str) {
     r.i.volume(40.0, false, false);
     sound(r);
     fits(r, "microphone");
+    // all tiles in all their sizes, and what can be added
+    r.i.cx.control.state.quick = crate::control::quick::Quick::all(true);
+    let sizes = r.i.cx.tiles.clone();
+    for size in 0..4 {
+        for all in crate::pages::control::every(size) {
+            r.i.cx.tiles = all;
+            r.i.touch();
+            r.ms(700);
+            fits(r, &format!("size {size}"));
+        }
+    }
+    r.i.cx.tiles = Vec::new();
+    click(r, t("control.edit"));
+    r.ms(700);
+    for i in 0..4 {
+        fits(r, &format!("shelf {i}"));
+        if i < 3 {
+            r.press(t("shell.next_page"));
+            r.ms(400);
+        }
+    }
+    r.i.cx.tiles = sizes;
+    fits(r, "edit");
+    click(r, t("control.done"));
+    r.ms(700);
     let two = r.i.cx.control.state.screens.clone();
     for n in 0..5 {
         r.i.cx.control.state.screens = (0..n).map(|i| crate::control::Screen { id: i, ..two[(i as usize).min(1)].clone() }).collect();
         r.i.touch();
         r.ms(50);
-        r.text.cut.retain(|s| *s != two[1].name); // (not ours to shorten)
         fits(r, &format!("{n} screens"));
     }
     r.i.cx.control.state.screens = two;
@@ -2262,6 +2811,42 @@ fn part_frames_match_whole_ones() {
             assert!(parts > 5, "{page:?} {parts}");
             assert!(pm.data() != before.data(), "something moved");
         }
+    }
+}
+
+/// How long a frame of the Control Center takes while its tiles move, and while one plays:
+/// cargo test --release tile_times -- --ignored --nocapture
+#[test]
+#[ignore]
+fn tile_times() {
+    for scale in [1.5f32, 2.0] {
+        let mut r = Run::new(Island::new());
+        control_open(&mut r);
+        sound(&mut r);
+        r.frames(600);
+        let (w, h) = r.i.win;
+        let mut pm = Pixmap::new((w * scale) as u32, (h * scale) as u32).unwrap();
+        let mut run = |r: &mut Run, name: &str, n: usize, each: &mut dyn FnMut(&mut Run, usize)| {
+            let mut all: Vec<f64> = Vec::new();
+            for i in 0..n {
+                each(r, i);
+                r.t += Duration::from_millis(16);
+                std::thread::sleep(Duration::from_millis(8));
+                if r.step().redraw {
+                    let t = Instant::now();
+                    r.i.draw(&mut Painter::new(pm.as_mut(), scale, &mut r.text), false);
+                    all.push(t.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+            all.sort_by(f64::total_cmp);
+            println!("scale {scale} {name:8} {:3} frames, middle {:5.2} ms, longest {:5.2} ms", all.len(), all[all.len() / 2], all[all.len() - 1]);
+        };
+        run(&mut r, "switch", 60, &mut |r, i| if i == 0 { _ = click(r, "Night light") });
+        run(&mut r, "opens", 60, &mut |r, i| if i == 0 { _ = click(r, "Arrange the tiles") });
+        let h = hit(&r, "Lock");
+        let (x, y) = (h.x + 30.0, h.y + 30.0);
+        r.i.press(x, y, false, &mut r.text);
+        run(&mut r, "carry", 120, &mut |r, i| _ = r.i.pull(x + 200.0 * (i as f32 / 20.0).sin(), y - i as f32 * 1.5, &mut r.text));
     }
 }
 
@@ -2667,7 +3252,7 @@ fn a_reminder_waits_while_someone_types() {
     r.type_in("Sit");
     r.ms(500);
     assert_eq!(r.i.mode, Some(Mode::Open));
-    r.press("Done");
+    click(&mut r, "Done");
     r.ms(500);
     assert_eq!((r.i.cx.note.text().as_str(), r.i.mode), ("Sit", Some(Mode::Event)));
     r.press("Drink");

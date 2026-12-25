@@ -195,6 +195,11 @@ pub fn start(tx: Tx) -> Sender<Ask> {
 }
 
 #[cfg(test)]
+pub fn real() -> State {
+    imp::look()
+}
+
+#[cfg(test)]
 pub mod tests {
     use super::*;
 

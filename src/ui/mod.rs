@@ -69,6 +69,8 @@ pub enum HitKind<A> {
     Click(A),
     /// Follows the pointer while it is held: the action for a place from 0 to 1.
     Drag(Axis, Rc<dyn Fn(f32) -> A>),
+    /// The same in both directions, also outside of it: 0 to 1 is across and down the control.
+    Carry(Rc<dyn Fn(f32, f32) -> A>),
 }
 
 /// A control on screen.
@@ -93,11 +95,12 @@ impl<A: Clone> Hit<A> {
                 };
                 f(v.clamp(0.0, 1.0))
             }
+            HitKind::Carry(f) => f((x - self.rect.x) / self.rect.w.max(1.0), (y - self.rect.y) / self.rect.h.max(1.0)),
         }
     }
 
     pub fn is_drag(&self) -> bool {
-        matches!(self.kind, HitKind::Drag(..))
+        !matches!(self.kind, HitKind::Click(_))
     }
 }
 
@@ -134,6 +137,12 @@ impl<'a, 'b, A> Ui<'a, 'b, A> {
     /// Make a place clickable (for things a page draws itself).
     pub fn click(&mut self, rect: Rect, label: &str, act: A) {
         self.hits.push(Hit { rect, kind: HitKind::Click(act), label: label.into() });
+    }
+
+    /// Something that is carried around: `act` gets where the pointer is.
+    pub fn carry(&mut self, rect: Rect, label: &str, act: impl Fn(f32, f32) -> A + 'static) {
+        let at = move |u: f32, v: f32| act(rect.x + u * rect.w, rect.y + v * rect.h);
+        self.hits.push(Hit { rect, kind: HitKind::Carry(Rc::new(at)), label: label.into() });
     }
 
     pub fn drag(&mut self, rect: Rect, axis: Axis, label: &str, act: impl Fn(f32) -> A + 'static) {

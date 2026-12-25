@@ -23,6 +23,14 @@ pub use self::windows::*;
 mod level_popup;
 #[cfg(windows)]
 pub use level_popup::*;
+#[cfg(windows)]
+mod win_a;
+#[cfg(windows)]
+pub use win_a::take_win_a;
+
+/// Only Windows has a Control Center of its own behind these keys.
+#[cfg(not(windows))]
+pub fn take_win_a(_on: bool, _tx: &crate::model::Tx) {}
 
 /// The system's own volume and brightness popup, which would show beside the pill's bar: only
 /// Windows' is known how to put away.
@@ -46,9 +54,16 @@ pub use drag_out::drag_out;
 #[cfg(windows)]
 pub const RESIZES: bool = false;
 
-/// The window itself says whether the desktop is dark (`Window::theme`, `ThemeChanged`).
 #[cfg(windows)]
-pub fn watch_theme(_tx: crate::model::Tx) {}
+mod theme_windows;
+#[cfg(windows)]
+pub use theme_windows::{is_dark, watch_theme};
+
+/// (`watch_theme` tells it)
+#[cfg(not(windows))]
+pub fn is_dark() -> Option<bool> {
+    None
+}
 
 /// After closing a window: hand what it used back to the system (Windows does so by itself).
 #[cfg(windows)]

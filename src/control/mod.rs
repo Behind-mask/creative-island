@@ -9,15 +9,18 @@ pub mod brightness;
 mod bus;
 pub mod fault;
 pub mod power;
+pub mod quick;
 pub mod radio;
 pub mod secret;
 pub mod sound;
 pub mod wifi;
 
 use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::model::{AppEvent, Tx};
+use quick::{Power, Quick, Switch};
 use radio::{Kind, Radios};
 
 /// How often to look while the page is open: others change these, too.
@@ -34,6 +37,11 @@ pub enum Do {
     Airplane(bool),
     Lock,
     Sleep,
+    Switch(Switch, bool),
+    Power(Power),
+    /// Show the screen on a device nearby, or on a second one: Windows asks where.
+    Cast,
+    Project,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -64,6 +72,7 @@ pub struct State {
     /// The names of the connected Bluetooth devices.
     pub devices: Vec<String>,
     pub lists: Lists,
+    pub quick: Quick,
 }
 
 /// Whether the system can list networks and devices, not only switch the radio.
@@ -128,6 +137,8 @@ impl Controls {
                     s.level = o.level;
                 }
             }
+            // (some take a moment until they say so themselves)
+            self.state.quick = old.quick;
         }
     }
 
@@ -154,7 +165,15 @@ impl Controls {
             Do::Wifi(on) => r.wifi = r.wifi.map(|_| on),
             Do::Bluetooth(on) => r.bluetooth = r.bluetooth.map(|_| on),
             Do::Airplane(on) if on => (r.wifi, r.bluetooth) = (r.wifi.map(|_| false), r.bluetooth.map(|_| false)),
-            Do::Airplane(_) | Do::Lock | Do::Sleep => {}
+            Do::Switch(s, on) => {
+                self.changed = Some(now);
+                self.state.quick.set(s, on);
+            }
+            Do::Power(p) => {
+                self.changed = Some(now);
+                self.state.quick.power = self.state.quick.power.map(|_| p);
+            }
+            Do::Airplane(_) | Do::Lock | Do::Sleep | Do::Cast | Do::Project => {}
         }
         if self.state.radios.wifi != Some(true) {
             self.state.network = None;
@@ -170,6 +189,13 @@ impl Controls {
             Kind::Wifi => self.state.radios.wifi == Some(true),
             Kind::Bluetooth => self.state.radios.bluetooth == Some(true),
         };
+        // (what was there before a radio was off says nothing any more)
+        if !on(Kind::Wifi) {
+            self.wifi.list = None;
+        }
+        if !on(Kind::Bluetooth) {
+            self.bluetooth.list = None;
+        }
         match self.open.filter(|k| shown && on(*k) && !self.starting) {
             Some(Kind::Wifi) => self.wifi.due(now).map(Near::Wifi).into_iter().chain(self.bluetooth.close().map(Near::Bluetooth)).collect(),
             Some(Kind::Bluetooth) => {
@@ -205,6 +231,44 @@ fn thin_out(asks: Vec<Ask>) -> Vec<Ask> {
     (0..asks.len()).filter(|&i| asks[i] != Ask::Look && !asks[i + 1..].iter().any(|b| same(&asks[i], b))).map(|i| asks[i]).collect()
 }
 
+/// Nothing but sliders is moved: what else there is needs no look then. (One that was asked for is a
+/// look at everything.)
+fn only_slides(asks: &[Ask]) -> bool {
+    asks.iter().all(|a| matches!(a, Ask::Do(Do::Screen(..))))
+}
+
+/// What may take many seconds has a thread of its own: nothing else waits for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Slow {
+    Switch(Switch, bool),
+    /// How the hotspot stands.
+    Look,
+}
+
+/// It does one after the other. When something has changed, `again` is asked to look; `failed` holds
+/// what went wrong.
+fn slowly(again: Sender<Ask>, failed: Arc<Mutex<Option<String>>>) -> Sender<Slow> {
+    let (send, recv) = channel::<Slow>();
+    let _ = std::thread::Builder::new().name("slow-control".into()).spawn(move || {
+        prepare_thread();
+        while let Ok(first) = recv.recv() {
+            let mut news = false;
+            // (one look at the end is enough)
+            for s in std::iter::once(first).chain(recv.try_iter()) {
+                let Slow::Switch(s, on) = s else { continue };
+                news = true;
+                if let (Err(e), Ok(mut f)) = (quick::set(s, on), failed.lock()) {
+                    *f = Some(e);
+                }
+            }
+            if (quick::look_slowly() || news) && again.send(Ask::Look).is_err() {
+                return;
+            }
+        }
+    });
+    send
+}
+
 /// What airplane mode switches: off, or on again as it was before.
 fn airplane(on: bool, now: &Radios, before: &mut Option<Radios>) -> Vec<(Kind, bool)> {
     let has = [(Kind::Wifi, now.wifi), (Kind::Bluetooth, now.bluetooth)];
@@ -238,10 +302,12 @@ pub fn prepare_thread() {
 struct Last {
     radios: Option<Radios>,
     own_screen: bool,
+    quick: Option<Quick>,
 }
 
-fn look(last: &mut Last) -> State {
-    // (side by side: the screens take the longest)
+/// `slides`: only a slider was moved; the switches are as they were.
+fn look(last: &mut Last, slides: bool) -> State {
+    // (side by side: one opens the page and waits)
     let had = last.own_screen;
     let screens = std::thread::spawn(move || {
         prepare_thread();
@@ -256,14 +322,21 @@ fn look(last: &mut Last) -> State {
     last.radios = radio::look_well(last.radios.as_ref());
     let radios = last.radios.clone().unwrap_or_default();
     let (wifi, bluetooth) = (radios.wifi == Some(true), radios.bluetooth == Some(true));
+    // (only with the radio on: without one, a service that can't start might be waited for)
+    let devices = bluetooth.then(|| std::thread::spawn(|| {
+        prepare_thread();
+        bluetooth::connected()
+    }));
     let state = State {
+        quick: last.quick.filter(|_| slides).unwrap_or_else(quick::look),
         can_sleep: power::can_sleep(),
         network: wifi.then(wifi::current).flatten(),
-        devices: if bluetooth { bluetooth::connected() } else { Vec::new() },
+        devices: devices.and_then(|d| d.join().ok()).unwrap_or_default(),
         lists: lists(&radios),
         screens: screens.join().unwrap_or_default(),
         radios,
     };
+    last.quick = Some(state.quick);
     last.own_screen = state.screens.iter().any(|s| s.built_in);
     state
 }
@@ -281,12 +354,17 @@ fn lists(r: &Radios) -> Lists {
 /// The answer is an `AppEvent::Control` with the new state, and what went wrong.
 pub fn start(tx: Tx) -> Sender<Ask> {
     let (send, recv) = channel::<Ask>();
+    let again = send.clone();
     let _ = std::thread::Builder::new().name("control".into()).spawn(move || {
         prepare_thread();
         let (mut before, mut last) = (None, Last::default());
+        let failed = Arc::new(Mutex::new(None));
+        let (slow, mut mobile) = (slowly(again.clone(), failed.clone()), None);
         while let Ok(first) = recv.recv() {
-            let mut error = None;
-            for ask in thin_out(std::iter::once(first).chain(recv.try_iter()).collect()) {
+            let asks: Vec<Ask> = std::iter::once(first).chain(recv.try_iter()).collect();
+            let slides = only_slides(&asks);
+            let mut error = failed.lock().ok().and_then(|mut f| f.take());
+            for ask in thin_out(asks) {
                 let Ask::Do(d) = ask else { continue };
                 let done = match d {
                     Do::Screen(id, v) => brightness::set(id, v),
@@ -299,11 +377,27 @@ pub fn start(tx: Tx) -> Sender<Ask> {
                     }
                     Do::Lock => power::lock(),
                     Do::Sleep => power::sleep(),
+                    Do::Switch(s @ (Switch::Hotspot | Switch::Cellular), on) => {
+                        // (mobile data does not wait for the hotspot's service)
+                        let to = if s == Switch::Cellular { mobile.get_or_insert_with(|| slowly(again.clone(), failed.clone())) } else { &slow };
+                        if s == Switch::Hotspot {
+                            quick::expect_hotspot(on);
+                        }
+                        let _ = to.send(Slow::Switch(s, on));
+                        Ok(())
+                    }
+                    Do::Switch(s, on) => quick::set(s, on),
+                    Do::Power(p) => quick::set_power(p),
+                    Do::Cast => { quick::cast(); Ok(()) }
+                    Do::Project => { quick::project(); Ok(()) }
                 };
                 error = done.err().or(error);
             }
-            if tx.send_event(AppEvent::Control(look(&mut last), error)).is_err() {
+            if tx.send_event(AppEvent::Control(look(&mut last, slides), error)).is_err() {
                 return;
+            }
+            if !slides {
+                let _ = slow.send(Slow::Look);
             }
         }
     });
@@ -323,6 +417,7 @@ pub mod tests {
             network: Some("Maple House".into()),
             devices: Vec::new(),
             lists: Lists { wifi: true, bluetooth: true },
+            quick: Quick::all(false),
         }
     }
 
@@ -332,6 +427,8 @@ pub mod tests {
         let w = Ask::Do(Do::Wifi(false));
         assert_eq!(thin_out(vec![s(0, 0.1), Ask::Look, s(1, 0.5), w, s(0, 0.2), s(0, 0.3), Ask::Look]), [s(1, 0.5), w, s(0, 0.3)]);
         assert_eq!(thin_out(vec![Ask::Look]), []);
+        assert!(only_slides(&[s(0, 0.1), s(1, 0.2)]));
+        assert!(!only_slides(&[Ask::Look]) && !only_slides(&[s(0, 0.1), Ask::Look]) && !only_slides(&[w]), "a look is a look at everything");
     }
 
     #[test]
@@ -388,6 +485,13 @@ pub mod tests {
         assert_eq!(c.near(t + s, true), [Near::Bluetooth(bluetooth::Ask::Search)]);
         assert_eq!(c.near(t + s, false), [Near::Bluetooth(bluetooth::Ask::Stop)], "closed: nothing goes on");
         assert_eq!(c.near(t + s * 2, false), []);
+        // the lists of a radio that was off say nothing any more
+        (c.wifi.list, c.bluetooth.list) = (Some(Ok(Vec::new())), Some(Ok(Vec::new())));
+        c.near(t + s * 2, false);
+        assert!(c.wifi.list.is_some() && c.bluetooth.list.is_some());
+        c.expect(t, Do::Bluetooth(false));
+        c.near(t + s * 2, false);
+        assert!(c.wifi.list.is_some() && c.bluetooth.list.is_none());
     }
 
     /// Changes this computer's brightness a little and puts it back: cargo test real_ -- --ignored
@@ -409,13 +513,43 @@ pub mod tests {
         }
     }
 
+    /// How long each part of a look takes, the first time and again. Only looks:
+    /// cargo test --release real_parts -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_parts() {
+        prepare_thread();
+        for round in 0..3 {
+            let mut all: Vec<(String, u128)> = Vec::new();
+            let mut time = |name: &str, f: &mut dyn FnMut()| {
+                let t = Instant::now();
+                f();
+                all.push((name.into(), t.elapsed().as_millis()));
+            };
+            time("radios", &mut || _ = radio::look());
+            time("sleep", &mut || _ = power::can_sleep());
+            time("network", &mut || _ = wifi::current());
+            time("devices", &mut || _ = bluetooth::connected());
+            time("own screen", &mut || _ = crate::brightness::read());
+            time("all screens", &mut || _ = brightness::look());
+            time("power", &mut || _ = quick::power());
+            for s in Switch::ALL {
+                time(&format!("{s:?}"), &mut || _ = quick::state_of(s));
+            }
+            time("hotspot itself", &mut || _ = quick::look_slowly());
+            time("ALL", &mut || _ = look(&mut Last::default(), false));
+            time("sound", &mut || _ = sound::real());
+            println!("round {round}: {all:?}");
+        }
+    }
+
     /// Only looks.
     #[test]
     #[ignore]
     fn real_look() {
         prepare_thread();
         let t = Instant::now();
-        println!("{:#?} in {:?}", look(&mut Last::default()), t.elapsed());
+        println!("{:#?} in {:?}", look(&mut Last::default(), false), t.elapsed());
     }
 
     /// Switches Bluetooth over and back.

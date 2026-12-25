@@ -86,11 +86,7 @@ pub enum Icon {
     Gear,
     Search,
     Camera,
-    /// A round one on its stand.
-    Mirror,
     Mic,
-    /// Muted.
-    MicOff,
     Lock,
     Power,
     Crop,
@@ -99,8 +95,6 @@ pub enum Icon {
     Phone,
     Heart,
     Bell,
-    /// Quiet.
-    BellOff,
     Sliders,
     Expand,
     Translate,
@@ -342,6 +336,8 @@ pub struct Painter<'a> {
     pub scale: f32,
     pub text: &'a mut TextEngine,
     clips: Vec<Mask>, // the innermost clip is last, already cut to those around it
+    /// How what is drawn now is turned and moved (points), if it is.
+    pose: Option<Transform>,
     /// The pixel of the window at the picture's top-left: for painting a part of it.
     origin: (i32, i32),
 }
@@ -383,18 +379,39 @@ fn paint(rgb: Rgb, a: f32) -> Paint<'static> {
     p
 }
 
+/// How to turn and move something: around `at`, by so many degrees clockwise, so much larger, and
+/// then so far.
+#[derive(Clone, Copy, Debug)]
+pub struct Pose {
+    pub at: (f32, f32),
+    pub turn: f32,
+    pub size: f32,
+    pub by: (f32, f32),
+}
+
 impl<'a> Painter<'a> {
     pub fn new(pm: PixmapMut<'a>, scale: f32, text: &'a mut TextEngine) -> Painter<'a> {
-        Painter { pm, scale, text, clips: Vec::new(), origin: (0, 0) }
+        Painter { pm, scale, text, clips: Vec::new(), pose: None, origin: (0, 0) }
     }
 
     /// Paint a part of the window: `pm` is what begins at the pixel `origin`.
     pub fn part(pm: PixmapMut<'a>, origin: (i32, i32), scale: f32, text: &'a mut TextEngine) -> Painter<'a> {
-        Painter { pm, scale, text, clips: Vec::new(), origin }
+        Painter { pm, scale, text, clips: Vec::new(), pose: None, origin }
     }
 
     fn ts(&self) -> Transform {
-        Transform::from_row(self.scale, 0.0, 0.0, self.scale, -self.origin.0 as f32, -self.origin.1 as f32)
+        let t = Transform::from_row(self.scale, 0.0, 0.0, self.scale, -self.origin.0 as f32, -self.origin.1 as f32);
+        self.pose.map_or(t, |p| t.pre_concat(p))
+    }
+
+    /// Turn and move the shapes and lines drawn in `f` (not text or pictures).
+    pub fn posed(&mut self, how: Pose, f: impl FnOnce(&mut Self)) {
+        let was = self.pose;
+        let ((x, y), (bx, by)) = (how.at, how.by);
+        let new = Transform::from_translate(x + bx, y + by).pre_concat(Transform::from_rotate(how.turn)).pre_scale(how.size, how.size).pre_translate(-x, -y);
+        self.pose = Some(was.map_or(new, |w| w.pre_concat(new)));
+        f(self);
+        self.pose = was;
     }
 
     /// All of the picture as it is now, to `put_back` later.
@@ -427,6 +444,9 @@ impl<'a> Painter<'a> {
 
     /// Whether any of it is on the picture; most is not when only a part is painted.
     fn reaches(&self, path: &Path, beyond: f32) -> bool {
+        if self.pose.is_some() {
+            return true;
+        }
         let (b, s, o) = (path.bounds(), self.scale, self.origin);
         let on = |from: f32, to: f32, start: i32, size: u32| {
             (to + beyond) * s >= start as f32 - 1.0 && (from - beyond) * s <= (start + size as i32) as f32 + 1.0
@@ -1119,15 +1139,6 @@ impl<'a> Painter<'a> {
                 self.fill(rounded(x + 1.2 * k, y + 3.6 * k, 9.4 * k, 8.8 * k, 2.2 * k), rgb, a);
                 self.fill(poly(&[(11.4, 7.0), (14.8, 4.8), (14.8, 11.2), (11.4, 9.0)]), rgb, a);
             }
-            Icon::Mirror => {
-                self.stroke(PathBuilder::from_circle(x + 8.0 * k, y + 6.3 * k, 5.2 * k), 1.5 * k, rgb, a);
-                self.stroke(lines(&[&[(5.9, 6.7), (8.4, 4.2)], &[(7.7, 8.3), (10.1, 5.9)]]), 1.1 * k, rgb, a);
-                self.stroke(lines(&[&[(8.0, 11.5), (8.0, 14.4)], &[(4.8, 14.6), (11.2, 14.6)]]), 1.5 * k, rgb, a);
-            }
-            Icon::MicOff => {
-                self.icon(Icon::Mic, x, y, size, rgb, a);
-                self.stroke(lines(&[&[(2.2, 1.8), (13.8, 14.2)]]), 1.5 * k, rgb, a);
-            }
             Icon::Mic => {
                 self.fill(rounded(x + 5.7 * k, y + 1.2 * k, 4.6 * k, 8.4 * k, 2.3 * k), rgb, a);
                 let cup = arc_points(8.0, 7.2, 4.7, 0.0, 180.0);
@@ -1180,10 +1191,6 @@ impl<'a> Painter<'a> {
                 [(6.0, 1.8), (7.3, 2.6), (8.0, 4.0)], [(8.7, 2.6), (10.0, 1.8), (11.5, 1.8)],
                 [(13.2, 1.8), (14.8, 3.0), (14.8, 5.2)], [(14.8, 7.0), (14.0, 9.6), (8.0, 14.2)],
             ]), rgb, a),
-            Icon::BellOff => {
-                self.icon(Icon::Bell, x, y, size, rgb, a);
-                self.stroke(lines(&[&[(2.2, 1.8), (13.8, 14.2)]]), 1.5 * k, rgb, a);
-            }
             Icon::Bell => {
                 self.fill(curve((8.0, 1.4), &[
                     [(5.0, 1.4), (4.0, 4.0), (4.0, 6.5)], [(4.0, 9.5), (2.4, 10.4), (2.4, 11.8)],
@@ -1386,6 +1393,17 @@ impl Painter<'_> {
         self.stroke(polyline_path(pts), width, rgb, a);
     }
 
+    /// A filled shape with these corners.
+    pub fn polygon(&mut self, pts: &[(f32, f32)], rgb: Rgb, a: f32) {
+        self.fill(polyline_path(pts), rgb, a);
+    }
+
+    /// The edge of a rounded rectangle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn frame(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, rgb: Rgb, a: f32) {
+        self.stroke(rounded(x, y, w, h, r), width, rgb, a);
+    }
+
     /// Water in a round glass, filled up to `level` (0 to 1); `phase` (0 to 1) moves the wave.
     #[allow(clippy::too_many_arguments)]
     pub fn wave(&mut self, cx: f32, cy: f32, r: f32, level: f32, phase: f32, rgb: Rgb, a: f32) {
@@ -1529,19 +1547,29 @@ impl Painter<'_> {
     /// clip, which is as large as the window.
     #[allow(clippy::too_many_arguments)]
     pub fn below(&mut self, x: f32, y: f32, w: f32, h: f32, from: f32, f: impl FnOnce(&mut Painter)) {
+        self.within((x, y, w, h), (f32::MAX, from), f);
+    }
+
+    /// The same, but it ends at `right` there.
+    pub fn before(&mut self, x: f32, y: f32, w: f32, h: f32, right: f32, f: impl FnOnce(&mut Painter)) {
+        self.within((x, y, w, h), (right, y), f);
+    }
+
+    fn within(&mut self, (x, y, w, h): (f32, f32, f32, f32), (right, from): (f32, f32), f: impl FnOnce(&mut Painter)) {
         let s = self.scale;
         let (x0, y0) = ((x * s).floor() as i32, (y * s).floor() as i32);
         let (pw, ph) = (((x + w) * s).ceil() as i32 - x0, ((y + h) * s).ceil() as i32 - y0);
         let Some(mut pm) = Pixmap::new(pw.max(0) as u32, ph.max(0) as u32) else { return };
         f(&mut Painter::part(pm.as_mut(), (x0, y0), s, self.text));
         let (full, high) = (self.pm.width() as i32, self.pm.height() as i32);
+        let end = ((right * s).round() as i32).saturating_sub(x0);
         let to = self.pm.data_mut();
         for row in ((from * s).round() as i32 - y0).max(0)..ph {
             let ty = y0 + row - self.origin.1;
             if !(0..high).contains(&ty) {
                 continue;
             }
-            for col in (self.origin.0 - x0).max(0)..pw.min(full + self.origin.0 - x0) {
+            for col in (self.origin.0 - x0).max(0)..pw.min(full + self.origin.0 - x0).min(end) {
                 let from = ((row * pw + col) * 4) as usize;
                 let at = ((ty * full + x0 + col - self.origin.0) * 4) as usize;
                 let c = &pm.data()[from..from + 4];
