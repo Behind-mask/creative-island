@@ -156,7 +156,7 @@ fn commands(desktop: &str, xfce: &[String], path: &str, uri: &str) -> Vec<Vec<St
     let is = |n: &str| desktop.split(':').any(|d| d.eq_ignore_ascii_case(n));
     let line = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     if is("XFCE") {
-        return xfce.iter().map(|p| line(&["xfconf-query", "-c", "xfce4-desktop", "-p", p, "-s", path])).collect();
+        return xfce.iter().map(|p| line(&["xfconf-query", "-c", "xfce4-desktop", "-p", p, "-n", "-t", "string", "-s", path])).collect();
     }
     if is("KDE") {
         return vec![line(&["plasma-apply-wallpaperimage", path])];
@@ -179,10 +179,18 @@ fn commands(desktop: &str, xfce: &[String], path: &str, uri: &str) -> Vec<Vec<St
     vec![line(&["feh", "--no-fehbg", "--bg-fill", path])]
 }
 
-/// Those of Xfce's settings that name a picture, in what `xfconf-query -l` lists.
+/// Those of Xfce's settings that name a picture, in what `xfconf-query -l` lists. A screen (in what
+/// `xrandr --listmonitors` lists) has none until someone chose a picture for it: that is to be made.
 #[cfg_attr(windows, allow(dead_code))]
-fn xfce_settings(list: &str) -> Vec<String> {
-    list.lines().map(str::trim).filter(|l| l.starts_with("/backdrop/") && l.ends_with("/last-image")).map(String::from).collect()
+fn xfce_settings(list: &str, screens: &str) -> Vec<String> {
+    let mut all: Vec<String> = list.lines().map(str::trim).filter(|l| l.starts_with("/backdrop/") && l.ends_with("/last-image")).map(String::from).collect();
+    for name in screens.lines().skip(1).filter_map(|l| l.split_whitespace().last()) {
+        let of = format!("/backdrop/screen0/monitor{name}/");
+        if !all.iter().any(|p| p.starts_with(&of)) {
+            all.push(format!("{of}workspace0/last-image"));
+        }
+    }
+    all
 }
 
 /// Put it on the desktop, on all screens.
@@ -191,8 +199,14 @@ pub fn set(path: &Path) -> Result<(), String> {
     use std::process::Stdio;
     let text = path.to_str().ok_or(t("wallpaper.failed"))?;
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let listed = crate::sys::quiet("xfconf-query").args(["-c", "xfce4-desktop", "-l"]).stdout(Stdio::piped()).output();
-    let xfce = listed.map(|o| xfce_settings(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
+    let said = |program: &str, args: &[&str]| {
+        let out = crate::sys::quiet(program).args(args).stdout(Stdio::piped()).output();
+        out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    };
+    let xfce = match desktop.to_ascii_uppercase().contains("XFCE") {
+        true => xfce_settings(&said("xfconf-query", &["-c", "xfce4-desktop", "-l"]), &said("xrandr", &["--listmonitors"])),
+        false => Vec::new(),
+    };
     let mut good = false;
     for line in commands(&desktop, &xfce, text, &crate::platform::file_uri(path)) {
         // (GNOME before 42 has no dark one: one that works is enough)
@@ -314,10 +328,11 @@ mod tests {
     #[test]
     fn each_desktop_its_way() {
         let list = "/backdrop/screen0/monitoreDP-1/workspace0/last-image\n/backdrop/screen0/monitoreDP-1/workspace0/image-style\n/backdrop/screen0/monitorHDMI-1/workspace0/last-image\n/last-image\n";
-        let xfce = xfce_settings(list);
-        assert_eq!(xfce.len(), 2);
+        let screens = "Monitors: 3\n 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1\n 1: +HDMI-1 1920/1x1080/1+1920+0  HDMI-1\n 2: +DP-2 1920/1x1080/1+3840+0  DP-2\n";
+        let xfce = xfce_settings(list, screens);
+        assert_eq!((xfce.len(), xfce[2].as_str()), (3, "/backdrop/screen0/monitorDP-2/workspace0/last-image"), "it had none");
         let of = |d: &str| commands(d, &xfce, "/a b.jpg", "file:///a%20b.jpg").iter().map(|l| l.join("|")).collect::<Vec<_>>();
-        assert_eq!(of("XFCE")[1], "xfconf-query|-c|xfce4-desktop|-p|/backdrop/screen0/monitorHDMI-1/workspace0/last-image|-s|/a b.jpg");
+        assert_eq!(of("XFCE")[1], "xfconf-query|-c|xfce4-desktop|-p|/backdrop/screen0/monitorHDMI-1/workspace0/last-image|-n|-t|string|-s|/a b.jpg");
         assert_eq!(of("ubuntu:GNOME")[1], "gsettings|set|org.gnome.desktop.background|picture-uri-dark|file:///a%20b.jpg");
         assert_eq!((of("KDE"), of("X-Cinnamon").len(), of("MATE").len()), (vec!["plasma-apply-wallpaperimage|/a b.jpg".to_string()], 1, 1));
         assert!(of("i3")[0].starts_with("feh|"));
