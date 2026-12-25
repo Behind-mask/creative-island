@@ -47,6 +47,8 @@ pub enum Act {
     App(crate::model::Command),
     Gallery,
     Order(Command),
+    /// Do not remember this any more.
+    Forget(String),
     /// Ask the assistant, or the browser's search.
     Ask(String),
     Web(String),
@@ -199,8 +201,11 @@ pub fn find(typed: &str, k: &Known, used: &Used, answer: Option<answers::Answer>
     }
     // (the same order each time, also for those that fit as well)
     all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.len().cmp(&b.1.title.len())).then_with(|| a.1.title.cmp(&b.1.title)));
+    // ("Phoenix" is a city, and may be a program)
+    let first = answer.as_ref().is_some_and(|a| a.maybe && all.first().is_some_and(|(v, _)| *v >= 900));
+    let first = first.then(|| all.remove(0).1);
     let answer = answer.map(|a| Item { key: String::new(), title: a.title, about: a.about, kind: answers::label(), sign: icon(Icon::Check), act: Act::Copy(a.copy) });
-    let mut out: Vec<Item> = answer.into_iter().chain(order(typed)).chain(all.into_iter().map(|(_, i)| i)).take(MOST - 1).collect();
+    let mut out: Vec<Item> = first.into_iter().chain(answer).chain(order(typed)).chain(all.into_iter().map(|(_, i)| i)).take(MOST - 1).collect();
     out.extend(asks(typed));
     out
 }
@@ -226,7 +231,7 @@ fn lately(k: &Known, used: &Used, time: f64) -> Vec<Item> {
         k.apps.iter().find(|a| a.key == key).map(of_program)
             .or_else(|| own.iter().find(|(i, _)| i.key == key).map(|(i, _)| i.clone()))
             .or_else(|| places::ALL.iter().find(|p| p.page == key).map(|p| Item { key: key.into(), title: t(p.title).into(), about: String::new(), kind: t("search.setting"), sign: icon(Icon::Gear), act: Act::Settings(p.page) }))
-            .or_else(|| key.strip_prefix("file:").filter(|_| !k.apps.is_empty()).map(|f| of_file(Path::new(f))))
+            .or_else(|| key.strip_prefix("file:").map(Path::new).filter(|f| !k.apps.is_empty() && f.exists()).map(of_file))
     }).take(6).collect()
 }
 

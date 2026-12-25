@@ -11,6 +11,8 @@ pub struct Answer {
     pub about: String,
     /// Into the clipboard.
     pub copy: String,
+    /// It may as well be the name of something else: that goes first.
+    pub maybe: bool,
 }
 
 /// Its names, the first as it is written; how many of the smallest are in it; and which it can be
@@ -55,7 +57,7 @@ fn short(v: f64) -> String {
     if v == 0.0 {
         return "0".into();
     }
-    let digits = (4 - v.abs().log10().floor() as i32).clamp(0, 8);
+    let digits = (4 - v.abs().log10().floor() as i32).clamp(0, 15);
     let k = 10f64.powi(digits);
     decimal((v * k).round() / k)
 }
@@ -92,8 +94,9 @@ fn money(s: &str) -> String {
 fn halves(s: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = s.split_whitespace().collect();
     // (the last of them: "10 in in cm")
-    let i = parts.iter().rposition(|p| ["->", "→", "="].contains(p) || words("search.in").iter().any(|w| w.eq_ignore_ascii_case(p)))?;
-    (i > 0 && i + 1 < parts.len()).then(|| (parts[..i].join(" "), parts[i + 1..].join(" ")))
+    let before = parts.len().checked_sub(1)?;
+    let i = parts[..before].iter().rposition(|p| ["->", "→", "="].contains(p) || words("search.in").iter().any(|w| w.eq_ignore_ascii_case(p)))?;
+    (i > 0).then(|| (parts[..i].join(" "), parts[i + 1..].join(" ")))
 }
 
 fn measure(s: &str) -> Option<Answer> {
@@ -102,7 +105,7 @@ fn measure(s: &str) -> Option<Answer> {
     let (a, b) = (unit(&name)?, unit(&to)?);
     (a.2 == b.2 && a.0 != b.0).then(|| {
         let n = short(change(v, a, b));
-        Answer { title: format!("{n} {}", b.0[0]), about: format!("{} {}", short(v), a.0[0]), copy: n }
+        Answer { title: format!("{n} {}", b.0[0]), about: format!("{} {}", short(v), a.0[0]), copy: n, maybe: false }
     })
 }
 
@@ -119,7 +122,7 @@ fn exchange(s: &str, own: &str, convert: &dyn Fn(f64, &str, &str) -> Option<f64>
     }
     let got = convert(v, &a, &b)?;
     let n = if got.abs() < 1.0 { short(got) } else { decimal((got * 100.0).round() / 100.0) };
-    Some(Answer { title: format!("{n} {b}"), about: format!("{} {a}", short(v)), copy: n })
+    Some(Answer { title: format!("{n} {b}"), about: format!("{} {a}", short(v)), copy: n, maybe: false })
 }
 
 /// The time in a city that has a time zone of its own.
@@ -130,21 +133,36 @@ fn elsewhere(s: &str, time: f64) -> Option<Answer> {
     }
     let of = |z: &chrono_tz::Tz| z.name().rsplit('/').next().unwrap_or_default().replace('_', " ");
     // ("tokyo", "time in tokyo")
-    let zone = chrono_tz::TZ_VARIANTS.iter().filter(|z| z.name().contains('/') && !z.name().starts_with("Etc/"))
+    let zone = chrono_tz::TZ_VARIANTS.iter().filter(|z| {
+            // (the others are old names: "US/Central", "Mexico/General")
+            let n = z.name();
+            n.matches('/').count() == 1 && ["Africa/", "America/", "Asia/", "Atlantic/", "Australia/", "Europe/", "Indian/", "Pacific/"].iter().any(|p| n.starts_with(p)) && !["Australia/North", "Australia/South", "Australia/West"].contains(&n)
+        })
         .filter(|z| {
             let c = of(z).to_lowercase();
             c.chars().count() > 3 && (wanted == c || wanted.strip_suffix(&c).is_some_and(|b| b.ends_with(' ') && b.split_whitespace().any(|w| words("search.time_words").contains(&w))))
         }).min_by_key(|z| z.name().len())?;
     let there = chrono::DateTime::from_timestamp(time as i64, 0)?.with_timezone(zone);
     let clock = there.format("%H:%M").to_string();
-    Some(Answer { title: clock.clone(), about: format!("{} · {}", tf("search.time_in", &[("city", &of(zone))]), crate::i18n::date(&there.date_naive())), copy: clock })
+    Some(Answer { title: clock.clone(), about: format!("{} · {}", tf("search.time_in", &[("city", &of(zone))]), crate::i18n::date(&there.date_naive())), copy: clock, maybe: !wanted.contains(' ') })
+}
+
+/// "2026-12-25", "25/12/26": nobody wants to know what is left of that.
+fn is_date(s: &str) -> bool {
+    ['-', '/'].into_iter().any(|c| {
+        let p: Vec<&str> = s.split(c).collect();
+        p.len() == 3 && p.iter().all(|n| (1..=4).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit())) && (p[0].len() == 4 || p[2].len() == 4 || p.iter().all(|n| n.len() == 2))
+    })
 }
 
 fn sum(s: &str) -> Option<Answer> {
     let sum = s.trim_end_matches('=').trim();
+    if is_date(sum) {
+        return None;
+    }
     let is = sum.contains(|c: char| c.is_ascii_digit()) && sum.chars().all(|c| !c.is_alphabetic() || matches!(c, 'x' | 'X')) && sum.trim_start_matches(['-', '(']).contains(['+', '-', '*', '/', '×', '÷', '^', '%', '−', 'x', 'X']);
     let v = crate::commands::work_out(sum).ok().filter(|_| is)?;
-    Some(Answer { title: format!("= {v}"), about: sum.into(), copy: v })
+    Some(Answer { title: format!("= {v}"), about: sum.into(), copy: v, maybe: false })
 }
 
 pub fn answer(s: &str, time: f64, own: &str, convert: &dyn Fn(f64, &str, &str) -> Option<f64>) -> Option<Answer> {
@@ -188,10 +206,11 @@ mod tests {
             ("2 kg in lb", "4.4092 lb"), ("1 GB in MB", "1000 MB"), ("90 min in h", "1.5 h"), ("120 km/h in mph", "74.565 mph"),
             ("10 usd in eur", "8 EUR"), ("$10", "8 EUR"), ("€20 to usd", "25 USD"), ("10 usd", "8 EUR"),
             ("tokyo", "05:30"), ("time in tokyo", "05:30"), ("London", "20:30"), ("new york", "15:30"),
+            ("10 cm in in", "3.937 in"), ("1 byte in GB", "0.000000001 GB"), ("100/10/2", "= 5"),
         ] {
             assert_eq!(get(s).as_deref(), Some(want), "{s}");
         }
-        for s in ["", "7", "word", "2024", "km", "10 km", "10 km in kg", "10 xyz in eur", "1/0", "report 2026", "a-b", "3d", "-", "12-", "10 in", "mp3 to wav", "my tokyo trip", "2026-12-25 notes"] {
+        for s in ["", "7", "word", "2024", "km", "10 km", "10 km in kg", "10 xyz in eur", "1/0", "report 2026", "a-b", "3d", "-", "12-", "10 in", "mp3 to wav", "my tokyo trip", "2026-12-25 notes", "2026-12-25", "25/12/2026", "25-12-26", "center", "central", "general", "pacific", "west"] {
             assert_eq!(get(s), None, "{s}");
         }
     }

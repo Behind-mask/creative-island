@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -29,6 +30,8 @@ const PAD: f32 = 10.0;
 const GROWS: f32 = 30.0;
 const MARKS: f32 = 42.0;
 
+static NUMBER: AtomicU64 = AtomicU64::new(1);
+
 /// What there is besides what someone types.
 pub struct Now<'a> {
     pub used: &'a Used,
@@ -48,6 +51,7 @@ pub enum Out {
 
 /// What can be done with one of the results.
 struct More {
+    of: Item,
     all: Vec<(&'static str, Icon, Act)>,
     at: usize,
 }
@@ -85,6 +89,8 @@ pub struct View {
     items: Vec<Item>,
     at: usize,
     more: Option<More>,
+    /// Someone has chosen a line: it stays that one, whatever comes later.
+    chose: bool,
     /// Counts what was typed: files that come for something older are not taken.
     number: u64,
     files: Vec<PathBuf>,
@@ -93,7 +99,7 @@ pub struct View {
     mark: Moves,
     stepped: Option<Instant>,
     pointer: Option<(f32, f32)>,
-    pressed: Option<usize>,
+    pressed: Option<Act>,
     hits: Vec<Hit<usize>>,
     pub dirty: bool,
 }
@@ -103,7 +109,7 @@ impl View {
         let mut field = TextField::new(t("search.hint"), false);
         field.focus(true);
         let mut v = View {
-            field, known, icons, asked: Vec::new(), typed: String::new(), items: Vec::new(), at: 0, more: None, number: 0, files: Vec::new(), wants_files: false,
+            field, known, icons, asked: Vec::new(), typed: String::new(), items: Vec::new(), at: 0, more: None, chose: false, number: NUMBER.fetch_add(1, Ordering::Relaxed), files: Vec::new(), wants_files: false,
             high: Moves::default(), mark: Moves::default(), stepped: None, pointer: None, pressed: None, hits: Vec::new(), dirty: true,
         };
         v.look(now);
@@ -115,9 +121,10 @@ impl View {
     pub fn look(&mut self, now: &Now) {
         let typed = self.field.text();
         let same = typed == self.typed;
-        let was = self.items.get(self.at).map(|i| i.act.clone()).filter(|_| same && self.at > 0);
+        let was = self.items.get(self.at).map(|i| i.act.clone()).filter(|_| same && self.chose);
         if !same {
-            (self.number, self.wants_files, self.more) = (self.number + 1, true, None);
+            // (from a window that was closed something may still come: never the same number)
+            (self.number, self.wants_files, self.more, self.chose) = (NUMBER.fetch_add(1, Ordering::Relaxed), true, None, false);
             self.files.clear();
         }
         let answer = answers::answer(&typed, now.time, now.own, now.convert);
@@ -178,6 +185,7 @@ impl View {
     }
 
     fn choose(&mut self, i: usize) {
+        self.chose = true;
         match &mut self.more {
             Some(m) => m.at = i,
             None => self.at = i,
@@ -204,20 +212,30 @@ impl View {
     }
 
     fn enter(&self, second: bool) -> Option<Out> {
+        if let Some(m) = &self.more {
+            return Some(Out::Do(m.all.get(m.at)?.2.clone(), m.of.key.clone()));
+        }
         let i = self.items.get(self.at)?;
-        let act = match &self.more {
-            Some(m) => m.all.get(m.at)?.2.clone(),
-            None if second => more(i, &self.known).get(1)?.2.clone(),
-            None => i.act.clone(),
-        };
+        let act = if second { more(i, &self.known).get(1)?.2.clone() } else { i.act.clone() };
         Some(Out::Do(act, i.key.clone()))
     }
 
     fn open_more(&mut self) {
         if let Some(i) = self.items.get(self.at) {
-            self.more = Some(More { all: more(i, &self.known), at: 0 });
-            self.dirty = true;
+            let mut all = more(i, &self.known);
+            // (one of those that are used often)
+            if self.typed.trim().is_empty() {
+                all.push((t("search.forget"), Icon::Close, Act::Forget(i.key.clone())));
+            }
+            self.more = Some(More { of: i.clone(), all, at: 0 });
+            (self.dirty, self.chose) = (true, true);
         }
+    }
+
+    /// Out of the list of what can be done, and look again.
+    pub fn back(&mut self, now: &Now) {
+        (self.more, self.chose, self.at) = (None, false, 0);
+        self.look(now);
     }
 
     pub fn key(&mut self, key: &Key, text: Option<&str>, m: ModifiersState, clip: &mut dyn Clip, e: &mut TextEngine, now: &Now) -> Option<Out> {
@@ -258,7 +276,8 @@ impl View {
     /// The pointer chooses only when it moves: what comes to lie under it does not.
     pub fn moved(&mut self, at: Option<(f32, f32)>) {
         let was = std::mem::replace(&mut self.pointer, at);
-        if let Some(i) = at.filter(|_| was != at).and_then(|(x, y)| self.line_at(x, y)).filter(|i| *i != self.chosen()) {
+        // (and not at first: the window came to it)
+        if let Some(i) = at.filter(|_| was.is_some() && was != at).and_then(|(x, y)| self.line_at(x, y)).filter(|i| *i != self.chosen()) {
             self.choose(i);
         }
     }
@@ -267,17 +286,26 @@ impl View {
         hit_at(&self.hits, x, y).filter(|h| h.rect.contains(x, y)).map(|h| h.action(x, y))
     }
 
+    /// The line there, and what a click on it does.
+    fn act_at(&self, x: f32, y: f32) -> Option<(usize, Act)> {
+        let i = self.line_at(x, y)?;
+        let act = match &self.more {
+            Some(m) => &m.all.get(i)?.2,
+            None => &self.items.get(i)?.act,
+        };
+        Some((i, act.clone()))
+    }
+
     pub fn press(&mut self) {
-        self.pressed = self.pointer.and_then(|(x, y)| self.line_at(x, y));
+        self.pressed = self.pointer.and_then(|(x, y)| self.act_at(x, y)).map(|(_, a)| a);
     }
 
     pub fn release(&mut self) -> Option<Out> {
         let was = self.pressed.take()?;
         let (x, y) = self.pointer?;
-        if self.line_at(x, y)? != was {
-            return None;
-        }
-        self.choose(was);
+        // (something else may have come to lie there meanwhile)
+        let (i, _) = self.act_at(x, y).filter(|(_, a)| *a == was)?;
+        self.choose(i);
         self.enter(false)
     }
 
@@ -317,8 +345,8 @@ impl View {
             ui.p.push_clip(m.x, m.y + HEAD, m.w, (m.h - HEAD).max(0.0), 0.0);
             ui.p.round_rect(m.x + PAD, m.y + HEAD - 1.0, m.w - 2.0 * PAD, 1.0, 0.5, th.text, 0.10);
             if self.head() > HEAD {
-                let (icon, s) = match self.items.get(self.at).filter(|_| self.more.is_some()) {
-                    Some(i) => (Icon::ChevronLeft, i.title.as_str()),
+                let (icon, s) = match &self.more {
+                    Some(m) => (Icon::ChevronLeft, m.of.title.as_str()),
                     None => (Icon::Again, t("search.often")),
                 };
                 ui.p.icon(icon, m.x + 20.0, m.y + HEAD + 9.0, 11.0, th.dim, 1.0);
@@ -566,6 +594,9 @@ pub mod tests {
         let at = |v: &View, i: usize| (AROUND + 100.0, AROUND + v.line(i) + 20.0);
         let p = at(&r.v, 2);
         r.v.moved(Some(p));
+        assert_eq!(r.v.at, 0, "the window opened under it");
+        r.v.moved(Some((p.0 + 1.0, p.1)));
+        r.v.moved(Some(p));
         assert_eq!(r.v.at, 2);
         r.press(NamedKey::ArrowDown, PLAIN);
         r.v.moved(Some(p));
@@ -573,6 +604,34 @@ pub mod tests {
         r.v.press();
         let want = r.v.items[2].act.clone();
         assert!(matches!(r.v.release(), Some(Out::Do(a, _)) if a == want));
+        // something else lies there when the button is let go
+        r.v.press();
+        r.v.items.insert(0, r.v.items[5].clone());
+        assert_eq!(r.v.release(), None);
+    }
+
+    /// What is chosen, or opened with Tab, stays the same when more is found.
+    #[test]
+    fn late_ones_change_nothing_that_was_chosen() {
+        let mut r = Run::new();
+        r.v.known.windows.clear();
+        r.typed("word");
+        r.press(NamedKey::ArrowDown, PLAIN);
+        r.press(NamedKey::ArrowUp, PLAIN);
+        let first = r.v.items[0].act.clone();
+        let late = |r: &mut Run, title: &str| {
+            r.v.known.windows.push(Window { id: 9, program: "x".into(), name: "x".into(), title: title.into() });
+            r.used.note("file:C:\\Apps\\none.exe", TIME);
+            r.v.known.apps.insert(0, Program { key: "file:C:\\Apps\\none.exe".into(), name: "Word".into(), icon: None });
+            with(&r.used, |n| r.v.look(n));
+        };
+        late(&mut r, "Word");
+        assert_ne!(r.v.items[0].act, first, "a better one came");
+        assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(a, _)) if a == first));
+        r.press(NamedKey::Tab, PLAIN);
+        r.v.known.apps.clear();
+        with(&r.used, |n| r.v.look(n));
+        assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(a, k)) if a == first && k == "file:C:\\Apps\\word.exe"));
     }
 
     /// Our own words can be read in each language; and pictures of it: UI_GALLERY=/some/folder

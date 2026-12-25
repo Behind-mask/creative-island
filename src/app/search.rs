@@ -151,7 +151,8 @@ impl App {
     /// Returns when to be called again.
     pub(super) fn run_search(&mut self, now: Instant) -> Option<Instant> {
         let id = self.search.open.as_ref()?.id;
-        if self.search.open.as_ref()?.held.is_none() && self.pressed_beside(|w| w == id) {
+        // (not while it is dragged, or text in it is marked)
+        if self.search.open.as_ref().is_some_and(|o| o.held.is_none() && !o.marks) && self.pressed_beside(|w| w == id) {
             self.close_search();
             return None;
         }
@@ -342,9 +343,19 @@ impl App {
 
     fn search_act(&mut self, a: Act, key: &str) {
         let (now, time) = (Instant::now(), self.island.cx.time);
+        if let (Act::Forget(k), Some(u)) = (&a, &mut self.search.used) {
+            u.change(now, |u| _ = u.all.remove(k));
+            if let Err(e) = u.save() {
+                eprintln!("creative-island: {e}");
+            }
+            self.with_search(|o, now, _| o.view.back(now));
+            return;
+        }
         // (the keyboard goes back first, so that what opens can have it)
         self.close_search();
-        if let Some(u) = self.search.used.as_mut().filter(|_| !key.is_empty()) {
+        // (only what was opened, not what was done with it besides)
+        let opens = matches!(a, Act::Open(_) | Act::Admin(_) | Act::File(_) | Act::Settings(_) | Act::Do(_) | Act::App(_) | Act::Gallery);
+        if let Some(u) = self.search.used.as_mut().filter(|_| opens && !key.is_empty()) {
             u.change(now, |u| u.note(key, time));
             if let Err(e) = u.save() {
                 eprintln!("creative-island: {e}");
@@ -389,6 +400,7 @@ impl App {
                 self.island.cx.talk.ask(&q, crate::ask::Wish::Answer, time);
                 self.island.touch();
             }
+            Act::Forget(_) => {}
             Act::Web(q) => crate::sys::open_url(&crate::capture::search_page(&q)),
         }
     }
