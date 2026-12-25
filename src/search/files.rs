@@ -42,6 +42,13 @@ impl Files {
                     return;
                 }
             }
+            // (what the index needed takes a few megabytes)
+            drop(index);
+            #[cfg(windows)]
+            // SAFETY: nothing of it is in use on this thread any more.
+            unsafe {
+                windows::Win32::System::Com::CoFreeUnusedLibrariesEx(0, None)
+            };
         });
         Files(ask)
     }

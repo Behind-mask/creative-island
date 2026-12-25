@@ -28,7 +28,7 @@ mod keys;
 #[cfg(windows)]
 pub mod maker_popup;
 #[cfg(windows)]
-pub use keys::{pill_tells, watch_keys};
+pub use keys::{pill_tells, watch_keys, Keys};
 
 /// Something of the laptop's maker is put out of sight now and then.
 #[cfg(windows)]
@@ -44,7 +44,16 @@ pub fn pill_tells(_on: bool) {}
 
 /// Only Windows has a Control Center of its own behind these keys.
 #[cfg(not(windows))]
-pub fn watch_keys(_win_a: bool, _win_s: bool, _locks: bool, _tx: &crate::model::Tx) {}
+pub fn watch_keys(_: Keys, _tx: &crate::model::Tx) {}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+pub struct Keys {
+    pub win_a: bool,
+    pub win_s: bool,
+    pub win: bool,
+    pub locks: bool,
+}
 
 /// The system's own volume and brightness popup, which would show beside the pill's bar: only
 /// Windows' is known how to put away.

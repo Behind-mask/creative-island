@@ -61,6 +61,9 @@ pub struct TextField {
     scale: f32,
     blink: Option<Instant>,
     click: Option<(Instant, f32, f32, u32)>,
+    /// How large its letters are (points); and it has no box of its own, but lies on something.
+    size: f32,
+    bare: bool,
 }
 
 impl TextField {
@@ -82,7 +85,19 @@ impl TextField {
             scale: 1.0,
             blink: None,
             click: None,
+            size: SIZE,
+            bare: false,
         }
+    }
+
+    /// One line with letters of this size, straight on what is there already.
+    pub fn bare(placeholder: &str, size: f32) -> TextField {
+        TextField { size, bare: true, ..TextField::new(placeholder, false) }
+    }
+
+    /// The caret is behind the last letter, and nothing is marked.
+    pub fn at_end(&self) -> bool {
+        self.preedit.is_empty() && self.ed.selection() == Selection::None && self.ed.cursor().index == self.ed.with_buffer(|b| b.lines.last().map_or(0, |l| l.text().len()))
     }
 
     pub fn text(&self) -> String {
@@ -371,11 +386,11 @@ impl TextField {
     /// Pixels in the text at (x, y), the page's points.
     fn inside(&self, x: f32, y: f32) -> (i32, i32) {
         let s = self.scale;
-        (((x - self.rect.x - PAD.0) * s + self.scroll) as i32, ((y - self.text_top()) * s) as i32)
+        (((x - self.rect.x - self.side()) * s + self.scroll) as i32, ((y - self.text_top()) * s) as i32)
     }
 
     fn text_top(&self) -> f32 {
-        if self.multi { self.rect.y + PAD.1 } else { self.rect.y + (self.rect.h - line_height(SIZE)) / 2.0 }
+        if self.multi { self.rect.y + PAD.1 } else { self.rect.y + (self.rect.h - line_height(self.size)) / 2.0 }
     }
 
     /// Do something with the picture of the text while the lines that need it begin with
@@ -493,17 +508,24 @@ impl TextField {
         self.blink = None;
     }
 
+    fn side(&self) -> f32 {
+        if self.bare { 0.0 } else { PAD.0 }
+    }
+
     pub fn draw<A>(&mut self, ui: &mut Ui<A>, r: Rect, now: Instant) {
         self.ready(ui.p.text);
         let s = ui.p.scale;
         (self.rect, self.scale) = (r, s);
         let t = *ui.theme;
-        ui.p.round_rect(r.x, r.y, r.w, r.h, (r.h / 2.0).min(10.0), t.control, ui.a);
-        let (w, h) = (r.w - 2.0 * PAD.0, if self.multi { r.h - 2.0 * PAD.1 } else { line_height(SIZE) });
-        let (x, y) = (r.x + PAD.0, self.text_top());
+        if !self.bare {
+            ui.p.round_rect(r.x, r.y, r.w, r.h, (r.h / 2.0).min(10.0), t.control, ui.a);
+        }
+        let side = self.side();
+        let (w, h) = (r.w - 2.0 * side, if self.multi { r.h - 2.0 * PAD.1 } else { line_height(self.size) });
+        let (x, y) = (r.x + side, self.text_top());
 
-        let px = pt(SIZE) * s;
-        let metrics = Metrics::new(px, line_height(SIZE) * s);
+        let px = pt(self.size) * s;
+        let metrics = Metrics::new(px, line_height(self.size) * s);
         let size = if self.multi { (Some(w * s), Some(h * s)) } else { (None, Some(h * s)) };
         self.ed.with_buffer_mut(|b| b.set_metrics_and_size(metrics, size.0, size.1));
 
@@ -539,10 +561,10 @@ impl TextField {
             self.scroll = self.scroll.clamp((at + 2.0 * s - room).max(0.0), at.max(0.0));
             self.scroll = self.scroll.min((long + 2.0 * s - room).max(0.0));
         }
-        self.caret = Rect::new(x + (caret.0 as f32 - self.scroll) / s, y + caret.1 as f32 / s, 1.5, line_height(SIZE));
+        self.caret = Rect::new(x + (caret.0 as f32 - self.scroll) / s, y + caret.1 as f32 / s, if self.bare { 2.0 } else { 1.5 }, line_height(self.size));
 
         if self.text().is_empty() {
-            ui.p.text(&self.placeholder, x, y, SIZE, false, t.dim, ui.a, Some(w), Align::Left);
+            ui.p.text(&self.placeholder, x, y, self.size, false, t.dim, ui.a, Some(w), Align::Left);
         }
         ui.p.editor(&mut self.ed, (x, y, w, h), self.scroll, t.text, t.accents.control, ui.a);
         if let Some(from) = composing {
@@ -559,7 +581,8 @@ impl TextField {
             let on = now.saturating_duration_since(since).as_millis() / BLINK.as_millis() % 2 == 0;
             let c = self.caret;
             if on && c.y + c.h <= y + h + 1.0 {
-                ui.p.round_rect(c.x, c.y + 2.0, c.w, c.h - 4.0, 0.0, t.text, ui.a);
+                let (rgb, r) = if self.bare { (t.accents.control, 1.0) } else { (t.text, 0.0) };
+                ui.p.round_rect(c.x, c.y + 2.0, c.w, c.h - 4.0, r, rgb, ui.a);
             }
         }
     }

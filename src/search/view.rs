@@ -11,6 +11,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::rank::Used;
 use super::{answers, find, more, with_files, Act, Item, Known, Sign};
+use crate::control::power::End;
 use crate::draw::{Align, Icon, Painter, TextEngine};
 use crate::i18n::t;
 use crate::shell::Art;
@@ -19,12 +20,19 @@ use crate::ui::theme::Theme;
 use crate::ui::{hit_at, spring, Hit, Rect, Ui};
 
 /// Its window (points): the plate grows and shrinks in it.
-pub const SIZE: (f32, f32) = (WIDE + 2.0 * AROUND, HEAD + 10.0 * LINE + FOOT + 6.0 + 2.0 * AROUND);
+pub const SIZE: (f32, f32) = (WIDE + 2.0 * AROUND, HEAD + 24.0 + 10.0 * LINE + FOOT + 6.0 + 2.0 * AROUND);
 pub const AROUND: f32 = 12.0;
 const WIDE: f32 = 660.0;
-const HEAD: f32 = 60.0;
-const LINE: f32 = 45.0;
-const FOOT: f32 = 36.0;
+const HEAD: f32 = 66.0;
+const LINE: f32 = 44.0;
+/// Below the last line.
+const FOOT: f32 = 4.0;
+/// The letters in the field.
+const LARGE: f32 = 17.0;
+/// The line with all programs and the ways to end, before something is typed; and the number of its
+/// first button: those before are the lines.
+const BAR: f32 = 50.0;
+const BUTTONS: usize = 100;
 const PAD: f32 = 10.0;
 /// How stiff the plate's height and the mark behind the chosen line are.
 const GROWS: f32 = 30.0;
@@ -106,7 +114,7 @@ pub struct View {
 
 impl View {
     pub fn new(known: Known, icons: HashMap<String, Option<Arc<Art>>>, now: &Now) -> View {
-        let mut field = TextField::new(t("search.hint"), false);
+        let mut field = TextField::bare(t("search.hint"), LARGE);
         field.focus(true);
         let mut v = View {
             field, known, icons, asked: Vec::new(), typed: String::new(), items: Vec::new(), at: 0, more: None, chose: false, number: NUMBER.fetch_add(1, Ordering::Relaxed), files: Vec::new(), wants_files: false,
@@ -203,7 +211,36 @@ impl View {
     }
 
     fn height(&self) -> f32 {
-        if self.lines() == 0 { HEAD } else { self.line(self.lines()) + FOOT + 6.0 }
+        self.line(self.lines()) + if self.is_plain() { BAR } else { FOOT + 6.0 }
+    }
+
+    /// Nothing is typed, and nothing chosen.
+    fn is_plain(&self) -> bool {
+        self.typed.trim().is_empty() && self.more.is_none()
+    }
+
+    /// The buttons there: all programs first, the others at the right.
+    fn bar(&self) -> Vec<(Icon, &'static str, Act)> {
+        let go = |a: crate::pages::Action| Act::Do(a);
+        let mut all = vec![
+            (Icon::Computer, t("search.programs"), go(crate::pages::Action::StartMenu)),
+            (Icon::Gear, t("tray.settings"), go(crate::pages::Action::Settings(crate::settings_window::Section::General))),
+            (Icon::Lock, t("top.lock"), go(crate::pages::Action::Control(crate::control::Do::Lock))),
+        ];
+        if self.known.can_sleep {
+            all.push((Icon::Moon, t("top.sleep"), go(crate::pages::Action::Control(crate::control::Do::Sleep))));
+        }
+        all.extend([End::Leave, End::Restart, End::Off].map(|e| (super::end_icon(e), e.label(), Act::Sure(e))));
+        all
+    }
+
+    /// How the chosen name goes on after what is typed; None: it does not begin with that.
+    fn rest(&self) -> Option<String> {
+        let i = self.items.get(self.at).filter(|_| self.more.is_none() && !self.typed.is_empty())?;
+        let (title, n) = (i.title.as_str(), self.typed.chars().count());
+        let begins: String = title.chars().take(n).collect();
+        let rest: String = title.chars().skip(n).collect();
+        (!rest.is_empty() && super::rank::plain(&begins) == super::rank::plain(&self.typed)).then_some(rest)
     }
 
     /// The plate as it is now.
@@ -211,13 +248,30 @@ impl View {
         Rect::new(AROUND, AROUND, WIDE, self.high.0)
     }
 
-    fn enter(&self, second: bool) -> Option<Out> {
-        if let Some(m) = &self.more {
-            return Some(Out::Do(m.all.get(m.at)?.2.clone(), m.of.key.clone()));
+    fn enter(&mut self, second: bool) -> Option<Out> {
+        let (act, of) = match &self.more {
+            Some(m) => (m.all.get(m.at)?.2.clone(), m.of.clone()),
+            None => {
+                let i = self.items.get(self.at)?.clone();
+                (if second && !matches!(i.act, Act::Sure(_)) { more(&i, &self.known).get(1)?.2.clone() } else { i.act.clone() }, i)
+            }
+        };
+        self.take(act, of)
+    }
+
+    fn take(&mut self, act: Act, of: Item) -> Option<Out> {
+        match act {
+            // (it is asked first, also when someone presses Enter twice)
+            Act::Sure(_) => self.list_more(of),
+            Act::Back => (self.more, self.dirty) = (None, true),
+            act => return Some(Out::Do(act, of.key)),
         }
-        let i = self.items.get(self.at)?;
-        let act = if second { more(i, &self.known).get(1)?.2.clone() } else { i.act.clone() };
-        Some(Out::Do(act, i.key.clone()))
+        None
+    }
+
+    fn list_more(&mut self, of: Item) {
+        self.more = Some(More { all: more(&of, &self.known), of, at: 0 });
+        (self.dirty, self.chose) = (true, true);
     }
 
     fn open_more(&mut self) {
@@ -248,6 +302,12 @@ impl View {
                 Some(_) => {}
                 None => self.open_more(),
             },
+            // (what is offered to go on with is taken as it is)
+            Key::Named(NamedKey::ArrowRight | NamedKey::End) if m.is_empty() && self.field.at_end() && self.rest().is_some() => {
+                let all = self.items.get(self.at).map(|i| i.title.clone()).unwrap_or_default();
+                self.field.set_text(&all, e);
+                self.look(now);
+            }
             Key::Named(NamedKey::Enter) => return self.enter(m.control_key()),
             Key::Named(NamedKey::Escape) if self.more.take().is_some() => {}
             Key::Named(NamedKey::Escape) if !self.typed.is_empty() => {
@@ -277,7 +337,8 @@ impl View {
     pub fn moved(&mut self, at: Option<(f32, f32)>) {
         let was = std::mem::replace(&mut self.pointer, at);
         // (and not at first: the window came to it)
-        if let Some(i) = at.filter(|_| was.is_some() && was != at).and_then(|(x, y)| self.line_at(x, y)).filter(|i| *i != self.chosen()) {
+        self.dirty |= was.and_then(|(x, y)| self.line_at(x, y)) != at.and_then(|(x, y)| self.line_at(x, y));
+        if let Some(i) = at.filter(|_| was.is_some() && was != at).and_then(|(x, y)| self.line_at(x, y)).filter(|i| *i < BUTTONS && *i != self.chosen()) {
             self.choose(i);
         }
     }
@@ -289,6 +350,9 @@ impl View {
     /// The line there, and what a click on it does.
     fn act_at(&self, x: f32, y: f32) -> Option<(usize, Act)> {
         let i = self.line_at(x, y)?;
+        if let Some(n) = i.checked_sub(BUTTONS) {
+            return self.bar().get(n).map(|b| (i, b.2.clone()));
+        }
         let act = match &self.more {
             Some(m) => &m.all.get(i)?.2,
             None => &self.items.get(i)?.act,
@@ -305,13 +369,17 @@ impl View {
         let (x, y) = self.pointer?;
         // (something else may have come to lie there meanwhile)
         let (i, _) = self.act_at(x, y).filter(|(_, a)| *a == was)?;
+        if let Some(b) = i.checked_sub(BUTTONS).and_then(|n| self.bar().into_iter().nth(n)) {
+            let of = Item { key: String::new(), title: b.1.into(), about: String::new(), kind: "", sign: Sign::Icon(b.0), act: b.2.clone() };
+            return self.take(b.2, of);
+        }
         self.choose(i);
         self.enter(false)
     }
 
     /// The other button: what else can be done with it.
     pub fn other(&mut self) {
-        if let Some(i) = self.pointer.and_then(|(x, y)| self.line_at(x, y)).filter(|_| self.more.is_none()) {
+        if let Some(i) = self.pointer.and_then(|(x, y)| self.line_at(x, y)).filter(|i| self.more.is_none() && *i < BUTTONS) {
             self.choose(i);
             self.open_more();
         }
@@ -335,24 +403,33 @@ impl View {
         self.dirty = false;
         let m = self.plate();
         p.clear((0.0, 0.0, SIZE.0, SIZE.1));
-        p.plate(m.x, m.y, m.w, m.h, 20.0, (th.bg_top, th.bg_bottom), 0.98, (th.edge, th.edge_alpha.max(0.16)));
+        p.plate(m.x, m.y, m.w, m.h, 26.0, (th.bg_top, th.bg_bottom), 0.98, (th.edge, th.edge_alpha.max(0.16)));
         let mut ui = Ui::new(p, th, 1.0, self.pointer);
-        ui.p.icon(Icon::Search, m.x + 20.0, m.y + 20.0, 20.0, th.dim, 1.0);
-        self.field.draw(&mut ui, Rect::new(m.x + 48.0, m.y + 12.0, m.w - 62.0, 36.0), now);
+        ui.p.icon(Icon::Search, m.x + 22.0, m.y + 22.0, 22.0, th.dim, 1.0);
+        let chosen = self.items.get(self.at).filter(|_| !self.typed.trim().is_empty()).cloned();
+        let field = Rect::new(m.x + 58.0, m.y + 12.0, m.w - 58.0 - if chosen.is_some() { 66.0 } else { 22.0 }, HEAD - 24.0);
+        self.field.draw(&mut ui, field, now);
+        if let Some(i) = &chosen {
+            self.draw_rest(&mut ui, i, field);
+            self.draw_sign(&mut ui, i, Rect::new(m.x + m.w - 52.0, m.y + (HEAD - 32.0) / 2.0, 32.0, 32.0));
+        }
         ui.hits.clear();
-        if self.lines() > 0 && m.h > HEAD + 2.0 {
+        if m.h > HEAD + 2.0 {
             // (only what the plate reaches to is to be seen)
             ui.p.push_clip(m.x, m.y + HEAD, m.w, (m.h - HEAD).max(0.0), 0.0);
-            ui.p.round_rect(m.x + PAD, m.y + HEAD - 1.0, m.w - 2.0 * PAD, 1.0, 0.5, th.text, 0.10);
+            ui.p.round_rect(m.x + 1.0, m.y + HEAD - 5.0, m.w - 2.0, 1.0, 0.0, th.text, 0.08);
             if self.head() > HEAD {
                 let (icon, s) = match &self.more {
-                    Some(m) => (Icon::ChevronLeft, m.of.title.as_str()),
-                    None => (Icon::Again, t("search.often")),
+                    Some(m) if matches!(m.of.act, Act::Sure(_)) => (Icon::Info, format!("{}? {}", m.of.title, t("top.save_first"))),
+                    Some(m) => (Icon::ChevronLeft, m.of.title.clone()),
+                    None => (Icon::Again, t("search.often").into()),
                 };
                 ui.p.icon(icon, m.x + 20.0, m.y + HEAD + 9.0, 11.0, th.dim, 1.0);
-                ui.label(s, m.x + 37.0, m.y + HEAD + 14.5, 8.5, true, th.dim, Some(m.w - 60.0), Align::Left);
+                ui.label(&s, m.x + 37.0, m.y + HEAD + 14.5, 8.5, true, th.dim, Some(m.w - 60.0), Align::Left);
             }
-            ui.p.round_rect(m.x + PAD, m.y + self.mark.0 + 1.0, m.w - 2.0 * PAD, LINE - 2.0, 12.0, th.control_hover, 0.75);
+            if self.lines() > 0 {
+                ui.p.round_rect(m.x + PAD, m.y + self.mark.0 + 1.0, m.w - 2.0 * PAD, LINE - 2.0, 13.0, th.text, 0.09);
+            }
             match &self.more {
                 Some(o) => {
                     for (i, (name, icon, _)) in o.all.iter().enumerate() {
@@ -365,67 +442,126 @@ impl View {
                 None => {
                     for (i, one) in self.items.iter().enumerate() {
                         let r = Rect::new(m.x + PAD, m.y + self.line(i), m.w - 2.0 * PAD, LINE);
-                        self.draw_item(&mut ui, one, r);
+                        // (the last two are no results)
+                        if i > 0 && matches!(one.act, Act::Web(_)) {
+                            ui.p.round_rect(r.x + 12.0, r.y - 0.5, r.w - 24.0, 1.0, 0.0, th.text, 0.07);
+                        }
+                        self.draw_item(&mut ui, one, r, i == self.at);
                         ui.click(r, &one.title, i);
                     }
                 }
             }
-            self.draw_foot(&mut ui, m);
+            if self.is_plain() {
+                self.draw_bar(&mut ui, m);
+            }
             ui.p.pop_clip();
         }
         self.hits = ui.hits;
         (0.0, 0.0, SIZE.0, SIZE.1)
     }
 
-    fn draw_item(&self, ui: &mut Ui<usize>, i: &Item, r: Rect) {
-        let (th, cy) = (*ui.theme, r.y + LINE / 2.0);
+    /// Behind what is typed: how the name goes on, or what is chosen.
+    fn draw_rest(&self, ui: &mut Ui<usize>, i: &Item, field: Rect) {
+        if !self.field.at_end() {
+            return;
+        }
+        let th = *ui.theme;
+        let s = match self.rest() {
+            Some(rest) => rest,
+            None if i.kind == answers::label() => format!(" {}", if i.title.starts_with('=') { i.title.clone() } else { format!("= {}", i.title) }),
+            None if matches!(i.act, Act::Web(_) | Act::Ask(_)) => return,
+            None => format!(" — {}", i.title),
+        };
+        let from = field.x + ui.p.text_width(&self.typed, LARGE, false) + if self.typed.ends_with(' ') { 5.0 } else { 0.0 };
+        let room = field.x + field.w - from;
+        if room > 30.0 {
+            ui.label(&s, from, field.y + field.h / 2.0, LARGE, false, th.dim, Some(room), Align::Left);
+        }
+    }
+
+    fn draw_sign(&self, ui: &mut Ui<usize>, i: &Item, r: Rect) {
+        let (th, mx, my) = (*ui.theme, r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let plain = |ui: &mut Ui<usize>, icon, c, a: f32| ui.p.icon(icon, mx - r.w * 0.32, my - r.w * 0.32, r.w * 0.64, c, a);
         match &i.sign {
             Sign::Of(k) => match self.icons.get(k) {
-                Some(Some(a)) => ui.p.sticker(a.at(29.0 * ui.p.scale), r.x + 9.0, cy - 14.5, 29.0, 1.0),
-                Some(None) => ui.p.icon(if matches!(i.act, Act::File(_)) { Icon::Clipboard } else { Icon::Computer }, r.x + 14.0, cy - 9.0, 18.0, th.dim, 1.0),
-                None => ui.p.round_rect(r.x + 10.0, cy - 13.0, 26.0, 26.0, 7.0, th.control, 0.5),
+                Some(Some(a)) => ui.p.sticker(a.at(r.w * ui.p.scale), r.x, r.y, r.w, 1.0),
+                Some(None) => plain(ui, if matches!(i.act, Act::File(_)) { Icon::Clipboard } else { Icon::Computer }, th.dim, 1.0),
+                None => ui.p.round_rect(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0, r.w * 0.24, th.text, 0.06),
             },
-            Sign::Icon(s) => {
-                let c = match &i.act {
-                    Act::Copy(_) => th.accents.tasks,
-                    Act::Ask(_) | Act::Web(_) => th.dim,
-                    _ => th.accents.control,
-                };
-                ui.p.round_rect(r.x + 9.5, cy - 14.0, 28.0, 28.0, 8.0, c, 0.16);
-                ui.p.icon(*s, r.x + 15.5, cy - 8.0, 16.0, c, 1.0);
-            }
+            Sign::Icon(s) => plain(ui, *s, if matches!(i.act, Act::Copy(_)) { th.accents.tasks } else { th.text }, if matches!(i.act, Act::Web(_) | Act::Ask(_)) { 0.55 } else { 0.85 }),
         }
-        let side = ui.p.text_width(i.kind, 8.5, false);
-        ui.label(i.kind, r.x + r.w - 12.0, cy, 8.5, false, th.dim, None, Align::Right);
-        let (x, w) = (r.x + 48.0, r.w - 74.0 - side);
-        let answer = i.kind == answers::label();
-        let size = if answer { 13.0 } else { 10.5 };
-        let y = if i.about.is_empty() { cy } else { cy - 8.0 };
-        let size = ui.readable(&i.title, size, true, w);
-        ui.label(&i.title, x, y, size, true, th.text, Some(w), Align::Left);
-        if !i.about.is_empty() {
+    }
+
+    fn draw_item(&self, ui: &mut Ui<usize>, i: &Item, r: Rect, chosen: bool) {
+        let (th, cy) = (*ui.theme, r.y + LINE / 2.0);
+        self.draw_sign(ui, i, Rect::new(r.x + 10.0, cy - 14.0, 28.0, 28.0));
+        // at the right: for the chosen one what Enter does, for the others where it is from
+        let mut right = r.x + r.w - 14.0;
+        if chosen {
+            let first = more(i, &self.known).first().map(|a| a.0).filter(|_| !matches!(i.act, Act::Sure(_)));
+            for (key, what) in [("Tab", Some(t("search.more")).filter(|_| more(i, &self.known).len() > 1)), ("Enter", first)] {
+                let Some(what) = what else { continue };
+                right -= ui.p.text_width(key, 7.0, true) + 11.0;
+                let w = ui.p.text_width(key, 7.0, true) + 11.0;
+                ui.p.frame(right, cy - 8.5, w, 17.0, 5.0, 1.0, th.text, 0.28);
+                ui.label(key, right + w / 2.0, cy, 7.0, true, th.dim, None, Align::Center);
+                right -= 6.0;
+                right -= ui.label(what, right, cy, 8.5, false, th.dim, None, Align::Right) + 14.0;
+            }
+        } else {
+            let from = match &i.act {
+                Act::File(p) => p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                Act::Window(_) => i.kind.to_string(),
+                Act::Open(_) | Act::Web(_) | Act::Ask(_) => String::new(),
+                _ => i.kind.to_string(),
+            };
+            let room = r.w * 0.3;
+            let size = ui.readable(&from, 8.5, false, room);
+            right -= ui.label(&from, right, cy, size, false, th.dim, Some(room), Align::Right) + 14.0;
+        }
+        let (x, w) = (r.x + 50.0, right - r.x - 50.0);
+        // (where the chosen one lies, in full)
+        let two = !i.about.is_empty() && (chosen || i.kind == answers::label());
+        let y = if two { cy - 8.0 } else { cy };
+        let size = ui.readable(&i.title, 11.0, chosen, w);
+        ui.label(&i.title, x, y, size, chosen, th.text, Some(w), Align::Left);
+        if two {
             let size = ui.readable(&i.about, 8.0, false, w);
             ui.label(&i.about, x, cy + 10.0, size, false, th.dim, Some(w), Align::Left);
         }
     }
 
-    /// Which keys do what.
-    fn draw_foot(&self, ui: &mut Ui<usize>, m: Rect) {
-        let (th, cy) = (*ui.theme, m.y + self.line(self.lines()) + 6.0 + FOOT / 2.0);
-        ui.p.round_rect(m.x + PAD, cy - FOOT / 2.0, m.w - 2.0 * PAD, 1.0, 0.5, th.text, 0.10);
-        let first = match (&self.more, self.items.get(self.at)) {
-            (Some(o), _) => o.all.get(o.at).map(|a| a.0),
-            (None, Some(i)) => more(i, &self.known).first().map(|a| a.0),
-            _ => None,
-        };
-        let mut right = m.x + m.w - 18.0;
-        for (key, what) in [("Tab", if self.more.is_some() { None } else { Some(t("search.more")) }), ("Enter", first)] {
-            let Some(what) = what else { continue };
-            right -= ui.label(what, right, cy, 8.5, false, th.dim, None, Align::Right) + 7.0;
-            let w = ui.p.text_width(key, 7.5, true) + 12.0;
-            ui.p.round_rect(right - w, cy - 9.0, w, 18.0, 5.0, th.control, 0.9);
-            ui.label(key, right - w / 2.0, cy, 7.5, true, th.text, None, Align::Center);
-            right -= w + 16.0;
+    fn draw_bar(&self, ui: &mut Ui<usize>, m: Rect) {
+        let (th, y) = (*ui.theme, m.y + self.line(self.lines()));
+        let cy = y + BAR / 2.0 + 1.0;
+        if self.lines() > 0 {
+            ui.p.round_rect(m.x + PAD, y + 1.0, m.w - 2.0 * PAD, 1.0, 0.5, th.text, 0.10);
+        }
+        let all = self.bar();
+        let n = all.len();
+        let mut told = None;
+        for (i, (icon, label, _)) in all.into_iter().enumerate() {
+            if i == 0 {
+                let r = Rect::new(m.x + 14.0, cy - 16.0, ui.p.text_width(label, 9.5, true) + 48.0, 32.0);
+                ui.p.round_rect(r.x, r.y, r.w, r.h, 16.0, if ui.hovered(r) { th.control_hover } else { th.control }, 0.8);
+                for d in 0..9 {
+                    ui.p.circle(r.x + 15.0 + 5.0 * (d % 3) as f32, cy + 5.0 * (d / 3 - 1) as f32, 1.6, th.text, 0.9);
+                }
+                ui.label(label, r.x + 36.0, cy, 9.5, true, th.text, None, Align::Left);
+                ui.click(r, label, BUTTONS);
+                continue;
+            }
+            let r = Rect::new(m.x + m.w - 14.0 - 32.0 - (n - 1 - i) as f32 * 38.0, cy - 16.0, 32.0, 32.0);
+            if ui.hovered(r) {
+                told = Some((label, r));
+                ui.p.circle(r.x + 16.0, cy, 16.0, th.control_hover, 0.9);
+            }
+            ui.p.icon(icon, r.x + 8.0, cy - 8.0, 16.0, th.text, 0.85);
+            ui.click(r, label, BUTTONS + i);
+        }
+        // (what the sign under the pointer means)
+        if let Some((label, _)) = told {
+            ui.label(label, m.x + m.w - 14.0 - 38.0 * (n - 1) as f32 - 8.0, cy, 9.0, false, th.dim, Some(200.0), Align::Right);
         }
     }
 }
@@ -445,7 +581,7 @@ pub mod tests {
             apps: ["Visual Studio Code", "Spotify", "Paint", "Word", "Microsoft Excel", "Settings", "Notepad"].map(app).into(),
             windows: vec![Window { id: 7, program: "file:C:\\Apps\\word.exe".into(), name: "Word".into(), title: "Report for March - Word".into() }],
             recent: vec![Recent { title: "report march.docx".into(), file: "C:/Files/report march.docx".into() }],
-            pages: vec![PageId::Music, PageId::Weather], can_sleep: true, dock: true, pins: vec!["file:C:\\Apps\\spotify.exe".into()],
+            pages: vec![PageId::Music, PageId::Weather], can_sleep: true, dock: true, outside: true, pins: vec!["file:C:\\Apps\\spotify.exe".into()],
         }
     }
 
@@ -565,6 +701,26 @@ pub mod tests {
         assert_eq!(r.v.at, 0);
     }
 
+    /// What the field offers to go on with, and Right takes it.
+    #[test]
+    fn it_goes_on_by_itself() {
+        let mut r = Run::new();
+        r.typed("spo");
+        assert_eq!(r.v.rest().as_deref(), Some("tify"));
+        r.press(NamedKey::ArrowRight, PLAIN);
+        assert_eq!((r.v.typed(), r.v.rest()), ("Spotify", None));
+        r.typed("vsc");
+        assert_eq!(r.v.rest(), None, "that is no beginning");
+        r.press(NamedKey::ArrowRight, PLAIN);
+        assert_eq!(r.v.typed(), "vsc");
+        // not while the caret is somewhere else
+        r.typed("spo");
+        r.press(NamedKey::ArrowLeft, PLAIN);
+        assert!(!r.v.field.at_end());
+        r.press(NamedKey::ArrowRight, PLAIN);
+        assert_eq!(r.v.typed(), "spo", "only back to the end");
+    }
+
     #[test]
     fn what_is_used_comes_back() {
         let mut r = Run::new();
@@ -608,6 +764,41 @@ pub mod tests {
         r.v.press();
         r.v.items.insert(0, r.v.items[5].clone());
         assert_eq!(r.v.release(), None);
+    }
+
+    /// The ways to end the session ask first, whoever presses what.
+    #[test]
+    fn ending_asks_first() {
+        let mut r = Run::new();
+        r.typed("shut down");
+        assert_eq!(r.v.items[0].act, Act::Sure(End::Off));
+        // Enter, and Enter again: nothing happens
+        assert_eq!([r.press(NamedKey::Enter, PLAIN), r.press(NamedKey::Enter, PLAIN)], [None, None]);
+        assert!(r.v.more.is_none());
+        r.press(NamedKey::Enter, PLAIN);
+        r.press(NamedKey::ArrowDown, PLAIN);
+        assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(Act::End(End::Off), _))));
+        assert_eq!(r.press(NamedKey::Escape, PLAIN), None);
+        assert_eq!(r.press(NamedKey::Enter, ModifiersState::CONTROL), None, "nor with Ctrl");
+        // the same with the pointer, on the buttons that are there before something is typed
+        r.press(NamedKey::Escape, PLAIN);
+        r.typed("");
+        let click = |r: &mut Run, n: usize| {
+            r.v.step(Instant::now(), true);
+            let mut pm = tiny_skia::Pixmap::new(SIZE.0 as u32, SIZE.1 as u32).unwrap();
+            r.v.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.e), &Theme::dark(), Instant::now());
+            let at = r.v.hits.iter().find(|h| h.action(0.0, 0.0) == n).map(|h| (h.rect.x + h.rect.w / 2.0, h.rect.y + h.rect.h / 2.0)).unwrap();
+            assert!(at.1 < r.v.plate().y + r.v.plate().h);
+            r.v.moved(Some(at));
+            r.v.press();
+            r.v.release()
+        };
+        let last = r.v.bar().len() - 1;
+        assert_eq!(click(&mut r, BUTTONS + last), None);
+        assert!(r.v.more.as_ref().is_some_and(|m| m.all[1].2 == Act::End(End::Off)));
+        assert!(matches!(click(&mut r, 1), Some(Out::Do(Act::End(End::Off), k)) if k.is_empty()));
+        r.press(NamedKey::Escape, PLAIN);
+        assert_eq!(click(&mut r, BUTTONS), Some(Out::Do(Act::Do(crate::pages::Action::StartMenu), String::new())), "all programs");
     }
 
     /// What is chosen, or opened with Tab, stays the same when more is found.
