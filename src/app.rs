@@ -358,9 +358,10 @@ impl App {
         self.island.open_on_hover = s.open_on != "click";
         self.island.open_last_page = s.open_last_page;
         self.island.arrows = crate::island::Arrows::named(&s.page_arrows);
+        self.island.dots = s.page_dots;
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
-        platform::take_win_a(s.control_win_a && self.island.has(PageId::Control), &self.tx);
+        platform::watch_keys(s.control_win_a && self.island.has(PageId::Control), s.show_keys, &self.tx);
         // (not each time: someone may hold one just now)
         if old.is_none_or(|o| o.control_tiles != s.control_tiles) {
             self.island.set_tiles(&s.control_tiles);
@@ -1372,6 +1373,7 @@ impl ApplicationHandler<AppEvent> for App {
                 None => {}
             },
             AppEvent::ControlCenter => self.island.toggle_control(),
+            AppEvent::Keyboard(k) => self.island.keyboard(k),
             AppEvent::Command(c) => self.command(c, el),
         }
     }

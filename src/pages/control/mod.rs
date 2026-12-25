@@ -83,6 +83,15 @@ pub enum Step {
     Tiles(Tiles),
 }
 
+/// The last line of a list: the rest is in Windows' own settings. (Not a second gear: ours is at the
+/// top.)
+fn more_in_windows(p: Panel) -> Option<list::Group> {
+    cfg!(windows).then(|| list::Group { caption: "", rows: vec![list::Row {
+        icon: Icon::Computer, on: false, title: t("control.more").into(), sub: String::new(), bad: false, lock: false, busy: false, button: None,
+        tap: Some(Step::Panel(p)), more: 0.0, level: None,
+    }] })
+}
+
 /// Nothing to list: why, and what can be done about it.
 struct Blank {
     icon: Icon,
@@ -239,15 +248,10 @@ impl Control {
             spins.push((end + 22.0, cy));
             ui.label(t("control.searching"), end + 38.0, cy, 9.5, false, th.dim, None, Align::Left);
         }
-        let mut right = area.x + area.w - 60.0;
+        let right = area.x + area.w - 60.0;
         if s.on && self.sure.is_none() {
             if !searching {
                 ui.icon_button(Icon::Again, right - 14.0, cy, 28.0, None, t("control.search"), act(Step::Again));
-                right -= 36.0;
-            }
-            if cfg!(windows) {
-                let panel = if s.kind == Kind::Wifi { Panel::Wifi } else { Panel::Bluetooth };
-                ui.icon_button(Icon::Gear, right - 14.0, cy, 28.0, None, t("control.settings"), act(Step::Panel(panel)));
             }
         }
         let place = Rect::new(area.x, area.y + HEAD, area.w, area.h - HEAD);
@@ -261,10 +265,13 @@ impl Control {
             let title = tf("control.is_off", &[("name", s.name)]);
             draw_blank(ui, place, s.icon, &title, text, Some((t("control.turn_on"), Action::Control(s.switch))));
         } else {
-            let (groups, blank) = match s.kind {
+            let (mut groups, blank) = match s.kind {
                 Kind::Wifi => wifi::groups(cx, form.as_ref()),
                 Kind::Bluetooth => bluetooth::groups(cx),
             };
+            if blank.is_none() && !groups.is_empty() {
+                groups.extend(more_in_windows(if s.kind == Kind::Wifi { Panel::Wifi } else { Panel::Bluetooth }));
+            }
             // (a row above an explanation takes only its own room)
             let rows = if blank.is_some() && !groups.is_empty() { Rect { h: 25.0 + list::ROW, ..place } } else { place };
             if groups.is_empty() && blank.is_none() {
@@ -297,11 +304,7 @@ impl Control {
         let cy = area.y + 17.0;
         ui.icon_button(Icon::ChevronLeft, area.x + 16.0, cy, 32.0, None, t("control.back"), Some(Action::Near(Step::Back)));
         let end = area.x + 44.0 + ui.label(t("control.sound"), area.x + 44.0, cy, 14.0, true, th.text, None, Align::Left);
-        let mut right = area.x + area.w - 4.0;
-        if cfg!(windows) {
-            ui.icon_button(Icon::Gear, right - 14.0, cy, 28.0, None, t("control.settings"), Some(Action::Near(Step::Panel(Panel::Sound))));
-            right -= 40.0;
-        }
+        let right = area.x + area.w - 4.0;
         if let Some((level, muted)) = cx.volume {
             let shown = if muted { 0.0 } else { level };
             let word = t(if muted { "music.unmute" } else { "music.mute" });
@@ -311,7 +314,10 @@ impl Control {
             ui.slider(Rect::new(x, cy - 10.0, right - 42.0 - x, 20.0), Axis::Horizontal, shown, None, th.level, t("music.volume"), Action::Volume);
         }
         let place = Rect::new(area.x, area.y + HEAD, area.w, area.h - HEAD);
-        let groups = sound::groups(cx);
+        let mut groups = sound::groups(cx);
+        if !groups.is_empty() {
+            groups.extend(more_in_windows(Panel::Sound));
+        }
         if groups.is_empty() {
             self.scroll.away();
             draw_blank(ui, place, Icon::Speaker(0), t("control.no_output"), "", None);

@@ -51,6 +51,7 @@ const RADIUS: f32 = 40.0; // of the opened notch
 const SIDE: f32 = 44.0; // left and right of a page: the arrows
 const HEADER: f32 = 44.0;
 const FOOTER: f32 = 26.0; // the dots
+const LOW_END: f32 = 20.0; // ... without them
 const DOTS: f32 = 14.0; // their middle, from the lower edge
 const HUD: Duration = Duration::from_millis(1600);
 const BATTERY: Duration = Duration::from_millis(3000);
@@ -119,8 +120,8 @@ enum Tone {
 struct Hud {
     icon: Icon,
     tone: Tone,
-    label: &'static str, // before the bar; may be empty
-    level: f64,
+    label: String, // before the bar; may be empty
+    level: Option<f64>, // None: only the words
     until: Instant,
 }
 
@@ -239,6 +240,8 @@ pub struct Island {
     /// Open on the page used last, not on the one that fits what is going on.
     pub open_last_page: bool,
     pub arrows: Arrows,
+    /// ... and a dot for each.
+    pub dots: bool,
     pub top: f32, // gap between the screen's top edge and the pill
     /// The window (points): the pill is in the middle of it.
     pub win: (f32, f32),
@@ -421,7 +424,7 @@ impl Island {
             epoch: None,
             fullscreen: false,
             open_on_hover: true,
-            open_last_page: false, arrows: Arrows::Sides,
+            open_last_page: false, arrows: Arrows::Sides, dots: true,
             top: 3.0,
             notes: VecDeque::new(),
             low: LOW,
@@ -487,6 +490,10 @@ impl Island {
     }
 
     fn rim(&self, page: &dyn Page) -> Rim {
+        if !self.dots && self.arrows != Arrows::Bottom && self.in_row(page) {
+            // (nothing is below it)
+            return Rim { foot: LOW_END, ..if self.arrows == Arrows::Sides { Rim::USUAL } else { Rim::BARE } };
+        }
         match self.arrows {
             Arrows::Bottom if self.in_row(page) => Rim::BELOW,
             Arrows::Hidden if self.in_row(page) => Rim::BARE,
@@ -941,7 +948,7 @@ impl Island {
     pub fn level(&mut self, kind: &str, value: f64, muted: bool) {
         let icon = if kind == "brightness" { Icon::Sun } else { Icon::speaker(value, muted) };
         let level = if muted { 0.0 } else { value };
-        self.hud = Some(Hud { icon, tone: Tone::Plain, label: "", level, until: Instant::now() + HUD });
+        self.hud = Some(Hud { icon, tone: Tone::Plain, label: String::new(), level: Some(level), until: Instant::now() + HUD });
         self.dirty = true;
     }
 
@@ -970,6 +977,21 @@ impl Island {
         }
     }
 
+    /// Caps Lock, Num Lock or the keyboard's language has changed.
+    pub fn keyboard(&mut self, k: crate::model::Keyboard) {
+        use crate::model::Keyboard::*;
+        if self.expanded {
+            return; // (someone types in it: it is not to be covered)
+        }
+        let (on, label) = match k {
+            Caps(on) => (on, t(if on { "keys.caps_on" } else { "keys.caps_off" }).to_string()),
+            Num(on) => (on, t(if on { "keys.num_on" } else { "keys.num_off" }).to_string()),
+            Language(name) => (true, name),
+        };
+        self.hud = Some(Hud { icon: Icon::Keyboard, tone: if on { Tone::Good } else { Tone::Plain }, label, level: None, until: Instant::now() + HUD });
+        self.dirty = true;
+    }
+
     /// The charger went in or out, or the battery is running low.
     pub fn battery(&mut self, alert: Alert, r: Reading) {
         let (tone, label, shown) = match alert {
@@ -979,7 +1001,7 @@ impl Island {
             Alert::Plugged => (Tone::Good, "battery.plugged", BATTERY),
         };
         let icon = Icon::Battery(alert == Alert::Plugged);
-        self.hud = Some(Hud { icon, tone, label: t(label), level: r.percent as f64, until: Instant::now() + shown });
+        self.hud = Some(Hud { icon, tone, label: t(label).into(), level: Some(r.percent as f64), until: Instant::now() + shown });
         self.dirty = true;
     }
 
@@ -2153,18 +2175,28 @@ impl Island {
             Tone::Good => th.good,
             Tone::Bad => th.accents.calendar,
         };
+        let Some(level) = hud.level else {
+            // (sign and words in the middle together)
+            let room = w - 60.0;
+            let size = (10.0 * room / p.text_width(&hud.label, 10.0, true).max(1.0)).clamp(7.0, 10.0);
+            let words = p.text_width(&hud.label, size, true).min(room);
+            let left = x + (w - words - 26.0) / 2.0;
+            p.icon(hud.icon, left, cy - 8.0, 16.0, rgb, a);
+            p.text(&hud.label, left + 26.0, cy - crate::ui::widgets::line_height(size) / 2.0, size, true, th.text, a, Some(room), Align::Left);
+            return;
+        };
         p.icon(hud.icon, x + 14.0, cy - 8.0, 16.0, rgb, a);
         let mut bx = x + 42.0;
         if !hud.label.is_empty() {
-            bx += p.text(hud.label, bx, cy - 8.0, 10.0, true, rgb, a, Some(w - 134.0), Align::Left) + 10.0;
+            bx += p.text(&hud.label, bx, cy - 8.0, 10.0, true, rgb, a, Some(w - 134.0), Align::Left) + 10.0;
         }
         let bw = x + w - 52.0 - bx;
         p.round_rect(bx, cy - 3.0, bw, 6.0, 3.0, th.text, 0.22 * a);
-        let lvl = (hud.level.clamp(0.0, 100.0) / 100.0) as f32;
+        let lvl = (level.clamp(0.0, 100.0) / 100.0) as f32;
         if lvl > 0.0 {
             p.round_rect(bx, cy - 3.0, (bw * lvl).max(6.0), 6.0, 3.0, rgb, a);
         }
-        p.text(&format!("{}", hud.level.round() as i64), x + w - 16.0, cy - 8.0, 10.0, true, th.pill_dim, a, None, Align::Right);
+        p.text(&format!("{}", level.round() as i64), x + w - 16.0, cy - 8.0, 10.0, true, th.pill_dim, a, None, Align::Right);
     }
 
     fn draw_event(&mut self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
@@ -2281,7 +2313,7 @@ impl Island {
             let names: Vec<&str> = self.shown.iter().map(|p| p.title()).collect();
             let at = self.shown.iter().position(|p| *p == self.page).unwrap_or(0);
             let low = y + ph - rim.dots;
-            let wide = ui.dots(mid, low, &names, at, |i| Action::GoTo(self.shown[i]));
+            let wide = if self.dots { ui.dots(mid, low, &names, at, |i| Action::GoTo(self.shown[i])) } else { 0.0 };
             let places = match self.arrows {
                 Arrows::Sides => Some((x + 22.0, x + pw - 22.0, page.y + page.h / 2.0, 24.0)),
                 Arrows::Bottom => Some((mid - wide / 2.0 - 20.0, mid + wide / 2.0 + 20.0, low, 20.0)),

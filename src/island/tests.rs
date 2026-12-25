@@ -732,6 +732,79 @@ fn a_tile_plays_when_it_is_switched() {
     assert_eq!(r.i.current().frame_every(&r.i.cx), None);
 }
 
+/// Caps Lock, Num Lock and the language: a short notice, not over a page someone types in.
+#[test]
+fn tells_of_the_keyboard() {
+    use crate::model::Keyboard;
+    for l in crate::i18n::Lang::ALL {
+        crate::i18n::choose(l.code());
+        let mut r = Run::new(Island::new());
+        for k in [Keyboard::Caps(true), Keyboard::Caps(false), Keyboard::Num(true), Keyboard::Num(false), Keyboard::Language("English (United Kingdom)".into())] {
+            r.i.keyboard(k.clone());
+            r.i.hud.as_mut().unwrap().until = r.t + HUD;
+            r.ms(400);
+            assert_eq!(r.i.mode, Some(Mode::Hud), "{k:?}");
+            assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+        }
+        r.i.hud.as_mut().unwrap().until = r.t;
+        r.ms(800);
+        assert_eq!(r.i.mode, Some(Mode::Idle));
+        r.open();
+        r.i.keyboard(Keyboard::Caps(true));
+        r.ms(200);
+        assert_eq!(r.i.mode, Some(Mode::Open));
+    }
+    crate::i18n::choose("en");
+}
+
+/// Never two gears: what Windows has besides is a line at the end of the list.
+#[test]
+fn no_page_has_two_gears() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    sound(&mut r);
+    for (open, panel) in [("Wi-Fi: show all", crate::sys::Panel::Wifi), ("Bluetooth: show all", crate::sys::Panel::Bluetooth), ("Sound: show all", crate::sys::Panel::Sound)] {
+        r.press(open);
+        r.ms(500);
+        networks(&mut r);
+        devices(&mut r);
+        assert_eq!(labels(&r).iter().filter(|l| l.starts_with("Settings")).count(), 1, "{open}");
+        if cfg!(windows) {
+            r.point(0.0, 200.0);
+            r.i.roll(50.0, r.t);
+            r.ms(50);
+            assert_eq!(r.press("More in Windows settings"), Some(Outcome::Panel(panel)));
+            r.ms(900);
+            r.i.set_pointer(None, r.t);
+            r.ms(300);
+            r.open();
+            r.i.go(PageId::Control);
+            r.ms(500);
+        } else {
+            r.press("Back");
+            r.ms(500);
+        }
+    }
+}
+
+/// Without dots there is no empty strip for them, and the arrows still work.
+#[test]
+fn pages_without_dots() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    let high = r.i.pill_rect().3;
+    r.i.dots = false;
+    for arrows in [Arrows::Sides, Arrows::Hidden, Arrows::Bottom] {
+        r.i.arrows = arrows;
+        r.i.touch();
+        r.ms(700);
+        assert!(!r.i.hits.iter().any(|h| h.rect.h == 5.0), "{arrows:?}");
+        assert_eq!(labels(&r).contains(&"Next page".into()), arrows != Arrows::Hidden);
+        let h = r.i.pill_rect().3;
+        assert!(if arrows == Arrows::Bottom { h > high } else { h < high }, "{arrows:?} {h} {high}");
+    }
+}
+
 /// The gear beside the search, on each page: it leads to what belongs to the page.
 #[test]
 fn the_gear_opens_the_settings() {

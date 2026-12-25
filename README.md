@@ -299,6 +299,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "lyrics_backup": true,
   "show_volume": true,
   "show_brightness": true,
+  "show_keys": true,
   "show_battery": true,
   "battery_low": 20,
   "show_notifications": true,
@@ -334,6 +335,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "page_order": ["home", "music", "focus", "water", "shelf", "tasks", "calendar", "prayer", "finance", "reminder", "weather"],
   "hidden_pages": [],
   "page_arrows": "sides",
+  "page_dots": true,
   "open_last_page": false,
   "ask_provider": "gemini",
   "ask_models": {},
@@ -367,7 +369,8 @@ ten in the evening). `prayer_before` reminds so many minutes early as well (0: n
 
 `open_on` is `hover` (rest the pointer on the pill, or click it) or `click`. `page_order` and
 `hidden_pages` arrange the pages of the opened notch; `page_arrows` puts the arrows to the other pages
-at the `"sides"`, at the `"bottom"` beside the dots, or leaves them out (`"hidden"`); with `open_last_page` it opens on the
+at the `"sides"`, at the `"bottom"` beside the dots, or leaves them out (`"hidden"`); `page_dots` is the row of dots; `show_keys` tells of Caps Lock,
+Num Lock and another keyboard language (Windows); with `open_last_page` it opens on the
 page you used last.
 
 `shortcuts` work in any program: `toggle_pin` keeps the notch open until you press it again,

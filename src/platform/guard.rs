@@ -27,6 +27,7 @@ pub fn ensure() -> Result<(), String> {
 
 /// False: there is no task bar just now that could come back.
 pub fn give_everything_back() -> bool {
+    super::maker_popup::give_back();
     super::replace_level_popup(false);
     super::toast::replace(false);
     super::taskbar::restore()
@@ -35,6 +36,7 @@ pub fn give_everything_back() -> bool {
 /// The app ends as it should.
 pub fn end() {
     super::genie::end();
+    super::maker_popup::give_back();
     super::replace_level_popup(false);
     super::toast::replace(false);
     super::taskbar::end();

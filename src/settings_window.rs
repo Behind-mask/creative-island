@@ -422,6 +422,9 @@ impl SettingsWindow {
                 rows.switch("option.lyrics_backup", None, shown.settings.lyrics_backup, Act::Flip(|s| &mut s.lyrics_backup));
                 rows.switch("option.show_volume", None, shown.settings.show_volume, Act::Flip(|s| &mut s.show_volume));
                 rows.switch("option.show_brightness", None, shown.settings.show_brightness, Act::Flip(|s| &mut s.show_brightness));
+                if cfg!(windows) {
+                    rows.switch("option.show_keys", Some("option.show_keys_hint"), shown.settings.show_keys, Act::Flip(|s| &mut s.show_keys));
+                }
                 rows.switch("option.show_battery", None, shown.settings.show_battery, Act::Flip(|s| &mut s.show_battery));
                 let low = shown.settings.battery_low;
                 let text = if low == 0 { t("never").into() } else { tf("percent", &[("n", &low.to_string())]) };
@@ -458,8 +461,14 @@ impl SettingsWindow {
     }
 
     fn pages(&mut self, rows: &mut Rows, shown: &Shown) {
-        rows.note(t("pages.hint"));
         let s = shown.settings;
+        rows.choice("pages.arrows", &[
+            ("pages.arrows.sides", Act::Change(|s| s.page_arrows = "sides".into())),
+            ("pages.arrows.bottom", Act::Change(|s| s.page_arrows = "bottom".into())),
+            ("pages.arrows.hidden", Act::Change(|s| s.page_arrows = "hidden".into())),
+        ], ["sides", "bottom", "hidden"].iter().position(|a| *a == s.page_arrows).unwrap_or(0));
+        rows.switch("pages.dots", None, s.page_dots, Act::Flip(|s| &mut s.page_dots));
+        rows.note(t("pages.hint"));
         let order = match &self.dragged {
             Some(d) => d.order.clone(),
             None => arrange(&shown.pages, &s.page_order, &[]),
@@ -494,11 +503,6 @@ impl SettingsWindow {
         }
         rows.y = at(order.len()) + GAP;
         rows.switch("pages.last", Some("pages.last_hint"), s.open_last_page, Act::Flip(|s| &mut s.open_last_page));
-        rows.choice("pages.arrows", &[
-            ("pages.arrows.sides", Act::Change(|s| s.page_arrows = "sides".into())),
-            ("pages.arrows.bottom", Act::Change(|s| s.page_arrows = "bottom".into())),
-            ("pages.arrows.hidden", Act::Change(|s| s.page_arrows = "hidden".into())),
-        ], ["sides", "bottom", "hidden"].iter().position(|a| *a == s.page_arrows).unwrap_or(0));
         rows.choice("home_layout", &[
             ("home.daily", Act::Change(|s| s.home_layout = "daily".into())),
             ("home.work", Act::Change(|s| s.home_layout = "work".into())),
@@ -1098,7 +1102,7 @@ mod tests {
         changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "control_tiles"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.extend(["dock_background", "dock_genie", "control_win_a"].map(String::from));
+            changed.extend(["dock_background", "dock_genie", "control_win_a", "show_keys"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);

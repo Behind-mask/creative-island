@@ -52,6 +52,16 @@ impl MediaInfo {
     }
 }
 
+/// How the keyboard is now, after a key for that.
+#[cfg_attr(unix, allow(dead_code))]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Keyboard {
+    Caps(bool),
+    Num(bool),
+    /// Its language, by its own name.
+    Language(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MediaCmd {
     PlayPause,
@@ -197,6 +207,8 @@ pub enum AppEvent {
     /// Win+A was pressed, which is ours.
     #[cfg_attr(unix, allow(dead_code))]
     ControlCenter,
+    #[cfg_attr(unix, allow(dead_code))]
+    Keyboard(Keyboard),
     /// The picture chosen for the reminder.
     Picture(Result<Arc<Pixmap>, String>),
     Lyrics(crate::lyrics::Answer),
