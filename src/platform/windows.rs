@@ -97,6 +97,10 @@ fn set_ex_style(window: &Window, click_through: Option<bool>) -> bool {
 /// Show or hide an overlay. Not with winit: that shows it first and then writes all its styles
 /// anew, as those of an ordinary window. Without its picture it was a black box then, as large as
 /// the window, until it was painted again.
+///
+/// So winit takes an overlay for hidden all the time (its flag VISIBLE stays false), and whatever
+/// changes another flag of its (`set_window_level`, `set_cursor_hittest`, `set_resizable` ...) would
+/// hide it: not for overlays.
 pub fn show(window: &Window, on: bool) {
     if let Some(h) = hwnd(window) {
         let _ = unsafe { ShowWindow(h, if on { SW_SHOWNA } else { SW_HIDE }) };

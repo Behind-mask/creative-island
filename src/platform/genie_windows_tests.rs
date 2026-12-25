@@ -4,10 +4,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 
 use windows::Win32::Graphics::Dwm::DWMWA_CLOAKED;
-use windows::Win32::Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, FillRect, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, FillRect, UpdateWindow, PAINTSTRUCT};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClientRect, IsWindowVisible, RemovePropW, PostMessageW, ShowWindow, ShowWindowAsync, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WM_PAINT, WS_OVERLAPPEDWINDOW,
+    FindWindowExW, GetClientRect, GetWindowRect, RemovePropW, PostMessageW, ShowWindow, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WM_PAINT, WS_OVERLAPPEDWINDOW,
 };
 
 use super::*;
@@ -271,7 +271,12 @@ fn shown() -> usize {
 /// The effect, and what it tells the Dock.
 struct Flown {
     g: Genie,
-    told: Receiver<Option<(u64, Area)>>,
+    told: Receiver<Vec<Flies>>,
+}
+
+/// What is told of a window that flies alone.
+fn one(id: u64, way: Way) -> Vec<Flies> {
+    vec![Flies { id, way, icon: ICON }]
 }
 
 impl Flown {
@@ -280,11 +285,9 @@ impl Flown {
         Flown { g: Genie::with(note, Box::new(move |f| _ = tell.send(f))).unwrap(), told }
     }
 
-    /// Wait until nothing flies any more; it says so once, and which icon it was before that.
-    fn over(&self, id: u64) {
-        let next = || self.told.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(next(), Some((id, ICON)));
-        assert_eq!(next(), None);
+    /// Wait until nothing flies any more; what it has told until then.
+    fn over(&self) -> Vec<Vec<Flies>> {
+        std::iter::from_fn(|| Some(self.told.recv_timeout(Duration::from_secs(3)).unwrap()).filter(|f| !f.is_empty())).collect()
     }
 }
 
@@ -338,7 +341,7 @@ fn real_genie() {
             std::hint::spin_loop();
         }
         let first = t.elapsed();
-        f.over(o.id);
+        assert_eq!(f.over(), [one(o.id, way)]);
         println!("{name}: something is to be seen after {:.0} ms, over after {:.0}; {}", first.as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0, even());
         assert_eq!((o.iconic(), shown()), (way == Way::In, 0), "{name}");
         if let Some(l) = look {
@@ -347,7 +350,7 @@ fn real_genie() {
     }
     // where it comes back, without having seen it before
     f.g.minimise(o.id);
-    f.over(o.id);
+    f.over();
     let stage = Pane::stage().unwrap();
     let t = Thumbnail::new(&stage, handle(o.id)).unwrap();
     assert_eq!(place_of(handle(o.id), t.size().unwrap(), None), Some(from));
@@ -362,22 +365,23 @@ fn real_genie_with_two() {
     let spots = [&a, &b].map(|o| o.layout().spots[0]);
     f.g.set(Layout { spots: spots.to_vec(), ..Default::default() });
     std::thread::sleep(Duration::from_millis(200));
-    let told = |n: usize| (0..n).map(|_| f.told.recv_timeout(Duration::from_secs(3)).unwrap()).collect::<Vec<_>>();
+    let of = |o: &Other, way| one(o.id, way)[0];
+    let (go, come) = ((of(&a, Way::In), of(&b, Way::In)), (of(&a, Way::Out), of(&b, Way::Out)));
     f.g.minimise(b.id);
     std::thread::sleep(Duration::from_millis(200));
     f.g.minimise(a.id);
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!((shown(), a.iconic(), b.iconic()), (2, true, true), "both fly");
-    // (it only says once that nothing flies any more)
-    assert_eq!(told(3), [Some((b.id, ICON)), Some((a.id, ICON)), None]);
+    assert_eq!(f.over(), [vec![go.1], vec![go.1, go.0], vec![go.0]], "the first is there before the second");
     println!("two at once: {}", even());
     f.g.show(a.id);
     f.g.show(b.id);
-    assert_eq!(told(3), [Some((a.id, ICON)), Some((b.id, ICON)), None]);
+    let told = f.over();
+    assert_eq!(told[..2], [vec![come.0], vec![come.0, come.1]], "{told:?}");
     assert_eq!((shown(), a.iconic(), b.iconic()), (0, false, false));
     // "show the desktop": one of them flies, and no picture stays behind
     let _ = [&a, &b].map(|o| unsafe { ShowWindowAsync(handle(o.id), SW_SHOWMINNOACTIVE) });
-    assert!(matches!(told(2)[..], [Some(_), None]));
+    assert!(matches!(&f.over()[..], [told] if told.len() == 1));
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!((shown(), a.iconic(), b.iconic()), (0, true, true));
 }
@@ -402,38 +406,46 @@ fn real_genie_by_itself() {
     println!("something is in its place {:.1} ms after the click", t.elapsed().as_secs_f64() * 1000.0);
     assert!(shown() > 0);
     // (from now on until it is over there is always something)
-    while !matches!(f.told.try_recv(), Ok(None)) {
-        assert!(shown() > 0 || f.told.recv_timeout(Duration::from_millis(20)) == Ok(None), "after {:?}", t.elapsed());
-        if t.elapsed() > Duration::from_millis(400) {
-            assert_eq!(f.told.recv_timeout(Duration::from_secs(1)), Ok(None));
-            break;
-        }
+    while t.elapsed() < Duration::from_millis(400) {
+        assert!(shown() > 0, "after {:?}", t.elapsed());
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(f.over(), [one(o.id, Way::In)]);
     assert!(shown() == 0 && o.iconic());
+    // a double click: the Dock asks for the way back with the second one, and that is not meant
+    f.g.show(o.id);
+    std::thread::sleep(Duration::from_millis(130));
+    f.g.minimise(o.id);
+    assert_eq!(f.over(), [one(o.id, Way::Out)]);
+    assert!(shown() == 0 && !o.iconic());
+    f.g.minimise(o.id);
+    f.over();
+    // (what comes later is; the flight may begin some 50 ms after the click)
+    let later = twice() + Duration::from_millis(90);
+    assert!(later < Duration::from_millis(400), "someone clicks slowly here: nothing turns around");
     // back, and away again in the middle of it: the same picture turns around
     f.g.show(o.id);
-    std::thread::sleep(Duration::from_millis(250));
+    std::thread::sleep(later);
     assert_eq!((shown(), o.iconic()), (1, true));
     f.g.minimise(o.id);
     std::thread::sleep(Duration::from_millis(60));
     assert_eq!((shown(), o.iconic()), (1, true), "it has not come back for that");
-    f.over(o.id);
+    assert_eq!(f.over(), [one(o.id, Way::Out), one(o.id, Way::In)]);
     assert!(shown() == 0 && o.iconic());
     f.g.show(o.id);
-    f.over(o.id);
+    f.over();
     assert!(shown() == 0 && !o.iconic());
-    // away, and wanted back at once
+    // away, and wanted back on the way
     f.g.minimise(o.id);
-    std::thread::sleep(Duration::from_millis(220));
+    std::thread::sleep(later);
     f.g.show(o.id);
-    f.over(o.id);
+    assert_eq!(f.over(), [one(o.id, Way::In), one(o.id, Way::Out)]);
     assert!(shown() == 0 && !o.iconic());
     // landed, it is made ready for the way back; and what is expected in vain is forgotten
     f.g.minimise(o.id);
     std::thread::sleep(Duration::from_millis(100));
     f.g.expect(o.id, Way::Out);
-    f.over(o.id);
+    f.over();
     std::thread::sleep(Duration::from_millis(150));
     let t = Instant::now();
     f.g.show(o.id);
@@ -441,15 +453,103 @@ fn real_genie_by_itself() {
         std::hint::spin_loop();
     }
     assert!(t.elapsed() < Duration::from_millis(20), "{:?}", t.elapsed());
-    f.over(o.id);
+    f.over();
     // one that hangs does not hold us up
     let _ = unsafe { PostMessageW(Some(handle(o.id)), WM_APP, WPARAM(0), LPARAM(0)) };
     std::thread::sleep(Duration::from_millis(50));
     let t = Instant::now();
     f.g.minimise(o.id);
-    f.over(o.id);
+    f.over();
     assert!(shown() == 0 && t.elapsed() < Duration::from_millis(700), "after {:?}", t.elapsed());
     std::thread::sleep(Duration::from_millis(1500));
+    assert!(o.iconic(), "it has gone in the end");
+    // the effect ends while a window comes back: it does all the same
+    f.g.show(o.id);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(o.iconic());
     drop(f);
-    assert!(!note.exists());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!note.exists() && shown() == 0 && !o.iconic());
+    // one that was told to go, has not done so yet, and is called back
+    let from = visible(handle(o.id));
+    let _ = unsafe { PostMessageW(Some(handle(o.id)), WM_APP, WPARAM(0), LPARAM(0)) };
+    std::thread::sleep(Duration::from_millis(50));
+    plainly(o.id, Way::In);
+    call_back(o.id);
+    std::thread::sleep(Duration::from_millis(1700));
+    assert_eq!((o.iconic(), visible(handle(o.id))), (false, from));
+}
+
+/// The layout changes while a window is made ready, or while its picture is taken.
+#[test]
+#[ignore]
+fn real_genie_and_the_icon() {
+    let (o, d) = (Other::new(), TestDir::new("genie-icon"));
+    let f = Flown::new(d.0.join("genie.txt"));
+    let there = Area { x: ICON.x + 850, ..ICON };
+    let with = |icon: Area, minimised: bool| {
+        let mut l = o.layout();
+        (l.spots[0].icon, l.spots[0].minimised) = (icon, minimised);
+        l
+    };
+    // how far to the right its picture may go
+    let right = || panes().into_iter().map(|p| {
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(p.0, &mut r) };
+        std::mem::forget(p);
+        r.right
+    }).max().unwrap_or(0);
+    f.g.set(with(ICON, false));
+    std::thread::sleep(Duration::from_millis(200));
+    // made ready, and then the Dock's icons have moved: it flies to where its icon is
+    f.g.expect(o.id, Way::In);
+    std::thread::sleep(Duration::from_millis(150));
+    f.g.set(with(there, false));
+    f.g.minimise(o.id);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(right() >= there.x + there.w, "{}", right());
+    assert_eq!(f.over(), [vec![Flies { id: o.id, way: Way::In, icon: there }]]);
+    f.g.show(o.id);
+    f.over();
+    // it has set out, and counts as minimised before its picture is there: it goes where it was said to
+    f.g.set(with(ICON, false));
+    std::thread::sleep(Duration::from_millis(50));
+    f.g.minimise(o.id);
+    f.g.set(with(there, true));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!((1..there.x).contains(&right()), "{}", right());
+    assert_eq!(f.over(), [one(o.id, Way::In)]);
+}
+
+/// A window of which there is no picture (it is all black) is not tried again and again while the
+/// pointer moves at its buttons.
+#[test]
+#[ignore]
+fn real_genie_without_a_picture() {
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+    let class = w!("creative-island genie black");
+    let h = unsafe {
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: class, hbrBackground: CreateSolidBrush(COLORREF(0)), ..Default::default() });
+        CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class, w!("test"), WS_POPUP, 60, 700, 120, 80, None, None, None, None)
+    }.unwrap();
+    let _ = unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
+    let _ = unsafe { UpdateWindow(h) };
+    let (id, d) = (h.0 as u64, TestDir::new("genie-black"));
+    let f = Flown::new(d.0.join("genie.txt"));
+    f.g.set(Layout { spots: vec![Spot { id, minimised: false, area: visible(h).unwrap(), icon: ICON }], ..Default::default() });
+    std::thread::sleep(Duration::from_millis(200));
+    let before = SHOTS.load(Ordering::SeqCst);
+    let looks = |n: u32| (0..n).for_each(|_| {
+        f.g.expect(id, Way::In);
+        std::thread::sleep(Duration::from_millis(33));
+    });
+    looks(20);
+    assert_eq!(SHOTS.load(Ordering::SeqCst) - before, 1, "in {:?}", Duration::from_millis(660));
+    looks(12);
+    assert_eq!(SHOTS.load(Ordering::SeqCst) - before, 2, "after a while it may be different");
+    drop(f);
+    let _ = unsafe { DestroyWindow(h) };
 }

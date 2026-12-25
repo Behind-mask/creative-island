@@ -12,7 +12,7 @@ use winit::window::WindowId;
 use super::App;
 use crate::dock::layout::{Edge, ICON};
 use crate::dock::{members, Act, Dock, Hide, Target};
-use crate::genie::{Layout, Spot, Way};
+use crate::genie::{Flies, Layout, Spot, Way};
 use crate::glass::{self, Behind};
 use crate::jumps::Jump;
 use crate::model::{AppEvent, Tx};
@@ -173,6 +173,11 @@ fn from_edge((x, y): (f64, f64), room: Area, edge: Edge, along: (i32, i32)) -> O
 fn at_buttons((x, y): (f64, f64), window: Area, scale: f64) -> bool {
     let (right, top) = ((window.x + window.w) as f64, window.y as f64);
     (right - BUTTONS.0 * scale..right).contains(&x) && (top..top + BUTTONS.1 * scale).contains(&y)
+}
+
+/// The window that flies to a Dock at this place, or from it: the last to set out.
+fn own(all: &[Flies], dock: Area) -> Option<u64> {
+    all.iter().rev().find(|f| dock.meets(&f.icon)).map(|f| f.id)
 }
 
 impl Docked {
@@ -521,13 +526,11 @@ impl App {
         }
     }
 
-    /// A window flies into an icon, or out of it: its Dock is there for that.
-    pub(super) fn flies(&mut self, f: Option<(u64, Area)>) {
-        let Some(d) = &mut self.dock else { return };
-        let program = f.and_then(|(id, _)| d.state.as_ref()?.windows.iter().find(|w| w.id == id)).map(|w| w.program.as_str());
-        for one in &mut d.all {
-            let here = f.is_some_and(|(_, icon)| one.at.meets(&icon));
-            one.dock.flies(program.filter(|_| here), Instant::now());
+    /// These windows fly now: each Dock is there for its own, and all know what a click on one means.
+    pub(super) fn flies(&mut self, all: Vec<Flies>) {
+        let ways: Vec<(u64, Way)> = all.iter().map(|f| (f.id, f.way)).collect();
+        for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
+            one.dock.flies(&ways, own(&all, one.at), Instant::now());
         }
     }
 
@@ -751,6 +754,17 @@ mod tests {
         let below = Area { y: 40, h: 760, ..screen };
         assert_eq!(with_own_room(below, screen, Edge::Bottom, 90), below);
         assert_eq!(with_own_room(screen, screen, Edge::Left, 90), screen);
+    }
+
+    /// Two windows on two screens: each Dock is told of its own as long as that flies.
+    #[test]
+    fn each_dock_has_its_own_flights() {
+        let icon = |x| Area { x, y: 1100, w: 69, h: 69 };
+        let (one, two) = (Area { x: 600, y: 990, w: 720, h: 210 }, Area { x: 2520, y: 990, w: 720, h: 210 });
+        let (a, b, c) = (Flies { id: 1, way: Way::In, icon: icon(700) }, Flies { id: 2, way: Way::Out, icon: icon(2600) }, Flies { id: 3, way: Way::In, icon: icon(800) });
+        assert_eq!([own(&[a], one), own(&[a], two)], [Some(1), None]);
+        assert_eq!([own(&[a, b], one), own(&[a, b], two)], [Some(1), Some(2)], "the first is not let go for the second");
+        assert_eq!([own(&[a, b, c], one), own(&[b, c], one), own(&[b], one), own(&[], two)], [Some(3), Some(3), None, None]);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
 use crate::draw::{Painter, TextEngine};
+use crate::genie::Way;
 use crate::i18n::t;
 use crate::jumps::{Jump, Kind};
 use crate::shell::{Area, Art, Do, Program, State};
@@ -315,8 +316,11 @@ pub struct Dock {
     grown: Glide,
     /// 0: it is there, 1: gone.
     away: Glide,
-    /// A window of this program flies into its icon or out of it, since then.
-    flight: Option<(String, Instant)>,
+    /// The windows that fly now and which way, the last to set out at the end; when that was told;
+    /// and the program whose icon here one of them flies into, or out of.
+    flights: Vec<(u64, Way)>,
+    told: Option<Instant>,
+    flight: Option<String>,
     /// What a click would do with a window now, and since when.
     aims: Option<(Do, Instant)>,
     /// Something covers its place, or a program fills the screen.
@@ -1131,7 +1135,7 @@ impl Dock {
                     return Some(Act::Close(vec![Do::Close(id)])); // (the others stay in sight)
                 }
                 self.set_panel(Panel::None);
-                return Some(Act::Window(Do::Show(id)));
+                return Some(Act::Window(self.turned(id).unwrap_or(Do::Show(id))));
             }
             return self.choose(i);
         }
@@ -1156,7 +1160,7 @@ impl Dock {
     }
 
     fn show_or_start(&mut self, key: String) -> Option<Act> {
-        match self.state.click(&key) {
+        match self.click_on(&key) {
             Some(d) => Some(Act::Window(d)),
             None => self.start(key),
         }
@@ -1313,29 +1317,48 @@ impl Dock {
         Step { redraw, visible, wake: if moving { Some(now + FRAME) } else { [ends, look, joins, aims, flies].into_iter().flatten().min() } }
     }
 
-    /// A window of this program flies into its icon, or out of it: the Dock is there for that, and
-    /// a moment longer. None: it is over.
-    pub fn flies(&mut self, program: Option<&str>, now: Instant) {
+    /// All windows that fly now, the last to set out at the end. `here`: this one flies into its
+    /// icon on this Dock, or out of it: the Dock is there for that, and a moment longer.
+    pub fn flies(&mut self, all: &[(u64, Way)], here: Option<u64>, now: Instant) {
+        (self.flights, self.told) = (all.to_vec(), (!all.is_empty()).then_some(now));
+        let Some(id) = here else {
+            if self.flight.take().is_some() && self.pointer.is_none() {
+                (self.called, self.left) = (true, Some(now));
+            }
+            return;
+        };
+        // (one whose window or icon has gone meanwhile still flies there)
+        let program = self.state.windows.iter().find(|w| w.id == id).map(|w| w.program.clone());
         if let Some(k) = program.filter(|k| self.entries.iter().any(|e| e.has(k))) {
-            self.flight = Some((k.into(), now));
-        } else if self.flight.take().is_some() && self.pointer.is_none() {
-            (self.called, self.left) = (true, Some(now));
+            self.flight = Some(k);
         }
     }
 
     /// The icon that waits for a window grows a little. Returns until when at most.
     fn catch(&mut self, now: Instant) -> Option<Instant> {
-        let until = self.flight.as_ref()?.1 + FLIGHT;
+        let until = self.told? + FLIGHT;
         if now >= until {
-            self.flies(None, now);
+            self.flies(&[], None, now);
             return None;
         }
+        let key = self.flight.as_ref()?;
         // (not while icons are large somewhere else: they would jump)
-        if self.pointer.is_none() && self.grown.at < 0.02 {
-            let i = self.entries.iter().position(|e| self.flight.as_ref().is_some_and(|(k, _)| e.has(k)))?;
+        if let Some(i) = self.entries.iter().position(|e| e.has(key)).filter(|_| self.pointer.is_none() && self.grown.at < 0.02) {
             self.along = spots(&self.rooms(), None).0[i].x;
         }
         Some(until)
+    }
+
+    /// A window that is on its way turns around when it is clicked.
+    fn turned(&self, id: u64) -> Option<Do> {
+        let (_, way) = self.flights.iter().find(|(i, _)| *i == id)?;
+        Some(if *way == Way::Out { Do::Minimise(id) } else { Do::Show(id) })
+    }
+
+    /// What a click on a program does with its windows.
+    fn click_on(&self, key: &str) -> Option<Do> {
+        let flies = self.flights.iter().rev().find(|(id, _)| self.state.of(key).any(|w| w.id == *id));
+        flies.and_then(|(id, _)| self.turned(*id)).or_else(|| self.state.click(key))
     }
 
     /// What a click would do with a window, where the pointer is now.
@@ -1343,10 +1366,10 @@ impl Dock {
         let (x, y) = self.pointer.filter(|_| !self.files && !self.shifted && self.dragged.is_none())?;
         if let Some(i) = self.part_at(x, y) {
             let card = self.cards.get(i).filter(|_| matches!(self.panel, Panel::Preview(_)) && !self.on_cross(i, x, y))?;
-            return Some(Do::Show(card.id));
+            return self.turned(card.id).or(Some(Do::Show(card.id)));
         }
         let e = self.entries.get(self.icon_at(x, y)?).filter(|e| !e.is_fixed() && !e.is_group())?;
-        self.state.click(&e.program.key)
+        self.click_on(&e.program.key)
     }
 
     /// The same, once the pointer has been there for a moment: a click is likely.
@@ -1701,7 +1724,7 @@ mod tests {
             r.d.set_place(Edge::Bottom, 1.0, hide, (1280.0, 800.0), SCREEN);
             r.d.covered_at(SCREEN, SCREEN);
             assert!(!r.ms(600).visible);
-            r.d.flies(Some("b"), r.t);
+            r.d.flies(&[(2, Way::In)], Some(2), r.t);
             assert!(r.d.step(r.t).visible, "at once");
             r.ms(200);
             assert!(r.d.away.at < 0.1, "it is there before the window is");
@@ -1711,7 +1734,7 @@ mod tests {
             assert!((all[1].x - r.d.size().0 / 2.0).abs() < 0.5 && (all[0].size - all[2].size).abs() < 0.5, "and stays in its place");
             // (however long that takes)
             assert!(r.ms(1500).visible && !r.d.click_areas().is_empty());
-            r.d.flies(None, r.t);
+            r.d.flies(&[], None, r.t);
             let s = r.ms(300);
             assert!(s.visible && s.wake.is_some() && r.d.grown.at < 0.02, "a moment longer, and calm again");
             let s = r.ms(700);
@@ -1726,30 +1749,119 @@ mod tests {
         r.d.covered_at(SCREEN, SCREEN);
         r.d.set_full(true);
         r.ms(600);
-        r.d.flies(Some("b"), r.t);
+        r.d.flies(&[(2, Way::In)], Some(2), r.t);
         assert!(!r.ms(300).visible);
-        r.d.flies(None, r.t);
+        r.d.flies(&[], None, r.t);
         assert!(!r.ms(300).visible);
         r.d.set_full(false);
         r.ms(1000);
-        // a program without an icon here
-        r.d.flies(Some("nobody"), r.t);
-        assert!(!r.ms(300).visible);
-        r.d.flies(None, r.t);
-        assert!(!r.ms(300).visible);
+        // a window without an icon here, and one that flies to another Dock
+        for here in [Some(77), None] {
+            r.d.flies(&[(77, Way::In)], here, r.t);
+            assert!(!r.ms(300).visible);
+            r.d.flies(&[], None, r.t);
+            assert!(!r.ms(300).visible);
+        }
         // nobody says that it is over
-        r.d.flies(Some("a"), r.t);
+        r.d.flies(&[(1, Way::In)], Some(1), r.t);
         assert!(r.ms(2000).visible && !r.ms(3000).visible && r.ms(100).wake.is_none());
+        assert!(r.d.flights.is_empty(), "and a click is an ordinary one again");
+        // told again, as when it turns around, it has as long as at first
+        r.d.flies(&[(1, Way::In)], Some(1), r.t);
+        r.ms(2000);
+        r.d.flies(&[(1, Way::Out)], Some(1), r.t);
+        assert!(r.ms(2000).visible && !r.ms(2000).visible);
         // it is there anyway: then it stays, and with the pointer on it nothing changes
         r.d.covered_at(Area { x: 0, y: 700, ..SCREEN }, SCREEN);
         r.ms(600);
-        r.d.flies(Some("a"), r.t);
+        r.d.flies(&[(1, Way::In)], Some(1), r.t);
         r.point(0);
         let with = r.d.all().0;
-        r.d.flies(None, r.t);
+        r.d.flies(&[], None, r.t);
         assert_eq!(r.d.all().0, with);
         r.d.set_pointer(None, r.t);
         assert!((0..100).all(|_| r.ms(20).visible));
+    }
+
+    /// A program that hides beside the clock when it is put away takes its icon along: the Dock
+    /// stays all the same until the window is there. It went, and then came up once more.
+    #[test]
+    fn stays_when_the_icon_goes() {
+        let mut r = Run::new(three());
+        r.d.covered_at(SCREEN, SCREEN);
+        r.ms(600);
+        r.d.flies(&[(2, Way::In)], Some(2), r.t);
+        let mut seen = Vec::new();
+        for i in 0..250 {
+            match i {
+                8 => r.d.set(state(vec![win(1, "a", false), win(3, "c", true), win(4, "c", false)], Some(1))),
+                // (told again meanwhile)
+                60 => r.d.flies(&[(2, Way::In), (9, Way::In)], Some(2), r.t),
+                120 => r.d.flies(&[], None, r.t),
+                _ => {}
+            }
+            r.ms(10);
+            seen.push(r.d.away.at);
+        }
+        assert_eq!(keys(&r), ["c", "a"]);
+        assert!(seen[40..165].iter().all(|a| *a == 0.0), "it is there all the time, and a moment longer: {seen:?}");
+        assert!(seen[165..].windows(2).all(|p| p[1] >= p[0]) && seen[249] == 1.0, "then it goes, once");
+    }
+
+    /// A click on a window that is on its way turns it around: the system still says what it was.
+    #[test]
+    fn a_click_turns_a_window_around() {
+        let click = |r: &mut Run, at: (f32, f32)| {
+            r.d.set_pointer(Some(at), r.t);
+            r.ms(50);
+            r.d.press();
+            r.d.release()
+        };
+        // c has two windows, 3 is put away; b's only one is put away, too; a's is in front
+        let s = || state(vec![win(1, "a", false), win(2, "b", true), win(3, "c", true), win(4, "c", false)], Some(1));
+        let mut r = Run::new(s());
+        r.ms(300);
+        assert_eq!(keys(&r), ["c", "b", "a"]);
+        let icon = |r: &Run, i: f32| middle(r, i);
+        let (b, a) = (icon(&r, 1.0), icon(&r, 2.0));
+        assert_eq!(click(&mut r, b), window(Do::Show(2)));
+        r.d.flies(&[(2, Way::Out)], Some(2), r.t);
+        assert_eq!(click(&mut r, b), window(Do::Minimise(2)), "it counts as put away until it is there");
+        assert_eq!(r.d.expects(r.t).or(r.d.next()), Some(Do::Minimise(2)));
+        r.d.flies(&[(2, Way::In)], Some(2), r.t);
+        assert_eq!(click(&mut r, b), window(Do::Show(2)));
+        // it has just set out, and still counts as the one in front; also on a Dock of another screen
+        r.d.flies(&[(2, Way::In), (1, Way::In)], None, r.t);
+        assert_eq!(click(&mut r, a), window(Do::Show(1)));
+        // over: an ordinary click again
+        r.d.flies(&[], None, r.t);
+        assert_eq!([click(&mut r, b), click(&mut r, a)], [window(Do::Show(2)), window(Do::Minimise(1))]);
+        // of several windows the one that flies is meant, on the icon and among the pictures above it
+        r.d.flies(&[(3, Way::Out)], Some(3), r.t);
+        let c = icon(&r, 0.0);
+        assert_eq!(click(&mut r, c), window(Do::Minimise(3)));
+        let mut r = Run::new(s());
+        r.d.set_previews(true, 1280.0);
+        for (i, what) in [(0, Do::Minimise(3)), (1, Do::Show(4))] {
+            r.d.flies(&[(3, Way::Out)], Some(3), r.t);
+            r.point(1);
+            r.ms(500);
+            r.point(0);
+            r.ms(500);
+            assert_eq!(r.d.panel, Panel::Preview("c".into()));
+            let card = r.d.card(r.d.panel().unwrap(), i);
+            assert_eq!(click(&mut r, (card.x + 20.0, card.y + 60.0)), window(what));
+        }
+        // one that is in a group
+        let mut r = Run::new(s());
+        r.d.set_pins(&["group:b|x".to_string()], &[program("b"), program("x")]);
+        r.ms(600);
+        r.d.flies(&[(2, Way::Out)], Some(2), r.t);
+        let g = icon(&r, 0.0);
+        assert_eq!(click(&mut r, g), None);
+        r.ms(200);
+        let c = Dock::cell(r.d.panel().unwrap(), 0);
+        assert_eq!(click(&mut r, (c.x + c.w / 2.0, c.y + c.h / 2.0)), window(Do::Minimise(2)));
     }
 
     /// Sent back on the way, nothing jumps, and nothing turns around at once.

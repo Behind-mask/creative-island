@@ -39,6 +39,18 @@ pub enum Way {
     Out,
 }
 
+/// A window on its way, as the Dock is told of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flies {
+    pub id: u64,
+    pub way: Way,
+    /// The icon it flies into, or out of.
+    pub icon: Area,
+}
+
+/// Is told all that fly now whenever that changes, the last to set out at the end.
+pub type Tell = Box<dyn Fn(Vec<Flies>) + Send>;
+
 /// Where a window is on its way, from 0 (its place) to 1 (in the icon), and how fast it goes (ways
 /// in a second). It can be told to turn around at any time.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,6 +116,8 @@ pub struct Trip {
     moving: Moving,
     stage: Stage,
     since: Instant,
+    /// When it was last told where to go.
+    told: Instant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,7 +150,7 @@ impl Trip {
     pub fn begin(way: Way, gone: bool, time: Duration, now: Instant) -> Trip {
         let mut moving = Moving::begin(way);
         moving.step(way, time);
-        Trip { way, moving, stage: if way == Way::In && !gone { Stage::Leaves } else { Stage::Flies }, since: now }
+        Trip { way, moving, stage: if way == Way::In && !gone { Stage::Leaves } else { Stage::Flies }, since: now, told: now }
     }
 
     /// Where it is, from 0 (its place) to 1 (in the icon).
@@ -144,18 +158,29 @@ impl Trip {
         self.moving.at
     }
 
-    /// Someone wants it to go the other way. (The same way once more is nothing new: a second click
-    /// comes while the first one is still being done.) Returns what to tell the window.
-    pub fn turn(&mut self, way: Way, now: Instant) -> Option<Way> {
-        if way == self.way {
+    /// Someone wants it to go the other way. Not so soon after the last time (`twice`): that is
+    /// the second click of a double click, which means the same as one. Returns what to tell the
+    /// window.
+    pub fn turn(&mut self, way: Way, twice: Duration, now: Instant) -> Option<Way> {
+        if way == self.way || now < self.told + twice {
             return None;
         }
-        self.way = way;
+        (self.way, self.told) = (way, now);
         let back = matches!(self.stage, Stage::Comes | Stage::Paints);
         if back {
             (self.stage, self.since, self.moving) = (Stage::Leaves, now, Moving::begin(way));
         }
         back.then_some(way)
+    }
+
+    /// Whether the window has yet to be told to come back, if the trip ends here.
+    pub fn owes(&self) -> bool {
+        self.way == Way::Out && matches!(self.stage, Stage::Leaves | Stage::Flies)
+    }
+
+    /// Whether the window has done so when it was told to go.
+    pub fn gone(&self) -> bool {
+        self.stage != Stage::Leaves
     }
 
     /// The window was put away, by whomever.
@@ -642,6 +667,9 @@ mod tests {
         (Edge::Right, Rect::new(1840.0, 200.0, 72.0, 72.0)),
     ];
     const FRAME: Duration = Duration::from_micros(16_667);
+    /// So long after one click the next may be the second of a double click; in pictures, a little more.
+    const TWICE: Duration = Duration::from_millis(250);
+    const LATER: usize = 16;
 
     /// Something with a title, lines and colours, solid.
     fn picture(w: u32, h: u32) -> Pixmap {
@@ -991,7 +1019,7 @@ mod tests {
         }
 
         fn turn(&mut self, way: Way) {
-            if let Some(w) = self.trip.turn(way, self.t) {
+            if let Some(w) = self.trip.turn(way, TWICE, self.t) {
                 self.tell(w);
             }
         }
@@ -1054,17 +1082,69 @@ mod tests {
         }
     }
 
+    /// The Dock asks for the other way when a window on its way is clicked. The second click of a
+    /// double click must not send back what the first one brought, nor the other way round.
+    #[test]
+    fn a_double_click_is_one_click() {
+        let other = |way| if way == Way::In { Way::Out } else { Way::In };
+        for way in [Way::In, Way::Out] {
+            for ms in [1, 80, 150, 249] {
+                let mut f = Fake::new(way, false, SOON);
+                f.steps(ms / 17);
+                assert_eq!(f.trip.turn(other(way), TWICE, f.trip.told + Duration::from_millis(ms as u64)), None);
+                f.end();
+                assert_eq!((f.trip.way, f.log.clone()), (way, vec![way]), "{way:?}, {ms} ms later");
+            }
+            // turned around with a double click: once, not twice
+            let mut f = Fake::new(way, false, SOON);
+            f.steps(LATER);
+            f.turn(other(way));
+            assert_eq!(f.trip.way, other(way));
+            f.steps(8);
+            f.turn(way);
+            assert_eq!(f.trip.way, other(way), "the second click of it");
+            f.steps(LATER - 8);
+            f.turn(way);
+            assert_eq!(f.trip.way, way, "and one more, later");
+        }
+    }
+
+    /// The effect ends in the middle of it: who has to be told to come back.
+    #[test]
+    fn no_window_is_left_behind() {
+        // it was told to go, is wanted back, and has not even gone yet
+        let mut f = Fake::new(Way::In, false, None);
+        assert!(!f.trip.owes() && !f.trip.gone());
+        f.steps(LATER);
+        f.turn(Way::Out);
+        assert!(f.trip.owes() && !f.trip.gone() && !f.away);
+        // the same when that takes too long: it is called back, which it does after it has gone
+        f.end();
+        assert_eq!((f.last.over, f.log.clone()), (true, vec![Way::In, Way::Out]));
+        // on its way out it is minimised; once it was told, there is nothing left to do
+        let mut f = Fake::new(Way::Out, false, SOON);
+        while f.log.is_empty() {
+            assert!(f.trip.owes() && f.trip.gone());
+            f.step();
+        }
+        assert!(!f.trip.owes());
+        // one that goes stays away
+        let mut f = Fake::new(Way::In, false, SOON);
+        f.steps(20);
+        assert!(!f.trip.owes());
+    }
+
     #[test]
     fn a_click_on_the_way_turns_it_around() {
         // back out of the icon: it was away already
         let mut f = Fake::new(Way::In, false, SOON);
-        f.steps(12);
+        f.steps(LATER);
         f.turn(Way::Out);
         f.end();
         assert_eq!((f.log.clone(), f.away), (vec![Way::In, Way::Out], false));
         // and back in, before it had come: it is not told anything
         let mut f = Fake::new(Way::Out, false, SOON);
-        f.steps(12);
+        f.steps(LATER);
         f.turn(Way::In);
         f.end();
         assert_eq!((f.log.len(), f.away), (0, true));
@@ -1082,7 +1162,7 @@ mod tests {
         // many clicks
         let mut f = Fake::new(Way::In, false, SOON);
         for i in 0..12 {
-            f.steps(4);
+            f.steps(LATER);
             f.turn(if i % 2 == 0 { Way::Out } else { Way::In });
         }
         f.end();
