@@ -35,6 +35,8 @@ pub struct Settings {
     pub show_volume: bool,
     /// Show a level bar when the screen's brightness changes.
     pub show_brightness: bool,
+    /// Show Caps Lock, Num Lock and the keyboard's language when they change (Windows only).
+    pub show_keys: bool,
     /// Show the battery when the charger goes in or out, and when it runs low.
     pub show_battery: bool,
     /// Warn at this many percent, and again at half of it (0: never).
@@ -58,6 +60,8 @@ pub struct Settings {
     pub theme: String,
     /// Gap in points between the top of the screen and the pill. 0: it hangs from the edge.
     pub top_gap: f32,
+    /// How large the pill and its pages are, in percent.
+    pub notch_size: f64,
     /// Show the open programs at the bottom of the screen.
     pub dock: bool,
     /// Windows pour into their icon when they are put away (Windows only).
@@ -84,6 +88,14 @@ pub struct Settings {
     pub dock_pins: Vec<String>,
     /// ... with a folder of those that run without a window (Windows).
     pub dock_background: bool,
+    /// Show the widgets on the desktop. (Which there are, and where, is in the data folder.)
+    pub widgets: bool,
+    /// They look like glass, with the wallpaper behind them.
+    pub widgets_glass: bool,
+    /// Stage Manager: one program at a time has the main screen.
+    pub stage: bool,
+    /// How the words of a song look in Standby: "kinetic", "poster" or "stacked".
+    pub standby_lyrics: String,
     /// Hide the pill while a program is full screen.
     pub hide_in_fullscreen: bool,
     /// Play a sound when the timer ends.
@@ -97,6 +109,8 @@ pub struct Settings {
     /// Where the arrows to the pages before and after are: at the "sides", at the "bottom" beside
     /// the dots, or "hidden" (the wheel, a swipe and the dots still turn the pages).
     pub page_arrows: String,
+    /// A dot for each page below it.
+    pub page_dots: bool,
     /// Open on the page used last instead of the one that fits what is going on.
     pub open_last_page: bool,
     pub last_page: String,
@@ -184,6 +198,7 @@ impl Default for Settings {
             control_win_a: true,
             show_volume: true,
             show_brightness: true,
+            show_keys: true,
             show_battery: true,
             battery_low: 20,
             show_notifications: true,
@@ -195,6 +210,7 @@ impl Default for Settings {
             glances: true,
             theme: "dark".into(),
             top_gap: 0.0,
+            notch_size: 100.0,
             dock: false,
             dock_genie: false,
             dock_glass: true,
@@ -207,12 +223,17 @@ impl Default for Settings {
             dock_previews: true,
             dock_pins: Vec::new(),
             dock_background: false,
+            widgets: false,
+            widgets_glass: true,
+            stage: false,
+            standby_lyrics: "kinetic".into(),
             hide_in_fullscreen: true,
             timer_sound: true,
             open_on: "hover".into(),
             page_order: Vec::new(),
             hidden_pages: Vec::new(),
             page_arrows: "sides".into(),
+            page_dots: true,
             open_last_page: false,
             last_page: String::new(),
             shortcuts: crate::hotkeys::defaults(),

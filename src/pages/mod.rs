@@ -17,12 +17,12 @@ mod prayer;
 mod quicklog;
 mod reminder;
 pub mod shelf;
-mod tasks;
+pub mod tasks;
 pub mod transfer;
 #[cfg(test)]
 mod typing;
 mod water;
-mod weather;
+pub mod weather;
 
 #[cfg(test)]
 pub use typing::Typing;
@@ -218,6 +218,8 @@ pub enum Action {
     Shelf(shelf::Do),
     Transfer(transfer::Do),
     Finance(finance::Do),
+    /// On a widget: for its window.
+    Widget(crate::widgets::Do),
     /// To the page before, or close the notch.
     Back,
     // on a reminder in the pill
@@ -324,6 +326,8 @@ pub struct Cx {
     pub dropping: bool,
     /// A page waits for what someone says.
     pub listening: bool,
+    /// The programs in the Dock, for the widget with shortcuts.
+    pub pins: Vec<crate::shell::Program>,
     /// The Control Center's tiles.
     pub tiles: Vec<control::Placed>,
     /// Where a button is held down on the page (its own measures).
@@ -340,7 +344,7 @@ impl Cx {
             now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
             remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
-            transfer: None, dropping: false, listening: false, tiles: control::tiles(&[]), press: None, full: false, side: 44.0,
+            transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0,
         }
     }
 
@@ -390,9 +394,14 @@ impl Cx {
             _ => None,
         };
         if let Some(p) = city.cloned() {
-            if self.weather.due(&p, self.time) {
-                self.asks.push(Ask::Weather(p));
-            }
+            self.ask_weather(p);
+        }
+    }
+
+    /// ... if it is too old.
+    pub fn ask_weather(&mut self, p: crate::place::Place) {
+        if self.weather.due(&p, self.time) {
+            self.asks.push(Ask::Weather(p));
         }
     }
 
@@ -403,9 +412,12 @@ impl Cx {
 
     /// Prayer times are needed also for the reminders, whatever page is open.
     pub fn refresh_prayer(&mut self) {
-        if !self.pages.contains(&PageId::Prayer) {
-            return;
+        if self.pages.contains(&PageId::Prayer) {
+            self.ask_prayer();
         }
+    }
+
+    pub fn ask_prayer(&mut self) {
         if let Some(q) = self.places.home().and_then(|p| self.prayer.due(p, self.time)) {
             self.asks.push(Ask::Prayer(q));
         }

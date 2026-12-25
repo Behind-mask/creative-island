@@ -84,6 +84,13 @@ fn completes_the_language_name() {
     }
 }
 
+#[test]
+fn widgets_are_below() {
+    assert_eq!(states(Kind::Overlay)[0], "_NET_WM_STATE_ABOVE");
+    assert_eq!(states(Kind::Desktop)[0], "_NET_WM_STATE_BELOW");
+    assert_eq!(states(Kind::Overlay)[1..], states(Kind::Desktop)[1..]);
+}
+
 pub fn event_loop_options<T>(b: &mut EventLoopBuilder<T>) {
     // On Wayland, windows can't keep themselves on top or know where the pointer is:
     // use XWayland when it is there.
@@ -96,9 +103,11 @@ pub fn window_attributes(a: WindowAttributes, kind: Kind) -> WindowAttributes {
     if kind == Kind::Ordinary {
         return a.with_name("creative-island", "creative-island");
     }
+    // (a notification stays above other windows, whatever else it asks for)
+    let what = if kind == Kind::Desktop { WindowType::Utility } else { WindowType::Notification };
     a.with_transparent(true)
         .with_resizable(true) // by us: there is no frame to do it with
-        .with_x11_window_type(vec![WindowType::Notification])
+        .with_x11_window_type(vec![what])
         .with_name("creative-island", "creative-island")
 }
 
@@ -115,14 +124,19 @@ pub fn show(window: &Window, on: bool) {
     window.set_visible(on);
 }
 
-/// Before the window first shows: above others, on all desktops, not in task bars.
+/// What the window manager is told about a window without a frame.
+fn states(kind: Kind) -> [&'static str; 4] {
+    let level = if kind == Kind::Desktop { "_NET_WM_STATE_BELOW" } else { "_NET_WM_STATE_ABOVE" };
+    [level, "_NET_WM_STATE_STICKY", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER"]
+}
+
+/// Before the window first shows: above others (a widget: below them), on all desktops, not in task bars.
 pub fn prepare_window(window: &Window, kind: Kind) {
     if kind == Kind::Ordinary {
         return;
     }
     let (Some(x), Some(id)) = (x(), xid(window)) else { return };
-    let names = ["_NET_WM_STATE_ABOVE", "_NET_WM_STATE_STICKY", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_SKIP_PAGER"];
-    let states: Vec<u32> = names.iter().filter_map(|n| atom(n)).collect();
+    let states: Vec<u32> = states(kind).iter().filter_map(|n| atom(n)).collect();
     if let Some(state) = atom("_NET_WM_STATE") {
         let _ = x.conn.change_property32(PropMode::REPLACE, id, state, AtomEnum::ATOM, &states);
     }
@@ -221,7 +235,7 @@ pub fn reserved_top() -> Option<i32> {
 /// The parts of the window (pixels: x, y, width, height) that take clicks and touches; the rest
 /// lets them through. The X server keeps to it by itself, so a finger, which gives no sign before
 /// it lands, gets there too.
-pub fn set_click_areas(window: &Window, areas: &[(i32, i32, u32, u32)], _pointer_beside: bool) {
+pub fn set_click_areas(window: &Window, _kind: Kind, areas: &[(i32, i32, u32, u32)], _pointer_beside: bool) {
     let (Some(c), Some(id)) = (self::x(), xid(window)) else {
         let _ = window.set_cursor_hittest(!areas.is_empty());
         return;
@@ -242,6 +256,25 @@ pub fn cursor_position(_scale: f64) -> Option<(f64, f64)> {
     let r = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
     Some((r.root_x as f64, r.root_y as f64))
 }
+
+/// Whether a button of the mouse is held down.
+pub fn button_held() -> bool {
+    use x11rb::protocol::xproto::KeyButMask;
+    let held = || {
+        let x = x()?;
+        let r = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
+        Some(r.mask.contains(KeyButMask::BUTTON1))
+    };
+    held().unwrap_or(true)
+}
+
+/// A name for a screen that it still has after the next start: that of its connector.
+pub fn screen_name(m: &winit::monitor::MonitorHandle) -> String {
+    m.name().unwrap_or_default()
+}
+
+/// The window manager keeps widgets where they belong.
+pub fn keep_on_desktop(_: &[&Window]) {}
 
 /// Who had the keyboard before us.
 static BEFORE: Mutex<Option<XWindow>> = Mutex::new(None);

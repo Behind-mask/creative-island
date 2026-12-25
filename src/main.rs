@@ -5,9 +5,11 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window on Windows
 
+mod accessories;
 mod app;
 mod apps;
 mod ask;
+mod audio_meter;
 mod battery;
 mod brightness;
 mod calendar;
@@ -52,17 +54,21 @@ mod shelf;
 mod shell;
 mod sound;
 mod speech;
+mod stage;
+mod standby;
 mod store;
 mod surface;
 mod sys;
 mod sysinfo;
 mod tasks;
+mod teleprompter;
 mod timer;
 mod transfer;
 mod tray;
 mod ui;
 mod volume;
 mod weather;
+mod widgets;
 
 use winit::event_loop::EventLoop;
 
@@ -76,6 +82,9 @@ fn main() {
     #[cfg(windows)]
     if let [platform::guard::ARGUMENT, pid] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         return platform::guard::run(pid.parse().unwrap_or(0));
+    }
+    if let [stage::Guard::ARGUMENT] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        return stage::Guard::run();
     }
     let cmd = match ipc::parse(&args) {
         Ok(c) => c,
@@ -107,6 +116,8 @@ fn main() {
         ipc::serve(l, tx.clone());
     }
     let mut app = app::App::new(tx, cmd);
+    // (windows that wait beside the screen since a crash)
+    stage::restore();
     // (still hidden when neither this app nor its guard could bring it back)
     platform::guard::give_everything_back();
     #[cfg(windows)]

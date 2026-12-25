@@ -46,8 +46,11 @@ impl Run {
     }
 
     pub(super) fn draw(&mut self) -> Pixmap {
-        let mut pm = Pixmap::new(self.i.win.0 as u32, self.i.win.1 as u32).unwrap();
-        self.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut self.text), true);
+        // (letters are not quite as wide at each size: NOTCH_SCALE=0.8 cargo test every_language_fits)
+        static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+        let s = *SCALE.get_or_init(|| std::env::var("NOTCH_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0));
+        let mut pm = Pixmap::new((self.i.win.0 * s) as u32, (self.i.win.1 * s) as u32).unwrap();
+        self.i.draw(&mut Painter::new(pm.as_mut(), s, &mut self.text), true);
         pm
     }
 
@@ -730,6 +733,107 @@ fn a_tile_plays_when_it_is_switched() {
     }
     assert!(parts > 25 && whole < 6, "{parts} {whole}");
     assert_eq!(r.i.current().frame_every(&r.i.cx), None);
+}
+
+/// Caps Lock, Num Lock and the language: a short notice, not over a page someone types in.
+#[test]
+fn tells_of_the_keyboard() {
+    use crate::model::Keyboard;
+    for l in crate::i18n::Lang::ALL {
+        crate::i18n::choose(l.code());
+        let mut r = Run::new(Island::new());
+        for k in [Keyboard::Caps(true), Keyboard::Caps(false), Keyboard::Num(true), Keyboard::Num(false), Keyboard::Language("English (United Kingdom)".into())] {
+            r.i.keyboard(k.clone());
+            r.i.hud.as_mut().unwrap().until = r.t + HUD;
+            r.ms(400);
+            assert_eq!(r.i.mode, Some(Mode::Hud), "{k:?}");
+            assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+        }
+        r.i.hud.as_mut().unwrap().until = r.t;
+        r.ms(800);
+        assert_eq!(r.i.mode, Some(Mode::Idle));
+        r.open();
+        r.i.keyboard(Keyboard::Caps(true));
+        r.ms(200);
+        assert_eq!(r.i.mode, Some(Mode::Open));
+    }
+    crate::i18n::choose("en");
+}
+
+/// A mouse that runs low is told once; the Bluetooth tile says how full the one connected is.
+#[test]
+fn tells_how_full_a_mouse_is() {
+    use crate::{accessories::Charge, control::bluetooth::Kind};
+    let mut r = Run::new(Island::new());
+    let c = |percent| Charge { id: "1".into(), name: "Travel Mouse".into(), kind: Kind::Mouse, percent };
+    r.i.runs_low(c(14));
+    r.i.hud.as_mut().unwrap().until = r.t + HUD;
+    r.ms(400);
+    assert_eq!(r.i.mode, Some(Mode::Hud));
+    r.i.hud = None;
+    r.ms(800);
+    control_open(&mut r);
+    r.i.cx.control.state.devices = vec!["Travel Mouse".into()];
+    let sub = |r: &Run| pages::control::sub_of(&r.i.cx, crate::control::radio::Kind::Bluetooth);
+    assert_eq!(sub(&r), "Travel Mouse");
+    r.i.charges(vec![c(81)]);
+    assert!(sub(&r).contains("Travel Mouse") && sub(&r).contains("81"), "{}", sub(&r));
+    r.i.cx.control.state.devices = vec!["Studio Buds".into(), "Travel Mouse".into(), "Keyboard".into()];
+    r.i.charges(vec![c(81), Charge { id: "2".into(), name: "Studio Buds".into(), kind: Kind::Mouse, percent: 34 }]);
+    assert!(sub(&r).contains("Studio Buds") && sub(&r).contains("34") && sub(&r).contains("+2"), "the emptiest: {}", sub(&r));
+    r.i.charges(vec![Charge { id: "3".into(), name: "Away".into(), kind: Kind::Mouse, percent: 3 }]);
+    assert_eq!(sub(&r), "Studio Buds +2", "one that is not connected does not count");
+    assert!(!r.i.can_warn(), "not over a page someone opened");
+    r.i.pinned = true;
+    assert!(r.i.can_warn(), "that one stays open");
+}
+
+/// Never two gears: what Windows has besides is a line at the end of the list.
+#[test]
+fn no_page_has_two_gears() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    sound(&mut r);
+    for (open, panel) in [("Wi-Fi: show all", crate::sys::Panel::Wifi), ("Bluetooth: show all", crate::sys::Panel::Bluetooth), ("Sound: show all", crate::sys::Panel::Sound)] {
+        r.press(open);
+        r.ms(500);
+        networks(&mut r);
+        devices(&mut r);
+        assert_eq!(labels(&r).iter().filter(|l| l.starts_with("Settings")).count(), 1, "{open}");
+        if cfg!(windows) {
+            r.point(0.0, 200.0);
+            r.i.roll(50.0, r.t);
+            r.ms(50);
+            assert_eq!(r.press("More in Windows settings"), Some(Outcome::Panel(panel)));
+            r.ms(900);
+            r.i.set_pointer(None, r.t);
+            r.ms(300);
+            r.open();
+            r.i.go(PageId::Control);
+            r.ms(500);
+        } else {
+            r.press("Back");
+            r.ms(500);
+        }
+    }
+}
+
+/// Without dots there is no empty strip for them, and the arrows still work.
+#[test]
+fn pages_without_dots() {
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    let high = r.i.pill_rect().3;
+    r.i.dots = false;
+    for arrows in [Arrows::Sides, Arrows::Hidden, Arrows::Bottom] {
+        r.i.arrows = arrows;
+        r.i.touch();
+        r.ms(700);
+        assert!(!r.i.hits.iter().any(|h| h.rect.h == 5.0), "{arrows:?}");
+        assert_eq!(labels(&r).contains(&"Next page".into()), arrows != Arrows::Hidden);
+        let h = r.i.pill_rect().3;
+        assert!(if arrows == Arrows::Bottom { h > high } else { h < high }, "{arrows:?} {h} {high}");
+    }
 }
 
 /// The gear beside the search, on each page: it leads to what belongs to the page.
@@ -3318,10 +3422,10 @@ fn a_task_for_a_day_of_the_calendar() {
     r.open();
     r.i.go(PageId::Calendar);
     r.ms(400);
-    assert_eq!(r.i.wants_month(), crate::days::from_key("2026-09-01"));
+    assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-09-01"));
     r.press("Next month");
     r.ms(50);
-    assert_eq!(r.i.wants_month(), crate::days::from_key("2026-10-01"));
+    assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-10-01"));
     r.press("2026-10-14");
     r.ms(50);
     r.press("Task");
@@ -3333,7 +3437,7 @@ fn a_task_for_a_day_of_the_calendar() {
     assert_eq!((crate::days::key(crate::days::date(due)), crate::days::minute(due)), ("2026-10-14".into(), 540));
     r.i.go(PageId::Calendar);
     r.ms(400);
-    assert_eq!(r.i.wants_month(), crate::days::from_key("2026-09-01"), "today again");
+    assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-09-01"), "today again");
     r.i.arrange_pages(&[], &["tasks".into()], "");
     r.ms(50);
     assert!(r.i.hits.iter().all(|h| h.label != "Task"), "no place to write it");

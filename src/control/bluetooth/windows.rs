@@ -108,6 +108,20 @@ pub fn connected() -> Vec<String> {
     merge(find().unwrap_or_default()).into_iter().filter(|d| d.connected).map(|d| d.name).collect()
 }
 
+/// What is connected and tells how full it is.
+pub fn charges() -> Vec<Device> {
+    let batteries = batteries();
+    if batteries.is_empty() {
+        return Vec::new();
+    }
+    let find = || -> windows::core::Result<Vec<Entry>> {
+        let all = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
+            &filter(false), &names(&[ADDRESS, CONNECTED, BODY, MAJOR, MINOR, APPEARANCE]), DeviceInformationKind::AssociationEndpoint)?.join()?;
+        Ok(all.into_iter().filter_map(|d| entry(&d, &[], &batteries)).collect())
+    };
+    merge(find().unwrap_or_default())
+}
+
 /// The charge of each body that tells it.
 fn batteries() -> HashMap<String, u8> {
     const CONTAINER: &str = "System.Devices.ContainerId";

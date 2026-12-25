@@ -269,6 +269,45 @@ address in the code works. The connection is not encrypted, so don't use it in a
 Everything stays in a file on your computer, and **CSV** saves the list for a spreadsheet. The currency
 follows your language unless you choose one. On Windows you can also speak an entry.
 
+### Widgets
+
+Turn on **Widgets** in the tray menu, or add one in the Settings under **Widgets**. They lie on the desktop, below
+all windows. There are fifteen kinds: clock, date, month, agenda, world clock, weather, water, prayer times, music,
+tasks, notes, photo, shortcuts, battery and system.
+
+- **Drag** a widget to move it, also to another screen. It snaps to the screen's edges and to other widgets, with
+  the same gap everywhere. Two never lie on each other: let go on another one, it goes to the nearest free place.
+- **Drag its right lower corner** to change its size.
+- **Right-click** it for its sizes, to add another one, or to remove it. (With a finger: hold it still.)
+- Each keeps its distance from the nearest corner of its screen, also with another resolution or scale. When its
+  screen is gone, it waits for it; the Settings can bring it to the main screen.
+- **Notes**: click the note and type; Esc or a click elsewhere ends that. **Photo**: click it to choose a picture.
+  **Shortcuts** shows the programs you pinned to the Dock.
+- Your wallpaper shines through them, blurred. **Glass** in the Settings turns that off.
+
+### Standby
+
+**Standby** in the tray menu (or `--standby`, or a shortcut of your own) fills the screen with the time, the weather,
+the next prayer and the music. Any key, click or movement ends it. When there are lyrics (see above), they show in one
+of three styles, chosen in the Settings under **Stage and Standby**: word by word, as a poster, or as lines. Standby
+does not keep the screen awake and has nothing to do with the screen lock.
+
+### Teleprompter
+
+**Teleprompter** in the tray menu opens a small window below the camera. Write or paste your text, then press play:
+it scrolls by between the two marks. Space pauses; Up and Down change the speed, + and - the size; Left, Right and the
+wheel go back and forth; Esc closes it. Drag it anywhere. It keeps the text, on your computer only. Others see it when
+you share or record the whole screen.
+
+### Stage Manager
+
+With **Stage Manager** on, one program at a time has the main screen. The others wait in stacks at the left (at the
+right when the Dock is at the left), with live pictures. Click a stack to swap; the Dock, the task bar and Alt+Tab work
+as well. Other screens and minimised windows are left alone.
+
+Windows that wait are moved beside the screen. Each one's place is written down before that, and all go back when you
+turn it off, when you quit, and also after a crash: a second, sleeping `creative-island` sees to that.
+
 ### Settings
 
 **Settings…** opens a window with everything the app can be told: language, theme, how the pill
@@ -299,6 +338,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "lyrics_backup": true,
   "show_volume": true,
   "show_brightness": true,
+  "show_keys": true,
   "show_battery": true,
   "battery_low": 20,
   "show_notifications": true,
@@ -313,6 +353,11 @@ The window keeps the settings in a small text file, which you can also edit by h
   "glances": true,
   "theme": "dark",
   "top_gap": 0.0,
+  "notch_size": 100,
+  "widgets": false,
+  "widgets_glass": true,
+  "stage": false,
+  "standby_lyrics": "kinetic",
   "hide_in_fullscreen": true,
   "timer_sound": true,
   "pomodoro_focus": 25,
@@ -334,16 +379,19 @@ The window keeps the settings in a small text file, which you can also edit by h
   "page_order": ["home", "music", "focus", "water", "shelf", "tasks", "calendar", "prayer", "finance", "reminder", "weather"],
   "hidden_pages": [],
   "page_arrows": "sides",
+  "page_dots": true,
   "open_last_page": false,
   "ask_provider": "gemini",
   "ask_models": {},
   "clipboard_history": false,
   "currency": "auto",
-  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P" }
+  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "" }
 }
 ```
 
 `language` is `system`, or one of `en`, `id`, `ms`, `ar`, `ru`, `es` and `pt`.
+
+`standby_lyrics` is `kinetic`, `poster` or `stacked`.
 
 `top_gap` is the space in points between the top of the screen and the pill. With 0 it hangs
 from the edge, flat at the top; with more it floats as a round pill.
@@ -367,7 +415,8 @@ ten in the evening). `prayer_before` reminds so many minutes early as well (0: n
 
 `open_on` is `hover` (rest the pointer on the pill, or click it) or `click`. `page_order` and
 `hidden_pages` arrange the pages of the opened notch; `page_arrows` puts the arrows to the other pages
-at the `"sides"`, at the `"bottom"` beside the dots, or leaves them out (`"hidden"`); with `open_last_page` it opens on the
+at the `"sides"`, at the `"bottom"` beside the dots, or leaves them out (`"hidden"`); `page_dots` is the row of dots; `show_keys` tells of Caps Lock,
+Num Lock and another keyboard language (Windows); with `open_last_page` it opens on the
 page you used last.
 
 `shortcuts` work in any program: `toggle_pin` keeps the notch open until you press it again,
@@ -375,7 +424,8 @@ page you used last.
 Super, or an F key.
 
 `battery_low` is the percentage for the low-battery warning, which comes
-once more at half of it (0 turns it off). The `pomodoro_` settings are in minutes, and
+once more at half of it (0 turns it off). It also holds for a connected Bluetooth mouse, keyboard
+or headset, if the device tells how full it is. The `pomodoro_` settings are in minutes, and
 `pomodoro_rounds` is how many focus rounds come before the long break.
 
 What you write on the pages (tasks, water, the note, your cities, imported calendars, money, the list of the shelf) is kept in
@@ -393,7 +443,8 @@ Also `--pause-timer` (again to go on), `--cancel-timer`, `--pomodoro`, `--skip` 
 Pomodoro step), `--level volume 40` (or `brightness`), `--announce "Title" "Text"`
 (add `--icon wifi` and `--color "#30d158"` for a different icon and colour: `battery`,
 `battery-charging`, `bluetooth`, `wifi`, `wifi-off`, `calendar`, `alarm`, `music`),
-`--pin` (keep the notch open, or no longer), `--ask`, `--capture`, `--settings`, `--quit` and `--help`.
+`--pin` (keep the notch open, or no longer), `--ask`, `--capture`, `--standby`, `--teleprompter`,
+`--stage` (Stage Manager on or off), `--settings`, `--quit` and `--help`.
 
 Other programs can skip starting a copy: they connect to `127.0.0.1:48651`, send one line of
 tab-separated fields (for example `announce`, title, text, icon, colour) and get the line
@@ -459,6 +510,9 @@ src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)
 src/tray.rs       the tray menu (tray-icon)
 src/shell/        the windows of other programs: Win32 / EWMH
 src/dock/         the Dock: where its icons are, how it moves and looks (no system code)
+src/widgets/      widgets on the desktop: what is on them, where they are (no system code)
+src/standby.rs, src/teleprompter.rs, src/stage.rs
+                  what they show and do (no system code); their windows are in src/app/
 src/ipc.rs        one copy at a time, commands from the command line (local port 48651)
 ```
 
@@ -479,6 +533,10 @@ src/ipc.rs        one copy at a time, commands from the command line (local port
 - **Bluetooth**: Windows lets programs connect and disconnect audio devices only. A mouse, a keyboard
   or a phone connects by itself when you use it, and the list says so. Devices are removed in the
   system's settings.
+- **Widgets** and **Stage Manager** on Linux need X11, as the Dock does.
+- **Stage Manager** on Linux shows live pictures only with a compositor (most desktops have one). On Xfce a narrow strip
+  of bare desktop beside the stacks belongs to the windows that wait: a click there brings one of them. On Windows,
+  windows of programs that run as administrator can't be moved, and stay where they are.
 - On **Linux** the lists need NetworkManager and BlueZ; without them there are only the switches.
 - **Speaking** instead of typing works on Windows only; Linux has no such service.
 - **Dragging out of the shelf** on Linux works to programs that take XDND drags, as file managers do.

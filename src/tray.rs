@@ -18,14 +18,19 @@ pub enum Item {
     Pomodoro,
     Pin,
     Dock,
+    Widgets,
+    Stage,
+    Standby,
+    Teleprompter,
     Quit,
 }
 
 impl Item {
     /// From the top; a line goes before those with `true`.
-    const ALL: [(Item, bool); 10] = [
+    const ALL: [(Item, bool); 14] = [
         (Item::Open, false), (Item::Previous, true), (Item::Play, false), (Item::Next, false), (Item::Settings, true), (Item::Finance, false),
-        (Item::Pomodoro, false), (Item::Pin, false), (Item::Dock, false), (Item::Quit, true),
+        (Item::Pomodoro, false), (Item::Pin, false), (Item::Dock, false), (Item::Widgets, false), (Item::Stage, false),
+        (Item::Standby, false), (Item::Teleprompter, false), (Item::Quit, true),
     ];
 
     fn key(self) -> &'static str {
@@ -39,6 +44,10 @@ impl Item {
             Item::Pomodoro => "pomodoro",
             Item::Pin => "pin",
             Item::Dock => "dock",
+            Item::Widgets => "widgets",
+            Item::Stage => "stage",
+            Item::Standby => "standby",
+            Item::Teleprompter => "teleprompter",
             Item::Quit => "quit",
         }
     }
@@ -60,6 +69,10 @@ impl Item {
             Item::Pomodoro => "pomodoro",
             Item::Pin => "pin",
             Item::Dock => "dock",
+            Item::Widgets => "widgets",
+            Item::Stage => "stage",
+            Item::Standby => "standby",
+            Item::Teleprompter => "teleprompter",
             Item::Quit => "tray.quit",
         })
     }
@@ -81,6 +94,9 @@ impl Item {
             Item::Pomodoro => Some(now.pomodoro),
             Item::Pin => Some(now.pinned),
             Item::Dock => Some(now.dock),
+            Item::Widgets => Some(now.widgets),
+            Item::Stage => Some(now.stage),
+            Item::Teleprompter => Some(now.teleprompter),
             _ => None,
         }
     }
@@ -97,6 +113,10 @@ pub struct Now {
     pub pomodoro: bool,
     pub pinned: bool,
     pub dock: bool,
+    pub widgets: bool,
+    pub stage: bool,
+    /// It is open.
+    pub teleprompter: bool,
 }
 
 impl Now {

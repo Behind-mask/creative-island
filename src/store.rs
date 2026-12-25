@@ -164,6 +164,11 @@ impl<T: Serialize> Store<T> {
         r
     }
 
+    /// Change something that is not written: it alone is no reason to touch the file.
+    pub fn note(&mut self, f: impl FnOnce(&mut T)) {
+        f(&mut self.data);
+    }
+
     /// Write a change that is due. Returns when to call again, if there is still one.
     pub fn flush(&mut self, now: Instant) -> Result<Option<Instant>, String> {
         match self.due {

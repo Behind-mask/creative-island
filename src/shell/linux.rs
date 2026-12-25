@@ -8,7 +8,7 @@ use std::time::Duration;
 use tiny_skia::{ColorU8, Pixmap};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, EventMask, Window,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, EventMask, PropMode, Window,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -33,10 +33,11 @@ struct X {
     names: HashMap<&'static str, u32>,
 }
 
-const NAMES: [&str; 15] = [
+const NAMES: [&str; 20] = [
     "_NET_CLIENT_LIST_STACKING", "_NET_ACTIVE_WINDOW", "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_WINDOW_TYPE",
     "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG", "_NET_WM_ICON", "WM_CHANGE_STATE", "_NET_WM_DESKTOP", "_NET_CURRENT_DESKTOP",
-    "_NET_FRAME_EXTENTS", "_NET_CLOSE_WINDOW", "_NET_WM_NAME",
+    "_NET_FRAME_EXTENTS", "_NET_CLOSE_WINDOW", "_NET_WM_NAME", "_NET_MOVERESIZE_WINDOW",
+    "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_FULLSCREEN", "_NET_WM_WINDOW_OPACITY",
 ];
 
 impl X {
@@ -127,7 +128,7 @@ impl X {
                 let _ = self.conn.change_window_attributes(w, &ChangeWindowAttributesAux::new().event_mask(on));
                 known.heard.push(w);
             }
-            windows.push(Win { id: w as u64, program: class, minimised: state.contains(&self.names["_NET_WM_STATE_HIDDEN"]), area: self.area(w).unwrap_or_default() });
+            windows.push(Win { id: w as u64, program: class, minimised: state.contains(&self.names["_NET_WM_STATE_HIDDEN"]), full: self.is_full(&state), area: self.area(w).unwrap_or_default() });
         }
         known.heard.retain(|h| windows.iter().any(|w| w.id == *h as u64));
         known.order = in_order(&known.order, &windows);
@@ -137,6 +138,40 @@ impl X {
             front: front.filter(|f| windows.iter().any(|w| w.id == *f)),
             windows,
         }
+    }
+
+    /// Maximised, and not hidden behind its own full screen.
+    fn is_full(&self, state: &[u32]) -> bool {
+        !state.contains(&self.names["_NET_WM_STATE_FULLSCREEN"]) && ["_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ"].iter().all(|n| state.contains(&self.names[n]))
+    }
+
+    fn set_full(&self, w: Window, on: bool) {
+        self.ask(w, "_NET_WM_STATE", [on as u32, self.names["_NET_WM_STATE_MAXIMIZED_VERT"], self.names["_NET_WM_STATE_MAXIMIZED_HORZ"], 2, 0]);
+        // (it takes the window manager a moment, and what follows must not overtake it)
+        for _ in 0..30 {
+            if self.is_full(&self.numbers(w, "_NET_WM_STATE", 32)) == on {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Not to be seen, or as ever.
+    fn hide(&self, w: Window, on: bool) {
+        let name = self.names["_NET_WM_WINDOW_OPACITY"];
+        let _ = if on { self.conn.change_property32(PropMode::REPLACE, w, name, AtomEnum::CARDINAL, &[0]).map(|_| ()) } else { self.conn.delete_property(w, name).map(|_| ()) };
+        let _ = self.conn.sync(); // (as below: else it may be lost)
+    }
+
+    /// With its frame; `size`: that, too.
+    fn put(&self, w: Window, to: Area, size: bool) {
+        const NORTH_WEST: u32 = 1;
+        let f = self.numbers(w, "_NET_FRAME_EXTENTS", 4);
+        let edge = |i: usize| f.get(i).map_or(0, |v| *v as i32);
+        // (which of the numbers count, and that a task bar or pager asks)
+        let flags = NORTH_WEST | 0x300 | if size { 0xc00 } else { 0 } | 2 << 12;
+        let (wide, high) = ((to.w - edge(0) - edge(1)).max(1), (to.h - edge(2) - edge(3)).max(1));
+        self.ask(w, "_NET_MOVERESIZE_WINDOW", [flags, to.x as u32, to.y as u32, wide as u32, high as u32]);
     }
 
     /// Ask the window manager for something.
@@ -218,6 +253,31 @@ pub fn title(id: u64) -> String {
         Some(String::from_utf8_lossy(&new.or_else(|| of(AtomEnum::WM_NAME.into()))?).into_owned())
     };
     text().unwrap_or_default()
+}
+
+pub fn whose(id: u64) -> Option<String> {
+    X::new()?.class(id as Window)
+}
+
+pub fn put_out(id: u64, to: Area, full: bool) -> Option<Area> {
+    let (x, w) = (X::new()?, id as Window);
+    let mut small = None;
+    if full {
+        x.set_full(w, false);
+        small = x.area(w);
+    }
+    x.put(w, to, false);
+    x.hide(w, true);
+    small
+}
+
+pub fn put_in(id: u64, to: Area, full: bool, small: Option<Area>) {
+    let (Some(x), w) = (X::new(), id as Window) else { return };
+    x.hide(w, false);
+    x.put(w, small.filter(|_| full).unwrap_or(to), true);
+    if full {
+        x.set_full(w, true);
+    }
 }
 
 pub fn act(d: Do) {

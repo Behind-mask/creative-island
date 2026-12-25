@@ -4,6 +4,7 @@
 //!
 //! Each module has the same functions: `event_loop_options`, `window_attributes`,
 //! `show`, `prepare_window`, `set_click_areas`, `set_geometry`, `reserved_top`, `cursor_position`,
+//! `button_held`, `screen_name`, `keep_on_desktop` (the widgets stay above the wallpaper and below all else),
 //! `fullscreen_app`, `urgent`, `watch_theme`, `give_memory_back`, `take_keyboard`, `has_keyboard`, `release_keyboard` (the window never takes the keyboard by
 //! itself; giving it back only does something while we still have it) and a
 //! `Presenter` that puts a premultiplied RGBA picture on the window. `watch_level_popup`,
@@ -23,13 +24,27 @@ mod level_popup;
 #[cfg(windows)]
 pub use level_popup::*;
 #[cfg(windows)]
-mod win_a;
+mod keys;
 #[cfg(windows)]
-pub use win_a::take_win_a;
+pub mod maker_popup;
+#[cfg(windows)]
+pub use keys::{pill_tells, watch_keys};
+
+/// Something of the laptop's maker is put out of sight now and then.
+#[cfg(windows)]
+pub fn hides_popup() -> bool {
+    maker_popup::there()
+}
+#[cfg(not(windows))]
+pub fn hides_popup() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn pill_tells(_on: bool) {}
 
 /// Only Windows has a Control Center of its own behind these keys.
 #[cfg(not(windows))]
-pub fn take_win_a(_on: bool, _tx: &crate::model::Tx) {}
+pub fn watch_keys(_win_a: bool, _locks: bool, _tx: &crate::model::Tx) {}
 
 /// The system's own volume and brightness popup, which would show beside the pill's bar: only
 /// Windows' is known how to put away.

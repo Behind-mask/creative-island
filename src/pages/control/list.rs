@@ -11,6 +11,13 @@ use crate::ui::{Axis, Rect, Ui};
 pub const ROW: f32 = 50.0;
 const CAPTION: f32 = 25.0;
 const BETWEEN: f32 = 10.0;
+
+impl Group {
+    fn head(&self) -> f32 {
+        if self.caption.is_empty() { 0.0 } else { CAPTION }
+    }
+}
+
 /// Less of a control than this at the edge of the list can't be aimed at.
 const SLIVER: f32 = 6.0;
 
@@ -72,7 +79,7 @@ impl Scroll {
 }
 
 fn height(groups: &[Group]) -> f32 {
-    let one = |g: &Group| CAPTION + g.rows.iter().map(|r| ROW + r.more).sum::<f32>();
+    let one = |g: &Group| g.head() + g.rows.iter().map(|r| ROW + r.more).sum::<f32>();
     groups.iter().map(one).sum::<f32>() + BETWEEN * groups.len().saturating_sub(1) as f32
 }
 
@@ -87,7 +94,7 @@ pub fn draw(
     if std::mem::take(&mut s.reveal) {
         let mut y = 0.0;
         for g in groups {
-            y += CAPTION;
+            y += g.head();
             for row in &g.rows {
                 let below = y + ROW + row.more;
                 if row.more > 0.0 {
@@ -108,7 +115,7 @@ pub fn draw(
     let mut y = r.y - s.at;
     for g in groups {
         ui.label(g.caption, r.x + 14.0, y + 11.0, 9.0, true, th.dim, Some(w - 28.0), Align::Left);
-        y += CAPTION;
+        y += g.head();
         let h: f32 = g.rows.iter().map(|r| ROW + r.more).sum();
         ui.p.round_rect(r.x, y, w, h, 18.0, th.control, 0.55 * ui.a);
         for (i, one) in g.rows.iter().enumerate() {
