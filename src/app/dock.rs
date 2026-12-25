@@ -12,14 +12,14 @@ use winit::window::WindowId;
 use super::App;
 use crate::dock::layout::{Edge, ICON};
 use crate::dock::{members, Act, Dock, Hide, Target};
-use crate::genie::{Layout, Spot};
+use crate::genie::{Flies, Layout, Spot, Way};
 use crate::glass::{self, Behind};
 use crate::jumps::Jump;
 use crate::model::{AppEvent, Tx};
 use crate::platform::{self, genie::Genie, reserve::Reserved, thumbs::Picture};
 use crate::settings::Settings;
 use crate::shell::{self, Area, Art, Do, Program, State, Watch};
-use crate::surface::{Kind, Place, Surface};
+use crate::surface::{Place, Surface};
 use crate::ui::theme;
 
 /// How often to look whether the pointer is at the screen's edge, while the Dock is hidden: when it
@@ -33,6 +33,10 @@ const CLOSE: f64 = 160.0;
 const HELD: Duration = Duration::from_millis(16);
 /// Screens come and go.
 const SCREENS: Duration = Duration::from_secs(1);
+/// What is expected is said again when the pointer still moves there after so long.
+const AGAIN: Duration = Duration::from_millis(700);
+/// Where a window has its own buttons: from its right upper corner (points).
+const BUTTONS: (f64, f64) = (150.0, 40.0);
 
 /// All of them, and what they share.
 pub struct Docks {
@@ -102,6 +106,9 @@ struct Docked {
     dropped: Vec<PathBuf>,
     /// ... on this one, which was the one that shone.
     onto: Option<Target>,
+    /// What the genie was told to expect, and when; the pointer has moved since.
+    expected: Option<(Do, Instant)>,
+    stirs: bool,
 }
 
 /// All programs that are pinned, those in groups too.
@@ -162,6 +169,33 @@ fn from_edge((x, y): (f64, f64), room: Area, edge: Edge, along: (i32, i32)) -> O
     (a >= along.0 as f64 && a < along.1 as f64 && far > 0.0).then_some(far)
 }
 
+/// Whether a point is where a window has its own buttons, with `scale` pixels in a point.
+fn at_buttons((x, y): (f64, f64), window: Area, scale: f64) -> bool {
+    let (right, top) = ((window.x + window.w) as f64, window.y as f64);
+    (right - BUTTONS.0 * scale..right).contains(&x) && (top..top + BUTTONS.1 * scale).contains(&y)
+}
+
+/// The window that flies to a Dock at this place, or from it: the last to set out.
+fn own(all: &[Flies], dock: Area) -> Option<u64> {
+    all.iter().rev().find(|f| dock.meets(&f.icon)).map(|f| f.id)
+}
+
+impl Docked {
+    /// Let the window that a click would put away or bring back be made ready.
+    fn expect(&mut self, genie: &Genie, now: Instant) {
+        let what = self.dock.expects(now);
+        let again = self.stirs && self.expected.is_some_and(|(_, t)| now >= t + AGAIN);
+        if what != self.expected.map(|(d, _)| d) || again {
+            (self.expected, self.stirs) = (what.map(|d| (d, now)), false);
+            match what {
+                Some(Do::Minimise(id)) => genie.expect(id, Way::In),
+                Some(Do::Show(id)) => genie.expect(id, Way::Out),
+                _ => {}
+            }
+        }
+    }
+}
+
 impl App {
     /// Follow the setting, and let the Docks do what is due. Returns when they want to be called
     /// again.
@@ -202,6 +236,9 @@ impl App {
         }
         let wake = d.all.iter_mut().filter_map(|one| self.run_one(one, now)).min();
         self.look_after_genie(&mut d);
+        if let Some(g) = &d.genie {
+            d.all.iter_mut().for_each(|one| one.expect(g, now));
+        }
         self.dock = Some(d);
         wake
     }
@@ -213,7 +250,8 @@ impl App {
             return;
         }
         if d.genie.is_none() && !d.no_genie {
-            match Genie::start() {
+            let tx = self.tx.clone();
+            match Genie::start(Box::new(move |f| _ = tx.send_event(AppEvent::Flies(f)))) {
                 Ok(g) => (d.genie, d.told, d.news) = (Some(g), None, true),
                 Err(e) => {
                     eprintln!("creative-island: no genie effect: {e}");
@@ -234,12 +272,24 @@ impl App {
             Some(Area { x: one.at.x + px(r.x), y: one.at.y + px(r.y), w: px(r.w), h: px(r.h) })
         };
         let spots = s.windows.iter().filter_map(|w| Some(Spot { id: w.id, minimised: w.minimised, area: w.area, icon: icon(w)? })).collect();
-        let dock = d.all.first().and_then(|o| self.surfaces.get(&o.id)).map_or(0, |w| platform::genie::id(&w.window));
-        let new = Layout { spots, edge: Edge::named(&self.settings.dock_edge), dock };
+        let over = d.all.iter().map(|o| o.id).chain(self.notch).filter_map(|id| Some(platform::genie::id(&self.surfaces.get(&id)?.window))).collect();
+        let new = Layout { spots, edge: Edge::named(&self.settings.dock_edge), over };
         if d.told.as_ref() != Some(&new) {
             g.set(new.clone());
         }
         (d.told, d.news, d.placed) = (Some(new), false, places);
+    }
+
+    /// The pointer is at the buttons of the window in use (pixels): that may be put away next.
+    /// Returns whether it is, so that one looks more often.
+    pub(super) fn at_buttons(&self, (x, y): (f64, f64)) -> bool {
+        let Some((g, s)) = self.dock.as_ref().and_then(|d| Some((d.genie.as_ref()?, d.state.as_ref()?))) else { return false };
+        let Some(w) = s.windows.iter().find(|w| Some(w.id) == s.front && !w.minimised) else { return false };
+        let there = at_buttons((x, y), w.area, self.dock.iter().flat_map(|d| &d.screens).find(|s| s.area.meets(&w.area)).map_or(1.0, |s| s.scale));
+        if there {
+            g.expect(w.id, Way::In);
+        }
+        there
     }
 
     /// With the effect, when there is one.
@@ -313,7 +363,7 @@ impl App {
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new(), onto: None });
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false });
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
@@ -437,12 +487,9 @@ impl App {
             self.paint_dock(d, false);
         }
         if step.visible != shown {
-            let w = self.surfaces.get_mut(&d.id)?;
-            w.shown = step.visible;
-            w.window.set_visible(step.visible);
-            if step.visible {
-                platform::prepare_window(&w.window, Kind::Overlay); // some systems reset these when showing
-                w.click_areas_again();
+            self.surfaces.get_mut(&d.id)?.show(step.visible);
+            // (there a window that is not on the screen can't be painted on)
+            if step.visible && cfg!(unix) {
                 self.paint_dock(d, true);
             }
         }
@@ -476,6 +523,14 @@ impl App {
                 one.dock.warm_up(&mut self.text);
             }
             (d.state, d.news) = (Some(s), true);
+        }
+    }
+
+    /// These windows fly now: each Dock is there for its own, and all know what a click on one means.
+    pub(super) fn flies(&mut self, all: Vec<Flies>) {
+        let ways: Vec<(u64, Way)> = all.iter().map(|f| (f.id, f.way)).collect();
+        for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
+            one.dock.flies(&ways, own(&all, one.at), Instant::now());
         }
     }
 
@@ -639,6 +694,7 @@ impl App {
                 self.paint_dock(d, true);
             }
             WindowEvent::CursorMoved { position: p, .. } => {
+                d.stirs = true;
                 d.files &= !d.dropped.is_empty(); // (it does not come while something is dragged)
                 d.dock.set_pointer(Some(points(p.x, p.y)), now);
             }
@@ -698,6 +754,24 @@ mod tests {
         let below = Area { y: 40, h: 760, ..screen };
         assert_eq!(with_own_room(below, screen, Edge::Bottom, 90), below);
         assert_eq!(with_own_room(screen, screen, Edge::Left, 90), screen);
+    }
+
+    /// Two windows on two screens: each Dock is told of its own as long as that flies.
+    #[test]
+    fn each_dock_has_its_own_flights() {
+        let icon = |x| Area { x, y: 1100, w: 69, h: 69 };
+        let (one, two) = (Area { x: 600, y: 990, w: 720, h: 210 }, Area { x: 2520, y: 990, w: 720, h: 210 });
+        let (a, b, c) = (Flies { id: 1, way: Way::In, icon: icon(700) }, Flies { id: 2, way: Way::Out, icon: icon(2600) }, Flies { id: 3, way: Way::In, icon: icon(800) });
+        assert_eq!([own(&[a], one), own(&[a], two)], [Some(1), None]);
+        assert_eq!([own(&[a, b], one), own(&[a, b], two)], [Some(1), Some(2)], "the first is not let go for the second");
+        assert_eq!([own(&[a, b, c], one), own(&[b, c], one), own(&[b], one), own(&[], two)], [Some(3), Some(3), None, None]);
+    }
+
+    #[test]
+    fn where_a_window_has_its_buttons() {
+        let w = Area { x: -11, y: -11, w: 1942, h: 1222 };
+        assert!(at_buttons((1800.0, 10.0), w, 1.5) && at_buttons((1925.0, -5.0), w, 1.5));
+        assert!(!at_buttons((1600.0, 10.0), w, 1.5) && !at_buttons((1800.0, 60.0), w, 1.5) && !at_buttons((1940.0, 10.0), w, 1.5));
     }
 
     #[test]

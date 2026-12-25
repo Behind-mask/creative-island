@@ -13,6 +13,14 @@ use std::rc::Rc;
 use crate::draw::Painter;
 use theme::Theme;
 
+/// Where something is after `dt` seconds on its way to `to`, and how fast then: it starts and ends
+/// gently, and never goes too far. It is there after about 7 / `stiff` seconds.
+pub fn spring(at: f32, speed: f32, to: f32, stiff: f32, dt: f32) -> (f32, f32) {
+    let (d, e) = (at - to, (-stiff * dt).exp());
+    let more = (speed + stiff * d) * dt;
+    (to + (d + more) * e, (speed - stiff * more) * e)
+}
+
 /// Targets smaller than this (points) can be hit a little outside their edges.
 pub const MIN_TARGET: f32 = 28.0;
 

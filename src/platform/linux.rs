@@ -110,6 +110,11 @@ pub(super) fn xid(window: &Window) -> Option<XWindow> {
     }
 }
 
+/// Show or hide an overlay.
+pub fn show(window: &Window, on: bool) {
+    window.set_visible(on);
+}
+
 /// Before the window first shows: above others, on all desktops, not in task bars.
 pub fn prepare_window(window: &Window, kind: Kind) {
     if kind == Kind::Ordinary {
@@ -341,6 +346,9 @@ pub fn fullscreen_app(own: Option<&Window>) -> bool {
         .and_then(|c| c.reply().ok())
         .is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|a| a == full)))
 }
+
+/// (a program may not put itself before others here)
+pub fn urgent() {}
 
 /// There is no simple way to wait for the screen here: the timer has to do.
 pub fn next_frame() -> bool {

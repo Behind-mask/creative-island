@@ -260,13 +260,9 @@ struct Still {
     hits: Vec<Hit<Action>>,
 }
 
-/// Where something is after `dt` seconds on its way to `to`, and how fast then: it starts and ends
-/// gently, and never goes too far.
+/// How the pill moves.
 fn spring(at: f32, speed: f32, to: f32, dt: f32) -> (f32, f32) {
-    const STIFF: f32 = 24.0;
-    let (d, e) = (at - to, (-STIFF * dt).exp());
-    let more = (speed + STIFF * d) * dt;
-    (to + (d + more) * e, (speed - STIFF * more) * e)
+    crate::ui::spring(at, speed, to, 24.0, dt)
 }
 
 /// Where a page draws, in a notch of (w, h) at (x, y).

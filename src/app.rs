@@ -24,7 +24,7 @@ use crate::model::{AppEvent, CalendarStatus, Command, MediaCmd, MediaInfo, Meeti
 use crate::pages::{Action, Outcome, PageId};
 use crate::settings::{self, Settings};
 use crate::settings_window::{self, Ask, SettingsWindow, Shown};
-use crate::surface::{Kind, Place, Surface};
+use crate::surface::{Place, Surface};
 use crate::tray::{self, Item, Tray};
 use crate::ui::{textfield::Clip, theme};
 use crate::{battery, brightness, calendar, control, media, platform, sys, sysinfo, volume};
@@ -512,10 +512,8 @@ impl App {
                 let (window, id) = (s.window.clone(), s.id());
                 self.surfaces.insert(id, s);
                 self.paint_select(true);
-                window.set_visible(true);
-                platform::prepare_window(&window, Kind::Overlay);
                 if let Some(s) = self.surfaces.get_mut(&id) {
-                    s.shown = true;
+                    s.show(true);
                     s.click_areas(&[crate::ui::Rect::new(0.0, 0.0, sw, sh)], false);
                 }
                 window.set_cursor(winit::window::CursorIcon::Crosshair);
@@ -948,7 +946,7 @@ impl App {
         let inside_window = local.filter(|(x, y)| (0.0..win.0).contains(x) && (0.0..win.1).contains(y));
         self.island.set_pointer(inside_window, now);
         self.island.look_toward(local);
-        !rests && local.is_some_and(|(x, y)| self.island.near(x, y))
+        !rests && (local.is_some_and(|(x, y)| self.island.near(x, y)) || at.is_some_and(|p| self.at_buttons(p)))
     }
 
     /// Paint and show the pill; `full`: send the whole window (it was just shown or exposed).
@@ -1260,6 +1258,7 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Shell(s) => self.shell_is(s),
+            AppEvent::Flies(f) => self.flies(f),
             AppEvent::Pinned(all) => self.pinned_are(all),
             AppEvent::Background(all) => self.background_is(all),
             AppEvent::Jumps(key, all) => self.jumps_are(&key, all),
@@ -1485,12 +1484,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.cursor = None;
             }
             if let Some(n) = self.notch_mut() {
-                n.shown = step.visible;
-                n.window.set_visible(step.visible);
-                if step.visible {
-                    platform::prepare_window(&n.window, Kind::Overlay); // some systems reset these when showing
-                    n.click_areas_again();
-                }
+                n.show(step.visible);
             }
         } else if shown && (step.redraw || self.notch().is_some_and(|n| n.is_due())) {
             self.render(false);

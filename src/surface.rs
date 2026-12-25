@@ -130,6 +130,16 @@ impl Surface {
         self.window.id()
     }
 
+    /// Put an overlay on the screen, or take it off. It comes with the picture it was last given.
+    pub fn show(&mut self, on: bool) {
+        self.shown = on;
+        platform::show(&self.window, on);
+        if on {
+            platform::prepare_window(&self.window, Kind::Overlay); // some systems reset these when showing
+            self.click_areas_again();
+        }
+    }
+
     /// Move and resize it, but only when something changed. The window manager may put it
     /// somewhere else (below a top panel, say); `go_back` ends that.
     pub fn place(&mut self, at: Place) {

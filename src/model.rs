@@ -152,6 +152,8 @@ pub enum AppEvent {
     Mirror,
     /// Which windows there are, and which is in use.
     Shell(crate::shell::State),
+    /// The windows that fly into their icon now, or out of it.
+    Flies(Vec<crate::genie::Flies>),
     /// The programs pinned to the Dock.
     Pinned(Vec<crate::shell::Program>),
     /// Programs that run without a window.
