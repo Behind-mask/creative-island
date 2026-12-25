@@ -799,7 +799,6 @@ fn dock(rows: &mut Rows, shown: &Shown) {
     }
     rows.switch("dock.previews", Some("option.dock_previews_hint"), s.dock_previews, Act::Flip(|s| &mut s.dock_previews));
     rows.switch("dock.bin", Some("option.dock_bin_hint"), s.dock_bin, Act::Flip(|s| &mut s.dock_bin));
-    rows.switch("dock.plus", Some("option.dock_add_hint"), s.dock_add, Act::Flip(|s| &mut s.dock_add));
     if cfg!(windows) {
         rows.switch("dock.genie", Some("option.dock_genie_hint"), s.dock_genie, Act::Flip(|s| &mut s.dock_genie));
         rows.switch("dock.background", Some("option.dock_background_hint"), s.dock_background, Act::Flip(|s| &mut s.dock_background));

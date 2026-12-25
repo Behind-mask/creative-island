@@ -28,14 +28,17 @@ impl Widget for Weather {
         let today = city.day(cx.time);
         // (the present is as large as a small widget; in a large one it has the upper half)
         let left = Rect::new(r.x, r.y, if size == Size::Large { r.w } else { 160.0 }, 160.0);
-        let (mid, w) = (left.x + left.w / 2.0, left.w - 2.0 * PAD);
-        ui.small(&city.name, mid, r.y + 24.0, 11.0, th.text, w);
-        sky(ui, f.code, f.light, mid - 54.0, r.y + 46.0, 40.0);
-        ui.label(&degrees(f.now), mid + 20.0, r.y + 68.0, 26.0, true, th.text, None, Align::Center);
-        ui.small(look(f.code, f.light).1, mid, r.y + 110.0, 10.5, th.text, w);
+        let (x, w) = (left.x + PAD, left.w - 2.0 * PAD);
+        let name_size = ui.readable(&city.name, 10.5, true, w);
+        ui.label(&city.name, x, r.y + 27.0, name_size, true, th.dim, Some(w), Align::Left);
+        ui.label(&degrees(f.now), x, r.y + 67.0, 32.0, true, th.text, Some(w - 44.0), Align::Left);
+        sky(ui, f.code, f.light, x + w - 42.0, r.y + 46.0, 42.0);
+        let words = look(f.code, f.light).1;
+        let word_size = ui.fitting(words, 10.5, true, w);
+        ui.label(words, x, r.y + 108.0, word_size, true, th.text, Some(w), Align::Left);
         let days: Vec<_> = f.from(today).take(if size == Size::Large { 5 } else { 4 }).collect();
         if let Some((_, d)) = days.first() {
-            ui.label(&format!("{} – {}", degrees(d.low), degrees(d.high)), mid, r.y + 132.0, 9.5, false, th.dim, None, Align::Center);
+            ui.label(&format!("{} – {}", degrees(d.low), degrees(d.high)), x, r.y + 129.0, 9.5, false, th.dim, None, Align::Left);
         }
         let name = |d: chrono::NaiveDate| if d == today { t("today") } else { t(&format!("weekday.{}", d.weekday().num_days_from_monday())) };
         match size {

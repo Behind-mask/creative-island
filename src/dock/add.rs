@@ -1,66 +1,185 @@
-//! The panel of the + button: programs, modules and widgets to add, each in a tab.
+//! The gallery: all widgets as they will look, and the programs on this computer. A click puts one
+//! into the Dock or on the desktop; or one takes it with the pointer and lets it go where it is to be.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use super::{modules, same, Act, Dock, Entry, Panel};
+use tiny_skia::Pixmap;
+
+use super::layout::under;
+use super::{modules, same, Act, Dock, Entry, Glide, Panel, BELOW, DRAG, HEIGHT, UNDER};
 use crate::draw::{Align, Icon, Painter};
 use crate::i18n::t;
-use crate::shell::{Art, Program};
+use crate::shell::Program;
 use crate::ui::{theme::Theme, Rect};
-use crate::widgets;
+use crate::widgets::{self, Kind};
 
-/// How many are side by side, and how many of these rows are to be seen.
+/// A small widget's picture (points): a medium one is as wide as two of them with the gap.
+const ONE: f32 = 96.0;
+const GAP: f32 = 14.0;
 const COLUMNS: usize = 5;
-const ROWS: usize = 3;
-const CELL: (f32, f32) = (86.0, 76.0);
-const PAD: f32 = 10.0;
+const PAD: f32 = 18.0;
+/// From one row to the next: a picture and its name.
+const ROW: f32 = ONE + 32.0;
+/// Above the first row, for what reaches beyond a picture.
+const TOP: f32 = 9.0;
 /// The line with the tabs.
-const HEAD: f32 = 42.0;
-pub const SIZE: (f32, f32) = (COLUMNS as f32 * CELL.0 + 2.0 * PAD, HEAD + ROWS as f32 * CELL.1 + PAD);
-/// The parts before the first cell: three tabs, and up and down.
-const UP: usize = 3;
-const DOWN: usize = 4;
-const CELLS: usize = 5;
+const HEAD: f32 = 48.0;
+const WIDE: f32 = COLUMNS as f32 * ONE + (COLUMNS - 1) as f32 * GAP;
+/// The programs: so many side by side, and how high one is.
+const ACROSS: usize = 6;
+const CELL: f32 = 78.0;
+/// The buttons on a picture.
+const KEYS: f32 = 28.0;
+/// How fast it scrolls to its place, and how far a notch of the wheel goes.
+const SCROLLS: f32 = 22.0;
+const NOTCH: f32 = 72.0;
+/// So far around the Dock counts as over it, for something that is carried.
+const NEAR: f32 = 26.0;
+/// It was opened from elsewhere: so long it waits for the pointer.
+const WAITS: Duration = Duration::from_secs(6);
+
+/// In this order. (A widget may be made for the Dock, for the desktop, or for both.)
+const ALL: &[&str] = &[
+    "clock", "music", "weather", "system", "battery", "date", "agenda", "month", "tasks", "water", "world", "prayer", "sun", "notes", "photos", "shortcuts", "currency", "picker", "memo", "repeat",
+    "wallpaper", "pomodoro", "mic", "start",
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Tab {
-    Apps,
     #[default]
-    Modules,
     Widgets,
+    Apps,
 }
 
-const TABS: [(Tab, &str); 3] = [(Tab::Apps, "dock.apps"), (Tab::Modules, "dock.modules"), (Tab::Widgets, "widgets")];
+const TABS: [(Tab, &str); 2] = [(Tab::Widgets, "widgets"), (Tab::Apps, "dock.apps")];
 
-/// What the panel shows.
+/// A widget there is: for the Dock, for the desktop, or both.
+#[derive(Clone, Copy)]
+pub struct Offer {
+    pub key: &'static str,
+    pub module: Option<&'static modules::Module>,
+    pub kind: Option<&'static Kind>,
+}
+
+impl Offer {
+    fn all() -> impl Iterator<Item = Offer> {
+        ALL.iter().map(|key| Offer { key, module: modules::named(key), kind: widgets::kind(key) })
+    }
+
+    fn name(&self) -> &'static str {
+        match (self.kind, self.module) {
+            (Some(k), _) => t(k.title),
+            (None, Some(m)) => m.name(),
+            (None, None) => "",
+        }
+    }
+
+    /// Its size in the Dock, or else on the desktop (points).
+    fn size(&self, dock: bool) -> (f32, f32) {
+        match (self.kind, self.module) {
+            (_, Some(m)) if dock || self.kind.is_none() => (m.wide(true), modules::tile::HIGH),
+            (Some(k), _) => (k.sizes[0].points().0 as f32, k.sizes[0].points().1 as f32),
+            _ => (ONE, ONE),
+        }
+    }
+
+    /// How many columns its picture has.
+    fn columns(&self) -> usize {
+        let (w, h) = self.size(false);
+        if w > 1.3 * h { 2 } else { 1 }
+    }
+
+    /// How much smaller than it is it's shown.
+    pub fn zoom(&self, dock: bool) -> f32 {
+        let (w, h) = self.size(dock);
+        let room = if self.columns() == 2 { 2.0 * ONE + GAP } else { ONE };
+        // (what is for the desktop: all in the same scale, but those that would be too high)
+        (room / w).min(ONE / h).min(if dock || self.kind.is_none() { 1.0 } else { 0.6 })
+    }
+
+    /// Where it goes with a click on its picture.
+    fn first(&self) -> Way {
+        if self.module.is_some() { Way::Dock } else { Way::Desktop }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Dock,
+    Desktop,
+}
+
+/// What can be clicked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    Tab(usize),
+    /// A widget or program by its place in the list, or one of a widget's buttons.
+    One(usize),
+    Button(usize, Way),
+}
+
+/// Where something is that is carried.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Over {
+    /// Still on the gallery: letting go does nothing.
+    Gallery,
+    Dock,
+    Elsewhere,
+}
+
+/// Taken from the gallery, and held.
+#[derive(Clone)]
+pub struct Carried {
+    /// As an entry of the Dock.
+    program: Option<Program>,
+    /// As a widget on the desktop.
+    pub kind: Option<&'static str>,
+    pub over: Over,
+    /// How it looks, `wide` points; and where the pointer holds that.
+    pub picture: Option<Arc<Pixmap>>,
+    pub size: (f32, f32),
+    pub grip: (f32, f32),
+    /// What was pinned before.
+    before: Vec<String>,
+}
+
+/// What the gallery shows.
 #[derive(Default)]
 pub struct Add {
     tab: Tab,
-    /// The first row that is to be seen, and how far the wheel has turned towards the next one.
-    first: usize,
-    turned: f32,
+    /// How far it is scrolled, and where to.
+    at: Glide,
+    to: f32,
     /// The programs on this computer; None: not known yet.
     apps: Option<Vec<Program>>,
+    /// The widgets' pictures by key, for the desktop and for the Dock.
+    shots: HashMap<(&'static str, bool), Arc<Pixmap>>,
+    /// Where the button went down.
+    from: Option<(f32, f32)>,
+    carried: Option<Carried>,
 }
 
-enum Look {
-    Icon(Arc<Art>),
-    Sign(Icon),
-    /// Nothing but its first letter is known.
-    Letter,
-}
-
-/// Something that can be added.
-struct Offer<'a> {
-    key: String,
-    name: &'a str,
-    look: Look,
-    /// It is in the Dock already.
-    on: bool,
+/// Row and first column of each, without gaps where another one fits.
+fn places(columns: &[usize]) -> Vec<(usize, usize)> {
+    let mut all = vec![None; columns.len()];
+    let mut row = 0;
+    while all.iter().any(Option::is_none) {
+        let mut at = 0;
+        for (i, n) in columns.iter().enumerate() {
+            if all[i].is_none() && at + n <= COLUMNS {
+                all[i] = Some((row, at));
+                at += n;
+            }
+        }
+        row += 1;
+    }
+    all.into_iter().flatten().collect()
 }
 
 impl Dock {
-    /// The programs on this computer: their names first, and once more with their icons.
+    /// The programs on this computer: their names first, and then with more and more icons.
     pub fn set_apps(&mut self, all: Vec<Program>) {
         if self.panel == Panel::Add {
             self.add.apps = Some(all);
@@ -69,8 +188,8 @@ impl Dock {
     }
 
     pub(super) fn close_add(&mut self) {
-        // (they take a few megabytes)
-        self.add = Add { tab: self.add.tab, ..Add::default() };
+        // (all of that takes a few megabytes)
+        self.add = Add { tab: self.add.tab, carried: self.add.carried.take(), ..Add::default() };
     }
 
     pub(super) fn open_add(&mut self) -> Option<Act> {
@@ -78,59 +197,165 @@ impl Dock {
         (self.add.tab == Tab::Apps).then_some(Act::Apps)
     }
 
-    fn offers(&self) -> Vec<Offer<'_>> {
-        let here = |key: &str| self.entries.iter().any(|e| e.pinned && e.has(key));
+    /// Open the gallery, from somewhere else.
+    pub fn show_gallery(&mut self, now: Instant) {
+        self.add.tab = Tab::Widgets;
+        self.open_add();
+        self.left = Some(now + WAITS);
+    }
+
+    /// The pictures that are to be seen now: of what, and whether for the Dock.
+    pub fn shots(&self) -> Vec<(Offer, bool)> {
+        if self.panel != Panel::Add || self.add.tab != Tab::Widgets {
+            return Vec::new();
+        }
+        let dock = |o: &Offer| o.kind.is_none();
+        let mut all: Vec<_> = Offer::all().map(|o| (o, dock(&o))).collect();
+        // (the other look of the one whose button the pointer is on: ready before that)
+        if let Some(Part::One(i) | Part::Button(i, _)) = self.over() {
+            all.extend(all.get(i).copied().filter(|(o, d)| !d && o.module.is_some()).map(|(o, _)| (o, true)));
+        }
+        all
+    }
+
+    pub fn set_shot(&mut self, key: &'static str, dock: bool, p: Pixmap) {
+        self.add.shots.insert((key, dock), Arc::new(p));
+        self.dirty = true;
+    }
+
+    pub fn carried(&self) -> Option<&Carried> {
+        self.add.carried.as_ref()
+    }
+
+    fn view(&self) -> f32 {
+        let room = self.room.1 - 60.0 - HEAD - if self.edge.stands() { 0.0 } else { UNDER * self.zoom };
+        // (a little of the next row shows that there is more)
+        [3.2f32, 2.2, 1.2].into_iter().map(|n| n * ROW).find(|h| *h <= room).unwrap_or(1.2 * ROW)
+    }
+
+    pub(super) fn add_size(&self) -> (f32, f32) {
+        (WIDE + 2.0 * PAD, HEAD + self.view() + 8.0)
+    }
+
+    /// How high all of it is.
+    fn long(&self) -> f32 {
         match self.add.tab {
-            Tab::Apps => self.add.apps.iter().flatten().map(|p| {
-                let look = self.icon_of(p).map_or(Look::Letter, |i| Look::Icon(i.clone()));
-                Offer { key: p.key.clone(), name: &p.name, look, on: here(&p.key) }
-            }).collect(),
-            Tab::Modules => modules::ALL.iter().map(|m| {
-                let key = m.pin();
-                Offer { on: here(&key), key, name: m.name(), look: Look::Sign(m.icon) }
-            }).collect(),
-            Tab::Widgets => widgets::KINDS.iter().map(|k| Offer { key: k.key.into(), name: t(k.title), look: Look::Sign(k.icon), on: false }).collect(),
+            Tab::Widgets => {
+                let all: Vec<usize> = Offer::all().map(|o| o.columns()).collect();
+                (places(&all).iter().map(|p| p.0).max().unwrap_or(0) + 1) as f32 * ROW + TOP
+            }
+            Tab::Apps => self.add.apps.as_ref().map_or(0, Vec::len).div_ceil(ACROSS) as f32 * CELL + TOP,
         }
     }
 
-    /// The last row that can be the first one to be seen.
-    fn last_row(&self) -> usize {
-        let n = match self.add.tab {
-            Tab::Apps => self.add.apps.as_ref().map_or(0, Vec::len),
-            Tab::Modules => modules::ALL.len(),
-            Tab::Widgets => widgets::KINDS.len(),
+    /// Where each is on the panel at `r`, as it is scrolled now.
+    fn frames(&self, r: Rect) -> Vec<Rect> {
+        let (x, y) = (r.x + PAD, r.y + HEAD + TOP - self.add.at.at);
+        match self.add.tab {
+            Tab::Widgets => {
+                let all: Vec<usize> = Offer::all().map(|o| o.columns()).collect();
+                places(&all).into_iter().zip(&all).map(|((row, at), n)| {
+                    Rect::new(x + at as f32 * (ONE + GAP), y + row as f32 * ROW, *n as f32 * (ONE + GAP) - GAP, ROW - 6.0)
+                }).collect()
+            }
+            Tab::Apps => {
+                let w = WIDE / ACROSS as f32;
+                (0..self.add.apps.as_ref().map_or(0, Vec::len)).map(|i| Rect::new(x + (i % ACROSS) as f32 * w, y + (i / ACROSS) as f32 * CELL, w, CELL)).collect()
+            }
+        }
+    }
+
+    fn tab_at(r: Rect, i: usize) -> Rect {
+        Rect::new(r.x + PAD + 116.0 * i as f32, r.y + 12.0, 110.0, 28.0)
+    }
+
+    /// A widget's buttons, on the lower part of its picture.
+    fn button_of(cell: Rect, o: &Offer, way: Way) -> Option<Rect> {
+        let both = o.module.is_some() && o.kind.is_some();
+        let there = match way {
+            Way::Dock => o.module.is_some(),
+            Way::Desktop => o.kind.is_some(),
         };
-        n.div_ceil(COLUMNS).saturating_sub(ROWS)
+        let (w, y) = (cell.w - 12.0, cell.y + ONE - KEYS - 6.0);
+        there.then(|| match (both, way) {
+            (false, _) => Rect::new(cell.x + 6.0, y, w, KEYS),
+            (true, Way::Dock) => Rect::new(cell.x + 6.0, y, w / 2.0 - 2.0, KEYS),
+            (true, Way::Desktop) => Rect::new(cell.x + 8.0 + w / 2.0, y, w / 2.0 - 2.0, KEYS),
+        })
     }
 
-    fn add_part(&self, r: Rect, i: usize) -> Rect {
-        match i {
-            UP | DOWN => Rect::new(r.x + r.w - PAD - 60.0 + 30.0 * (i - UP) as f32, r.y + 8.0, 28.0, 28.0),
-            i if i < UP => Rect::new(r.x + PAD + 112.0 * i as f32, r.y + 8.0, 108.0, 28.0),
-            i => Rect::new(r.x + PAD + ((i - CELLS) % COLUMNS) as f32 * CELL.0, r.y + HEAD + ((i - CELLS) / COLUMNS) as f32 * CELL.1, CELL.0, CELL.1),
+    fn part(&self, r: Rect, x: f32, y: f32) -> Option<Part> {
+        if let Some(i) = (0..TABS.len()).find(|i| Dock::tab_at(r, *i).contains(x, y)) {
+            return Some(Part::Tab(i));
+        }
+        if !Rect::new(r.x, r.y + HEAD, r.w, self.view()).contains(x, y) {
+            return None;
+        }
+        let i = self.frames(r).iter().position(|c| c.contains(x, y))?;
+        if self.add.tab == Tab::Widgets {
+            let (c, o) = (self.frames(r)[i], Offer::all().nth(i)?);
+            if let Some(w) = [Way::Dock, Way::Desktop].into_iter().find(|w| Dock::button_of(c, &o, *w).is_some_and(|b| b.contains(x, y))) {
+                return Some(Part::Button(i, w));
+            }
+        }
+        Some(Part::One(i))
+    }
+
+    fn over(&self) -> Option<Part> {
+        let (x, y) = self.pointer.filter(|_| self.panel == Panel::Add && self.add.carried.is_none())?;
+        let (x, y) = self.hand((x, y));
+        self.part(self.panel()?, x, y)
+    }
+
+    /// As a number: what else can be open above the Dock counts its parts, too.
+    pub(super) fn add_part_at(&self, r: Rect, x: f32, y: f32) -> Option<usize> {
+        self.part(r, x, y).map(|p| match p {
+            Part::Tab(i) => i,
+            Part::One(i) => 10 + 3 * i,
+            Part::Button(i, Way::Dock) => 11 + 3 * i,
+            Part::Button(i, Way::Desktop) => 12 + 3 * i,
+        })
+    }
+
+    fn part_of(n: usize) -> Part {
+        match n.checked_sub(10) {
+            None => Part::Tab(n),
+            Some(i) => match i % 3 {
+                0 => Part::One(i / 3),
+                1 => Part::Button(i / 3, Way::Dock),
+                _ => Part::Button(i / 3, Way::Desktop),
+            },
         }
     }
 
-    /// Which part of the panel `r` is at this place.
-    pub(super) fn add_part_at(&self, r: Rect, x: f32, y: f32) -> Option<usize> {
-        let cells = self.offers().len().saturating_sub(self.add.first * COLUMNS).min(ROWS * COLUMNS);
-        let turns = self.last_row() > 0;
-        (0..CELLS + cells).filter(|i| turns || !matches!(*i, UP | DOWN)).find(|i| self.add_part(r, *i).contains(x, y))
+    fn key_of(&self, i: usize) -> Option<String> {
+        match self.add.tab {
+            Tab::Widgets => Some(Offer::all().nth(i)?.key.into()),
+            Tab::Apps => Some(self.add.apps.as_ref()?.get(i)?.key.clone()),
+        }
     }
 
     /// Something to tell a part from the others, also when the list changes.
     pub(super) fn add_key(&self, part: usize) -> Option<String> {
-        let what = match part.checked_sub(CELLS) {
-            None => part.to_string(),
-            Some(i) => self.offers().into_iter().nth(self.add.first * COLUMNS + i)?.key,
-        };
-        Some(format!("add: {:?} {what}", self.add.tab))
+        Some(match Dock::part_of(part) {
+            Part::Tab(i) => format!("add: tab {i}"),
+            Part::One(i) => format!("add: {:?} {}", self.add.tab, self.key_of(i)?),
+            Part::Button(i, w) => format!("add: {w:?} {}", self.key_of(i)?),
+        })
     }
 
-    fn turn(&mut self, rows: i32) {
-        let to = (self.add.first as i32 + rows).clamp(0, self.last_row() as i32) as usize;
-        self.dirty |= to != self.add.first;
-        self.add.first = to;
+    /// One step towards where it is scrolled. True: it moves.
+    pub(super) fn scroll(&mut self, dt: f32) -> bool {
+        if self.panel != Panel::Add {
+            return false;
+        }
+        self.add.to = self.add.to.clamp(0.0, (self.long() - self.view()).max(0.0));
+        if self.still {
+            let moves = self.add.at.at != self.add.to;
+            self.add.at = Glide { at: self.add.to, speed: 0.0 };
+            return moves;
+        }
+        self.add.at.step(self.add.to, SCROLLS, 0.3, dt)
     }
 
     /// The wheel turned by so many notches, down is positive. False: nothing here scrolls.
@@ -138,32 +363,30 @@ impl Dock {
         if self.panel != Panel::Add || self.pointer.is_none() {
             return false;
         }
-        self.add.turned += by;
-        let whole = self.add.turned.trunc();
-        self.add.turned -= whole;
-        self.turn(whole as i32);
+        self.add.to = (self.add.to + by * NOTCH).clamp(0.0, (self.long() - self.view()).max(0.0));
+        self.dirty = true;
         true
     }
 
-    /// A part was clicked. The panel stays open: one may want to add more.
+    /// A part was clicked. The gallery stays open: one may want to add more.
     pub(super) fn add_click(&mut self, part: usize) -> Option<Act> {
-        if let Some((tab, _)) = TABS.get(part) {
-            (self.add.tab, self.add.first, self.add.turned, self.dirty) = (*tab, 0, 0.0, true);
-            return (*tab == Tab::Apps && self.add.apps.is_none()).then_some(Act::Apps);
-        }
-        if matches!(part, UP | DOWN) {
-            self.turn(if part == UP { -(ROWS as i32) } else { ROWS as i32 });
-            return None;
-        }
-        let at = self.add.first * COLUMNS + part - CELLS;
-        let key = self.offers().into_iter().nth(at)?.key;
-        match self.add.tab {
-            Tab::Widgets => widgets::kind(&key).map(|k| Act::Widget(k.key)),
-            Tab::Modules => self.add_or_remove(modules::program(&key)?),
-            Tab::Apps => {
-                let p = self.add.apps.as_ref()?.iter().find(|p| p.key == key)?.clone();
-                self.add_or_remove(p)
+        let (i, way) = match Dock::part_of(part) {
+            Part::Tab(i) => {
+                let tab = TABS.get(i)?.0;
+                (self.add.tab, self.add.at, self.add.to, self.dirty) = (tab, Glide::default(), 0.0, true);
+                return (tab == Tab::Apps && self.add.apps.is_none()).then_some(Act::Apps);
             }
+            Part::One(i) => (i, None),
+            Part::Button(i, w) => (i, Some(w)),
+        };
+        if self.add.tab == Tab::Apps {
+            let p = self.add.apps.as_ref()?.get(i)?.clone();
+            return self.add_or_remove(p);
+        }
+        let o = Offer::all().nth(i)?;
+        match way.unwrap_or(o.first()) {
+            Way::Dock => self.add_or_remove(modules::program(&o.module?.pin())?),
+            Way::Desktop => Some(Act::Widget(o.kind?.key)),
         }
     }
 
@@ -186,60 +409,277 @@ impl Dock {
         Some(Act::Pins)
     }
 
+    // -- carried from here --------------------------------------------------
+
+    /// The button went down here.
+    pub(super) fn take_hold(&mut self) {
+        self.add.from = self.pointer;
+    }
+
+    /// What is held down in the gallery is taken along, once the pointer has moved a little.
+    pub(super) fn begin_carry(&mut self, at: Option<(f32, f32)>) -> Option<()> {
+        let ((x, y), (fx, fy)) = (at?, self.add.from.filter(|_| self.panel == Panel::Add)?);
+        let held = self.pressed.as_ref()?.0.clone();
+        if (x - fx).hypot(y - fy) * self.zoom < DRAG {
+            return None;
+        }
+        let (r, from) = (self.panel()?, self.hand((fx, fy)));
+        let Some(Part::One(i) | Part::Button(i, _)) = self.part(r, from.0, from.1) else { return None };
+        // (still the one that was pressed)
+        let same_one = |n: usize| self.add_key(10 + 3 * i + n).as_ref() == Some(&held);
+        if !(0..3).any(same_one) {
+            return None;
+        }
+        let c = self.frames(r)[i];
+        let (program, kind, picture, size, corner) = match self.add.tab {
+            Tab::Apps => {
+                let p = self.add.apps.as_ref()?.get(i)?.clone();
+                let art = self.icon_of(&p).map(|a| Arc::new(a.large().clone()));
+                (Some(p), None, art, (44.0, 44.0), (c.x + (c.w - 44.0) / 2.0, c.y + 6.0))
+            }
+            Tab::Widgets => {
+                let o = Offer::all().nth(i)?;
+                let dock = o.kind.is_none();
+                let ((w, h), k) = (o.size(dock), o.zoom(dock));
+                let (w, h) = (w * k, h * k);
+                let program = o.module.and_then(|m| modules::program(&m.pin()));
+                (program, o.kind.map(|k| k.key), self.add.shots.get(&(o.key, dock)).cloned(), (w, h), (c.x + (c.w - w) / 2.0, c.y + (ONE - h) / 2.0))
+            }
+        };
+        let grip = ((from.0 - corner.0).clamp(0.0, size.0), (from.1 - corner.1).clamp(0.0, size.1));
+        self.add.carried = Some(Carried { program, kind, over: Over::Gallery, picture, size, grip, before: self.pins() });
+        (self.pressed, self.pointer, self.add.from, self.dirty) = (None, None, None, true);
+        Some(())
+    }
+
+    /// It is there now (on the window, its own points).
+    pub fn carry_to(&mut self, at: (f32, f32), now: Instant) {
+        let Some(c) = self.add.carried.clone() else { return };
+        let (x, y) = self.edge.back(at, self.high());
+        if self.panel == Panel::Add {
+            if self.panel_place().is_some_and(|p| p.contains(x, y)) {
+                return;
+            }
+            // (it makes way for where one is going; the window changes with that)
+            self.set_panel(Panel::None);
+            self.set_over(Over::Elsewhere);
+            return;
+        }
+        let end = self.shape().is_some_and(|s| Rect::new(s.x - NEAR, s.y - NEAR, s.w + 2.0 * NEAR, s.h + 2.0 * NEAR).contains(x, y));
+        // (a member of a group stays there)
+        let program = c.program.filter(|p| end && !self.entries.iter().any(|e| e.is_group() && e.has(&p.key)));
+        let Some(p) = program else {
+            self.put_back(&c.before);
+            return self.set_over(Over::Elsewhere);
+        };
+        self.along = x - self.size().0 / 2.0;
+        (self.pointer, self.above) = (Some((x, y.max(self.high() - BELOW - HEIGHT))), false);
+        if c.over != Over::Dock {
+            let key = match self.entries.iter_mut().find(|e| e.has(&p.key)) {
+                Some(e) => {
+                    (e.pinned, e.going) = (true, false);
+                    e.program.key.clone()
+                }
+                None => {
+                    let last = self.entries.iter().position(Entry::is_fixed).unwrap_or(self.entries.len());
+                    let (i, part) = under(&self.cells(), self.along);
+                    let key = p.key.clone();
+                    let mut new = Entry::new(p, 0, false);
+                    new.pinned = true;
+                    self.entries.insert((i + (part > 0.5) as usize).min(last), new);
+                    key
+                }
+            };
+            (self.pressed, self.dragged) = (Some((key, self.along)), Some(c.before));
+            self.set_over(Over::Dock);
+        }
+        self.dirty = true;
+        self.drag(now);
+    }
+
+    fn set_over(&mut self, over: Over) {
+        if let Some(c) = &mut self.add.carried {
+            self.dirty |= c.over != over;
+            c.over = over;
+        }
+    }
+
+    /// It is not over the Dock (any more).
+    fn put_back(&mut self, before: &[String]) {
+        if self.dragged.take().is_some() {
+            for e in &mut self.entries {
+                e.pinned = before.contains(&e.program.key);
+                e.going = !e.pinned && !e.is_fixed() && e.windows == 0;
+            }
+            (self.pressed, self.onto, self.joins, self.dirty) = (None, None, false, true);
+        }
+        self.pointer = None;
+    }
+
+    /// It was let go.
+    pub(super) fn end_carry(&mut self) -> Option<Act> {
+        let c = self.add.carried.take()?;
+        self.dirty = true;
+        match c.over {
+            Over::Gallery => None,
+            // (from here on it is an icon that was moved)
+            Over::Dock => self.release(),
+            Over::Elsewhere => Some(Act::Drop),
+        }
+    }
+
+    /// Nobody holds it any more, and it goes nowhere.
+    pub fn let_carried_go(&mut self) {
+        if let Some(c) = self.add.carried.take() {
+            self.put_back(&c.before);
+            self.dirty = true;
+        }
+    }
+
+    // -- how it looks -------------------------------------------------------
+
     pub(super) fn draw_add(&self, p: &mut Painter, th: &Theme, r: Rect) -> Rect {
-        p.plate(r.x, r.y, r.w, r.h, 18.0, (th.bg_top, th.bg_bottom), 0.97, (th.edge, th.edge_alpha));
-        let over = self.pointer.and_then(|(x, y)| self.part_at(x, y));
-        let accent = th.accents.control;
+        p.plate(r.x, r.y, r.w, r.h, 22.0, (th.bg_top, th.bg_bottom), 0.98, (th.edge, th.edge_alpha));
+        let over = self.over();
         for (i, (tab, name)) in TABS.into_iter().enumerate() {
-            let (b, on) = (self.add_part(r, i), tab == self.add.tab);
-            if on || over == Some(i) {
-                p.round_rect(b.x, b.y, b.w, b.h, 9.0, if on { th.control } else { th.control_hover }, if on { 1.0 } else { 0.6 });
+            let (b, on) = (Dock::tab_at(r, i), tab == self.add.tab);
+            if on || over == Some(Part::Tab(i)) {
+                p.round_rect(b.x, b.y, b.w, b.h, 14.0, if on { th.control } else { th.control_hover }, if on { 1.0 } else { 0.5 });
             }
-            let (name, wide) = (t(name), b.w - 12.0);
-            let size = (10.0 * (wide - 1.0) / p.text_width(name, 10.0, true).max(1.0)).clamp(7.0, 10.0);
-            p.text(name, b.x + b.w / 2.0, b.y + 14.0 - size * 0.85, size, true, if on { th.text } else { th.dim }, 1.0, Some(wide), Align::Center);
+            line(p, t(name), b.x + b.w / 2.0, b.y + 14.0, 10.0, true, if on { th.text } else { th.dim }, b.w - 14.0, Align::Center);
         }
-        let (first, last) = (self.add.first, self.last_row());
-        for (part, can, up) in [(UP, first > 0, true), (DOWN, first < last, false)].into_iter().filter(|_| last > 0) {
-            let b = self.add_part(r, part);
-            if can && over == Some(part) {
-                p.round_rect(b.x, b.y, b.w, b.h, 9.0, th.control_hover, 0.6);
-            }
-            let (x, y, d) = (b.x + 14.0, b.y + 14.0, if up { -3.0 } else { 3.0 });
-            p.polyline(&[(x - 5.0, y - d), (x, y + d), (x + 5.0, y - d)], 2.0, th.text, if can { 0.9 } else { 0.25 });
-        }
-        let all = self.offers();
-        if all.is_empty() {
-            let text = if self.add.apps.is_some() { t("dock.no_apps") } else { "…" };
-            p.text(text, r.x + r.w / 2.0, r.y + r.h / 2.0, 10.0, false, th.dim, 1.0, Some(r.w - 40.0), Align::Center);
-        }
-        for (i, o) in all.iter().skip(first * COLUMNS).take(ROWS * COLUMNS).enumerate() {
-            let c = self.add_part(r, CELLS + i);
-            if over == Some(CELLS + i) {
-                p.round_rect(c.x + 2.0, c.y + 1.0, c.w - 4.0, c.h - 2.0, 12.0, th.control_hover, 0.7);
-            }
-            let (x, y) = (c.x + (c.w - 38.0) / 2.0, c.y + 8.0);
-            match &o.look {
-                Look::Icon(art) => p.sticker(art.at(38.0 * p.scale), x, y, 38.0, 1.0),
-                look => {
-                    p.round_rect(x, y, 38.0, 38.0, 9.0, th.control, 1.0);
-                    if let Look::Sign(icon) = look {
-                        p.icon(*icon, x + 9.0, y + 9.0, 20.0, th.text, 1.0);
-                    } else {
-                        let first: String = o.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                        p.text(&first, x + 19.0, y + 7.0, 14.0, true, th.text, 1.0, None, Align::Center);
-                    }
+        let left = r.x + PAD + 116.0 * TABS.len() as f32 + 6.0;
+        line(p, t("add.drag"), r.x + r.w - PAD - 2.0, r.y + 26.0, 8.5, false, th.dim, r.x + r.w - PAD - left, Align::Right);
+        let (top, high) = (r.y + HEAD, self.view());
+        p.push_clip(r.x + 1.0, top, r.w - 2.0, high, 0.0);
+        let cells = self.frames(r);
+        let seen = |c: &Rect| c.y < top + high && c.y + c.h > top;
+        match self.add.tab {
+            Tab::Widgets => {
+                for (i, (o, c)) in Offer::all().zip(&cells).enumerate().filter(|(_, (_, c))| seen(c)) {
+                    let on = o.module.is_some_and(|m| self.entries.iter().any(|e| e.pinned && e.has(&m.pin())));
+                    self.draw_offer(p, th, &o, *c, i, over, on);
                 }
             }
-            if o.on {
-                p.circle(x + 36.0, y + 2.0, 8.0, accent, 1.0);
-                p.icon(Icon::Check, x + 31.0, y - 3.0, 10.0, th.on_accent, 1.0);
+            Tab::Apps => {
+                let all = self.add.apps.as_deref().unwrap_or_default();
+                if all.is_empty() {
+                    let text = if self.add.apps.is_some() { t("dock.no_apps") } else { "…" };
+                    p.text(text, r.x + r.w / 2.0, top + high / 2.0, 10.0, false, th.dim, 1.0, Some(r.w - 40.0), Align::Center);
+                }
+                for (i, (one, c)) in all.iter().zip(&cells).enumerate().filter(|(_, (_, c))| seen(c)) {
+                    let on = self.entries.iter().any(|e| e.pinned && e.has(&one.key));
+                    self.draw_app(p, th, one, *c, over == Some(Part::One(i)), on);
+                }
             }
-            // (our own names are to be read in full)
-            let wide = c.w - 6.0;
-            let size = (8.5 * (wide - 1.0) / p.text_width(o.name, 8.5, false).max(1.0)).clamp(if self.add.tab == Tab::Apps { 7.5 } else { 6.0 }, 8.5);
-            p.text(o.name, c.x + c.w / 2.0, c.y + 52.0, size, false, th.text, 1.0, Some(wide), Align::Center);
+        }
+        p.pop_clip();
+        let long = self.long();
+        if long > high {
+            let (h, y) = (high * high / long, self.add.at.at / long * high);
+            p.round_rect(r.x + r.w - 8.0, top + y, 3.5, h, 1.75, th.text, 0.25);
         }
         Rect::new(r.x - 5.0, r.y - 5.0, r.w + 10.0, r.h + 10.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_offer(&self, p: &mut Painter, th: &Theme, o: &Offer, c: Rect, i: usize, over: Option<Part>, on: bool) {
+        let here = matches!(over, Some(Part::One(n) | Part::Button(n, _)) if n == i);
+        let own = o.kind.is_none();
+        // (on the button for the Dock it looks as it does there)
+        let dock = own || over == Some(Part::Button(i, Way::Dock)) && self.add.shots.contains_key(&(o.key, true));
+        let ((w, h), k) = (o.size(dock), o.zoom(dock));
+        let (w, h) = (w * k, h * k);
+        // (above the buttons)
+        let y = if dock && here { c.y + (ONE - KEYS - 6.0 - h).max(0.0) / 2.0 } else { c.y + (ONE - h) / 2.0 };
+        let x = c.x + (c.w - w) / 2.0;
+        match self.add.shots.get(&(o.key, dock)) {
+            Some(s) => {
+                let whole = |v: f32| (v * p.scale).round() / p.scale;
+                p.picture(s, whole(x), whole(y), s.width() as f32 / p.scale, s.height() as f32 / p.scale, 0.0, 1.0);
+            }
+            None => p.round_rect(x, y, w, h, 14.0, th.control, 0.35),
+        }
+        if here {
+            p.frame(c.x - 3.0, c.y - 3.0, c.w + 6.0, ONE + 6.0, 17.0, 1.5, th.text, 0.35);
+            for way in [Way::Dock, Way::Desktop] {
+                let Some(b) = Dock::button_of(c, o, way) else { continue };
+                let lit = over == Some(Part::Button(i, way));
+                let (back, fg) = if lit { (th.accents.control, th.on_accent) } else { (th.control, th.text) };
+                p.round_rect(b.x, b.y, b.w, b.h, 9.0, back, 0.96);
+                let (mx, my) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+                match way {
+                    Way::Dock if on => p.icon(Icon::Check, mx - 7.0, my - 7.0, 14.0, fg, 1.0),
+                    Way::Dock => {
+                        p.frame(mx - 11.0, my - 5.0, 22.0, 10.0, 3.5, 1.5, fg, 1.0);
+                        (0..3).for_each(|n| p.circle(mx - 5.5 + 5.5 * n as f32, my, 1.6, fg, 1.0));
+                    }
+                    Way::Desktop => p.icon(Icon::Computer, mx - 8.0, my - 8.0, 16.0, fg, 1.0),
+                }
+            }
+        }
+        if on && !here {
+            tick(p, th, x + w - 4.0, y + 4.0);
+        }
+        let name = match over {
+            Some(Part::Button(n, Way::Dock)) if n == i => t(if on { "dock.unpin" } else { "add.to_dock" }),
+            Some(Part::Button(n, Way::Desktop)) if n == i => t("add.to_desktop"),
+            _ => o.name(),
+        };
+        line(p, name, c.x + c.w / 2.0, c.y + ONE + 13.0, 9.0, false, if here { th.text } else { th.dim }, c.w + GAP - 4.0, Align::Center);
+    }
+
+    fn draw_app(&self, p: &mut Painter, th: &Theme, one: &Program, c: Rect, here: bool, on: bool) {
+        if here {
+            p.round_rect(c.x + 2.0, c.y, c.w - 4.0, c.h - 2.0, 12.0, th.control_hover, 0.6);
+        }
+        let (x, y) = (c.x + (c.w - 44.0) / 2.0, c.y + 6.0);
+        match self.icon_of(one) {
+            Some(art) => p.sticker(art.at(44.0 * p.scale), x, y, 44.0, 1.0),
+            // (its icon is on its way)
+            None => p.round_rect(x, y, 44.0, 44.0, 11.0, th.control, 0.5),
+        }
+        if on {
+            tick(p, th, x + 42.0, y + 3.0);
+        }
+        let wide = c.w - 8.0;
+        let size = (8.5 * (wide - 1.0) / p.text_width(&one.name, 8.5, false).max(1.0)).clamp(7.5, 8.5);
+        p.text(&one.name, c.x + c.w / 2.0, c.y + 54.0, size, false, th.text, 1.0, Some(wide), Align::Center);
+    }
+}
+
+fn tick(p: &mut Painter, th: &Theme, x: f32, y: f32) {
+    p.circle(x, y, 8.0, th.accents.control, 1.0);
+    p.icon(Icon::Check, x - 5.0, y - 5.0, 10.0, th.on_accent, 1.0);
+}
+
+/// One line of our own, around `cy`: smaller where it would not fit.
+#[allow(clippy::too_many_arguments)]
+fn line(p: &mut Painter, s: &str, x: f32, cy: f32, size: f32, bold: bool, c: crate::draw::Rgb, w: f32, align: Align) {
+    let size = (size * (w - 1.0) / p.text_width(s, size, bold).max(1.0)).clamp(6.0, size);
+    p.text(s, x, cy - crate::ui::widgets::line_height(size) / 2.0, size, bold, c, 1.0, Some(w), align);
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_is_in_it_once() {
+        let known = |k: &str| ALL.iter().filter(|a| **a == k).count() == 1;
+        assert!(modules::ALL.iter().all(|m| known(m.key)) && widgets::KINDS.iter().all(|k| known(k.key)));
+        for o in Offer::all() {
+            assert!((o.module.is_some() || o.kind.is_some()) && !o.name().is_empty(), "{}", o.key);
+            for dock in [false, true] {
+                let ((w, h), k) = (o.size(dock), o.zoom(dock));
+                assert!(h * k <= ONE + 0.1 && w * k <= o.columns() as f32 * (ONE + GAP) - GAP + 0.1 && k > 0.2, "{} {dock}", o.key);
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_overlaps_and_no_gap_stays() {
+        let p = places(&[2, 2, 2, 1, 1, 2, 2]);
+        assert_eq!(p, [(0, 0), (0, 2), (1, 0), (0, 4), (1, 2), (1, 3), (2, 0)].map(|(a, b)| (a, b)));
     }
 }

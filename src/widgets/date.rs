@@ -2,7 +2,7 @@
 
 use chrono::{Datelike, NaiveDate};
 
-use super::{entry, link, Size, Widget, ENTRY, PAD};
+use super::{entry, link, look, Size, Widget, ENTRY, PAD};
 use crate::days;
 use crate::draw::Align;
 use crate::i18n::{near_day, t};
@@ -102,17 +102,28 @@ fn grid(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
 }
 
 impl Widget for Date {
-    fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
+    fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         link(ui, cx, r, PageId::Calendar);
         let (th, d) = (*ui.theme, days::date(cx.time));
+        if size == Size::Medium {
+            list(ui, cx, Rect::new(r.x + 160.0, r.y + (r.h - 2.0 * ENTRY) / 2.0, r.w - 160.0 - PAD, 2.0 * ENTRY));
+        }
+        let r = Rect { w: 160.0, ..r };
         let mid = r.x + r.w / 2.0;
-        ui.small(weekday(d), mid, r.y + 32.0, 13.0, th.accents.calendar, r.w - 2.0 * PAD);
-        ui.label(&d.day().to_string(), mid, r.y + 80.0, 48.0, true, th.text, None, Align::Center);
-        ui.small(month(d), mid, r.y + 128.0, 12.0, th.dim, r.w - 2.0 * PAD);
+        ui.small(weekday(d), mid, r.y + 27.0, 12.0, th.accents.calendar, r.w - 2.0 * PAD);
+        let (s, apart) = (d.day().to_string(), 9.4);
+        let long = look::columns(&s).unwrap_or(0.0) * apart;
+        look::dots(ui, &s, mid - long / 2.0, r.y + 80.0 - look::ROWS * apart / 2.0, apart, th.text);
+        ui.small(month(d), mid, r.y + 134.0, 11.0, th.dim, r.w - 2.0 * PAD);
     }
 
-    fn looks(&self, cx: &Cx, _: Size) -> String {
-        days::key(days::date(cx.time))
+    fn looks(&self, cx: &Cx, size: Size) -> String {
+        let list = if size == Size::Medium { next(cx).into_iter().take(2).collect() } else { Vec::new() };
+        format!("{} {list:?}", days::key(days::date(cx.time)))
+    }
+
+    fn wants_month(&self) -> bool {
+        true
     }
 
     fn wake(&self, cx: &Cx) -> Option<f64> {
