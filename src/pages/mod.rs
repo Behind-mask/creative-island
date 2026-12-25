@@ -113,6 +113,20 @@ impl PageId {
         PageId::ALL.into_iter().find(|p| p.key() == key)
     }
 
+    /// Where its settings are.
+    pub fn section(self) -> Section {
+        match self {
+            PageId::Music => Section::Music,
+            PageId::Focus => Section::Timer,
+            PageId::Water | PageId::Reminder => Section::Reminders,
+            PageId::Calendar => Section::Calendar,
+            PageId::Prayer => Section::Prayer,
+            PageId::Shelf | PageId::Finance => Section::Shelf,
+            PageId::Ask => Section::Ask,
+            _ => Section::General,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         t(match self {
             PageId::Home => "page.home",

@@ -1751,6 +1751,7 @@ impl Island {
             Action::Turn(by) => self.turn(by),
             Action::Unpin => self.toggle_pin(),
             Action::Silence => return Some(Outcome::Silence),
+            Action::Settings(s) => return self.done(Some(Outcome::Settings(s))),
             Action::OpenApp(id) => return Some(Outcome::OpenApp(id)),
             Action::After(a) => return Some(Outcome::After(a)),
             Action::Back => return self.done(Some(Outcome::Back)),
@@ -2249,13 +2250,16 @@ impl Island {
         if self.pinned {
             ui.icon_button(Icon::Pin, x + pw - 34.0, cy, 24.0, None, t("shell.unpin"), Some(Action::Unpin));
         }
+        // (from the right end)
+        let mut at = x + pw - if self.pinned { 64.0 } else { 34.0 };
+        ui.icon_button(Icon::Gear, at, cy, 24.0, None, t("tray.settings"), Some(Action::Settings(self.page.section())));
+        at -= 30.0;
         if self.pages.iter().any(|p| p.id() == PageId::Ask) {
-            let from = if self.pinned { 64.0 } else { 34.0 };
-            ui.icon_button(Icon::Search, x + pw - from, cy, 24.0, None, t("ask"), Some(Action::GoTo(PageId::Ask)));
+            ui.icon_button(Icon::Search, at, cy, 24.0, None, t("ask"), Some(Action::GoTo(PageId::Ask)));
+            at -= 30.0;
         }
-        let from = if self.pinned { 94.0 } else { 64.0 };
         for (i, (icon, name, next, act)) in self.current().header_buttons(&self.cx).into_iter().enumerate() {
-            ui.icon_button(icon, x + pw - from - 30.0 * i as f32, cy, 24.0, next.then_some(theme.accents.control), name, Some(act));
+            ui.icon_button(icon, at - 30.0 * i as f32, cy, 24.0, next.then_some(theme.accents.control), name, Some(act));
         }
         }
 

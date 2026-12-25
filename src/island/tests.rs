@@ -731,6 +731,41 @@ fn a_tile_plays_when_it_is_switched() {
     assert_eq!(r.i.current().frame_every(&r.i.cx), None);
 }
 
+/// The gear beside the search, on each page: it leads to what belongs to the page.
+#[test]
+fn the_gear_opens_the_settings() {
+    use crate::settings_window::Section;
+    let mut r = Run::new(Island::new());
+    control_open(&mut r);
+    for pinned in [false, true] {
+        r.i.pinned = pinned;
+        for p in r.i.shown.clone() {
+            r.i.go(p);
+            r.ms(600);
+            let gear = r.i.hits.iter().find(|h| matches!(h.action(0.0, 0.0), Action::Settings(_)) && h.rect.y < 40.0).unwrap().rect;
+            let search = r.i.hits.iter().find(|h| h.action(0.0, 0.0) == Action::GoTo(PageId::Ask) && h.rect.y < 40.0).unwrap().rect;
+            assert_eq!((gear.x - search.x, gear.y), (30.0, search.y), "{p:?}");
+            // nothing in the header lies on anything else
+            let all: Vec<Rect> = r.i.hits.iter().map(|h| h.rect).filter(|h| h.y < 40.0 && h.h < 30.0).collect();
+            for (i, a) in all.iter().enumerate() {
+                assert!(all[i + 1..].iter().all(|b| a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y), "{p:?}: {all:?}");
+            }
+        }
+    }
+    r.i.pinned = false;
+    for (p, s) in [(PageId::Focus, Section::Timer), (PageId::Control, Section::General)] {
+        r.i.go(p);
+        r.ms(600);
+        let gear = r.i.hits.iter().find(|h| h.rect.y < 40.0 && h.action(0.0, 0.0) == Action::Settings(s)).unwrap().rect;
+        assert_eq!(r.i.click(gear.x + 12.0, gear.y + 12.0, false), Some(Outcome::Settings(s)));
+        r.ms(1200);
+        assert_ne!(r.i.mode, Some(Mode::Open), "out of the way");
+        r.i.set_pointer(None, r.t);
+        r.ms(300);
+        r.open();
+    }
+}
+
 /// However long the names are that others give: they never reach the arrow or the buttons.
 #[test]
 fn long_names_keep_away_from_the_arrow() {
@@ -1922,8 +1957,8 @@ fn a_slider_follows_the_pointer_everywhere() {
     let v = std::rc::Rc::new(std::cell::Cell::new(-1.0));
     let mut r = Run::new(Island::with_pages(vec![Box::new(Slider(v.clone()))]));
     r.open();
-    assert_eq!(r.i.hits.len(), 1, "no arrows or dots with a single page");
-    let at = r.i.hits[0].rect;
+    assert_eq!(r.i.hits.len(), 2, "the slider and the gear: no arrows or dots with a single page");
+    let at = r.i.hits.iter().find(|h| h.is_drag()).unwrap().rect;
     r.i.press(at.x + 50.0, at.y + 10.0, false, &mut r.text);
     assert!((v.get() - 0.25).abs() < 1e-3);
     r.i.set_pointer(None, r.t); // far outside, the button still down
