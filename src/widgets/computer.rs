@@ -2,9 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use super::{nothing, Size, Widget};
-use crate::draw::{Icon, Rgb};
-use crate::i18n::{t, tf};
+use super::look::{self, percent};
+use super::{nothing, Size, Widget, PAD};
+use crate::draw::{Align, Icon};
+use crate::i18n::t;
 use crate::pages::{Action, Cx};
 use crate::ui::{Rect, Ui};
 
@@ -18,29 +19,21 @@ pub struct System {
     looked: Option<Instant>,
 }
 
-fn percent(v: Option<f32>) -> String {
-    v.map_or("–".into(), |v| tf("percent", &[("n", &(v * 100.0).round().to_string())]))
-}
-
-fn colour(ui: &Ui<Action>, (level, charging): (f32, bool)) -> Rgb {
-    if level <= 0.2 && !charging { ui.theme.accents.calendar } else { ui.theme.accents.tasks }
-}
-
-fn dial(ui: &mut Ui<Action>, (x, y, r): (f32, f32, f32), name: &str, v: Option<f32>, c: Rgb) {
-    let th = *ui.theme;
-    ui.ring(x, y, r, r * 0.17, v.unwrap_or(0.0), c);
-    ui.small(&percent(v), x, y, r * 0.36, th.text, r * 1.45);
-    ui.small(name, x, y + r + 18.0, 9.5, th.dim, 2.0 * r + 10.0);
-}
-
 impl Widget for Battery {
-    fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
+    fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         let Some(b) = cx.battery else { return nothing(ui, r, Icon::Battery(false), t("widget.no_battery")) };
-        let c = colour(ui, b);
-        dial(ui, (r.x + 80.0, r.y + 68.0, 44.0), t("home.battery"), Some(b.0), c);
-        if b.1 {
-            ui.p.icon(Icon::Battery(true), r.x + 71.0, r.y + 38.0, 18.0, c, ui.a);
+        if size == Size::Small {
+            return look::charge(ui, (r.x + r.w / 2.0, r.y + r.h / 2.0, 54.0), b);
         }
+        look::charge(ui, (r.x + 80.0, r.y + r.h / 2.0, 54.0), b);
+        let (th, c, x, w) = (*ui.theme, look::charge_colour(ui, b), r.x + 160.0, r.w - 160.0 - PAD);
+        // (in the middle, with one line or with two)
+        let y = r.y + if b.1 { 54.0 } else { 64.0 };
+        ui.name(t("home.battery"), x, y, 14.0, th.text, w);
+        if b.1 {
+            ui.name(t("battery.charging"), x, y + 22.0, 10.0, c, w);
+        }
+        look::segments(ui, Rect::new(x, y + if b.1 { 42.0 } else { 24.0 }, w, 8.0), 10, b.0, c);
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {
@@ -50,20 +43,40 @@ impl Widget for Battery {
 
 impl Widget for System {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
-        let a = ui.theme.accents;
         ui.click(r, t("top.tasks"), Action::TaskManager);
-        let (cpu, memory) = ((t("home.processor"), cx.load.processor, a.control), (t("home.memory"), cx.load.memory, a.focus));
+        let (cpu, memory) = (("CPU", cx.load.processor, look::processor(ui)), ("RAM", cx.load.memory, look::memory(ui)));
         if size == Size::Small {
             for (i, (name, v, c)) in [cpu, memory].into_iter().enumerate() {
-                dial(ui, (r.x + 43.0 + 74.0 * i as f32, r.y + 70.0, 29.0), name, v, c);
+                let (x, y, w) = (r.x + PAD, r.y + 39.0 + 60.0 * i as f32, r.w - 2.0 * PAD);
+                let th = *ui.theme;
+                ui.p.circle(x + 4.0, y, 4.0, c, ui.a);
+                ui.label(name, x + 14.0, y, 10.5, false, th.dim, Some(50.0), Align::Left);
+                ui.label(&percent(v), x + w, y, 15.0, true, th.text, Some(w - 54.0), Align::Right);
+                look::segments(ui, Rect::new(x, y + 17.0, w, 9.0), 10, v.unwrap_or(0.0), c);
             }
             return;
         }
         let mut all = vec![cpu, memory];
-        all.extend(cx.battery.map(|b| (t("home.battery"), Some(b.0), colour(ui, b))));
-        let step = r.w / all.len() as f32;
+        all.extend(cx.battery.map(|b| (t("home.battery"), Some(b.0), look::charge_colour(ui, b))));
+        // (side by side, with a line between two)
+        let (th, gap, n) = (*ui.theme, 32.0, all.len() as f32);
+        let w = (r.w - 2.0 * (PAD + 2.0) - gap * (n - 1.0)) / n;
         for (i, (name, v, c)) in all.into_iter().enumerate() {
-            dial(ui, (r.x + step * (i as f32 + 0.5), r.y + 70.0, 40.0), name, v, c);
+            let x = r.x + PAD + 2.0 + (w + gap) * i as f32;
+            if i > 0 {
+                ui.p.round_rect(x - gap / 2.0 - 0.5, r.y + 42.0, 1.0, r.h - 84.0, 0.5, th.text, 0.10 * ui.a);
+            }
+            ui.p.circle(x + 3.5, r.y + 46.0, 3.5, c, ui.a);
+            let size = ui.fitting(name, 9.0, false, w - 13.0);
+            ui.label(name, x + 13.0, r.y + 46.0, size, false, th.dim, Some(w - 13.0), Align::Left);
+            // (the number large, its sign small beside it)
+            let number = v.map_or("–".into(), |v| ((v * 100.0).round() as i32).to_string());
+            look::heavy(ui, &number, x, r.y + 78.0, 25.0, th.text, w, Align::Left);
+            if v.is_some() {
+                let wide = ui.p.text_width(&number, 25.0, true);
+                ui.label("%", x + wide + 3.0, r.y + 83.0, 11.0, true, th.dim, None, Align::Left);
+            }
+            look::segments(ui, Rect::new(x, r.y + 107.0, w, 7.0), 7, v.unwrap_or(0.0), c);
         }
     }
 

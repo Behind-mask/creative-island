@@ -181,7 +181,7 @@ pub enum AppEvent {
     Tool(crate::dock::modules::tools::News),
     /// Programs that run without a window.
     Background(Vec<crate::shell::Program>),
-    /// All programs on this computer, for the Dock's + panel.
+    /// All programs on this computer, for the Dock's gallery.
     Apps(Vec<crate::shell::Program>),
     /// What a right-click on this program (its key) offers.
     Jumps(String, Vec<crate::jumps::Jump>),

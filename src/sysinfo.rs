@@ -9,23 +9,41 @@ pub struct Load {
     pub memory: Option<f32>,
     /// Busy and all time of the processor since the start, and when that was read.
     before: Option<((u64, u64), Instant)>,
+    /// What it says about the processor is of now.
+    fresh: bool,
 }
 
+/// After a first look the second one, which tells how busy the processor is, may come so soon.
+pub const SOON: Duration = Duration::from_millis(250);
+
 impl Load {
-    /// Look again, at most once a second. The first look says nothing about the processor yet.
+    /// Look again, at most once a second. The first look says nothing about the processor yet: until
+    /// the next one, which may come `SOON`, there is what was known before.
     pub fn look(&mut self, now: Instant) {
         let ago = self.before.map(|b| now.saturating_duration_since(b.1));
-        if ago.is_some_and(|a| a < Duration::from_millis(950)) {
+        if ago.is_some_and(|a| a < if self.fresh { Duration::from_millis(850) } else { SOON }) {
             return;
         }
         self.memory = memory();
-        let new = processor();
+        self.take(processor(), now);
+    }
+
+    /// Whether to look again soon.
+    pub fn waits(&self) -> bool {
+        !self.fresh && self.before.is_some()
+    }
+
+    fn take(&mut self, new: Option<(u64, u64)>, now: Instant) {
+        let ago = self.before.map(|b| now.saturating_duration_since(b.1));
         // (a value from long ago would be the average since then)
         let recent = self.before.filter(|_| ago.is_some_and(|a| a < Duration::from_secs(5)));
-        self.processor = match (recent, new) {
-            (Some(((busy, all), _)), Some((b, a))) if a > all => Some((b.saturating_sub(busy) as f64 / (a - all) as f64).clamp(0.0, 1.0) as f32),
-            _ => self.processor.filter(|_| recent.is_some()),
-        };
+        self.fresh = false;
+        if let (Some(((busy, all), _)), Some((b, a))) = (recent, new) {
+            if a > all {
+                self.processor = Some((b.saturating_sub(busy) as f64 / (a - all) as f64).clamp(0.0, 1.0) as f32);
+                self.fresh = true;
+            }
+        }
         self.before = new.map(|n| (n, now));
     }
 }
@@ -231,12 +249,12 @@ mod tests {
         l.look(now);
         assert!(l.processor.is_none() && l.memory.is_some_and(|m| m > 0.0 && m < 1.0));
         l.before = Some(((0, 1), now));
-        l.look(now + Duration::from_millis(500));
+        l.look(now + Duration::from_millis(200));
         assert!(l.processor.is_none(), "too soon");
         l.look(now + Duration::from_secs(1));
         assert!(l.processor.is_some_and(|p| (0.0..=1.0).contains(&p)));
         l.look(now + Duration::from_secs(60));
-        assert!(l.processor.is_none(), "too long ago");
+        assert!(l.processor.is_some() && l.waits(), "too long ago: the next look tells");
     }
 
     #[test]
@@ -297,5 +315,26 @@ mod tests {
         let c = "BAT1: type=Battery status=Unknown capacity=50 charge_now=3000000 charge_full=6000000 voltage_min_design=10000000";
         assert_eq!(read("mixed", &[a, c]), Some((0.625, false)));
         assert_eq!(read("percent", &[a, "BAT1: type=Battery capacity=50"]), Some((0.75, false)));
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+
+    /// Nothing looked at it for a while, as when the Dock was away: what was known stays until the
+    /// next look, and that comes soon.
+    #[test]
+    fn the_processor_is_never_unknown_for_long() {
+        let (mut l, t) = (Load::default(), Instant::now());
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        l.take(Some((10, 100)), t);
+        assert!(l.processor.is_none() && l.waits());
+        l.take(Some((35, 200)), at(300));
+        assert_eq!((l.processor, l.waits()), (Some(0.25), false));
+        l.take(Some((5000, 10_000)), at(60_000));
+        assert_eq!((l.processor, l.waits()), (Some(0.25), true), "not the average of a minute");
+        l.take(Some((5050, 10_100)), at(60_300));
+        assert_eq!((l.processor, l.waits()), (Some(0.5), false));
     }
 }

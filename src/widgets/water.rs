@@ -1,6 +1,6 @@
 //! How much water was drunk today, and a glass more.
 
-use super::{link, Size, Widget, PAD};
+use super::{link, look, Size, Widget, PAD};
 use crate::draw::{Align, Icon};
 use crate::i18n::{t, tf};
 use crate::pages::{Action, Cx, PageId};
@@ -14,11 +14,21 @@ impl Widget for Water {
         let (th, w, c) = (*ui.theme, &cx.water, ui.theme.accents.water);
         let ml = w.today(cx.time);
         let label = tf("water.add", &[("n", &w.glass.to_string())]);
-        let (mx, my, big) = if size == Size::Small { (r.x + 80.0, r.y + 60.0, 40.0) } else { (r.x + 80.0, r.y + 80.0, 54.0) };
-        ui.ring(mx, my, big, 8.0, w.part(cx.time), c);
-        ui.p.icon(Icon::Drop, mx - 7.0, my - big * 0.62, 14.0, c, ui.a);
-        ui.small(&w.litres(ml), mx, my + 5.0, 13.0, th.text, 2.0 * big - 20.0);
-        if size == Size::Small {
+        if size != Size::Small {
+            let (mx, my, big) = (r.x + 80.0, r.y + 80.0, 54.0);
+            ui.ring(mx, my, big, 10.0, w.part(cx.time), c);
+            ui.p.icon(Icon::Drop, mx - 8.0, my - big * 0.62, 16.0, c, ui.a);
+            let litres = w.litres(ml);
+            let size = ui.fitting(&litres, 15.0, true, 2.0 * big - 24.0);
+            ui.label(&litres, mx, my + 7.0, size, true, th.text, None, Align::Center);
+        } else {
+            let (x, wide) = (r.x + PAD, r.w - 2.0 * PAD);
+            ui.p.icon(Icon::Drop, x, r.y + 20.0, 18.0, c, ui.a);
+            ui.label(&w.litres(w.goal), x + wide, r.y + 29.0, 10.0, false, th.dim, Some(wide - 26.0), Align::Right);
+            let litres = w.litres(ml);
+            let size = ui.fitting(&litres, 22.0, true, wide);
+            ui.label(&litres, x, r.y + 62.0, size, true, th.text, Some(wide), Align::Left);
+            look::segments(ui, Rect::new(x, r.y + 87.0, wide, 9.0), 10, w.part(cx.time), c);
             return ui.tint_button(Rect::new(r.x + PAD, r.y + 116.0, r.w - 2.0 * PAD, 30.0), &label, c, Action::Drink);
         }
         let (x, wide) = (r.x + 160.0, r.w - 160.0 - PAD);

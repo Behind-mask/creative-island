@@ -2609,149 +2609,152 @@ fn control_gallery() {
 
 #[test]
 fn every_language_fits() {
-    use crate::i18n::{self, Lang};
-    for l in Lang::ALL {
-        i18n::choose(l.code());
-        let mut r = Run::new(Island::new());
-        r.i.cx.battery = Some((0.84, false));
-        r.open();
-        let look = |r: &mut Run, what: &str| {
-            for p in r.i.shown.clone() {
-                r.i.go(p);
-                r.ms(500);
-                let screens: Vec<String> = r.i.cx.control.state.screens.iter().map(|s| s.name.clone()).collect();
-                r.text.cut.retain(|s| !screens.contains(s)); // (not ours to shorten)
-                assert!(r.text.cut.is_empty(), "{} {what} {p:?}: {:?}", l.code(), r.text.cut);
-            }
-        };
-        look(&mut r, "empty");
-        r.i.go(PageId::Tasks);
-        r.ms(50);
-        r.press(i18n::t("tasks.new"));
-        r.ms(50);
-        r.type_in("abc");
-        for _ in 0..2 {
-            // (the second time the first one has a day already)
-            r.press_nth(i18n::t("more"), 0);
-            r.ms(50);
-            r.press_nth(i18n::t("more"), 3);
-            r.ms(50);
+    // (each beside the others: one after the other they take minutes)
+    std::thread::scope(|s| crate::i18n::Lang::ALL.iter().for_each(|l| _ = s.spawn(|| language_fits(*l))));
+}
+
+fn language_fits(l: crate::i18n::Lang) {
+    use crate::i18n;
+    i18n::choose(l.code());
+    let mut r = Run::new(Island::new());
+    r.i.cx.battery = Some((0.84, false));
+    r.open();
+    let look = |r: &mut Run, what: &str| {
+        for p in r.i.shown.clone() {
+            r.i.go(p);
+            r.ms(500);
+            let screens: Vec<String> = r.i.cx.control.state.screens.iter().map(|s| s.name.clone()).collect();
+            r.text.cut.retain(|s| !screens.contains(s)); // (not ours to shorten)
+            assert!(r.text.cut.is_empty(), "{} {what} {p:?}: {:?}", l.code(), r.text.cut);
         }
-        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
-        r.press(i18n::t("tasks.save"));
+    };
+    look(&mut r, "empty");
+    r.i.go(PageId::Tasks);
+    r.ms(50);
+    r.press(i18n::t("tasks.new"));
+    r.ms(50);
+    r.type_in("abc");
+    for _ in 0..2 {
+        // (the second time the first one has a day already)
+        r.press_nth(i18n::t("more"), 0);
         r.ms(50);
-        r.press(i18n::t("tasks.change"));
+        r.press_nth(i18n::t("more"), 3);
         r.ms(50);
-        r.press(i18n::t("tasks.edit"));
-        r.ms(50);
-        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
-        r.press(i18n::t("tasks.cancel"));
-        r.i.go(PageId::Reminder);
-        r.ms(50);
-        r.press(i18n::t("reminder.change"));
-        r.ms(500);
-        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
-        r.press(i18n::t("done"));
-        for (code, on) in [("ID", false), ("MY", true), ("FR", true)] {
-            r.i.cx.places.set_home(r.t, crate::prayer::tests::city("Kuala Terengganu", "", "Terengganu", code));
-            if on {
-                r.i.cx.prayer.turn_on(r.t, r.i.cx.time);
-            }
-            r.i.go(PageId::Prayer);
-            r.i.touch();
-            r.ms(400);
-            assert!(r.text.cut.is_empty(), "{} {code}: {:?}", l.code(), r.text.cut);
+    }
+    assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+    r.press(i18n::t("tasks.save"));
+    r.ms(50);
+    r.press(i18n::t("tasks.change"));
+    r.ms(50);
+    r.press(i18n::t("tasks.edit"));
+    r.ms(50);
+    assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+    r.press(i18n::t("tasks.cancel"));
+    r.i.go(PageId::Reminder);
+    r.ms(50);
+    r.press(i18n::t("reminder.change"));
+    r.ms(500);
+    assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+    r.press(i18n::t("done"));
+    for (code, on) in [("ID", false), ("MY", true), ("FR", true)] {
+        r.i.cx.places.set_home(r.t, crate::prayer::tests::city("Kuala Terengganu", "", "Terengganu", code));
+        if on {
+            r.i.cx.prayer.turn_on(r.t, r.i.cx.time);
         }
-        r.press(i18n::t("prayer.write"));
-        r.ms(50);
-        r.press(i18n::t("tasks.save"));
-        r.ms(50);
-        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
-        r.i.cx.act(&Action::Drink);
-        r.i.cx.note.set(r.t, r.i.cx.time, |n| (n.on, n.minutes) = (true, 240));
-        r.i.set_media(Some(media(true)));
-        let t = r.i.cx.time;
-        let m = |start: f64| Meeting { title: String::new(), start: t + start, end: t + start + 1800.0, link: "https://a.b".into() };
-        r.i.cx.meetings = vec![m(-300.0), m(600.0), m(40_000.0)];
-        events(&mut r, t);
-        cities(&mut r);
-        r.i.cx.timer.start(r.t, 1500.0);
-        r.i.control(crate::control::tests::state());
-        look(&mut r, "busy");
-        r.i.go(PageId::Control);
+        r.i.go(PageId::Prayer);
+        r.i.touch();
         r.ms(400);
-        r.press(i18n::t("control.wifi"));
-        r.ms(100);
-        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
-        r.press(i18n::t("control.keep"));
+        assert!(r.text.cut.is_empty(), "{} {code}: {:?}", l.code(), r.text.cut);
+    }
+    r.press(i18n::t("prayer.write"));
+    r.ms(50);
+    r.press(i18n::t("tasks.save"));
+    r.ms(50);
+    assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+    r.i.cx.act(&Action::Drink);
+    r.i.cx.note.set(r.t, r.i.cx.time, |n| (n.on, n.minutes) = (true, 240));
+    r.i.set_media(Some(media(true)));
+    let t = r.i.cx.time;
+    let m = |start: f64| Meeting { title: String::new(), start: t + start, end: t + start + 1800.0, link: "https://a.b".into() };
+    r.i.cx.meetings = vec![m(-300.0), m(600.0), m(40_000.0)];
+    events(&mut r, t);
+    cities(&mut r);
+    r.i.cx.timer.start(r.t, 1500.0);
+    r.i.control(crate::control::tests::state());
+    look(&mut r, "busy");
+    r.i.go(PageId::Control);
+    r.ms(400);
+    r.press(i18n::t("control.wifi"));
+    r.ms(100);
+    assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+    r.press(i18n::t("control.keep"));
+    r.ms(50);
+    every_list_fits(&mut r, l.code());
+    r.i.go(PageId::Mirror);
+    r.ms(600);
+    for f in [crate::mirror::Fault::None, crate::mirror::Fault::NotAllowed, crate::mirror::Fault::Busy, crate::mirror::Fault::NoReader, crate::mirror::Fault::Other(String::new())] {
+        r.i.mirror(crate::mirror::View::Starting);
         r.ms(50);
-        every_list_fits(&mut r, l.code());
-        r.i.go(PageId::Mirror);
-        r.ms(600);
-        for f in [crate::mirror::Fault::None, crate::mirror::Fault::NotAllowed, crate::mirror::Fault::Busy, crate::mirror::Fault::NoReader, crate::mirror::Fault::Other(String::new())] {
-            r.i.mirror(crate::mirror::View::Starting);
-            r.ms(50);
-            r.i.mirror(crate::mirror::View::Failed(f.clone()));
-            r.ms(50);
-            assert!(r.text.cut.is_empty(), "{} {f:?}: {:?}", l.code(), r.text.cut);
-        }
-        r.i.go(PageId::Control);
-        r.ms(600);
-        captured(&mut r, "");
-        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
-        captured(&mut r, "7");
-        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+        r.i.mirror(crate::mirror::View::Failed(f.clone()));
+        r.ms(50);
+        assert!(r.text.cut.is_empty(), "{} {f:?}: {:?}", l.code(), r.text.cut);
+    }
+    r.i.go(PageId::Control);
+    r.ms(600);
+    captured(&mut r, "");
+    assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+    captured(&mut r, "7");
+    assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+    r.i.event = None;
+    r.ms(600);
+    r.i.cx.work = true;
+    look(&mut r, "work");
+    r.i.cx.work = false;
+    r.i.cx.timer.start_pomodoro(r.t, "");
+    for _ in 0..8 {
+        look(&mut r, "cycle");
+        r.i.cx.timer.pause(r.t);
+        look(&mut r, "paused");
+        r.i.cx.timer.skip(r.t);
+    }
+    r.i.cx.timer.cancel();
+    r.i.cx.timer.stopwatch.toggle(r.t);
+    r.i.cx.timer.stopwatch.toggle(r.t + Duration::from_secs(70));
+    for tab in Tab::ALL {
+        r.i.cx.timer.tab = tab;
+        look(&mut r, "tabs");
+    }
+    r.i.cx.timer.tab = Tab::Timer;
+    r.i.cx.timer.done = Some(r.t);
+    look(&mut r, "done");
+    r.i.cx.timer.done = None;
+    r.i.set_pointer(None, r.t);
+    r.ms(1500);
+    for k in [remind::Kind::Water, remind::Kind::Note, remind::Kind::Prayer(1), remind::Kind::PrayerSoon(3)] {
+        r.i.cx.remind.snooze(k, r.i.cx.time - remind::SNOOZE);
+        r.ms(900);
+        assert_eq!(r.i.mode, Some(Mode::Event));
+        assert!(r.text.cut.is_empty(), "{} {k:?}: {:?}", l.code(), r.text.cut);
         r.i.event = None;
-        r.ms(600);
-        r.i.cx.work = true;
-        look(&mut r, "work");
-        r.i.cx.work = false;
-        r.i.cx.timer.start_pomodoro(r.t, "");
-        for _ in 0..8 {
-            look(&mut r, "cycle");
-            r.i.cx.timer.pause(r.t);
-            look(&mut r, "paused");
-            r.i.cx.timer.skip(r.t);
-        }
-        r.i.cx.timer.cancel();
-        r.i.cx.timer.stopwatch.toggle(r.t);
-        r.i.cx.timer.stopwatch.toggle(r.t + Duration::from_secs(70));
-        for tab in Tab::ALL {
-            r.i.cx.timer.tab = tab;
-            look(&mut r, "tabs");
-        }
-        r.i.cx.timer.tab = Tab::Timer;
-        r.i.cx.timer.done = Some(r.t);
-        look(&mut r, "done");
-        r.i.cx.timer.done = None;
-        r.i.set_pointer(None, r.t);
-        r.ms(1500);
-        for k in [remind::Kind::Water, remind::Kind::Note, remind::Kind::Prayer(1), remind::Kind::PrayerSoon(3)] {
-            r.i.cx.remind.snooze(k, r.i.cx.time - remind::SNOOZE);
-            r.ms(900);
-            assert_eq!(r.i.mode, Some(Mode::Event));
-            assert!(r.text.cut.is_empty(), "{} {k:?}: {:?}", l.code(), r.text.cut);
-            r.i.event = None;
-        }
-        // a page's name ends before the battery's ring, on the longest day
-        let longest = (0..366).map(|d| pages::day(t + d as f64 * 86400.0)).map(|d| r.text.width(&d, 10.5, false)).fold(0.0, f32::max);
-        for p in PageId::ALL {
-            let end = 30.0 + r.text.width(p.title(), 10.5, true);
-            assert!(end + 8.0 < PAGE.0 / 2.0 - 20.0 - longest / 2.0 - 29.0, "{}: {}", l.code(), p.title());
-        }
-        // what the small pill says
-        for s in [i18n::t("timer.done").to_string(), i18n::tf("meeting.in_min", &[("m", "10")])] {
-            assert!(r.text.width(&s, 10.0, true) < COMPACT.0 - 48.0, "{}: {s}", l.code());
-        }
-        for s in [i18n::tf("meeting.in_min", &[("m", "10")]), i18n::t("meeting.now").into(), i18n::t("meeting.join").into()] {
-            assert!(r.text.width(&s, 10.0, true) < COMPACT.0 - 55.0 - 40.0, "{}: no room for the bar beside {s}", l.code());
-        }
-        for p in [Phase::Focus, Phase::Break, Phase::LongBreak] {
-            assert!(r.text.width(phase_word(p), 8.0, true) < COMPACT.0 - 51.0 - r.text.width("45:00", 10.5, true), "{}: {p:?}", l.code());
-        }
-        for k in ["battery.low", "battery.unplugged", "battery.charging", "battery.plugged"] {
-            assert!(r.text.width(i18n::t(k), 10.0, true) < 290.0 - 134.0, "{}: {k}", l.code());
-        }
+    }
+    // a page's name ends before the battery's ring, on the longest day
+    let longest = (0..366).map(|d| pages::day(t + d as f64 * 86400.0)).map(|d| r.text.width(&d, 10.5, false)).fold(0.0, f32::max);
+    for p in PageId::ALL {
+        let end = 30.0 + r.text.width(p.title(), 10.5, true);
+        assert!(end + 8.0 < PAGE.0 / 2.0 - 20.0 - longest / 2.0 - 29.0, "{}: {}", l.code(), p.title());
+    }
+    // what the small pill says
+    for s in [i18n::t("timer.done").to_string(), i18n::tf("meeting.in_min", &[("m", "10")])] {
+        assert!(r.text.width(&s, 10.0, true) < COMPACT.0 - 48.0, "{}: {s}", l.code());
+    }
+    for s in [i18n::tf("meeting.in_min", &[("m", "10")]), i18n::t("meeting.now").into(), i18n::t("meeting.join").into()] {
+        assert!(r.text.width(&s, 10.0, true) < COMPACT.0 - 55.0 - 40.0, "{}: no room for the bar beside {s}", l.code());
+    }
+    for p in [Phase::Focus, Phase::Break, Phase::LongBreak] {
+        assert!(r.text.width(phase_word(p), 8.0, true) < COMPACT.0 - 51.0 - r.text.width("45:00", 10.5, true), "{}: {p:?}", l.code());
+    }
+    for k in ["battery.low", "battery.unplugged", "battery.charging", "battery.plugged"] {
+        assert!(r.text.width(i18n::t(k), 10.0, true) < 290.0 - 134.0, "{}: {k}", l.code());
     }
 }
 

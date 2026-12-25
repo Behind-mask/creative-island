@@ -1,7 +1,7 @@
 //! The Dock: the open programs and the pinned ones at the bottom of the screen. Like the notch it is only told what
 //! happens, and has no clock or window of its own.
 
-mod add;
+pub mod add;
 pub mod layout;
 pub mod modules;
 
@@ -18,7 +18,8 @@ use crate::jumps::{Jump, Kind};
 use crate::pages::Action;
 use crate::shell::{Area, Art, Do, Program, State};
 use crate::ui::{hit_at, spring, theme::Theme, Hit, Rect};
-use layout::{spots, Edge, Spot, EDGE, GAP, GROWS, ICON};
+use layout::{spots, Cell, Edge, Spot, EDGE, GAP, GROWS, ICON};
+use modules::tile::HIGH;
 
 /// Below the Dock, and above it, where a name stands over the largest icon.
 const BELOW: f32 = 6.0;
@@ -35,8 +36,6 @@ const WINDOW: f32 = 10.0 + ICON * GROWS + HEIGHT + BELOW;
 const FOLDER: &str = "folder:";
 /// ... and of the Recycle Bin.
 const BIN: &str = "bin:";
-/// ... and of the button that adds something.
-const PLUS: &str = "add:";
 /// The key of a group: this, and the keys of its programs with a line between them.
 const GROUP: &str = "group:";
 const BETWEEN: char = '|';
@@ -138,6 +137,8 @@ pub enum Act {
     Apps,
     /// Put a widget of this kind on the desktop.
     Widget(&'static str),
+    /// Something from the gallery was let go beside the Dock.
+    Drop,
     /// A module was clicked that does something at once.
     Tap(&'static modules::Module),
     /// Something on a module's card, or its page.
@@ -244,7 +245,7 @@ impl Item {
             Item::Close => "dock.close",
             Item::Apart => "dock.apart",
             Item::Page => "dock.page",
-            Item::Add => "dock.add",
+            Item::Add => "widgets.gallery",
             Item::Tasks => "top.tasks",
             Item::Settings => "tray.settings",
         })
@@ -312,6 +313,10 @@ struct Entry {
     going: bool,
     /// It stays when the program ends.
     pinned: bool,
+    /// How wide a widget is now, on its way from one form to the other; and whether the small one is
+    /// wanted, because there are too many here.
+    long: Glide,
+    small: bool,
     /// It was clicked and has no window yet: since when it hops, and how high it is now.
     starts: bool,
     since: Option<Instant>,
@@ -324,7 +329,7 @@ struct Entry {
 
 impl Entry {
     fn new(program: Program, windows: usize, front: bool) -> Entry {
-        Entry { program, members: Vec::new(), windows, front, room: Glide::default(), shift: Glide::default(), going: false, pinned: false, starts: false, since: None, lift: 0.0, held: Glide::default(), swell: Glide::default() }
+        Entry { program, members: Vec::new(), windows, front, room: Glide::default(), shift: Glide::default(), going: false, pinned: false, long: Glide::default(), small: false, starts: false, since: None, lift: 0.0, held: Glide::default(), swell: Glide::default() }
     }
 
     fn is_folder(&self) -> bool {
@@ -335,13 +340,9 @@ impl Entry {
         self.program.key == BIN
     }
 
-    fn is_plus(&self) -> bool {
-        self.program.key == PLUS
-    }
-
     /// It has its place at the end, and is no program.
     fn is_fixed(&self) -> bool {
-        self.is_folder() || self.is_bin() || self.is_plus()
+        self.is_folder() || self.is_bin()
     }
 
     fn is_module(&self) -> bool {
@@ -398,8 +399,11 @@ pub struct Dock {
     entries: Vec<Entry>,
     /// Where the pointer is on the window (points).
     pointer: Option<(f32, f32)>,
-    /// The program that is held down, and where along the Dock that was.
+    /// The program that is held down, and where along the Dock that was; and which button of a widget.
     pressed: Option<(String, f32)>,
+    on_button: Option<usize>,
+    /// The pointer is a finger.
+    finger: bool,
     /// It is being moved to another place; the pins as they were before.
     dragged: Option<Vec<String>>,
     /// ... over this one, since when; and whether it was there long enough to join it.
@@ -456,7 +460,7 @@ pub struct Dock {
     /// Icons for programs instead of their own.
     looks: HashMap<String, Arc<Art>>,
     /// How the modules look now, by their keys; and the open card.
-    faces: HashMap<String, Arc<Art>>,
+    faces: HashMap<String, Arc<modules::Face>>,
     drawn_card: Option<Drawn>,
     add: add::Add,
     /// What the program whose menu is open offers.
@@ -789,7 +793,7 @@ impl Dock {
     pub fn set_folder(&mut self, on: bool) {
         match self.entries.iter_mut().find(|e| e.is_folder()) {
             Some(e) => e.going = !on,
-            None if on => self.entries.insert(self.entries.iter().position(|e| e.is_bin() || e.is_plus()).unwrap_or(self.entries.len()), Entry::new(Program { key: FOLDER.into(), name: t("dock.background").into(), icon: None }, 0, false)),
+            None if on => self.entries.insert(self.entries.iter().position(Entry::is_bin).unwrap_or(self.entries.len()), Entry::new(Program { key: FOLDER.into(), name: t("dock.background").into(), icon: None }, 0, false)),
             None => return,
         }
         if !on {
@@ -818,27 +822,14 @@ impl Dock {
     }
 
     fn icon_of<'a>(&'a self, p: &'a Program) -> Option<&'a Arc<Art>> {
-        self.faces.get(&p.key).or(self.looks.get(&p.key)).or(p.icon.as_ref())
+        self.looks.get(&p.key).or(p.icon.as_ref())
     }
 
     /// Whether the Recycle Bin is there.
     pub fn set_bin(&mut self, on: bool) {
         match self.entries.iter_mut().find(|e| e.is_bin()) {
             Some(e) => e.going = !on,
-            None if on => {
-                let at = self.entries.iter().position(Entry::is_plus).unwrap_or(self.entries.len());
-                self.entries.insert(at, Entry::new(Program { key: BIN.into(), name: t("dock.bin").into(), icon: None }, 0, false));
-            }
-            None => return,
-        }
-        self.dirty = true;
-    }
-
-    /// Whether there is a button to add something, at the very end.
-    pub fn set_plus(&mut self, on: bool) {
-        match self.entries.iter_mut().find(|e| e.is_plus()) {
-            Some(e) => e.going = !on,
-            None if on => self.entries.push(Entry::new(Program { key: PLUS.into(), name: t("dock.add").into(), icon: None }, 0, false)),
+            None if on => self.entries.push(Entry::new(Program { key: BIN.into(), name: t("dock.bin").into(), icon: None }, 0, false)),
             None => return,
         }
         self.dirty = true;
@@ -850,9 +841,54 @@ impl Dock {
     }
 
     /// How a module looks now.
-    pub fn set_face(&mut self, m: &modules::Module, face: Arc<Art>) {
-        self.faces.insert(m.pin(), face);
+    pub fn set_face(&mut self, m: &modules::Module, face: modules::Face) {
+        self.faces.insert(m.pin(), Arc::new(face));
         self.dirty = true;
+    }
+
+    /// Whether this widget has its wide form here: not in a Dock that stands at a side, and not when
+    /// there are too many.
+    pub fn is_long(&self, m: &modules::Module) -> bool {
+        !self.edge.stands() && self.entries.iter().any(|e| !e.small && modules::of(&e.program.key) == Some(m))
+    }
+
+    /// Give as many of them the small form as it takes until all fit at this size: the last ones first.
+    fn make_room(&mut self, zoom: f32, along: f32) {
+        let mut small = Vec::new();
+        let wide: Vec<usize> = (0..self.entries.len()).filter(|i| self.entries[*i].is_module()).filter(|i| modules::of(&self.entries[*i].program.key).is_some_and(|m| m.wide(true) > HIGH)).collect();
+        for n in 0..=wide.len() {
+            small = wide[wide.len() - n..].to_vec();
+            let cells: Vec<Cell> = self.entries.iter().enumerate().filter(|(_, e)| !e.going).map(|(i, e)| Cell { room: 1.0, wide: if small.contains(&i) { Some(HIGH) } else { self.full(e, false) } }).collect();
+            if (layout::widest(&cells) + 24.0) * zoom <= along {
+                break;
+            }
+        }
+        for (i, e) in self.entries.iter_mut().enumerate() {
+            let on = small.contains(&i);
+            self.dirty |= e.small != on;
+            e.small = on;
+        }
+    }
+
+    /// The widget under the pointer, and where that is on it (the Dock's points).
+    pub fn on_tile(&self) -> Option<(&'static modules::Module, (f32, f32))> {
+        let (x, y) = self.pointer.filter(|_| !self.above && self.dragged.is_none())?;
+        let i = self.icon_at(x, y)?;
+        let m = modules::of(&self.entries[i].program.key)?;
+        let s = self.all().0[i];
+        Some((m, (x - s.x + s.size / 2.0, y - self.tile_top())))
+    }
+
+    /// Which button of a widget is there.
+    fn button_at(&self) -> Option<usize> {
+        let (m, (x, y)) = self.on_tile()?;
+        let hits = &self.faces.get(&m.pin())?.hits;
+        let one = hit_at(hits, x, y)?;
+        hits.iter().position(|h| std::ptr::eq(h, one))
+    }
+
+    fn tile_top(&self) -> f32 {
+        self.high() - BELOW - HEIGHT + self.down() + (HEIGHT - HIGH) / 2.0
     }
 
     /// Whatever is open above it goes.
@@ -995,7 +1031,7 @@ impl Dock {
                 let (n, w) = (self.cards.len() as f32, self.card_width());
                 (n * (w + AROUND) + AROUND, TITLE + 4.0 + (w - 8.0) * SHAPE + 2.0 * AROUND)
             }
-            (Panel::Add, _) => add::SIZE,
+            (Panel::Add, _) => self.add_size(),
             (Panel::Card(k), _) => modules::of(k).and_then(|m| m.card_size()).unwrap_or_default(),
             (Panel::Folder | Panel::Group(_), 0) => (NAME_W - 20.0, 44.0),
             (Panel::Folder | Panel::Group(_), n) => (n.min(COLUMNS) as f32 * CELL.0 + 2.0 * PAD, n.div_ceil(COLUMNS) as f32 * CELL.1 + 2.0 * PAD),
@@ -1032,8 +1068,6 @@ impl Dock {
         let key = match &self.panel {
             Panel::None => return None,
             Panel::Folder => Some(FOLDER),
-            // (without the button it was opened from the menu)
-            Panel::Add if self.entries.iter().any(Entry::is_plus) => Some(PLUS),
             Panel::Add => None,
             Panel::Card(key) => Some(key.as_str()),
             Panel::Group(key) => Some(key.as_str()),
@@ -1045,9 +1079,11 @@ impl Dock {
         }
         let ((w, h), all) = (self.panel_room(), self.size().0);
         // (where its icon is at rest: it stays there while the pointer moves)
-        let rooms = self.rooms();
+        let rooms = self.cells();
         let from = match key {
             Some(k) => spots(&rooms, None).0[self.entries.iter().position(|e| e.program.key == k)?].x,
+            // (it is almost as wide as the Dock: in the middle)
+            None if self.panel == Panel::Add => 0.0,
             None => self.menu_at,
         };
         let from = self.menu_end.filter(|_| self.edge.stands()).map_or(from - w / 2.0, |end| end - w);
@@ -1117,16 +1153,15 @@ impl Dock {
 
     /// The Dock at rest on its window.
     pub fn resting(&self) -> Rect {
-        let n = self.entries.iter().filter(|e| !e.going).count() as f32;
-        let w = n * (ICON + GAP) - GAP + 2.0 * EDGE;
+        let w = self.entries.iter().filter(|e| !e.going).map(|e| self.wide(e).unwrap_or(ICON) + GAP).sum::<f32>() - GAP + 2.0 * EDGE;
         self.edge.out(Rect::new((self.size().0 - w) / 2.0, self.high() - BELOW - HEIGHT, w, HEIGHT), self.high())
     }
 
     /// Where the icon of a program is at rest, or that of its group (on the window, its own points).
     pub fn icon_at_rest(&self, key: &str) -> Option<Rect> {
         let i = self.entries.iter().position(|e| e.has(key))?;
-        let rooms: Vec<f32> = self.entries.iter().map(|e| if e.going { 0.0 } else { 1.0 }).collect();
-        let x = self.size().0 / 2.0 + spots(&rooms, None).0[i].x;
+        let cells: Vec<Cell> = self.entries.iter().map(|e| Cell { room: if e.going { 0.0 } else { 1.0 }, wide: self.wide(e) }).collect();
+        let x = self.size().0 / 2.0 + spots(&cells, None).0[i].x;
         let foot = self.high() - BELOW - DOTS - 5.0;
         Some(self.edge.out(Rect::new(x - ICON / 2.0, foot - ICON, ICON, ICON), self.high()))
     }
@@ -1138,8 +1173,12 @@ impl Dock {
 
     /// The size at which all icons fit: `zoom`, or less when there are too many for this length
     /// of the screen's edge (points).
-    pub fn fits(&self, zoom: f32, along: f32) -> f32 {
-        zoom.min(along / (layout::widest(self.entries.len()) + 24.0))
+    pub fn fits(&mut self, zoom: f32, along: f32) -> f32 {
+        if !self.edge.stands() {
+            self.make_room(zoom, along);
+        }
+        let cells: Vec<Cell> = self.entries.iter().map(|e| Cell { room: 1.0, wide: self.wide(e) }).collect();
+        zoom.min(along / (layout::widest(&cells) + 24.0))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1162,6 +1201,10 @@ impl Dock {
 
     pub fn set_pointer(&mut self, at: Option<(f32, f32)>, now: Instant) {
         let at = at.map(|p| self.edge.back(p, self.high()));
+        // (what is carried follows the pointer all over the screen: `carry_to`)
+        if self.carried().is_some() || self.begin_carry(at).is_some() {
+            return;
+        }
         // (the window reaches above the Dock: only what is on it counts)
         self.drag_out(at);
         let on = at.filter(|(x, y)| self.shape().is_some_and(|r| r.contains(*x, *y)) || self.icon_at(*x, *y).is_some() || self.at_panel(*x, *y) || self.dragged.is_some());
@@ -1210,12 +1253,13 @@ impl Dock {
         }
         // (what is under the pointer is what would be there at rest)
         let last = self.entries.iter().filter(|e| !e.is_fixed()).count() - 1;
-        let first = -(self.entries.len() as f32) * (ICON + GAP) / 2.0;
-        let place = ((self.along - first) / (ICON + GAP)).max(0.0);
-        let (over, part) = ((place as usize).min(last), place.fract());
+        let (over, part) = match layout::under(&self.cells(), self.along) {
+            (i, _) if i > last => (last, 1.0),
+            u => u,
+        };
         // past the middle of another one it takes its place; over the middle it may join it
         let to = match over.cmp(&at) {
-            std::cmp::Ordering::Greater if part < 1.0 - BESIDE && place < last as f32 + 1.0 => over - 1,
+            std::cmp::Ordering::Greater if part < 1.0 - BESIDE => over - 1,
             std::cmp::Ordering::Less if part > BESIDE => over + 1,
             _ => over,
         };
@@ -1260,6 +1304,10 @@ impl Dock {
         self.panel().is_some_and(|p| Dock::cross(self.card(p, i)).contains(x, y))
     }
 
+    pub fn set_finger(&mut self, on: bool) {
+        self.finger = on;
+    }
+
     /// Whether someone wants as little movement as possible.
     pub fn set_still(&mut self, on: bool) {
         self.still = on;
@@ -1267,12 +1315,18 @@ impl Dock {
 
     pub fn press(&mut self) {
         self.rests = None;
-        (self.dragged, self.onto, self.joins) = (None, None, false); // (a release may have been lost)
+        self.let_carried_go(); // (a release may have been lost)
+        (self.dragged, self.onto, self.joins) = (None, None, false);
+        self.on_button = self.button_at();
+        self.take_hold();
         self.pressed = self.pointer.filter(|_| !self.shifted).and_then(|(x, y)| self.key_at(x, y)).map(|k| (k, self.along));
     }
 
     /// Let go: a click, when it is still the same thing, or the end of moving an icon.
     pub fn release(&mut self) -> Option<Act> {
+        if self.carried().is_some() {
+            return self.end_carry();
+        }
         let (was, _) = self.pressed.take()?;
         if let Some(before) = self.dragged.take() {
             self.dirty = true;
@@ -1285,7 +1339,8 @@ impl Dock {
             return (before != self.pins()).then_some(Act::Pins);
         }
         let (x, y) = self.pointer?;
-        (self.key_at(x, y)? == was).then(|| self.click(x, y)).flatten()
+        let same = self.key_at(x, y)? == was && self.button_at() == self.on_button;
+        same.then(|| self.click(x, y)).flatten()
     }
 
     /// The other button: the menu of what is there.
@@ -1337,15 +1392,12 @@ impl Dock {
             self.set_panel(Panel::None);
             return Some(Act::Bin);
         }
-        if key == PLUS {
-            if self.panel == Panel::Add {
-                self.set_panel(Panel::None);
-                return None;
-            }
-            return self.open_add();
-        }
         if modules::is_module(&key) {
             let m = modules::of(&key)?;
+            if let Some(i) = self.button_at() {
+                let (_, (x, y)) = self.on_tile()?;
+                return Some(Act::Do(self.faces.get(&key)?.hits.get(i)?.action(x, y)));
+            }
             let new = Panel::Card(key);
             let opens = m.card_size().is_some() && self.panel != new;
             self.set_panel(if opens { new } else { Panel::None });
@@ -1404,13 +1456,24 @@ impl Dock {
         }
     }
 
-    fn rooms(&self) -> Vec<f32> {
-        self.entries.iter().map(|e| e.room.at.clamp(0.0, 1.0)).collect()
+    /// How wide a widget is along the Dock; None: an icon.
+    fn wide(&self, e: &Entry) -> Option<f32> {
+        self.full(e, e.small)
+    }
+
+    fn full(&self, e: &Entry, small: bool) -> Option<f32> {
+        e.is_module().then(|| modules::of(&e.program.key).map_or(HIGH, |m| m.wide(!small && !self.edge.stands())))
+    }
+
+    fn cells(&self) -> Vec<Cell> {
+        // (one that is new has its size at once)
+        let now = |e: &Entry, w: f32| if e.long.at > 0.0 { e.long.at } else { w };
+        self.entries.iter().map(|e| Cell { room: e.room.at.clamp(0.0, 1.0), wide: self.wide(e).map(|w| now(e, w)) }).collect()
     }
 
     fn all(&self) -> (Vec<Spot>, (f32, f32)) {
         let mid = self.size().0 / 2.0;
-        let (mut icons, (a, b)) = spots(&self.rooms(), Some((self.along, self.grown.at)));
+        let (mut icons, (a, b)) = spots(&self.cells(), Some((self.along, self.grown.at)));
         icons.iter_mut().zip(&self.entries).for_each(|(s, e)| s.x += mid + e.shift.at);
         (icons, (a + mid, b + mid))
     }
@@ -1428,8 +1491,9 @@ impl Dock {
 
     fn icon_at(&self, x: f32, y: f32) -> Option<usize> {
         let foot = self.high() - BELOW - DOTS - 5.0 + self.down();
-        self.all().0.iter().position(|s| {
-            (x - s.x).abs() <= s.size / 2.0 + GAP / 2.0 && y >= foot - s.size - 2.0 && y < self.high()
+        self.all().0.iter().zip(&self.entries).position(|(s, e)| {
+            let top = if e.is_module() { self.tile_top() } else { foot - s.size };
+            (x - s.x).abs() <= s.size / 2.0 + GAP / 2.0 && y >= top - 2.0 && y < self.high()
         }).filter(|i| self.away.at < 0.5 && !self.entries[*i].going)
     }
 
@@ -1450,7 +1514,7 @@ impl Dock {
         }
         // (a little longer than the Dock itself: one looks for something in it)
         let lingers = if matches!(self.panel, Panel::Preview(_)) { LINGERS } else { 3 * STAYS };
-        if self.panel != Panel::None && self.pointer.is_none() && self.left.is_none_or(|l| now >= l + lingers) {
+        if self.panel != Panel::None && self.carried().is_none() && self.pointer.is_none() && self.left.is_none_or(|l| now >= l + lingers) {
             self.set_panel(Panel::None);
         }
         let look = self.look_after_previews(now);
@@ -1466,16 +1530,24 @@ impl Dock {
         }
         let joins = joins.filter(|t| now < *t);
         let flies = self.catch(now);
-        let shown = !self.full && !self.entries.is_empty() && (!self.covered || self.called || self.panel != Panel::None || self.pointer.is_some() || flies.is_some());
+        let shown = !self.full && !self.entries.is_empty() && (self.carried().is_some() || !self.covered || self.called || self.panel != Panel::None || self.pointer.is_some() || flies.is_some());
         let grown = match () {
             _ if !shown || self.above => 0.0,
             _ if self.pointer.is_some() => 1.0,
             _ if flies.is_some() => CATCHES,
             _ => 0.0,
         };
-        let mut moving = self.away.step(if shown { 0.0 } else { 1.0 }, SLIDES, 0.01, dt);
+        let mut moving = self.scroll(dt);
+        moving |= self.away.step(if shown { 0.0 } else { 1.0 }, SLIDES, 0.01, dt);
         moving |= self.grown.step(grown, SWELLS, 0.004, dt);
-        for e in &mut self.entries {
+        let long: Vec<Option<f32>> = self.entries.iter().map(|e| self.wide(e)).collect();
+        for (e, to) in self.entries.iter_mut().zip(long) {
+            if let Some(w) = to {
+                if e.long.at == 0.0 || self.still {
+                    e.long = Glide { at: w, speed: 0.0 };
+                }
+                moving |= e.long.step(w, ROOMS, 0.2, dt);
+            }
             moving |= e.room.step(if e.going { 0.0 } else { 1.0 }, ROOMS, 0.004, dt);
             moving |= e.shift.step(0.0, ROOMS, 0.2, dt);
         }
@@ -1507,13 +1579,14 @@ impl Dock {
         // (narrower only when nothing moves: a window that changes its size with every icon would shake)
         // (a name may reach beyond the first or last icon)
         let name = if self.edge.stands() { 60.0 } else { NAME_W / self.zoom };
-        let need = (layout::widest(self.entries.len()) - ICON + if self.panel != Panel::None { self.panel_room().0.max(name) + 20.0 } else { name + 8.0 }).ceil();
+        let widest = layout::widest(&self.cells());
+        let need = (widest - ICON + if self.panel != Panel::None { self.panel_room().0.max(name) + 20.0 } else { name + 8.0 }).ceil();
         // (a menu that became longer reaches further on one side)
         let longer = self.menu_end.filter(|_| self.edge.stands()).map_or(0.0, |end| 2.0 * (self.panel_room().0 - end).max(end) + 14.0);
         let need = need.max(longer.ceil());
         // (never wider than the screen; the panel then moves a little to the side)
         let room = if self.edge.stands() { self.room.1 } else { self.room.0 } / self.zoom;
-        let need = need.min(room.max(layout::widest(self.entries.len()) + 24.0));
+        let need = need.min(room.max(widest + 24.0));
         if need > self.width || (!moving && self.pointer.is_none() && need < self.width) {
             // (the window grows to both sides)
             if let Some((x, _)) = &mut self.pointer {
@@ -1584,7 +1657,7 @@ impl Dock {
         let (.., key) = self.here.last()?;
         // (not while icons are large somewhere else: they would jump)
         if let Some(i) = self.entries.iter().position(|e| e.has(key)).filter(|_| self.pointer.is_none() && self.grown.at < 0.02) {
-            self.along = spots(&self.rooms(), None).0[i].x;
+            self.along = spots(&self.cells(), None).0[i].x;
         }
         Some(until)
     }
@@ -1646,13 +1719,21 @@ impl Dock {
         let r = on(a, top, w, HEIGHT);
         match &self.glass {
             Some(g) => p.plate_with(r.x, r.y, r.w, r.h, ROUND, (g, self.glass_at), (th.edge, th.edge_alpha.max(0.16))),
-            None => p.plate(r.x, r.y, r.w, r.h, ROUND, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha)),
+            // (a little brighter than the widgets on it)
+            None => {
+                let up = |c: crate::draw::Rgb, k: f32| (c.0 + (th.control.0 - c.0) * k, c.1 + (th.control.1 - c.1) * k, c.2 + (th.control.2 - c.2) * k);
+                p.plate(r.x, r.y, r.w, r.h, ROUND, (up(th.bg_top, 0.75), up(th.bg_bottom, 0.2)), 0.94, (th.edge, th.edge_alpha.max(0.16)));
+            }
         }
         let foot = h - BELOW - DOTS - 5.0 + down;
         let into = self.target();
         for (e, s) in self.entries.iter().zip(&icons).filter(|(_, s)| s.size > 1.0) {
             let held = self.dragged.is_some() && self.pressed.as_ref().is_some_and(|(k, _)| *k == e.program.key);
             // (it stands on its foot, but is pressed down around its middle)
+            if e.is_module() {
+                self.draw_tile(p, th, e, s, if held { 5.0 } else { 0.0 });
+                continue;
+            }
             let (size, up) = (s.size * e.swelled(), s.size * SHRINKS / 2.0 * e.held.at + if held { 5.0 } else { e.lift });
             let r = on(s.x - size / 2.0, foot - size - up, size, size);
             let dark = DARKENS * e.held.at.clamp(0.0, 1.0);
@@ -1669,10 +1750,6 @@ impl Dock {
             match self.icon_of(&e.program) {
                 _ if e.is_folder() => self.draw_small(p, th, r, seen, self.background.as_deref().unwrap_or_default(), 4),
                 _ if e.is_bin() => draw_bin(p, th, r, seen),
-                _ if e.is_plus() => {
-                    p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, th.control, 0.6 * seen);
-                    p.icon(crate::draw::Icon::Plus, r.x + r.w * 0.27, r.y + r.w * 0.27, r.w * 0.46, th.text, 0.9 * seen);
-                }
                 _ if e.is_group() => self.draw_small(p, th, r, seen, &e.members, e.members.len()),
                 Some(art) if dark > 0.0 => p.sticker(&darker(art.at(size * p.scale), dark), r.x, r.y, size, seen),
                 Some(art) => p.sticker(art.at(size * p.scale), r.x, r.y, size, seen),
@@ -1700,7 +1777,7 @@ impl Dock {
             let (x, y) = (at.x.min(r.x), at.y.min(r.y));
             at = Rect::new(x, y, (at.x + at.w).max(r.x + r.w) - x, (at.y + at.h).max(r.y + r.h) - y);
         };
-        for s in &icons {
+        for (s, _) in icons.iter().zip(&self.entries).filter(|(_, e)| !e.is_module()) {
             let (side, up) = (s.size * SWINGS / 2.0 + 1.0, s.size * SWINGS + HOP.0 + 1.0);
             also(on(s.x - s.size / 2.0 - side, foot - s.size - up, s.size + 2.0 * side, s.size + up + 1.0));
         }
@@ -1720,6 +1797,30 @@ impl Dock {
         }
         p.scale *= z;
         Some(at)
+    }
+
+    /// A widget: its picture, as the app has drawn it.
+    fn draw_tile(&self, p: &mut Painter, th: &Theme, e: &Entry, s: &Spot, up: f32) {
+        let seen = e.room.at.clamp(0.0, 1.0);
+        let k = seen * (1.0 - 0.4 * SHRINKS * e.held.at);
+        let (w, h) = (s.size * (1.0 - 0.4 * SHRINKS * e.held.at), HIGH * k);
+        let r = self.edge.out(Rect::new(s.x - w / 2.0, self.tile_top() - up + (HIGH - h) / 2.0, w, h), self.high());
+        match self.faces.get(&e.program.key) {
+            Some(f) => {
+                let (pw, ph) = (f.picture.width() as f32 / p.scale, f.picture.height() as f32 / p.scale);
+                if (pw - r.w).abs() * p.scale < 1.5 && (ph - r.h).abs() * p.scale < 1.5 {
+                    // (on whole pixels: it has the right size already)
+                    let whole = |v: f32| (v * p.scale).round() / p.scale;
+                    p.picture(&f.picture, whole(r.x), whole(r.y), pw, ph, 0.0, seen);
+                } else {
+                    p.picture(&f.picture, r.x, r.y, r.w, r.h, 0.0, seen);
+                }
+            }
+            None => p.round_rect(r.x, r.y, r.w, r.h, modules::tile::ROUND, th.control, 0.6 * seen),
+        }
+        if e.held.at > 0.0 {
+            p.round_rect(r.x, r.y, r.w, r.h, modules::tile::ROUND * k, (0.0, 0.0, 0.0), 0.5 * DARKENS * e.held.at.clamp(0.0, 1.0));
+        }
     }
 
     /// The icon of a folder or group: what is in it, small. `n`: how many there are at least.
@@ -1846,7 +1947,8 @@ impl Dock {
         let (w, h) = ((p.text_width(name, 9.5, true) + 22.0).min(NAME_W - 10.0), NAME - 2.0);
         let (along, up) = if self.edge.stands() { (h / z, w / z) } else { (w / z, h / z) };
         let x = (s.x - along / 2.0).clamp(0.0, (self.size().0 - along).max(0.0));
-        let r = scaled(self.edge.out(Rect::new(x, foot - s.size - 8.0 - up, along, up), self.high()), z);
+        let top = if self.entries[i].is_module() { self.tile_top() } else { foot - s.size };
+        let r = scaled(self.edge.out(Rect::new(x, top - 8.0 - up, along, up), self.high()), z);
         p.round_rect(r.x, r.y, r.w, r.h, 12.0, th.edge, th.edge_alpha * seen);
         p.round_rect(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, 11.25, th.bg_bottom, 0.95 * seen);
         p.text(name, r.x + r.w / 2.0, r.y + 4.0, 9.5, true, th.text, seen, Some(r.w - 16.0), crate::draw::Align::Center);
@@ -1918,7 +2020,9 @@ mod tests {
         }
 
         fn point(&mut self, i: usize) -> (f32, f32) {
-            let at = (self.d.resting().x + EDGE + ICON / 2.0 + i as f32 * (ICON + GAP), self.d.high() - BELOW - HEIGHT / 2.0);
+            let cells = self.d.cells();
+            let before: f32 = cells[..i].iter().map(|c| c.full() + GAP).sum();
+            let at = (self.d.resting().x + EDGE + cells[i].full() / 2.0 + before, self.d.high() - BELOW - HEIGHT / 2.0);
             self.d.set_pointer(Some(at), self.t);
             self.ms(300);
             at
@@ -2640,52 +2744,191 @@ mod tests {
         assert!(r.d.panel().is_none());
     }
 
+    /// The gallery of widgets and programs: clicked, scrolled, and carried away from it.
     #[test]
     fn things_are_added_and_taken_away() {
         for edge in [Edge::Bottom, Edge::Left, Edge::Right] {
             let mut r = Run::new(three());
             r.d.set_place(edge, 1.0, Hide::Never, (1000.0, 800.0), SCREEN);
-            r.d.set_plus(true);
             r.d.set_bin(true);
             r.ms(600);
-            assert_eq!(keys(&r)[r.d.entries.len() - 2..], ["bin:", "add:"], "the button is the last");
-            let own = |r: &Run, i: usize| {
-                let q = r.d.icon_at_rest(&r.d.entries[i].program.key).unwrap();
-                (q.x + q.w / 2.0, q.y + q.h / 2.0)
-            };
-            let plus = own(&r, 4);
-            assert_eq!(click(&mut r, plus), None, "{edge:?}");
-            assert_eq!(r.d.panel, Panel::Add);
+            r.d.show_gallery(r.t);
+            r.ms(1000);
+            assert_eq!(r.d.panel, Panel::Add, "it waits for the pointer");
             let p = r.d.panel().unwrap();
             let (w, h) = r.d.window_size();
             assert!(p.x >= 0.0 && p.y >= 0.0 && p.x + p.w <= w && p.y + p.h <= h, "{edge:?}: {p:?} in {w} {h}");
-            // a module, and away again; the panel stays
-            for want in ["module:water", ""] {
-                assert_eq!(click_part(&mut r, "module:water"), Some(Act::Pins));
+            // into the Dock, and away again; the gallery stays
+            for want in ["module:clock", ""] {
+                assert_eq!(click_part(&mut r, "Dock clock"), Some(Act::Pins));
                 r.ms(600);
                 assert_eq!((pins(&r).as_str(), &r.d.panel), (want, &Panel::Add));
             }
-            // a widget
-            assert_eq!(click_part(&mut r, " 2"), None);
-            assert_eq!(click_part(&mut r, "clock"), Some(Act::Widget("clock")));
+            assert_eq!(click_part(&mut r, "Desktop clock"), Some(Act::Widget("clock")));
             // programs: they have to be looked up; one that runs is pinned where it is
-            assert_eq!(click_part(&mut r, " 0"), Some(Act::Apps));
-            assert!(r.d.wheel(1.0));
-            r.d.set_apps((0..40).map(|i| program(&format!("p{i:02}"))).chain([program("B")]).collect());
-            for _ in 0..30 {
-                r.d.wheel(0.5);
-            }
-            assert_eq!(click_part(&mut r, " B"), Some(Act::Pins));
+            assert_eq!(click_part(&mut r, "tab 1"), Some(Act::Apps));
+            r.d.set_apps((0..80).map(|i| program(&format!("p{i:02}"))).chain([program("B")]).collect());
+            assert!(r.d.wheel(100.0));
+            r.ms(1500);
+            assert_eq!(click_part(&mut r, "Apps B"), Some(Act::Pins));
             assert_eq!(pins(&r), "b", "known by another spelling");
-            r.d.wheel(-50.0);
+            r.d.wheel(-100.0);
+            r.ms(1500);
             assert_eq!(click_part(&mut r, "p07"), Some(Act::Pins));
             r.ms(600);
             assert_eq!(pins(&r), "b p07");
-            // the list is let go with the panel
+            // the list is let go with the gallery
             r.d.set_panel(Panel::None);
             r.d.set_apps(vec![program("late")]);
             assert_eq!(r.d.open_add(), Some(Act::Apps));
         }
+    }
+
+    /// From the gallery to a place in the Dock, onto the desktop, or back.
+    #[test]
+    fn something_is_carried_from_the_gallery() {
+        use add::Over;
+        for edge in [Edge::Bottom, Edge::Left, Edge::Right] {
+            let mut r = Run::new(three());
+            r.d.set_place(edge, 1.0, Hide::Never, (1000.0, 800.0), SCREEN);
+            r.d.set_pins(&["a".to_string()], &["a"].map(program));
+            r.ms(600);
+            let take = |r: &mut Run, what: &str| {
+                r.d.show_gallery(r.t);
+                r.ms(500);
+                let p = part(r, what);
+                r.d.set_pointer(Some(p), r.t);
+                r.ms(100);
+                r.d.press();
+                r.d.set_pointer(Some((p.0 + 5.0, p.1 + 1.0)), r.t);
+                assert!(r.d.carried().is_none(), "a click may shake a little");
+                r.d.set_pointer(Some((p.0 + 20.0, p.1 + 4.0)), r.t);
+                r.ms(200);
+                assert_eq!((r.d.carried().map(|c| c.over), &r.d.panel), (Some(Over::Gallery), &Panel::Add), "it stays open meanwhile");
+                p
+            };
+            // let go on the gallery: nothing
+            let p = take(&mut r, "Widgets weather");
+            r.d.carry_to(p, r.t);
+            assert_eq!((r.d.release(), pins(&r).as_str()), (None, "a"));
+            // beside everything: the desktop's
+            take(&mut r, "Widgets weather");
+            r.d.carry_to((-300.0, -300.0), r.t);
+            r.ms(300);
+            assert_eq!(r.d.panel, Panel::None, "the gallery makes way");
+            r.d.carry_to((-300.0, -300.0), r.t);
+            let c = r.d.carried().unwrap();
+            assert_eq!((c.over, c.kind), (Over::Elsewhere, Some("weather")));
+            // over the Dock it has a place there, and gives it up again
+            for _ in 0..2 {
+                let to = own_middle(&r, "a");
+                r.d.carry_to(to, r.t);
+                r.ms(300);
+                assert!(pins(&r).contains("module:weather") && r.d.carried().is_some_and(|c| c.over == Over::Dock), "{edge:?}: {}", pins(&r));
+                r.d.carry_to((-300.0, -300.0), r.t);
+                r.ms(600);
+                assert_eq!((pins(&r).as_str(), r.d.entries.len()), ("a", 3));
+            }
+            assert_eq!(r.d.release(), Some(Act::Drop));
+            // (one that is there already keeps its place)
+            r.d.set_pins(&["a", "module:weather", "module:clock"].map(String::from), &["a"].map(program));
+            r.ms(600);
+            take(&mut r, "Widgets weather");
+            r.d.carry_to((-300.0, -300.0), r.t);
+            r.ms(300);
+            for to in ["module:clock", "a"] {
+                let to = own_middle(&r, to);
+                r.d.carry_to(to, r.t);
+                r.ms(300);
+            }
+            r.d.carry_to((-300.0, -300.0), r.t);
+            assert_eq!((pins(&r).as_str(), r.d.release()), ("a module:weather module:clock", Some(Act::Drop)));
+            // a finger scrolls or taps, but takes nothing along
+            r.d.show_gallery(r.t);
+            r.ms(500);
+            r.d.set_finger(true);
+            let p = part(&r, "Widgets weather");
+            r.d.set_pointer(Some(p), r.t);
+            r.d.press();
+            r.d.set_pointer(Some((p.0 + 30.0, p.1)), r.t);
+            assert!(r.d.carried().is_none());
+            r.d.release();
+            r.d.set_finger(false);
+            r.d.set_panel(Panel::None);
+            r.d.set_pins(&["a".to_string()], &["a"].map(program));
+            r.ms(900);
+            // ... or stays there
+            take(&mut r, "Widgets battery");
+            r.d.carry_to((-300.0, -300.0), r.t);
+            r.ms(300);
+            let to = own_middle(&r, "a");
+            r.d.carry_to(to, r.t);
+            r.ms(200);
+            assert_eq!(r.d.release(), Some(Act::Pins));
+            r.ms(600);
+            assert!(pins(&r).contains("module:battery") && pins(&r).contains('a') && r.d.carried().is_none() && r.d.dragged.is_none());
+            // its release was lost
+            take(&mut r, "Widgets tasks");
+            r.d.carry_to((-300.0, -300.0), r.t);
+            r.ms(300);
+            let to = own_middle(&r, "a");
+            r.d.carry_to(to, r.t);
+            r.d.let_carried_go();
+            r.ms(600);
+            assert!(!pins(&r).contains("tasks") && r.d.pressed.is_none() && r.d.entries.len() == 4);
+        }
+    }
+
+    /// The middle of an icon at rest, on the window.
+    fn own_middle(r: &Run, key: &str) -> (f32, f32) {
+        let q = r.d.icon_at_rest(key).unwrap();
+        (q.x + q.w / 2.0, q.y + q.h / 2.0)
+    }
+
+    #[test]
+    fn a_button_on_a_widget() {
+        let mut r = Run::new(three());
+        r.d.set_pins(&["module:music".to_string()], &[]);
+        r.ms(600);
+        let m = modules::of("module:music").unwrap();
+        let hit = Hit { rect: Rect::new(150.0, 14.0, 28.0, 28.0), kind: crate::ui::HitKind::Click(Action::Drink), label: "x".into() };
+        r.d.set_face(m, modules::Face { picture: Pixmap::new(250, 56).unwrap(), hits: vec![hit] });
+        let left = r.d.icon_at_rest("module:music").unwrap().x + ICON / 2.0 - m.wide(true) / 2.0;
+        let at = |x: f32| (left + x, r.d.high() - BELOW - HEIGHT / 2.0);
+        let (on, beside) = (at(164.0), at(40.0));
+        assert_eq!(click(&mut r, on), Some(Act::Do(Action::Drink)));
+        assert_eq!(r.d.panel, Panel::None);
+        // pressed on it and let go beside it: nothing
+        r.d.set_pointer(Some(on), r.t);
+        r.d.press();
+        r.d.set_pointer(Some((on.0 - 40.0, on.1)), r.t);
+        r.d.dragged = None;
+        r.d.release();
+        r.ms(300);
+        assert_eq!(click(&mut r, beside), None);
+        assert!(r.d.open_card().is_some(), "elsewhere on it its card opens");
+    }
+
+    /// Too many wide ones: the last of them get their small form, and the Dock keeps its size.
+    #[test]
+    fn widgets_make_themselves_small() {
+        let mut r = Run::new(three());
+        let all = ["clock", "music", "system", "weather", "tasks", "notes"];
+        r.d.set_pins(&all.map(|k| format!("module:{k}")), &[]);
+        let long = |r: &Run| all.iter().filter(|k| r.d.is_long(modules::named(k).unwrap())).copied().collect::<Vec<_>>();
+        for (along, want) in [(1900.0, 6), (1000.0, 2), (600.0, 0), (1900.0, 6)] {
+            for _ in 0..3 {
+                let zoom = r.d.fits(1.0, along);
+                r.ms(400);
+                assert!(zoom == 1.0 || want == 0, "{along}: {zoom}");
+                assert!((layout::widest(&r.d.cells()) + 24.0) * zoom <= along + 1.0);
+            }
+            assert_eq!(long(&r), all[..want], "{along}");
+        }
+        // at a side all of them are small
+        r.d.set_place(Edge::Left, 1.0, Hide::Smart, (1000.0, 800.0), SCREEN);
+        r.d.fits(1.0, 800.0);
+        assert!(long(&r).is_empty() && r.d.entries.iter().filter(|e| e.is_module()).all(|e| r.d.wide(e) == Some(HIGH)));
     }
 
     #[test]
@@ -2693,18 +2936,16 @@ mod tests {
         let mut r = Run::new(three());
         r.d.set_pins(&["group:x|y".to_string()], &["x", "y"].map(program));
         r.ms(600);
-        if !r.d.entries.iter().any(Entry::is_group) {
-            panic!("no group: {:?}", keys(&r));
-        }
-        r.d.open_add();
-        click_part(&mut r, " 0");
+        assert!(r.d.entries.iter().any(Entry::is_group));
+        r.d.show_gallery(r.t);
+        click_part(&mut r, "tab 1");
         r.d.set_apps(["x", "y"].map(program).to_vec());
-        assert_eq!(click_part(&mut r, " x"), Some(Act::Pins));
+        assert_eq!(click_part(&mut r, "Apps x"), Some(Act::Pins));
         r.ms(600);
         assert_eq!(pins(&r), "y");
     }
 
-    /// Each module, each card and the + panel: UI_GALLERY=/some/folder cargo test module_gallery -- --ignored
+    /// Each module, each card and the gallery: UI_GALLERY=/some/folder cargo test module_gallery -- --ignored
     #[test]
     #[ignore = "needs a folder"]
     fn module_gallery() {
@@ -2716,25 +2957,38 @@ mod tests {
             modules::tests::fill(&mut busy);
             for (full, cx) in [("busy", busy), ("empty", crate::pages::Cx::new(Instant::now(), TIME))] {
                 let mut r = Run::new(state(Vec::new(), None));
-                r.d.set_plus(true);
                 r.d.set_pins(&modules::ALL.iter().map(|m| m.pin()).collect::<Vec<_>>(), &[]);
                 for m in modules::ALL {
-                    r.d.set_face(m, Arc::new(Art::new(modules::picture(m, &cx, &th, &mut text, 148).unwrap()).unwrap()));
+                    r.d.set_face(m, modules::picture(m, &cx, &th, &mut text, 2.0, true, None).unwrap());
                 }
                 r.ms(600);
-                let mut save = |r: &mut Run, what: &str| {
+                let save = |r: &mut Run, text: &mut TextEngine, what: &str| {
                     r.ms(300);
                     let (w, h) = r.d.window_size();
                     let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
-                    r.d.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th, true);
+                    r.d.draw(&mut Painter::new(pm.as_mut(), 2.0, text), &th, true);
                     pm.save_png(dir.join(format!("modules-{name}-{full}-{what}.png"))).unwrap();
                 };
-                save(&mut r, "rest");
+                save(&mut r, &mut text, "rest");
                 r.point(3);
-                save(&mut r, "grown");
+                save(&mut r, &mut text, "grown");
                 if full == "busy" {
-                    r.d.open_add();
-                    save(&mut r, "add");
+                    r.d.show_gallery(r.t);
+                    r.ms(300);
+                    let p = part(&r, "Dock clock");
+                    r.d.set_pointer(Some(p), r.t);
+                    for (o, dock) in r.d.shots() {
+                        let shot = match (o.kind.filter(|_| !dock), o.module) {
+                            (Some(k), _) => crate::widgets::shot(&mut text, &th, &cx, (k.make)().as_mut(), k.sizes[0], o.zoom(dock) * 2.0),
+                            (_, m) => modules::picture(m.unwrap(), &cx, &th, &mut text, o.zoom(dock) * 2.0, true, None).map(|f| f.picture),
+                        };
+                        r.d.set_shot(o.key, dock, shot.unwrap());
+                    }
+                    for what in ["gallery", "gallery-end"] {
+                        save(&mut r, &mut text, what);
+                        r.d.wheel(99.0);
+                        r.ms(1500);
+                    }
                 }
                 for m in modules::ALL {
                     let (Some((w, h)), Some((mut c, size))) = (m.card_size(), m.card()) else { continue };
@@ -2746,18 +3000,51 @@ mod tests {
         }
     }
 
-    /// Everything in the + panel can be read, in each language.
+    /// The four that others know, with what they show there: UI_GALLERY=/some/folder cargo test like_the_picture -- --ignored
+    #[test]
+    #[ignore = "needs a folder"]
+    fn like_the_picture() {
+        let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+        let now = Instant::now();
+        let time = crate::days::at(crate::days::date(1_798_230_600.0), 18 * 60 + 33);
+        let mut cx = crate::widgets::tests::busy(now, time);
+        let mut art = Pixmap::new(200, 200).unwrap();
+        let mut p = art.as_mut();
+        let paint = |c: u32| { let mut p = tiny_skia::Paint::default(); p.set_color_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, 255); p };
+        for (i, c) in [0x5B3A8C, 0x8A4A90, 0xC0607F, 0xE88468].into_iter().enumerate() {
+            p.fill_rect(tiny_skia::Rect::from_xywh(0.0, 50.0 * i as f32, 200.0, 50.0).unwrap(), &paint(c), Default::default(), None);
+        }
+        for i in 0..8 {
+            p.fill_rect(tiny_skia::Rect::from_xywh(25.0 * i as f32, 130.0 + 13.0 * (i % 3) as f32, 25.0, 80.0).unwrap(), &paint(0x4A2E60), Default::default(), None);
+        }
+        let m = cx.media.as_mut().unwrap();
+        (m.title, m.artist, m.art, m.position, m.can_prev) = ("Sunset".into(), "Aya Band".into(), Some(Arc::new(art)), 80.0, true);
+        (cx.battery, cx.load.processor, cx.load.memory) = (Some((0.84, false)), Some(0.28), Some(0.62));
+        let mut text = TextEngine::new();
+        let mut r = Run::new(state(Vec::new(), None));
+        let all = ["start", "clock", "music", "battery", "system"];
+        r.d.set_pins(&all.map(|k| format!("module:{k}")), &[]);
+        for k in all {
+            r.d.set_face(modules::named(k).unwrap(), modules::picture(modules::named(k).unwrap(), &cx, &Theme::dark(), &mut text, 2.0, true, None).unwrap());
+        }
+        r.ms(600);
+        let (w, h) = r.d.window_size();
+        let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+        r.d.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &Theme::dark(), true);
+        pm.save_png(dir.join("like.png")).unwrap();
+    }
+
+    /// Everything in the gallery can be read, in each language.
     #[test]
     fn the_panel_is_not_cut_off() {
         let mut text = TextEngine::new();
         for l in crate::i18n::Lang::ALL {
             crate::i18n::choose(l.code());
             let mut r = Run::new(three());
-            r.d.set_plus(true);
             r.ms(600);
             r.d.open_add();
-            for tab in ["1", "2", "0"] {
-                click_part(&mut r, &format!(" {tab}"));
+            for tab in ["0", "1"] {
+                click_part(&mut r, &format!("tab {tab}"));
                 r.d.set_apps(Vec::new());
                 for _ in 0..2 {
                     let (w, h) = r.d.window_size();

@@ -197,13 +197,15 @@ one in use.
 - The menu of an icon also has the program's **recent files and tasks**, as the task bar shows them.
 - **Drop files** on an icon to open them with that program. With **Recycle Bin** turned on in the settings, the bin
   is at the end of the Dock: drop files on it, or click it to see what is in it.
-- The **+** at the end adds and takes away: **Programs** on this computer, **Modules**, and **Widgets** for the desktop.
-  Turn the wheel to see more. **Add…** is in each icon's menu too, so the + can be turned off in the Settings.
-- **Modules** are small live tiles between the icons: clock with seconds, music, weather, battery, processor and memory,
-  prayer, agenda, tasks, microphone, Pomodoro, water and sun. Drag one to give it another place, right-click it to open
-  its page or to take it out. A click opens a card with more; the microphone is muted at once, and the Pomodoro starts,
-  pauses and goes on. The sun's times are worked out on your computer, from the city you chose.
-- **Tools** are modules too. **Colour picker**: point at anything on the screen and click; its HEX is copied. **Currency**
+- **Right-click › Add widgets…** opens the gallery. It shows each widget as it will look. Drag one onto the Dock, or
+  out onto the desktop: your windows fade while you hold it, so that you see where it lands. Or point at one and
+  choose the Dock or the desktop. **Programs** has all that are on this computer, to click or to drag into the Dock.
+- **Widgets** in the Dock are live: clock, music with its keys, weather, battery, processor and memory, prayer,
+  agenda, tasks, water, sun, notes, microphone and Pomodoro. A click opens a card with more; the microphone is muted
+  at once, and the Pomodoro starts, pauses and goes on. Drag one to give it another place, right-click it to open its
+  page or to take it out. When there are too many for the screen, the last ones get a small form, as all of them have
+  in a Dock at the side. The sun's times are worked out on your computer, from the city you chose.
+- **Tools** are widgets too. **Colour picker**: point at anything on the screen and click; its HEX is copied. **Currency**
   with the central banks' rates. **Voice memo** records into *Voice memos* in your music folder (on Linux it needs `parec`
   or `arecord`). **Repeat timer** rings every so many minutes until you stop it. **Notes**, and **Wallpaper** to choose
   another picture for the desktop.
@@ -239,7 +241,7 @@ program that fills the whole screen hides it.
 
 ### Start menu
 
-It opens with the **Start menu** module in the Dock (add it with the + button), with a shortcut (Settings › Shortcuts), or
+It opens with the **Start menu** widget in the Dock (right-click › Add widgets…), with a shortcut (Settings › Shortcuts), or
 with `creative-island --start`; at the left, in the centre or at the right, as **Settings › Desktop** says.
 
 - Type to search programs and recent files: the arrow keys choose, Enter opens. First letters work too ("vsc"), and so do
@@ -255,11 +257,11 @@ service before you do one of the two. After that:
 
 | Service | What it gets | When |
 |---|---|---|
-| [Open-Meteo](https://open-meteo.com) | the name you search for; your city's place, rounded to about a kilometre | when you search; while Home, Weather, a weather widget or the Dock's weather module is open, at most every 30 minutes |
+| [Open-Meteo](https://open-meteo.com) | the name you search for; your city's place, rounded to about a kilometre | when you search; while Home, Weather or a weather widget is open, at most every 30 minutes |
 | [BigDataCloud](https://www.bigdatacloud.com) | only your internet address, as every website does | when you press **Find my city** |
 | [myQuran](https://api.myquran.com) (Kemenag) | which regency | for prayer times in Indonesia, about once a month |
 | [e-Solat](https://www.e-solat.gov.my) (JAKIM) | which zone | for prayer times in Malaysia, about once a year |
-| [Frankfurter](https://frankfurter.dev) | nothing but the question for today's rates | while the Dock's currency module is there, at most every six hours |
+| [Frankfurter](https://frankfurter.dev) | nothing but the question for today's rates | while a currency widget is there, at most every six hours |
 
 For other countries there is no official source here: write the five times yourself (the pen on
 the page). You can do that in Indonesia and Malaysia, too. In Malaysia the app guesses the zone
@@ -305,9 +307,10 @@ follows your language unless you choose one. On Windows you can also speak an en
 
 ### Widgets
 
-Turn on **Widgets** in the tray menu, or add one in the Settings under **Widgets**. They lie on the desktop, below
-all windows. There are fifteen kinds: clock, date, month, agenda, world clock, weather, water, prayer times, music,
-tasks, notes, photo, shortcuts, battery and system.
+Turn on **Widgets** in the tray menu, or drag one there from the gallery (right-click the Dock › **Add widgets…**;
+without a Dock: in the Settings under **Widgets**). They lie on the desktop, below all windows. There are clock, date,
+month, agenda, world clock, weather, water, prayer times, music, tasks, notes, photo, shortcuts, battery, computer, sun
+and the Dock's tools.
 
 - **Drag** a widget to move it, also to another screen. An outline shows where it will be: in line with the
   screen's edges and other widgets, with the same gap everywhere. Hold it over another widget and that one makes way,
@@ -547,7 +550,7 @@ src/battery.rs    per system: power supply files / GetSystemPowerStatus
 src/timer.rs      the countdown, pausing, the Pomodoro cycle (no system code)
 src/tray.rs       the tray menu (tray-icon)
 src/shell/        the windows of other programs: Win32 / EWMH
-src/dock/         the Dock: where its icons are, how it moves and looks, its modules and the + panel (no system code)
+src/dock/         the Dock: where its icons are, how it moves and looks, its widgets and the gallery (no system code)
 src/widgets/      widgets on the desktop: what is on them, where they are (no system code)
 src/standby.rs, src/teleprompter.rs, src/stage.rs, src/topbar.rs, src/startmenu.rs
                   what they show and do (no system code); their windows are in src/app/

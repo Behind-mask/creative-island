@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::{link, Size, Widget, PAD};
+use super::{link, look, Size, Widget, PAD};
 use crate::draw::{Align, Icon};
 use crate::i18n::t;
 use crate::model::{MediaCmd, MediaInfo};
@@ -18,7 +18,13 @@ fn part(m: &MediaInfo, cx: &Cx) -> f32 {
 fn cover(ui: &mut Ui<Action>, m: &MediaInfo, x: f32, y: f32, size: f32) {
     let th = *ui.theme;
     match &m.art {
-        Some(img) => ui.p.image(img, x, y, size, 12.0, ui.a),
+        Some(img) => {
+            ui.p.image(img, x, y, size, 12.0, ui.a);
+            if m.playing {
+                let k = (size / 42.0).min(2.2);
+                look::bars(ui, x + size - 2.0 * k, y + size - 3.0 * k, k);
+            }
+        }
         None => {
             ui.p.round_rect(x, y, size, size, 12.0, th.control, ui.a);
             ui.p.icon(Icon::Note, x + size * 0.3, y + size * 0.3, size * 0.4, th.dim, ui.a);
@@ -28,14 +34,14 @@ fn cover(ui: &mut Ui<Action>, m: &MediaInfo, x: f32, y: f32, size: f32) {
 
 fn keys(ui: &mut Ui<Action>, m: &MediaInfo, mid: f32, cy: f32, apart: f32) {
     let play = if m.playing { (Icon::Pause, t("music.pause")) } else { (Icon::Play, t("music.play")) };
-    ui.icon_button(Icon::Previous, mid - apart, cy, 28.0, None, t("music.previous"), m.can_prev.then_some(Action::Media(MediaCmd::Previous)));
-    ui.icon_button(play.0, mid, cy, 34.0, None, play.1, Some(Action::Media(MediaCmd::PlayPause)));
-    ui.icon_button(Icon::Next, mid + apart, cy, 28.0, None, t("music.next"), m.can_next.then_some(Action::Media(MediaCmd::Next)));
+    look::key(ui, Icon::Previous, (mid - apart, cy, 32.0), false, t("music.previous"), m.can_prev.then_some(Action::Media(MediaCmd::Previous)));
+    look::key(ui, play.0, (mid, cy, 42.0), true, play.1, Some(Action::Media(MediaCmd::PlayPause)));
+    look::key(ui, Icon::Next, (mid + apart, cy, 32.0), false, t("music.next"), m.can_next.then_some(Action::Media(MediaCmd::Next)));
 }
 
 fn bar(ui: &mut Ui<Action>, m: &MediaInfo, cx: &Cx, x: f32, y: f32, w: f32) {
     if m.length > 0.0 {
-        let (th, c) = (*ui.theme, ui.theme.accents.music);
+        let (th, c) = (*ui.theme, ui.theme.text);
         ui.p.round_rect(x, y, w, 4.0, 2.0, th.faint, ui.a);
         ui.p.round_rect(x, y, (w * part(m, cx)).max(4.0), 4.0, 2.0, c, ui.a);
     }
@@ -54,7 +60,7 @@ impl Widget for Music {
                 ui.p.text_block(&m.title, r.x + 72.0, r.y + 16.0, w, 3, 9.0, true, th.text, ui.a);
                 ui.label(who, r.x + 14.0, r.y + 80.0, 9.0, false, th.dim, Some(r.w - 28.0), Align::Left);
                 bar(ui, m, cx, r.x + 14.0, r.y + 96.0, r.w - 28.0);
-                keys(ui, m, r.x + 80.0, r.y + 126.0, 44.0);
+                keys(ui, m, r.x + 80.0, r.y + 127.0, 45.0);
             }
             Size::Large => {
                 cover(ui, m, r.x + (r.w - 176.0) / 2.0, r.y + 18.0, 176.0);

@@ -1,6 +1,6 @@
 //! The time; with more room also the day and what comes next. A click opens the Calendar page.
 
-use super::{entry, link, Size, Widget, ENTRY, PAD};
+use super::{entry, link, look, Size, Widget, ENTRY, PAD};
 use crate::days;
 use crate::draw::Align;
 use crate::i18n::t;
@@ -20,7 +20,7 @@ fn next(cx: &Cx) -> Vec<(f64, String)> {
 
 fn rows(size: Size) -> usize {
     match size {
-        Size::Large => 4,
+        Size::Large => 3,
         Size::Medium => 2,
         _ => 0,
     }
@@ -35,15 +35,21 @@ impl Widget for Clock {
         let left = Rect::new(area.x, area.y, if size == Size::Large { area.w } else { w }, h);
         let mid = left.x + left.w / 2.0;
         let time = clock_time(cx.time);
-        let large = ui.fitting(&time, if size == Size::Large { 60.0 } else { 40.0 }, true, left.w - 2.0 * PAD);
-        ui.label(&time, mid, left.y + h * 0.44, large, true, th.text, None, Align::Center);
-        ui.small(&day(cx.time), mid, left.y + h * 0.74, 10.0, th.dim, left.w - 2.0 * PAD);
+        let long = look::columns(&time).unwrap_or(25.0);
+        let apart = (left.w - 2.0 * PAD) / long;
+        let y = left.y + h * 0.46 - look::ROWS * apart / 2.0;
+        if !look::dots(ui, &time, left.x + PAD, y, apart, th.text) {
+            let large = ui.fitting(&time, 40.0, true, left.w - 2.0 * PAD);
+            ui.label(&time, mid, left.y + h * 0.44, large, true, th.text, None, Align::Center);
+        }
+        let below = if size == Size::Large { left.y + h * 0.90 } else { left.y + h * 0.77 };
+        ui.small(&day(cx.time), mid, below, 10.0, th.dim, left.w - 2.0 * PAD);
         let n = rows(size);
         if n == 0 {
             return;
         }
         let list = match size {
-            Size::Large => Rect::new(area.x + PAD, area.y + h, area.w - 2.0 * PAD, area.h - h - PAD),
+            Size::Large => Rect::new(area.x + PAD, area.y + h + 4.0, area.w - 2.0 * PAD, area.h - h - PAD - 4.0),
             _ => Rect::new(area.x + w, area.y + PAD, area.w - w - PAD, area.h - 2.0 * PAD),
         };
         let all = next(cx);

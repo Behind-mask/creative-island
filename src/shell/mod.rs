@@ -178,6 +178,7 @@ pub fn ask_background(open: Vec<String>, tx: Tx) {
 
 /// Sends `AppEvent::Apps` with all programs on this computer: first their names, then their icons too.
 pub fn ask_apps(tx: Tx) {
+    const PAGE: usize = 18;
     let _ = std::thread::Builder::new().name("programs".into()).spawn(move || {
         crate::control::prepare_thread();
         let mut all = imp::installed();
@@ -185,8 +186,13 @@ pub fn ask_apps(tx: Tx) {
         let mut seen = std::collections::HashSet::new();
         all.retain(|p| seen.insert(p.key.to_lowercase()));
         if tx.send_event(AppEvent::Apps(all.clone())).is_ok() {
-            all.iter_mut().for_each(|p| p.icon = imp::icon(&p.key));
-            let _ = tx.send_event(AppEvent::Apps(all));
+            // (all of them take seconds: page by page, those that are seen first come first)
+            for from in (0..all.len()).step_by(PAGE) {
+                all.iter_mut().skip(from).take(PAGE).for_each(|p| p.icon = imp::icon(&p.key));
+                if tx.send_event(AppEvent::Apps(all.clone())).is_err() {
+                    return;
+                }
+            }
         }
     });
 }

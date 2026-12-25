@@ -68,10 +68,28 @@ pub fn way(ui: &mut Ui<Action>, (x, y, r): (f32, f32, f32), width: f32, part: Op
 pub struct Card;
 
 impl Widget for Card {
-    fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
+    fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         let th = *ui.theme;
         let (Some(city), Some(sun)) = (cx.places.home(), here(cx)) else { return nothing(ui, r, Icon::Sun, t("home.no_city")) };
         let mid = r.x + r.w / 2.0;
+        if size == Size::Medium {
+            // (the way at the left, and beside it when)
+            way(ui, (r.x + 90.0, r.y + 104.0, 66.0), 6.0, part(sun, cx.time));
+            ui.p.round_rect(r.x + 16.0, r.y + 114.0, 148.0, 2.0, 1.0, th.dim, 0.6 * ui.a);
+            let (x, w) = (r.x + 184.0, r.w - 184.0 - 18.0);
+            let name = ui.readable(&city.name, 10.5, true, w);
+            ui.label(&city.name, x, r.y + 28.0, name, true, th.dim, Some(w), Align::Left);
+            match sun {
+                Sun::Always(up) => _ = ui.p.text_block(t(if up { "sun.never_sets" } else { "sun.never_rises" }), x, r.y + 56.0, w, 4, 10.0, false, th.text, ui.a),
+                Sun::Rises { up, down } => {
+                    for (y, name, at) in [(r.y + 58.0, "sun.rise", up), (r.y + 104.0, "sun.set", down)] {
+                        ui.name(t(name), x, y, 9.0, th.dim, w);
+                        ui.label(&clock(city.minute(at)), x, y + 20.0, 15.0, true, th.text, Some(w), Align::Left);
+                    }
+                }
+            }
+            return;
+        }
         ui.small(&city.name, mid, r.y + 22.0, 10.5, th.text, r.w - 30.0);
         way(ui, (mid, r.y + 98.0, 52.0), 4.0, part(sun, cx.time));
         match sun {

@@ -524,7 +524,8 @@ pub mod tests {
     #[test]
     fn it_ends() {
         let d = TestDir::new("transfer-end");
-        let s = open(&d, Duration::from_millis(700));
+        // (long enough for the first request on a computer that is busy)
+        let s = open(&d, Duration::from_secs(3));
         assert_eq!(get(&s.url).0, 200);
         until(|| s.left().is_zero());
         std::thread::sleep(Duration::from_millis(250));

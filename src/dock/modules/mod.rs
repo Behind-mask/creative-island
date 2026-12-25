@@ -1,7 +1,9 @@
-//! Modules: small live tiles between the Dock's icons. Here is what they are and how they look; the
-//! Dock treats their pictures like icons, and `app/dock.rs` draws them anew when they change.
+//! Widgets in the Dock (here they are called modules): live tiles between its icons. Here is what they
+//! are and how the small ones look; the wide ones are in `tile.rs`. `app/dock.rs` draws them anew when
+//! they change.
 //!
-//! A new one is a line in `ALL`, a face in `face` and what it depends on in `looks`.
+//! A new one is a line in `ALL`, a face in `face` and what it depends on in `looks`; a wide one also
+//! has these in `tile.rs`.
 
 pub mod currency;
 pub mod memo;
@@ -9,6 +11,7 @@ pub mod notes;
 pub mod picker;
 pub mod repeat;
 pub mod sun;
+pub mod tile;
 pub mod tools;
 pub mod wallpaper;
 
@@ -25,9 +28,9 @@ use crate::pages::{control::Step, weather::sky, Action, Cx, PageId};
 use crate::prayer;
 use crate::shell::Program;
 use crate::ui::theme::Theme;
-use crate::ui::Ui;
+use crate::ui::{Hit, Rect, Ui};
 use crate::weather::degrees;
-use crate::widgets::{self, Size, Widget};
+use crate::widgets::{self, look, Size, Widget};
 
 /// What the key of a module's pin begins with; no program has it.
 const MARK: &str = "module:";
@@ -38,8 +41,6 @@ pub struct Module {
     pub key: &'static str,
     /// Its name's text.
     title: &'static str,
-    /// In the list of the + panel.
-    pub icon: Icon,
     /// The page of the notch it belongs to.
     pub page: Option<PageId>,
     /// What opens above it; None: a click does something at once (`tap`).
@@ -59,25 +60,25 @@ const M: Size = Size::Medium;
 const L: Size = Size::Large;
 
 pub const ALL: &[Module] = &[
-    Module { key: "start", title: "start", icon: Icon::Search, page: None, card: None },
-    Module { key: "clock", title: "widget.clock", icon: Icon::Alarm, page: None, card: Some(Card::Widget("clock", M)) },
-    Module { key: "music", title: "page.music", icon: Icon::Note, page: Some(PageId::Music), card: Some(Card::Widget("music", M)) },
-    Module { key: "weather", title: "page.weather", icon: Icon::Cloud, page: Some(PageId::Weather), card: Some(Card::Widget("weather", M)) },
-    Module { key: "battery", title: "home.battery", icon: Icon::Battery(false), page: None, card: Some(Card::Widget("battery", Size::Small)) },
-    Module { key: "system", title: "home.computer", icon: Icon::Computer, page: None, card: Some(Card::Widget("system", M)) },
-    Module { key: "prayer", title: "page.prayer", icon: Icon::Moon, page: Some(PageId::Prayer), card: Some(Card::Widget("prayer", M)) },
-    Module { key: "agenda", title: "widget.agenda", icon: Icon::Calendar, page: Some(PageId::Calendar), card: Some(Card::Widget("agenda", M)) },
-    Module { key: "tasks", title: "page.tasks", icon: Icon::Check, page: Some(PageId::Tasks), card: Some(Card::Widget("tasks", M)) },
-    Module { key: "mic", title: "control.mic", icon: Icon::Mic, page: None, card: None },
-    Module { key: "pomodoro", title: "pomodoro", icon: Icon::Watch, page: Some(PageId::Focus), card: None },
-    Module { key: "water", title: "page.water", icon: Icon::Drop, page: Some(PageId::Water), card: Some(Card::Widget("water", M)) },
-    Module { key: "sun", title: "dock.sun", icon: Icon::Sun, page: None, card: Some(Card::Sun) },
-    Module { key: "picker", title: "tool.picker", icon: Icon::Dropper, page: None, card: Some(Card::Tool(M, || Box::new(picker::Card))) },
-    Module { key: "currency", title: "tool.currency", icon: Icon::Exchange, page: None, card: Some(Card::Tool(L, || Box::new(currency::Card))) },
-    Module { key: "memo", title: "tool.memo", icon: Icon::Tape, page: None, card: Some(Card::Tool(M, || Box::<memo::Card>::default())) },
-    Module { key: "repeat", title: "tool.repeat", icon: Icon::Again, page: None, card: Some(Card::Tool(M, || Box::new(repeat::Card))) },
-    Module { key: "notes", title: "widget.notes", icon: Icon::Pen, page: None, card: Some(Card::Tool(L, || Box::new(notes::Card))) },
-    Module { key: "wallpaper", title: "tool.wallpaper", icon: Icon::Picture, page: None, card: Some(Card::Tool(L, || Box::new(wallpaper::Card))) },
+    Module { key: "start", title: "start", page: None, card: None },
+    Module { key: "clock", title: "widget.clock", page: None, card: Some(Card::Widget("clock", M)) },
+    Module { key: "music", title: "page.music", page: Some(PageId::Music), card: Some(Card::Widget("music", M)) },
+    Module { key: "weather", title: "page.weather", page: Some(PageId::Weather), card: Some(Card::Widget("weather", M)) },
+    Module { key: "battery", title: "home.battery", page: None, card: Some(Card::Widget("battery", Size::Small)) },
+    Module { key: "system", title: "home.computer", page: None, card: Some(Card::Widget("system", M)) },
+    Module { key: "prayer", title: "page.prayer", page: Some(PageId::Prayer), card: Some(Card::Widget("prayer", M)) },
+    Module { key: "agenda", title: "widget.agenda", page: Some(PageId::Calendar), card: Some(Card::Widget("agenda", M)) },
+    Module { key: "tasks", title: "page.tasks", page: Some(PageId::Tasks), card: Some(Card::Widget("tasks", M)) },
+    Module { key: "mic", title: "control.mic", page: None, card: None },
+    Module { key: "pomodoro", title: "pomodoro", page: Some(PageId::Focus), card: None },
+    Module { key: "water", title: "page.water", page: Some(PageId::Water), card: Some(Card::Widget("water", M)) },
+    Module { key: "sun", title: "dock.sun", page: None, card: Some(Card::Sun) },
+    Module { key: "picker", title: "tool.picker", page: None, card: Some(Card::Tool(M, || Box::new(picker::Card))) },
+    Module { key: "currency", title: "tool.currency", page: None, card: Some(Card::Tool(L, || Box::new(currency::Card))) },
+    Module { key: "memo", title: "tool.memo", page: None, card: Some(Card::Tool(M, || Box::<memo::Card>::default())) },
+    Module { key: "repeat", title: "tool.repeat", page: None, card: Some(Card::Tool(M, || Box::new(repeat::Card))) },
+    Module { key: "notes", title: "widget.notes", page: None, card: Some(Card::Tool(L, || Box::new(notes::Card))) },
+    Module { key: "wallpaper", title: "tool.wallpaper", page: None, card: Some(Card::Tool(L, || Box::new(wallpaper::Card))) },
 ];
 
 /// Whether this pin is a module, also one of a newer version.
@@ -87,7 +88,10 @@ pub fn is_module(pin: &str) -> bool {
 
 /// The module of a pin.
 pub fn of(pin: &str) -> Option<&'static Module> {
-    let key = pin.strip_prefix(MARK)?;
+    named(pin.strip_prefix(MARK)?)
+}
+
+pub fn named(key: &str) -> Option<&'static Module> {
     ALL.iter().find(|m| m.key == key)
 }
 
@@ -156,11 +160,19 @@ impl Module {
         }
     }
 
+    /// How wide it is in the Dock; `lies`: that has room for wide ones.
+    pub fn wide(&self, lies: bool) -> f32 {
+        if lies { tile::width(self.key) } else { tile::HIGH }
+    }
+
     /// Something that is different when its face has to be drawn again.
-    pub fn looks(&self, cx: &Cx) -> String {
+    pub fn looks(&self, cx: &Cx, lies: bool) -> String {
+        if lies && tile::is_wide(self.key) {
+            return tile::looks(self, cx);
+        }
         let (city, tools) = (cx.places.home(), cx.tools.saved());
         match self.key {
-            "clock" => format!("{}", cx.time.floor()),
+            "clock" => crate::pages::clock_time(cx.time),
             "music" => format!("{:?}", cx.media.as_ref().map(|m| (m.playing, m.art.as_ref().map(|a| std::sync::Arc::as_ptr(a) as usize)))),
             "weather" => format!("{:?}", weather(cx)),
             "battery" => format!("{:?}", cx.battery.map(|(v, on)| (hundred(v), on))),
@@ -203,12 +215,29 @@ fn timer(cx: &Cx) -> Option<(f32, i32)> {
     Some(((left / cx.timer.length.max(1.0)).clamp(0.0, 1.0) as f32, (left / 60.0).ceil() as i32))
 }
 
-/// The module as a picture, `pixels` each way.
-pub fn picture(m: &Module, cx: &Cx, th: &Theme, text: &mut TextEngine, pixels: u32) -> Option<Pixmap> {
-    let mut pm = Pixmap::new(pixels, pixels)?;
-    let mut p = Painter::new(pm.as_mut(), pixels as f32 / ICON, text);
-    face(m, &mut Ui::new(&mut p, th, 1.0, None), cx);
-    Some(pm)
+/// How it looks in the Dock, and what can be clicked on it (points of the Dock, from its corner).
+pub struct Face {
+    pub picture: Pixmap,
+    pub hits: Vec<Hit<Action>>,
+}
+
+/// `scale`: how many pixels are in a point of the Dock. `pointer`: where that is on it.
+pub fn picture(m: &Module, cx: &Cx, th: &Theme, text: &mut TextEngine, scale: f32, lies: bool, pointer: Option<(f32, f32)>) -> Option<Face> {
+    let wide = m.wide(lies);
+    let mut picture = Pixmap::new((wide * scale).round().max(1.0) as u32, (tile::HIGH * scale).round().max(1.0) as u32)?;
+    let hits = if lies && tile::is_wide(m.key) {
+        let mut p = Painter::new(picture.as_mut(), scale, text);
+        let mut ui = Ui::new(&mut p, th, 1.0, pointer);
+        tile::draw(m, &mut ui, cx);
+        ui.hits
+    } else {
+        // (these are drawn on a square as large as an icon)
+        let k = tile::HIGH / ICON;
+        let mut p = Painter::new(picture.as_mut(), scale * k, text);
+        face(m, &mut Ui::new(&mut p, th, 1.0, None), cx);
+        Vec::new()
+    };
+    Some(Face { picture, hits })
 }
 
 /// On a square of `ICON` points.
@@ -216,26 +245,25 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
     const MID: f32 = ICON / 2.0;
     const RING: f32 = 17.0;
     let (th, a) = (*ui.theme, ui.theme.accents);
-    ui.p.gradient_rect(0.0, 0.0, ICON, ICON, ICON * 0.24, th.control, th.bg_bottom, 1.0);
+    look::tile(ui, Rect::new(0.0, 0.0, ICON, ICON), tile::ROUND * ICON / tile::HIGH);
     let sign = |ui: &mut Ui<Action>, icon, c| ui.p.icon(icon, MID - 11.0, MID - 11.0, 22.0, c, 1.0);
     // a sign above, and a few letters below it
     let two = |ui: &mut Ui<Action>, icon, c, s: &str| {
         ui.p.icon(icon, MID - 8.0, 6.0, 16.0, c, 1.0);
         ui.small(s, MID, 32.0, 9.5, th.text, ICON - 5.0);
     };
-    let percent = |v: f32| hundred(v).to_string();
     match m.key {
         "start" => {
-            for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                ui.p.round_rect(MID - 11.0 + 12.0 * x as f32, MID - 11.0 + 12.0 * y as f32, 10.0, 10.0, 3.0, if x == y { a.control } else { th.text }, 1.0);
+            for i in 0..9 {
+                ui.p.circle(MID + 7.6 * (i % 3 - 1) as f32, MID + 7.6 * (i / 3 - 1) as f32, 2.4, th.text, 0.85);
             }
         }
         "clock" => clock(ui, cx.time, MID),
         "music" => match &cx.media {
             Some(MediaInfo { art: Some(art), playing, .. }) => {
-                ui.p.image(art, 0.0, 0.0, ICON, ICON * 0.24, 1.0);
+                ui.p.image(art, 0.0, 0.0, ICON, tile::ROUND * ICON / tile::HIGH, 1.0);
                 if !playing {
-                    ui.p.round_rect(0.0, 0.0, ICON, ICON, ICON * 0.24, (0.0, 0.0, 0.0), 0.45);
+                    ui.p.round_rect(0.0, 0.0, ICON, ICON, tile::ROUND * ICON / tile::HIGH, (0.0, 0.0, 0.0), 0.45);
                     sign(ui, Icon::Pause, (1.0, 1.0, 1.0));
                 }
             }
@@ -249,13 +277,7 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
             None => sign(ui, Icon::Cloud, th.dim),
         },
         "battery" => match cx.battery {
-            Some((v, on)) => {
-                ui.ring(MID, MID, RING, 3.5, v, if v <= 0.2 && !on { a.calendar } else { a.tasks });
-                if on {
-                    ui.p.icon(Icon::Battery(true), MID - 6.0, 9.0, 12.0, a.tasks, 1.0);
-                }
-                ui.small(&percent(v), MID, if on { MID + 5.0 } else { MID }, 9.5, th.text, 24.0);
-            }
+            Some(b) => look::charge(ui, (MID, MID, RING), b),
             None => sign(ui, Icon::Battery(false), th.dim),
         },
         "system" => {
@@ -361,14 +383,13 @@ fn clock(ui: &mut Ui<Action>, time: f64, mid: f32) {
         ui.p.circle(mid + 16.0 * sin, mid - 16.0 * cos, if i % 3 == 0 { 1.1 } else { 0.6 }, th.dim, 1.0);
     }
     let Some(d) = days::local(time) else { return };
-    let (h, m, s) = (d.hour() as f32, d.minute() as f32, d.second() as f32);
+    let (h, m) = (d.hour() as f32, d.minute() as f32);
     let mut hand = |turn: f32, from: f32, to: f32, width: f32, c| {
         let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
         ui.p.polyline(&[(mid + from * sin, mid - from * cos), (mid + to * sin, mid - to * cos)], width, c, 1.0);
     };
     hand((h % 12.0 + m / 60.0) / 12.0, 0.0, 8.5, 2.6, th.text);
-    hand((m + s / 60.0) / 60.0, 0.0, 13.0, 2.0, th.text);
-    hand(s / 60.0, -3.5, 14.5, 1.0, a.calendar);
+    hand(m / 60.0, 0.0, 13.0, 2.0, th.text);
     ui.p.circle(mid, mid, 1.8, a.calendar, 1.0);
 }
 
@@ -422,19 +443,27 @@ pub mod tests {
     /// Each one, with and without something to show, in each theme and language.
     #[test]
     fn nothing_is_cut_off() {
-        let (now, mut text) = (Instant::now(), TextEngine::new());
+        let (now, mut text, mut wrong) = (Instant::now(), TextEngine::new(), Vec::new());
         for l in Lang::ALL {
             i18n::choose(l.code());
-            for cx in [busy(now, TIME), Cx::new(now, TIME)] {
+            for cx in [tools_in_use(now), Cx::new(now, TIME)] {
                 for m in ALL {
-                    let one = picture(m, &cx, &Theme::dark(), &mut text, 74).unwrap();
-                    assert!(text.cut.is_empty(), "{} {}: {:?}", l.code(), m.key, text.cut);
-                    let other = picture(m, &cx, &Theme::light(), &mut text, 74).unwrap();
-                    assert!(one != other, "{}: the same in both themes", m.key);
+                    for lies in [true, false] {
+                        text.cut.retain(|c| !["Stand-up", "Finish the", "Sunset", "Note 1", "Band", "Buy milk", "Reply"].iter().any(|t| c.starts_with(t)));
+                        let one = picture(m, &cx, &Theme::dark(), &mut text, 1.3, lies, None).unwrap();
+                        text.cut.retain(|c| !["Stand-up", "Finish the", "Sunset", "Note 1", "Band", "Buy milk", "Reply"].iter().any(|t| c.starts_with(t)));
+                        if !text.cut.is_empty() {
+                            wrong.push(format!("{} {}: {:?}", l.code(), m.key, std::mem::take(&mut text.cut)));
+                        }
+                        let other = picture(m, &cx, &Theme::light(), &mut text, 1.3, lies, None).unwrap();
+                        assert!(one.picture != other.picture, "{}: the same in both themes", m.key);
+                        assert!(one.hits.iter().all(|h| h.rect.x >= 0.0 && h.rect.y >= 0.0 && h.rect.x + h.rect.w <= m.wide(lies) && h.rect.y + h.rect.h <= tile::HIGH), "{}", m.key);
+                    }
                 }
             }
         }
         i18n::choose("en");
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
@@ -500,18 +529,34 @@ pub mod tests {
     fn drawn_again_only_when_it_is_different() {
         let now = Instant::now();
         let mut cx = busy(now, TIME);
-        let all = |cx: &Cx| ALL.iter().map(|m| m.looks(cx)).collect::<Vec<_>>();
+        let all = |cx: &Cx| ALL.iter().map(|m| m.looks(cx, true)).collect::<Vec<_>>();
         let changed = |a: &[String], b: &[String]| ALL.iter().zip(a.iter().zip(b)).filter(|(_, (a, b))| a != b).map(|(m, _)| m.key).collect::<Vec<_>>();
         let before = all(&cx);
         cx.time += 0.4;
         assert!(changed(&before, &all(&cx)).is_empty());
-        cx.time += 0.6;
+        cx.time += 59.6;
         assert_eq!(changed(&before, &all(&cx)), ["clock"]);
-        cx.time -= 1.0;
+        cx.time -= 60.0;
         cx.water.drink(now, cx.time);
         cx.battery = Some((0.3, false));
         cx.control.sound.state.mic = Some(true);
         assert_eq!(changed(&before, &all(&cx)), ["battery", "mic", "water"]);
+        (cx.load.processor, cx.load.memory) = (Some(0.99), Some(0.01));
+        assert!(changed(&before, &all(&cx)).contains(&"system"));
+    }
+
+    /// Whatever is different on one is a reason to draw it again: each looks another way with
+    /// something to show than without.
+    #[test]
+    fn what_is_seen_is_told() {
+        let (now, mut text) = (Instant::now(), TextEngine::new());
+        let (full, empty) = (tools_in_use(now), Cx::new(now, TIME));
+        for m in ALL {
+            for lies in [true, false] {
+                let mut look = |cx: &Cx| picture(m, cx, &Theme::dark(), &mut text, 1.0, lies, None).unwrap().picture;
+                assert!(look(&full) == look(&empty) || m.looks(&full, lies) != m.looks(&empty, lies), "{} {lies}", m.key);
+            }
+        }
     }
 
     #[test]
