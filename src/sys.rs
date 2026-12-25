@@ -152,6 +152,26 @@ pub fn open_file(path: &Path) {
     }
 }
 
+/// The system's own list of what runs. False: there is none here.
+pub fn task_manager() -> bool {
+    if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").map_or(PathBuf::from(r"C:\Windows"), PathBuf::from);
+        open_file(&root.join(r"System32\Taskmgr.exe"));
+        return true;
+    }
+    // (the one of each desktop; then others)
+    const ALL: [&str; 10] = [
+        "xfce4-taskmanager", "gnome-system-monitor", "plasma-systemmonitor", "ksysguard", "mate-system-monitor", "lxtask", "qps", "gnome-usage", "missioncenter", "stacer",
+    ];
+    ALL.iter().any(|p| match quiet(p).spawn() {
+        Ok(mut c) => {
+            let _ = std::thread::Builder::new().name("task manager".into()).spawn(move || c.wait());
+            true
+        }
+        Err(_) => false,
+    })
+}
+
 /// The timer is done.
 pub fn chime() {
     #[cfg(windows)]

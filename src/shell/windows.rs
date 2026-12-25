@@ -22,12 +22,13 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::{
     GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    TerminateProcess, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SHGetKnownFolderPath, KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
+    DispatchMessageW, EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
     GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SetWindowPlacement, SetWindowPos, KillTimer, PeekMessageW, PostMessageW, PostThreadMessageW, SetForegroundWindow, SetTimer, ShowWindowAsync,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_UNCLOAKED,
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GW_OWNER, MSG, OBJID_WINDOW, PM_NOREMOVE,
@@ -495,6 +496,48 @@ pub fn put_in(id: u64, to: Area, full: bool, small: Option<Area>) {
         Some((p, _)) => set_placement(h, p, small.unwrap_or(to), true),
         None => put(h, to, true),
     }
+}
+
+/// The process that made this window. For an app of the Store that is not the one of its frame.
+fn process(h: HWND) -> Option<u32> {
+    let of = |h: HWND| {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        (pid != 0).then_some(pid)
+    };
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut class) } as usize;
+    if String::from_utf16_lossy(&class[..n]) != "ApplicationFrameWindow" {
+        return of(h);
+    }
+    of(unsafe { FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), PCWSTR::null()) }.ok()?)
+}
+
+pub fn kill(ids: &[u64]) -> Result<(), String> {
+    let mut wrong = None;
+    let mut all: Vec<u32> = Vec::new();
+    for id in ids {
+        let h = HWND(*id as *mut _);
+        match process(h).filter(|p| *p != std::process::id()) {
+            Some(p) if !all.contains(&p) => all.push(p),
+            Some(_) => {}
+            None => act(Do::Close(*id)),
+        }
+    }
+    for pid in all {
+        // SAFETY: the handle is closed again. (Not 0: then Windows starts its own shell anew, if it was that.)
+        let done = unsafe {
+            OpenProcess(PROCESS_TERMINATE, false, pid).and_then(|p| {
+                let r = TerminateProcess(p, 1);
+                let _ = CloseHandle(p);
+                r
+            })
+        };
+        if let Err(e) = done {
+            wrong = Some(e.message().to_string());
+        }
+    }
+    wrong.map_or(Ok(()), Err)
 }
 
 pub fn act(d: Do) {

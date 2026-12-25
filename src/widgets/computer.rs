@@ -51,6 +51,7 @@ impl Widget for Battery {
 impl Widget for System {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         let a = ui.theme.accents;
+        ui.click(r, t("top.tasks"), Action::TaskManager);
         let (cpu, memory) = ((t("home.processor"), cx.load.processor, a.control), (t("home.memory"), cx.load.memory, a.focus));
         if size == Size::Small {
             for (i, (name, v, c)) in [cpu, memory].into_iter().enumerate() {

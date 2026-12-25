@@ -241,6 +241,14 @@ pub fn cursor_position(_scale: f64) -> Option<(f64, f64)> {
     Some((p.x as f64, p.y as f64))
 }
 
+/// Above the others that are always on top.
+pub fn raise(window: &Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+    let Some(h) = hwnd(window) else { return };
+    // SAFETY: it is a window of ours.
+    let _ = unsafe { SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+}
+
 pub fn take_keyboard(window: &Window) {
     let Some(h) = hwnd(window) else { return };
     unsafe {

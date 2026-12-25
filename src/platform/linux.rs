@@ -183,6 +183,13 @@ pub fn set_geometry(window: &Window, x: i32, y: i32, w: u32, h: u32) {
     let _ = c.conn.flush();
 }
 
+/// Above the others that are always on top.
+pub fn raise(window: &Window) {
+    let (Some(c), Some(id)) = (self::x(), xid(window)) else { return };
+    let _ = c.conn.configure_window(id, &ConfigureWindowAux::new().stack_mode(x11rb::protocol::xproto::StackMode::ABOVE));
+    let _ = c.conn.flush();
+}
+
 /// All screens together, in pixels.
 pub(super) fn desktop_size() -> Option<(i32, i32)> {
     let x = x()?;

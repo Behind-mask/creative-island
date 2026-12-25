@@ -718,6 +718,7 @@ impl Island {
             Action::StartPomodoro => self.cx.timer.start_pomodoro(self.cx.now, ""),
             Action::PauseTimer => self.cx.timer.pause(self.cx.now),
             Action::Capture => return Some(Outcome::Capture),
+            Action::TaskManager => return Some(Outcome::TaskManager),
             Action::Settings(s) => return Some(Outcome::Settings(s)),
             Action::Pick(what) => return Some(Outcome::Pick(what)),
             Action::Control(d) => return Some(Outcome::Control(d)),

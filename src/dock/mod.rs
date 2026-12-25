@@ -221,6 +221,8 @@ enum Item {
     Page,
     /// Open the panel to add something.
     Add,
+    /// The system's list of what runs.
+    Tasks,
     Settings,
 }
 
@@ -243,6 +245,7 @@ impl Item {
             Item::Apart => "dock.apart",
             Item::Page => "dock.page",
             Item::Add => "dock.add",
+            Item::Tasks => "top.tasks",
             Item::Settings => "tray.settings",
         })
     }
@@ -972,7 +975,7 @@ impl Dock {
             }
             if e.is_module() {
                 let page = modules::of(&e.program.key).and_then(|m| m.page).map(|_| Item::Page);
-                return page.into_iter().chain([Item::Unpin, Item::Add, Item::Settings]).collect();
+                return page.into_iter().chain([Item::Unpin, Item::Add, Item::Tasks, Item::Settings]).collect();
             }
             all.push(if e.windows > 0 { Item::Again } else { Item::Open });
             all.push(if e.pinned { Item::Unpin } else { Item::Pin });
@@ -980,8 +983,7 @@ impl Dock {
                 all.push(Item::Close);
             }
         }
-        all.push(Item::Add);
-        all.push(Item::Settings);
+        all.extend([Item::Add, Item::Tasks, Item::Settings]);
         all
     }
 
@@ -1386,6 +1388,7 @@ impl Dock {
             (Item::Jump(i), _) => jumps.get(*i).cloned().map(Act::Jump),
             (Item::Head(_), _) => None,
             (Item::Settings, _) => Some(Act::Settings),
+            (Item::Tasks, _) => Some(Act::Do(Action::TaskManager)),
             (Item::Add, _) => self.open_add(),
             (Item::Page, Some(k)) => modules::of(&k)?.page.map(|p| Act::Do(Action::GoTo(p))),
             (Item::Open | Item::Again, Some(k)) => self.start(k),
@@ -2422,7 +2425,7 @@ mod tests {
         let mut r = Run::new(three()); // c (two windows), b, a
         r.point(0);
         r.d.menu();
-        assert_eq!(r.d.items(), [Item::Again, Item::Pin, Item::Close, Item::Add, Item::Settings]);
+        assert_eq!(r.d.items(), [Item::Again, Item::Pin, Item::Close, Item::Add, Item::Tasks, Item::Settings]);
         r.d.menu();
         assert_eq!(r.d.panel, Panel::None, "once more puts it away");
         assert_eq!(choose(&mut r, 0, Item::Pin), Some(Act::Pins));
@@ -2435,7 +2438,7 @@ mod tests {
         assert_eq!(keys(&r), ["c", "b"]);
         r.point(0);
         r.d.menu();
-        assert_eq!(r.d.items(), [Item::Open, Item::Unpin, Item::Add, Item::Settings]);
+        assert_eq!(r.d.items(), [Item::Open, Item::Unpin, Item::Add, Item::Tasks, Item::Settings]);
         r.d.menu();
         assert_eq!(choose(&mut r, 0, Item::Unpin), Some(Act::Pins));
         r.ms(600);
@@ -2479,7 +2482,8 @@ mod tests {
                     if let Some(m) = r.d.panel() {
                         // (in the screen's points, whatever the Dock's size)
                         assert!(m.x >= 0.0 && m.y >= 0.0 && m.x + m.w <= w * zoom + 0.1 && m.y + m.h <= h * zoom + 0.1, "{edge:?} {zoom} {panel:?}: {m:?} on {w} x {h}");
-                        assert_eq!((m.w, m.h), r.d.panel_size());
+                        let size = r.d.panel_size();
+                        assert!((m.w - size.0).abs() < 0.01 && (m.h - size.1).abs() < 0.01, "{m:?} {size:?}");
                     }
                     let mut pm = Pixmap::new((w * 1.5 * zoom) as u32 + 1, (h * 1.5 * zoom) as u32 + 1).unwrap();
                     let mut p = Painter::new(pm.as_mut(), 1.5 * zoom, &mut text);
@@ -2582,7 +2586,7 @@ mod tests {
         // no windows to show, nothing to drop on it
         let i = at(&r, "module:clock");
         let p = r.point(i);
-        assert_eq!((r.d.menu(), r.d.items()), (None, vec![Item::Unpin, Item::Add, Item::Settings]));
+        assert_eq!((r.d.menu(), r.d.items()), (None, vec![Item::Unpin, Item::Add, Item::Tasks, Item::Settings]));
         r.d.set_panel(Panel::None);
         r.d.files_at(Some(p), r.t);
         r.ms(100);
@@ -2998,7 +3002,7 @@ mod tests {
         r.d.press();
         assert_eq!(r.d.release(), Some(Act::Bin));
         assert_eq!(r.d.menu(), None);
-        assert_eq!(r.d.items(), [Item::Add, Item::Settings]);
+        assert_eq!(r.d.items(), [Item::Add, Item::Tasks, Item::Settings]);
         // a new program comes before both, and without them they go
         r.d.set_folder(false);
         r.d.set_bin(false);

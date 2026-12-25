@@ -77,6 +77,93 @@ fn memory() -> Option<f32> {
     Some(m.dwMemoryLoad as f32 / 100.0)
 }
 
+/// How the computer is connected.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Link {
+    Off,
+    Wifi,
+    Cable,
+}
+
+/// One network adapter: how it is connected, and the bytes that came in and went out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Adapter {
+    wifi: bool,
+    up: bool,
+    bytes: (u64, u64),
+}
+
+/// How fast data comes in and goes out.
+#[derive(Default)]
+pub struct Net {
+    before: Option<((u64, u64), Instant)>,
+    now: (Option<Link>, Option<(f64, f64)>),
+}
+
+impl Net {
+    /// Look again, at most twice a second. The first look says nothing about the speed yet (bytes in a second).
+    pub fn look(&mut self, now: Instant) -> (Option<Link>, Option<(f64, f64)>) {
+        if self.before.is_none_or(|b| now.saturating_duration_since(b.1) >= Duration::from_millis(500)) {
+            self.take(&adapters(), now);
+        }
+        self.now
+    }
+
+    fn take(&mut self, all: &[Adapter], now: Instant) {
+        let link = match all.iter().filter(|a| a.up).map(|a| a.wifi).min() {
+            Some(false) => Some(Link::Cable),
+            Some(true) => Some(Link::Wifi),
+            None => (!all.is_empty()).then_some(Link::Off),
+        };
+        let sum = all.iter().fold((0, 0), |s, a| (s.0 + a.bytes.0, s.1 + a.bytes.1));
+        let speed = self.before.and_then(|(old, t)| {
+            let s = now.saturating_duration_since(t).as_secs_f64();
+            // (an adapter may be gone: then there is less than before)
+            let of = |new: u64, old: u64| new.saturating_sub(old) as f64 / s;
+            (s > 0.0 && s < 5.0).then(|| (of(sum.0, old.0), of(sum.1, old.1)))
+        });
+        self.before = Some((sum, now));
+        self.now = (link, speed);
+    }
+}
+
+/// Those that are real: not bridges, tunnels and the like, whose data goes through a real one, too.
+#[cfg(unix)]
+fn adapters() -> Vec<Adapter> {
+    let Ok(all) = std::fs::read_dir("/sys/class/net") else { return Vec::new() };
+    all.flatten().map(|e| e.path()).filter(|p| p.join("device").exists()).map(|p| {
+        let text = |name: &str| std::fs::read_to_string(p.join(name)).unwrap_or_default().trim().to_string();
+        let bytes = |name: &str| text(name).parse().unwrap_or(0);
+        Adapter { wifi: p.join("wireless").exists() || p.join("phy80211").exists(), up: text("operstate") == "up", bytes: (bytes("statistics/rx_bytes"), bytes("statistics/tx_bytes")) }
+    }).collect()
+}
+
+#[cfg(windows)]
+fn adapters() -> Vec<Adapter> {
+    use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    const CABLE: u32 = 6;
+    const WIFI: u32 = 71;
+    // it is hardware; and it only stands between another one and its users, and counts the same again
+    const HARDWARE: u8 = 1;
+    const FILTER: u8 = 2;
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    // SAFETY: it gives a table with so many rows as it says, which is given back afterwards.
+    unsafe {
+        if GetIfTable2(&mut table).0 != 0 || table.is_null() {
+            return Vec::new();
+        }
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        let real = rows.iter().filter(|r| {
+            let flags = r.InterfaceAndOperStatusFlags._bitfield;
+            [CABLE, WIFI].contains(&r.Type) && flags & HARDWARE != 0 && flags & FILTER == 0
+        });
+        let all = real.map(|r| Adapter { wifi: r.Type == WIFI, up: r.OperStatus == IfOperStatusUp, bytes: (r.InOctets, r.OutOctets) }).collect();
+        FreeMibTable(table as *const _);
+        all
+    }
+}
+
 /// Charge from 0 to 1 and whether it is charging. None: this computer has no battery.
 pub fn battery() -> Option<(f32, bool)> {
     read()
@@ -150,6 +237,21 @@ mod tests {
         assert!(l.processor.is_some_and(|p| (0.0..=1.0).contains(&p)));
         l.look(now + Duration::from_secs(60));
         assert!(l.processor.is_none(), "too long ago");
+    }
+
+    #[test]
+    fn how_fast() {
+        let one = |wifi, up, a, b| Adapter { wifi, up, bytes: (a, b) };
+        let (mut n, now) = (Net::default(), Instant::now());
+        n.take(&[one(true, true, 1000, 10)], now);
+        assert_eq!(n.now, (Some(Link::Wifi), None));
+        n.take(&[one(true, true, 5000, 10), one(false, true, 0, 100)], now + Duration::from_secs(2));
+        assert_eq!(n.now, (Some(Link::Cable), Some((2000.0, 50.0))));
+        n.take(&[one(true, false, 0, 0)], now + Duration::from_secs(3));
+        assert_eq!(n.now, (Some(Link::Off), Some((0.0, 0.0))), "one is gone");
+        n.take(&[], now + Duration::from_secs(60));
+        assert_eq!(n.now, (None, None), "too long ago");
+        assert!(Net::default().look(now).1.is_none());
     }
 
     /// A folder like /sys/class/power_supply: "name: file=value file=value".

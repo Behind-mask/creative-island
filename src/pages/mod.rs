@@ -194,6 +194,8 @@ pub enum Action {
     Prayer(prayer::Do),
     /// Home for work, or for every day.
     Work(bool),
+    /// Open the system's own list of what runs.
+    TaskManager,
     /// Something in the Control Center.
     Control(crate::control::Do),
     /// Yes to what would cut the connection; None: no.
@@ -238,6 +240,7 @@ pub enum Outcome {
     On(PageId, Box<Action>),
     Media(MediaCmd),
     Volume(crate::volume::Set),
+    TaskManager,
     Control(crate::control::Do),
     /// For a network or a device.
     Near(crate::control::Near),

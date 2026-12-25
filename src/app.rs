@@ -7,6 +7,7 @@ mod stage;
 mod standby;
 mod teleprompter;
 mod tools;
+mod topbar;
 mod widgets;
 mod writing;
 
@@ -78,6 +79,8 @@ pub struct App {
     prompter_held: bool, // the mouse button is down on it
     stage: Option<stage::Staged>,
     no_stage: bool, // it could not begin
+    topbar: Option<topbar::Bar>,
+    no_topbar: bool,
     /// The notch or the Dock has just been drawn while it moves.
     moves: bool,
     media: Option<MediaInfo>,
@@ -232,6 +235,8 @@ impl App {
             prompter_held: false,
             stage: None,
             no_stage: false,
+            topbar: None,
+            no_topbar: false,
             moves: false,
             media: None,
             meetings: Vec::new(),
@@ -982,6 +987,7 @@ impl App {
             Item::Pin => self.command(Command::TogglePin, el),
             Item::Dock => self.change_settings(Settings { dock: !self.settings.dock, ..self.settings.clone() }),
             Item::Widgets => self.change_settings(Settings { widgets: !self.settings.widgets, ..self.settings.clone() }),
+            Item::TopBar => self.toggle_topbar(),
             Item::Stage => self.command(Command::Stage, el),
             Item::Standby => self.command(Command::Standby, el),
             Item::Teleprompter => self.command(Command::Teleprompter, el),
@@ -999,6 +1005,7 @@ impl App {
             dock: self.settings.dock,
             widgets: self.settings.widgets,
             stage: self.settings.stage,
+            topbar: self.settings.topbar,
             teleprompter: self.teleprompter.is_some(),
             ..tray::Now::with(self.media.as_ref())
         });
@@ -1138,6 +1145,7 @@ impl App {
                     let _ = tx.send(v);
                 }
             }
+            Some(Outcome::TaskManager) => self.task_manager(),
             Some(Outcome::Control(d)) => self.ask_control(control::Ask::Do(d)),
             Some(Outcome::Near(n)) => self.ask_near(n),
             Some(Outcome::Panel(p)) => sys::open_panel(p),
@@ -1323,6 +1331,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.dock_event(id, ev);
         } else if self.is_widget(id) {
             self.widget_event(id, ev);
+        } else if self.is_topbar(id) {
+            self.topbar_event(id, ev);
         } else if self.is_stage(id) {
             self.stage_event(ev);
         } else if self.standby_is(id) {
@@ -1404,6 +1414,7 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Shell(s) => {
                 self.stage_shell_is(&s);
+                self.topbar_shell_is(&s);
                 self.shell_is(s);
             }
             AppEvent::Flies(f) => self.flies(f),
@@ -1420,6 +1431,7 @@ impl ApplicationHandler<AppEvent> for App {
                     self.announce(t("drop.not_binned"), &format!("{name}{}: {why}", if b.left.len() > 1 { format!(" (+{})", b.left.len() - 1) } else { String::new() }), "info", "");
                 }
             }
+            AppEvent::Failed(why) => self.announce(t("control.failed"), &why, "info", ""),
             AppEvent::NotOpened(why) => self.announce(t("drop.not_opened"), &why, "info", ""),
             AppEvent::Behind(part, b) => {
                 self.widgets.behind_is(part, &b);
@@ -1528,6 +1540,7 @@ impl ApplicationHandler<AppEvent> for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if self.quit {
             platform::replace_level_popup(false);
+            self.close_topbar();
             self.recorder = None; // (its file is finished first)
             self.island.cx.keep();
             self.keep_widgets(true);
@@ -1679,7 +1692,7 @@ impl ApplicationHandler<AppEvent> for App {
         let mut wake = step.wake.min(self.next_slow);
         platform::toast::pill_shows(self.island.shows_notes());
         self.moves = step.moving && step.redraw;
-        for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_tools(el, now), self.run_note(now), self.run_stage(el, now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
+        for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_tools(el, now), self.run_note(now), self.run_stage(el, now), self.run_topbar(el, now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
             wake = wake.min(t);
         }
         if let Some(every) = self.settings_window.as_ref().and_then(|(_, w)| w.frame_every()) {

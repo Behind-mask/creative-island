@@ -33,11 +33,12 @@ struct X {
     names: HashMap<&'static str, u32>,
 }
 
-const NAMES: [&str; 20] = [
+const NAMES: [&str; 21] = [
     "_NET_CLIENT_LIST_STACKING", "_NET_ACTIVE_WINDOW", "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_WINDOW_TYPE",
     "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_WINDOW_TYPE_DIALOG", "_NET_WM_ICON", "WM_CHANGE_STATE", "_NET_WM_DESKTOP", "_NET_CURRENT_DESKTOP",
     "_NET_FRAME_EXTENTS", "_NET_CLOSE_WINDOW", "_NET_WM_NAME", "_NET_MOVERESIZE_WINDOW",
     "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_FULLSCREEN", "_NET_WM_WINDOW_OPACITY",
+    "_NET_WM_PID",
 ];
 
 impl X {
@@ -299,6 +300,37 @@ pub fn put_in(id: u64, to: Area, full: bool, small: Option<Area>) {
     if full {
         x.set_full(w, true);
     }
+}
+
+/// The process, when it runs on this computer.
+fn process(x: &X, w: Window) -> Option<i32> {
+    let machine = x.conn.get_property(false, w, AtomEnum::WM_CLIENT_MACHINE, AtomEnum::ANY, 0, 64).ok()?.reply().ok()?.value;
+    let here = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
+    let pid = *x.numbers(w, "_NET_WM_PID", 1).first()? as i32;
+    let same = String::from_utf8_lossy(&machine).trim_end_matches('\0') == here.trim();
+    (same && pid > 1 && pid as u32 != std::process::id()).then_some(pid)
+}
+
+pub fn kill(ids: &[u64]) -> Result<(), String> {
+    let x = X::new().ok_or("X11")?;
+    let mut wrong = None;
+    // (all are looked up first: with the first one the others may go)
+    let all: Vec<(Window, Option<i32>)> = ids.iter().map(|id| (*id as Window, process(&x, *id as Window))).collect();
+    for (w, pid) in all {
+        match pid {
+            // SAFETY: only a number goes in.
+            Some(pid) => if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
+                let e = std::io::Error::last_os_error();
+                if e.raw_os_error() != Some(libc::ESRCH) {
+                    wrong = Some(e.to_string());
+                }
+            },
+            // (it loses its connection, which ends nearly every program)
+            None => _ = x.conn.kill_client(w),
+        }
+    }
+    let _ = x.conn.sync();
+    wrong.map_or(Ok(()), Err)
 }
 
 pub fn act(d: Do) {
