@@ -304,8 +304,9 @@ impl App {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
                 let (key, mods) = (latin_with(&event, self.mods), self.mods);
-                // (a held one would open and close it all the time)
-                if event.repeat && key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Space) && o.view.space_looks() {
+                // (a held one would open and close it all the time, and start what comes to lie there)
+                use winit::keyboard::{Key, NamedKey};
+                if event.repeat && (key == Key::Named(NamedKey::Enter) || key == Key::Named(NamedKey::Space) && o.view.space_looks()) {
                     return;
                 }
                 let mut clip = std::mem::replace(&mut self.clipboard, super::Clipboard(None));

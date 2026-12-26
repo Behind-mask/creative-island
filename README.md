@@ -303,6 +303,7 @@ Esc closes it.
   ("vsc"), and small typing mistakes are forgiven ("chrme"). What you open often comes first.
 - **Answers** while you type: sums (`7*12`), measures (`10 km in mi`), money (`20 usd in eur`), the time elsewhere
   (`tokyo`). Enter copies them. Orders work too: `volume 40`, `timer 10 minutes`.
+- `creative-island --start`, which opened the Start menu of older versions, opens Search now.
 - Before you type: **All programs** from A to Z (arrow keys, Page Up and Down, or the wheel), the settings, lock, sleep,
   sign out, restart and shut down. The last three ask first.
 - The field shows how the chosen name goes on: **→** or **End** takes it.
