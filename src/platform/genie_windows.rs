@@ -89,7 +89,7 @@ const WAITS: Duration = Duration::from_millis(400);
 /// those that fly.
 const GATHERS: Duration = Duration::from_millis(40);
 /// ... and so long at most until it has painted itself.
-const PAINTED: Duration = Duration::from_millis(160);
+const PAINTED: Duration = Duration::from_millis(260);
 /// So many pixels can be painted while the screen shows one picture, also by a small laptop: two windows that
 /// fill its screen, or three smaller ones.
 const SMOOTH: i64 = 5_000_000;
@@ -370,7 +370,7 @@ impl Shot {
 }
 
 enum Ask {
-    /// `seen`: where it was when it was last seen. `back`: it is there already, brought back by someone else. `stands`: the stage takes the place of the
+    /// `seen`: where it was when it was last seen. `back`: someone else brings it back, or has done so. `stands`: the stage takes the place of the
     /// window, which is gone, behind these windows of ours.
     Take { id: u64, seen: Option<Area>, icon: Option<Area>, back: bool, edge: Edge, stands: Option<Vec<u64>> },
     /// The sky has taken over.
@@ -396,7 +396,7 @@ fn take(me: usize, inbox: Receiver<Ask>, stage: Pane, orders: Post<Order>) {
                     // (one that is back is perhaps not in its place yet, or has not painted itself: nobody sees
                     // it, so there is time)
                     let begun = Instant::now();
-                    while back && begun.elapsed() < PAINTED && !away(id) && shot.as_ref().is_none_or(Shot::is_blank) {
+                    while back && begun.elapsed() < PAINTED && shot.as_ref().is_none_or(Shot::is_blank) {
                         std::thread::sleep(Duration::from_millis(8));
                         shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, None));
                     }
@@ -970,7 +970,7 @@ impl Worker {
     fn ask(&mut self, f: Flight) -> bool {
         let stands = (f.gone && f.way == Way::In).then(|| self.layout.over.clone());
         let icon = self.layout.spots.iter().find(|s| s.id == f.id).map(|s| s.icon);
-        let ask = Ask::Take { id: f.id, seen: self.areas.get(&f.id).copied(), icon, back: f.way == Way::Out && f.gone, edge: self.layout.edge, stands };
+        let ask = Ask::Take { id: f.id, seen: self.areas.get(&f.id).copied(), icon, back: f.way == Way::Out && (f.gone || self.coming.iter().any(|c| c.0 == f.id)), edge: self.layout.edge, stands };
         let free = (0..FLOCK).min_by_key(|i| self.busy[*i]).unwrap_or(0);
         self.busy[free] += 1;
         self.pictures[free].send(ask).is_ok()
