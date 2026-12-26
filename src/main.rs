@@ -64,7 +64,6 @@ mod tasks;
 mod teleprompter;
 mod timer;
 mod search;
-mod startmenu;
 mod topbar;
 mod transfer;
 mod tray;

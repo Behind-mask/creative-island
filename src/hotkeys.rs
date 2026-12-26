@@ -20,15 +20,14 @@ pub enum Shortcut {
     Standby,
     Teleprompter,
     Stage,
-    Start,
     Search,
 }
 
 /// Name in the settings, action, keys when the settings don't say.
-const ALL: [(&str, Shortcut, &str); 9] = [
+const ALL: [(&str, Shortcut, &str); 8] = [
     ("toggle_pin", Shortcut::TogglePin, "Ctrl+Alt+N"), ("open_notch", Shortcut::OpenNotch, ""), ("ask", Shortcut::Ask, ""),
     ("capture", Shortcut::Capture, "Ctrl+Alt+P"), ("standby", Shortcut::Standby, ""), ("teleprompter", Shortcut::Teleprompter, ""),
-    ("stage", Shortcut::Stage, ""), ("start", Shortcut::Start, ""), ("search", Shortcut::Search, "Alt+Space"),
+    ("stage", Shortcut::Stage, ""), ("search", Shortcut::Search, "Alt+Space"),
 ];
 
 /// All of them off.

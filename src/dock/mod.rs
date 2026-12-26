@@ -3022,7 +3022,7 @@ mod tests {
         (cx.battery, cx.load.processor, cx.load.memory) = (Some((0.84, false)), Some(0.28), Some(0.62));
         let mut text = TextEngine::new();
         let mut r = Run::new(state(Vec::new(), None));
-        let all = ["start", "clock", "music", "battery", "system"];
+        let all = ["clock", "music", "battery", "system"];
         r.d.set_pins(&all.map(|k| format!("module:{k}")), &[]);
         for k in all {
             r.d.set_face(modules::named(k).unwrap(), modules::picture(modules::named(k).unwrap(), &cx, &Theme::dark(), &mut text, 2.0, true, None).unwrap());

@@ -145,8 +145,6 @@ pub enum Command {
     Teleprompter,
     /// Turn Stage Manager on or off.
     Stage,
-    /// Open or close the Start menu.
-    Start,
     /// Open or close Search.
     Search,
     /// Keep the notch open, or no longer.
@@ -191,8 +189,8 @@ pub enum AppEvent {
     Binned(crate::drop::Binned),
     /// A program could not open the files dropped on it, and why.
     NotOpened(String),
-    /// The files used lately, for the Start menu: the latest first.
-    RecentFiles(Vec<crate::startmenu::Recent>),
+    /// The files used lately, for Search: the latest first.
+    RecentFiles(Vec<crate::search::Recent>),
     /// For Search: the programs without their icons, the open windows, files for this question by its
     /// number, and the icon of a program or file.
     Names(Vec<crate::shell::Program>),

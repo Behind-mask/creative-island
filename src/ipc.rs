@@ -10,7 +10,6 @@
 //!   creative-island --capture        take a picture of the screen
 //!   creative-island --standby        open Standby, or close it (--teleprompter: that)
 //!   creative-island --stage          turn Stage Manager on or off
-//!   creative-island --start          open or close the Start menu
 //!   creative-island --search         open or close Search
 //!   creative-island --settings       open the settings
 //!   creative-island --quit
@@ -52,7 +51,6 @@ Usage: creative-island [OPTION]
   --standby                open Standby, or close it
   --teleprompter           open the teleprompter, or close it
   --stage                  turn Stage Manager on or off
-  --start                  open or close the Start menu
   --search                 open or close Search
   --settings               open the settings
   --quit                   quit the running copy
@@ -85,8 +83,8 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
         ["--standby"] => Command::Standby,
         ["--teleprompter"] => Command::Teleprompter,
         ["--stage"] => Command::Stage,
-        ["--start"] => Command::Start,
-        ["--search"] => Command::Search,
+        // (there was a Start menu once: Search does what it did)
+        ["--search" | "--start"] => Command::Search,
         ["--settings"] => Command::OpenSettings,
         ["--quit"] => Command::Quit,
         _ => return Err(format!("unknown option\n\n{USAGE}")),
@@ -131,7 +129,6 @@ fn encode(c: &Command) -> String {
         Command::Standby => "standby".into(),
         Command::Teleprompter => "teleprompter".into(),
         Command::Stage => "stage".into(),
-        Command::Start => "start".into(),
         Command::Search => "search".into(),
         Command::OpenSettings => "settings".into(),
         Command::Quit => "quit".into(),
@@ -159,8 +156,7 @@ fn decode(line: &str) -> Option<Command> {
         ["standby"] => Command::Standby,
         ["teleprompter"] => Command::Teleprompter,
         ["stage"] => Command::Stage,
-        ["start"] => Command::Start,
-        ["search"] => Command::Search,
+        ["search" | "start"] => Command::Search,
         ["settings"] => Command::OpenSettings,
         ["quit"] => Command::Quit,
         _ => return None,
@@ -240,7 +236,6 @@ mod tests {
             Command::Standby,
             Command::Teleprompter,
             Command::Stage,
-            Command::Start,
             Command::Search,
             Command::Quit,
         ] {

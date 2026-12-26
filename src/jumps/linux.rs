@@ -30,10 +30,10 @@ fn list() -> String {
 
 /// The files that were used lately, the latest first.
 #[cfg(unix)]
-pub fn files() -> Vec<crate::startmenu::Recent> {
+pub fn files() -> Vec<crate::search::Recent> {
     let there = |p: &PathBuf| is_remote(p) || p.is_file();
     let title = |p: &PathBuf| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
-    recent(&list(), None).into_iter().filter(there).take(super::FILES).map(|p| crate::startmenu::Recent { title: title(&p), file: p }).collect()
+    recent(&list(), None).into_iter().filter(there).take(super::FILES).map(|p| crate::search::Recent { title: title(&p), file: p }).collect()
 }
 
 #[cfg(unix)]

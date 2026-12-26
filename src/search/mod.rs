@@ -22,7 +22,6 @@ use crate::i18n::{t, tf, words};
 use crate::pages::{Action, PageId};
 use crate::settings_window::Section;
 use crate::shell::Program;
-use crate::startmenu::Recent;
 use rank::{Used, Wanted};
 
 /// So many are shown.
@@ -59,6 +58,8 @@ pub enum Act {
     Back,
     /// Do not remember this any more.
     Forget(String),
+    /// All programs, from A to Z.
+    Programs,
     /// Look into this file here.
     Peek(PathBuf),
     /// An address in the browser.
@@ -93,6 +94,13 @@ pub struct Item {
     pub kind: &'static str,
     pub sign: Sign,
     pub act: Act,
+}
+
+/// A file that was used lately.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recent {
+    pub title: String,
+    pub file: PathBuf,
 }
 
 /// An open window: its number, its program, and what stands in its title.
@@ -135,7 +143,7 @@ fn own(k: &Known) -> Vec<(Item, &'static str)> {
         (item("lock", t("top.lock").into(), Icon::Lock, go(Action::Control(control::Do::Lock))), ""),
         (item("capture", t("capture").into(), Icon::Crop, go(Action::Capture)), "search.words.capture"),
         (item("tasks", t("top.tasks").into(), Icon::Sliders, go(Action::TaskManager)), ""),
-        (item("start", t("start").into(), Icon::Computer, go(Action::StartMenu)), ""),
+        (item("start", t("search.programs").into(), Icon::Computer, Act::Programs), ""),
         (item("pomodoro", t("pomodoro").into(), Icon::Watch, go(Action::StartPomodoro)), "page.focus"),
         (item("drink", format!("{} {}", t("page.water"), t("search.glass")), Icon::Drop, go(Action::Drink)), ""),
         (item("settings", format!("creative-island: {}", t("tray.settings")), Icon::Gear, go(Action::Settings(Section::General))), "tray.settings"),
@@ -187,11 +195,11 @@ fn of_file(p: &Path) -> Item {
     let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
     let about = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
     let key = format!("file:{}", p.to_string_lossy());
-    Item { title: name, about, kind: t("start.file"), sign: Sign::Of(key.clone()), key, act: Act::File(p.into()) }
+    Item { title: name, about, kind: t("search.file"), sign: Sign::Of(key.clone()), key, act: Act::File(p.into()) }
 }
 
 fn of_program(p: &Program) -> Item {
-    Item { key: p.key.clone(), title: p.name.clone(), about: String::new(), kind: t("start.program"), sign: Sign::Of(p.key.clone()), act: Act::Open(p.key.clone()) }
+    Item { key: p.key.clone(), title: p.name.clone(), about: String::new(), kind: t("search.program"), sign: Sign::Of(p.key.clone()), act: Act::Open(p.key.clone()) }
 }
 
 /// "open spotify" is about Spotify.
@@ -283,6 +291,11 @@ pub fn with_files(items: &mut Vec<Item>, files: &[PathBuf], inside: Option<&[Pat
     items.splice(last..last, new);
 }
 
+/// All programs, as they are sorted already.
+pub fn programs(k: &Known) -> Vec<Item> {
+    k.apps.iter().map(of_program).collect()
+}
+
 /// Before anything is typed: what is opened most.
 fn lately(k: &Known, used: &Used, time: f64) -> Vec<Item> {
     used.often(time).into_iter().filter_map(|key| by_key(key, k)).take(6).collect()
@@ -328,8 +341,8 @@ pub fn more(i: &Item, k: &Known) -> Vec<(&'static str, Icon, Act)> {
         Act::Window(id) => all.extend([(t("search.show"), Icon::Expand, i.act.clone()), (t("search.close"), Icon::Close, Act::CloseWindow(*id))]),
         // (what does nothing comes first)
         Act::Sure(e) => all.extend([(t("timer.cancel"), Icon::ChevronLeft, Act::Back), (e.label(), end_icon(*e), Act::End(*e))]),
-        Act::Copy(_) => all.push((t("start.copy"), Icon::Clipboard, i.act.clone())),
-        Act::Url(u) => all.extend([(t("notify.open"), Icon::Expand, i.act.clone()), (t("start.copy"), Icon::Clipboard, Act::Copy(u.clone()))]),
+        Act::Copy(_) => all.push((t("search.copy"), Icon::Clipboard, i.act.clone())),
+        Act::Url(u) => all.extend([(t("notify.open"), Icon::Expand, i.act.clone()), (t("search.copy"), Icon::Clipboard, Act::Copy(u.clone()))]),
         Act::Learn(..) => all.push((t("search.learn"), Icon::Check, i.act.clone())),
         // (what does nothing comes first here, too)
         Act::Uninstall(_) => all.extend([(t("timer.cancel"), Icon::ChevronLeft, Act::Back), (t("search.do_remove"), Icon::Close, i.act.clone())]),
