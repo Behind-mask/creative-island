@@ -31,9 +31,11 @@ const PATIENCE: Duration = Duration::from_millis(300);
 /// ... and so long to paint itself, under the picture, when it is back; then that fades.
 const PAINTS: Duration = Duration::from_millis(120);
 const FADES: Duration = Duration::from_millis(100);
-/// After so many seconds a card is so near to its icon that it covers the Dock's.
+/// So many seconds a card that has landed stays, until the Dock has its icon again.
+const HANDS: f32 = 0.07;
+/// After so many seconds one that opens is far away, and the Dock may have an icon again.
 #[cfg_attr(not(windows), allow(dead_code))]
-const BRINGS: f32 = 0.34;
+const LEAVES: f32 = 0.26;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way {
@@ -58,7 +60,7 @@ pub struct Flies {
     pub way: Way,
     /// The icon it flies into, or out of.
     pub icon: Area,
-    /// It brings the icon along: the Dock's is not to be seen.
+    /// It has the icon with it: there is none in the Dock meanwhile.
     pub brings: bool,
 }
 
@@ -99,7 +101,8 @@ impl Moving {
     pub fn step(&mut self, way: Way, time: Duration) -> bool {
         if let Some(t) = &mut self.card {
             *t += time.as_secs_f32();
-            return *t >= crate::card::LASTS.as_secs_f32();
+            // (the Dock's icon takes its place, and only then it goes)
+            return *t >= crate::card::LASTS.as_secs_f32() + if way == Way::In { HANDS } else { 0.0 };
         }
         let (to, time) = (Moving::usual(way), time.as_secs_f32());
         let most = (Moving::usual(Way::In) - Moving::usual(Way::Out)) / TURNS.as_secs_f32() * time;
@@ -203,9 +206,10 @@ impl Trip {
         self.stage != Stage::Leaves
     }
 
-    /// Whether a card has the icon on it, and has not nearly brought it back yet.
+    /// Whether a card has the icon: until it has landed, or is far away from it.
     pub fn brings(&self) -> bool {
-        self.way == Way::In && self.is_off() && self.moving.card.is_some_and(|t| t < BRINGS)
+        let until = if self.way == Way::In { crate::card::LASTS.as_secs_f32() } else { LEAVES };
+        self.is_off() && self.moving.card.is_some_and(|t| t < until)
     }
 
     /// Whether nobody is to see the window itself now.

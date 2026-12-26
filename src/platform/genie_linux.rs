@@ -23,6 +23,8 @@ impl Genie {
 
     pub fn expect(&self, _: u64, _: Way) {}
 
+    pub fn aim(&self, _: Vec<(u64, crate::shell::Area)>) {}
+
     pub fn minimise(&self, id: u64) {
         crate::shell::act(crate::shell::Do::Minimise(id));
     }

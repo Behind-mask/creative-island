@@ -4,8 +4,13 @@
 //! grows around the icon first, and then moves to its place. On the way back it goes down into its place
 //! last. Each spring keeps its speed when it is told to go elsewhere, so the card can turn around at any
 //! time without a jump.
+//!
+//! There is only ever one icon: the card begins as the icon itself, with its colour, its corners and its
+//! size, and ends as that, a little smaller. The Dock's icon is away meanwhile, and swells from there.
 
 use std::time::Duration;
+
+use tiny_skia::Pixmap;
 
 use crate::ui::Rect;
 
@@ -13,14 +18,16 @@ use crate::ui::Rect;
 pub const LASTS: Duration = Duration::from_millis(420);
 /// The middle sets out so much later (seconds).
 const LATER: f64 = 0.03;
-/// How stiff the springs are: width, height and middle; and the middle's height on the way back, with a
-/// little swing.
+/// How stiff the springs are: width, height and middle; on the way back the height, and the middle, which
+/// swings a little.
 const WIDE: f64 = 22.0;
 const HIGH: f64 = 20.0;
-const DOWN: (f64, f64) = (17.0, 0.9);
-/// An icon's round corners, of its width; and those of a card on the way, of the app's width.
-const ROUND: f64 = 0.24;
-const SOFT: f64 = 0.03;
+const LOW: f64 = 24.0;
+const DOWN: (f64, f64) = (16.5, 0.92);
+/// So large the icon is when it lands; the Dock lets it swell from there.
+pub const LANDS: f64 = 0.92;
+/// Round corners are no larger than this on the way, of the app's width.
+const SOFT: f64 = 0.045;
 /// Nearer to its icon than this, the card is before the Dock, and else behind it, as windows are.
 const FRONT: f64 = 0.4;
 
@@ -87,27 +94,34 @@ pub struct Card {
     y: Spring,
     icon: Rect,
     app: Rect,
+    /// How round the icon is.
+    corner: f64,
     /// Where it goes: open, or into its icon.
     pub open: bool,
 }
 
 impl Card {
     /// At rest in its icon, or open.
-    pub fn rest(icon: Rect, app: Rect, open: bool) -> Card {
+    pub fn rest(icon: Rect, app: Rect, corner: f64, open: bool) -> Card {
         let r = if open { app } else { icon };
         let s = |v: f32| Spring::rest(v as f64);
-        Card { w: s(r.w), h: s(r.h), x: s(r.x + r.w / 2.0), y: s(r.y + r.h / 2.0), icon, app, open }
+        Card { w: s(r.w), h: s(r.h), x: s(r.x + r.w / 2.0), y: s(r.y + r.h / 2.0), icon, app, corner, open }
+    }
+
+    /// The same at rest with its icon elsewhere, perhaps in another size.
+    pub fn aimed(&self, icon: Rect, app: Rect, open: bool) -> Card {
+        Card::rest(icon, app, self.corner * (icon.w / self.icon.w.max(1.0)) as f64, open)
     }
 
     /// `t` seconds after it was told the last time it is told again.
     pub fn go(&self, t: f64, open: bool) -> Card {
-        let r = if open { self.app } else { self.icon };
+        let r = if open { self.app } else { smaller(self.icon) };
         let (x, y) = ((r.x + r.w / 2.0) as f64, (r.y + r.h / 2.0) as f64);
         Card {
             w: self.w.turn(t, r.w as f64, (WIDE, 1.0), 0.0),
-            h: self.h.turn(t, r.h as f64, (HIGH, 1.0), 0.0),
-            x: self.x.turn(t, x, (WIDE, 1.0), LATER),
-            y: self.y.turn(t, y, if open { (WIDE, 1.0) } else { DOWN }, LATER),
+            h: self.h.turn(t, r.h as f64, (if open { HIGH } else { LOW }, 1.0), 0.0),
+            x: self.x.turn(t, x, if open { (WIDE, 1.0) } else { DOWN }, if open { LATER } else { 0.0 }),
+            y: self.y.turn(t, y, if open { (WIDE, 1.0) } else { DOWN }, if open { LATER } else { 0.0 }),
             open,
             ..*self
         }
@@ -127,20 +141,32 @@ impl Card {
 
     /// How much of the icon is seen on it: that goes early, and comes late.
     pub fn icon_seen(&self, t: f64) -> f64 {
-        let (from, over) = if self.open { (0.02, 0.42) } else { (0.28, 0.4) };
+        let (from, over) = if self.open { (0.2, 0.32) } else { (0.27, 0.27) };
         1.0 - ((self.part(t) - from) / over).clamp(0.0, 1.0)
     }
 
-    /// How much of the card itself: an icon may have another shape than a card, so there is none in the end.
-    pub fn card_seen(&self, t: f64) -> f64 {
-        (self.part(t) / 0.06).clamp(0.0, 1.0)
+    /// How large the icon is on it: as large as fits, in its middle.
+    pub fn icon_size(&self, t: f64) -> f64 {
+        let (.., w, h) = self.at(t);
+        w.min(h)
     }
 
-    /// Its round corners; `end`: those of the app.
+    /// How much of its finely drawn picture is seen, which is good for the size it has in the Dock only.
+    pub fn fine_seen(&self, t: f64) -> f64 {
+        let grown = self.icon_size(t) / (self.icon.w.min(self.icon.h) as f64).max(1.0);
+        self.icon_seen(t) * (1.0 - ((grown - 1.2) / 0.8).clamp(0.0, 1.0))
+    }
+
+    /// How much of the card itself is seen when the icon has another shape: none in the end.
+    pub fn card_seen(&self, t: f64) -> f64 {
+        (self.part(t) / 0.12).clamp(0.0, 1.0)
+    }
+
+    /// Its round corners: they grow with it; `end`: those of the app.
     pub fn round(&self, t: f64, end: f64) -> f64 {
-        let (p, icon) = (self.part(t), self.icon.w as f64 * ROUND);
-        let soft = icon.max(self.app.w as f64 * SOFT);
-        let way = icon + (soft - icon) * (p * 6.0).min(1.0);
+        let p = self.part(t);
+        let grown = self.corner * self.icon_size(t) / (self.icon.w.min(self.icon.h) as f64).max(1.0);
+        let way = grown.min((self.app.w as f64 * SOFT).max(self.corner));
         way + (end - way) * p * p
     }
 
@@ -148,6 +174,61 @@ impl Card {
     pub fn is_front(&self, t: f64) -> bool {
         self.part(t) < FRONT
     }
+}
+
+/// The icon as it lands.
+fn smaller(r: Rect) -> Rect {
+    let (w, h) = (r.w * LANDS as f32, r.h * LANDS as f32);
+    Rect::new(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h)
+}
+
+/// What an icon is made of, as far as a card can go on with that.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plate {
+    /// The part of the picture that has something on it: from where, and how much of it (pixels).
+    pub part: (u32, u32, u32, u32),
+    /// How round it is there, of its width.
+    pub corner: f32,
+    /// The colours of its sides from the top down, when it is a plate with something on it. None: it has a
+    /// shape of its own.
+    pub sides: Option<Vec<[u8; 3]>>,
+}
+
+/// So many colours from the top down.
+const ROWS: u32 = 32;
+
+pub fn plate(p: &Pixmap) -> Plate {
+    let (w, h) = (p.width(), p.height());
+    let solid = |x: u32, y: u32| p.pixel(x.min(w - 1), y.min(h - 1)).is_some_and(|c| c.alpha() > 200);
+    let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
+    for (i, c) in p.data().as_chunks::<4>().0.iter().enumerate().filter(|(_, c)| c[3] > 128) {
+        let _ = c;
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        (l, t, r, b) = (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1));
+    }
+    if r <= l || b <= t {
+        return Plate { part: (0, 0, w, h), corner: 0.24, sides: None };
+    }
+    let (pw, ph) = (r - l, b - t);
+    let part = (l, t, pw, ph);
+    // (a corner that is a quarter of a circle leaves so much of the diagonal free)
+    let free = (0..pw.min(ph) / 2).find(|k| solid(l + k, t + k)).unwrap_or(0);
+    let corner = (free as f32 * 3.414 / pw as f32).clamp(0.0, 0.5);
+    let near = |a: u32, b: u32| a.abs_diff(b) * 8 <= a.max(b);
+    let inset = |v: u32| (v / 20).max(1);
+    // (the middle of each side has to be there)
+    let whole = near(pw, ph) && (30..=70).step_by(4).all(|k| {
+        let (x, y) = (l + pw * k / 100, t + ph * k / 100);
+        solid(x, t + inset(ph)) && solid(x, b - 1 - inset(ph)) && solid(l + inset(pw), y) && solid(r - 1 - inset(pw), y)
+    });
+    let row = |i: u32| {
+        // (not where the corners are)
+        let y = (t + ph * (2 * i + 1) / (2 * ROWS)).clamp(t + (corner * ph as f32) as u32, (b - 1).saturating_sub((corner * ph as f32) as u32).max(t + (corner * ph as f32) as u32));
+        let at = |x: u32| p.pixel(x.min(w - 1), y.min(h - 1)).map_or([0; 3], |c| { let c = c.demultiply(); [c.red() as u32, c.green() as u32, c.blue() as u32] });
+        let (a, z) = (at(l + inset(pw)), at(r - 1 - inset(pw)));
+        [0, 1, 2].map(|k| ((a[k] + z[k]) / 2) as u8)
+    };
+    Plate { part, corner: if whole { corner } else { 0.24 }, sides: whole.then(|| (0..ROWS).map(row).collect()) }
 }
 
 #[cfg(test)]
@@ -166,7 +247,7 @@ mod tests {
 
     #[test]
     fn it_opens_as_on_the_phone() {
-        let c = Card::rest(ICON, APP, false).go(0.0, true);
+        let c = Card::rest(ICON, APP, 40.0, false).go(0.0, true);
         let ways = [214.0, 334.0, 1070.0, 332.0];
         let mut all = Vec::new();
         for [ms, edges @ ..] in PHONE {
@@ -185,12 +266,14 @@ mod tests {
             let (x, y, w, h) = c.at(t);
             [(x, r.x), (y, r.y), (w, r.w), (h, r.h)].iter().all(|(a, b)| (a - *b as f64).abs() < 0.01)
         };
-        let open = Card::rest(ICON, APP, false).go(0.0, true);
+        let open = Card::rest(ICON, APP, 40.0, false).go(0.0, true);
         assert!(there(&open, 0.0, ICON) && there(&open, all, APP) && there(&open, 9.0, APP));
         let back = open.go(5.0, false);
-        assert!(there(&back, 0.0, APP) && there(&back, all, ICON));
+        assert!(there(&back, 0.0, APP) && there(&back, all, smaller(ICON)));
         assert_eq!((open.icon_seen(0.0), open.card_seen(0.0), open.icon_seen(all), open.card_seen(all)), (1.0, 0.0, 0.0, 1.0));
         assert_eq!((back.icon_seen(all), back.card_seen(all)), (1.0, 0.0));
+        // (it begins with the icon's own corners)
+        assert_eq!(open.round(0.0, 8.0), 40.0);
         assert!((open.round(all, 8.0) - 8.0).abs() < 0.01);
     }
 
@@ -200,7 +283,7 @@ mod tests {
         let step = 0.001;
         for first in [false, true] {
             for ms in (0..500).step_by(7) {
-                let (a, t) = (Card::rest(ICON, APP, !first).go(0.0, first), ms as f64 / 1000.0);
+                let (a, t) = (Card::rest(ICON, APP, 40.0, !first).go(0.0, first), ms as f64 / 1000.0);
                 let b = a.go(t, !first);
                 let ((x0, y0, w0, h0), (x1, y1, w1, h1)) = (a.at(t), b.at(0.0));
                 assert!((x0 - x1).abs() + (y0 - y1).abs() + (w0 - w1).abs() + (h0 - h1).abs() < 0.01, "{ms}");
@@ -209,14 +292,14 @@ mod tests {
                     let (was, is) = (a.at(t).3 - a.at(t - step).3, b.at(step).3 - b.at(0.0).3);
                     assert!((was - is).abs() < 1.5, "{ms}: {was} {is}");
                 }
-                assert!((b.at(1.0).2 - if first { ICON.w } else { APP.w } as f64).abs() < 0.01);
+                assert!((b.at(1.0).2 - if first { smaller(ICON).w } else { APP.w } as f64).abs() < 0.01);
             }
         }
     }
 
     #[test]
     fn it_is_before_the_dock_only_near_it() {
-        let open = Card::rest(ICON, APP, false).go(0.0, true);
+        let open = Card::rest(ICON, APP, 40.0, false).go(0.0, true);
         assert!(open.is_front(0.0) && open.is_front(0.05) && !open.is_front(0.12) && !open.is_front(1.0));
         let back = open.go(1.0, false);
         assert!(!back.is_front(0.0) && back.is_front(0.15) && back.is_front(1.0));
@@ -226,12 +309,51 @@ mod tests {
     #[test]
     fn tiny_windows() {
         for w in [1.0, 172.0, 173.0] {
-            let c = Card::rest(ICON, Rect::new(5.0, 5.0, w, 3.0), false).go(0.0, true);
+            let c = Card::rest(ICON, Rect::new(5.0, 5.0, w, 3.0), 40.0, false).go(0.0, true);
             for ms in 0..500 {
                 let t = ms as f64 / 1000.0;
                 let (x, y, w, h) = c.at(t);
                 assert!([x, y, w, h, c.icon_seen(t), c.card_seen(t), c.round(t, 8.0)].iter().all(|v| v.is_finite()) && w >= 1.0 && h >= 1.0);
             }
         }
+    }
+
+    /// The way back, measured on the phone: milliseconds, then width, and the middle across and down.
+    #[test]
+    fn it_lands_as_on_the_phone() {
+        let icon = Rect::new(443.0, 1383.0, 108.0, 108.0);
+        let back = Card::rest(icon, APP, 30.0, true).go(0.0, false);
+        for [ms, w, x, y] in [[118.0, 250.0, 431.0, 1155.0], [135.0, 214.0, 443.0, 1195.0], [152.0, 187.0, 452.0, 1241.0], [168.0, 164.0, 462.0, 1283.0], [185.0, 145.0, 470.0, 1319.0], [243.0, 110.0, 487.0, 1397.0], [292.0, 102.0, 494.0, 1426.0]] {
+            let (l, t, wide, high) = back.at(ms / 1000.0);
+            let off = [wide - w, l + wide / 2.0 - x, t + high / 2.0 - y];
+            assert!(off[0].abs() < 25.0 && off[1].abs() < 20.0 && off[2].abs() < 40.0, "{ms} ms: {off:.0?}");
+        }
+    }
+
+    fn icon(of: impl Fn(f32, f32) -> Option<[u8; 3]>) -> Pixmap {
+        let mut p = Pixmap::new(100, 100).unwrap();
+        for (i, c) in p.pixels_mut().iter_mut().enumerate() {
+            if let Some([r, g, b]) = of((i % 100) as f32 + 0.5, (i / 100) as f32 + 0.5) {
+                *c = tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
+            }
+        }
+        p
+    }
+
+    #[test]
+    fn what_an_icon_is_made_of() {
+        // a round square with some room around it, red above and blue below, and something white on it
+        let round = |x: f32, y: f32| { let d = |v: f32| ((10.0 + 20.0 - v).max(v - 70.0)).max(0.0); d(x).hypot(d(y)) <= 20.0 };
+        let p = plate(&icon(|x, y| round(x, y).then(|| if (40.0..60.0).contains(&x) && (40.0..60.0).contains(&y) { [255; 3] } else if y < 50.0 { [200, 0, 0] } else { [0, 0, 200] })));
+        assert_eq!(p.part, (10, 10, 80, 80));
+        assert!((p.corner - 0.25).abs() < 0.05, "{}", p.corner);
+        let sides = p.sides.unwrap();
+        assert_eq!((sides[0], sides[12], sides[20], sides[31]), ([200, 0, 0], [200, 0, 0], [0, 0, 200], [0, 0, 200]));
+        // a triangle has a shape of its own; and nothing at all
+        assert_eq!(plate(&icon(|x, y| ((x - 50.0).abs() < y / 2.0).then_some([9; 3]))).sides, None);
+        assert_eq!(plate(&icon(|_, _| None)).part, (0, 0, 100, 100));
+        // one that fills all of it, up to the edge
+        let p = plate(&icon(|_, _| Some([1, 2, 3])));
+        assert_eq!((p.part, p.corner, p.sides.unwrap()[5]), ((0, 0, 100, 100), 0.0, [1, 2, 3]));
     }
 }
