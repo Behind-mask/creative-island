@@ -346,6 +346,8 @@ pub struct Painter<'a> {
     pose: Option<Transform>,
     /// The pixel of the window at the picture's top-left: for painting a part of it.
     origin: (i32, i32),
+    /// Several small areas, when only they were painted (points: x, y, width, height). Else empty.
+    pub changed: Vec<(f32, f32, f32, f32)>,
 }
 
 pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
@@ -397,12 +399,12 @@ pub struct Pose {
 
 impl<'a> Painter<'a> {
     pub fn new(pm: PixmapMut<'a>, scale: f32, text: &'a mut TextEngine) -> Painter<'a> {
-        Painter { pm, scale, text, clips: Vec::new(), pose: None, origin: (0, 0) }
+        Painter { pm, scale, text, clips: Vec::new(), pose: None, origin: (0, 0), changed: Vec::new() }
     }
 
     /// Paint a part of the window: `pm` is what begins at the pixel `origin`.
     pub fn part(pm: PixmapMut<'a>, origin: (i32, i32), scale: f32, text: &'a mut TextEngine) -> Painter<'a> {
-        Painter { pm, scale, text, clips: Vec::new(), pose: None, origin }
+        Painter { pm, scale, text, clips: Vec::new(), pose: None, origin, changed: Vec::new() }
     }
 
     fn ts(&self) -> Transform {
@@ -1825,6 +1827,27 @@ mod tests {
         let arabic = "اجتماع الفريق الساعة العاشرة والنصف صباحا في المكتب";
         assert_eq!(text.split(arabic, 11.0, false, 100.0, 9).join(" "), arabic);
         assert_eq!(text.split(&"é😀".repeat(20), 11.0, false, 60.0, 50).concat(), "é😀".repeat(20));
+    }
+
+    /// What laying out a new line costs: cargo test --release line_times -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn line_times() {
+        let mut text = TextEngine::new();
+        for w in [None, Some(200.0)] {
+            for (what, make) in [("times", (|i| format!("-{}:{:02}", i / 60, i % 60)) as fn(usize) -> String), ("words", |i| format!("Some words to sing {i}"))] {
+                text.width("warm", 9.0, false);
+                let mut all: Vec<f64> = (0..40).map(|i| {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    let t = std::time::Instant::now();
+                    let l = text.buffer(&make(i), 12.0, false, w);
+                    text.keep(l);
+                    t.elapsed().as_secs_f64() * 1000.0
+                }).collect();
+                all.sort_by(f64::total_cmp);
+                println!("{what} {w:?}: middle {:.2} ms, longest {:.2} ms", all[20], all[39]);
+            }
+        }
     }
 
     #[test]
