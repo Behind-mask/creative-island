@@ -438,7 +438,8 @@ impl App {
         self.island.dots = s.page_dots;
         self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
-        platform::watch_keys(platform::Keys { win_a: s.control_win_a && self.island.has(PageId::Control), win_s: s.search && s.search_win_s, win: s.search && s.search_win, locks: s.show_keys }, &self.tx);
+        self.watch_keys();
+        let s = &self.settings;
         // (not each time: someone may hold one just now)
         if old.is_none_or(|o| o.control_tiles != s.control_tiles) {
             self.island.set_tiles(&s.control_tiles);
@@ -475,6 +476,16 @@ impl App {
             }
         }
         self.refresh_settings_window();
+    }
+
+    /// Tell the system which keys are ours: none while the Settings wait for a new shortcut.
+    fn watch_keys(&self) {
+        let (s, free) = (&self.settings, !self.keys_wait);
+        let keys = platform::Keys {
+            win_a: free && s.control_win_a && self.island.has(PageId::Control), win_s: free && s.search && s.search_win_s, win: free && s.search && s.search_win,
+            locks: s.show_keys, catch: self.keys_wait,
+        };
+        platform::watch_keys(keys, &self.tx);
     }
 
     fn apply_shortcuts(&mut self) {
@@ -774,6 +785,7 @@ impl App {
             } else {
                 self.apply_shortcuts();
             }
+            self.watch_keys();
         }
         // only once the section is open: the key store may ask for a password
         let asks = self.settings_window.as_ref().is_some_and(|(_, w)| w.section() == settings_window::Section::Ask);
@@ -1569,6 +1581,13 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(Shortcut::Search) => self.command(Command::Search, el),
                 None => {}
             },
+            AppEvent::Caught(keys) => {
+                let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows());
+                if let Some(Ask::Save(new)) = self.settings_window.as_mut().and_then(|(_, w)| w.caught(&keys, &shown)) {
+                    self.change_settings(*new);
+                }
+                self.settings_window_changed();
+            }
             AppEvent::ControlCenter => self.island.toggle_control(),
             AppEvent::Keyboard(k) => self.island.keyboard(k),
             AppEvent::Command(c) => self.command(c, el),

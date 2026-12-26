@@ -297,6 +297,7 @@
   "search.words.off": "shut down,power off,turn off,shutdown",
   "search.words.restart": "restart,reboot",
   "search.on_hint": "One field for programs, windows, settings, files and answers",
+  "search.keys_hint": "Click it and press what you like, also with the Windows key. Letters and digits need Ctrl, Alt or the Windows key, since you write with them.",
   "search.opens": "Opens with",
   "search.finds": "Finds",
   "search.files": "Files",

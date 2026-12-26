@@ -297,6 +297,7 @@
   "search.words.off": "выключить",
   "search.words.restart": "перезагрузить",
   "search.on_hint": "Одно поле для программ, окон, параметров, файлов и ответов",
+  "search.keys_hint": "Нажмите сюда, а затем любые клавиши, в том числе с клавишей Windows. Буквам и цифрам нужны Ctrl, Alt или клавиша Windows: ими вы печатаете.",
   "search.opens": "Открывается",
   "search.finds": "Находит",
   "search.files": "Файлы",

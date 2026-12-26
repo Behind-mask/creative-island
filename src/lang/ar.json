@@ -297,6 +297,7 @@
   "search.words.off": "إيقاف التشغيل",
   "search.words.restart": "إعادة التشغيل",
   "search.on_hint": "حقل واحد للبرامج والنوافذ والإعدادات والملفات والإجابات",
+  "search.keys_hint": "انقر هنا ثم اضغط ما تريد، حتى مع مفتاح Windows. الحروف والأرقام تحتاج إلى Ctrl أو Alt أو مفتاح Windows لأنك تكتب بها.",
   "search.opens": "يُفتح بواسطة",
   "search.finds": "يجد",
   "search.files": "الملفات",

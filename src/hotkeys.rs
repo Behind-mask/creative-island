@@ -62,7 +62,9 @@ pub fn defaults() -> BTreeMap<String, String> {
 pub type Fault = (&'static str, String);
 
 fn about(key: &str, keys: &str) -> String {
-    tf(key, &[("keys", keys)])
+    let s = tf(key, &[("keys", keys)]);
+    // (as the key is called there)
+    if cfg!(windows) { s.replace("Super", "Win") } else { s }
 }
 
 struct Wanted {
@@ -86,7 +88,7 @@ fn read(map: &BTreeMap<String, String>) -> (Vec<Wanted>, Vec<Fault>) {
             continue;
         };
         let alone = !key.mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META);
-        if alone && !key.key.to_string().trim_start_matches('F').chars().all(|c| c.is_ascii_digit()) {
+        if alone && !stands_alone(&key.key.to_string()) {
             bad.push((name, about("key.needs_modifier", text)));
         } else if good.iter().any(|w| w.key == key) {
             bad.push((name, about("key.twice", text)));
@@ -95,6 +97,12 @@ fn read(map: &BTreeMap<String, String>) -> (Vec<Wanted>, Vec<Fault>) {
         }
     }
     (good, bad)
+}
+
+/// Whether a key can be a shortcut by itself: nobody writes with it, so nobody misses it.
+fn stands_alone(key: &str) -> bool {
+    key.strip_prefix('F').is_some_and(|n| n.parse::<u32>().is_ok()) || key.starts_with("Media") || key.starts_with("AudioVolume")
+        || ["Insert", "Pause", "ScrollLock", "PrintScreen", "Home", "End", "PageUp", "PageDown"].contains(&key)
 }
 
 pub struct Hotkeys {
@@ -148,33 +156,43 @@ enum No {
 
 #[cfg(windows)]
 mod system {
-    use global_hotkey::{hotkey::HotKey, Error, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+    use global_hotkey::{hotkey::{HotKey, Modifiers}, Error, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
     use super::No;
     use crate::model::{AppEvent, Tx};
+    use crate::platform;
 
-    pub struct Keys(GlobalHotKeyManager);
+    pub struct Keys(GlobalHotKeyManager, Tx);
 
     impl Keys {
         pub fn new(tx: Tx) -> Option<Keys> {
             let m = GlobalHotKeyManager::new().ok()?;
+            let ours = tx.clone();
             GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
                 if e.state == HotKeyState::Pressed {
                     let _ = tx.send_event(AppEvent::Hotkey(e.id));
                 }
             }));
-            Some(Keys(m))
+            Some(Keys(m, ours))
         }
 
         pub fn add(&mut self, key: HotKey) -> Result<(), No> {
             self.0.register(key).map_err(|e| match e {
                 Error::AlreadyRegistered(_) => No::Taken,
                 e => No::Other(e.to_string()),
+            }).or_else(|no| {
+                // (Windows has many with its own key, and gives them to nobody)
+                let with = [(Modifiers::CONTROL, platform::CTRL), (Modifiers::ALT, platform::ALT), (Modifiers::SHIFT, platform::SHIFT)]
+                    .into_iter().filter(|(m, _)| key.mods.contains(*m)).fold(0, |n, (_, b)| n | b);
+                let ours = key.mods.contains(Modifiers::META) && platform::take_over(key.id(), &key.key.to_string(), with, &self.1);
+                if ours { Ok(()) } else { Err(no) }
             })
         }
 
         pub fn remove(&mut self, key: HotKey) {
-            let _ = self.0.unregister(key);
+            if !platform::give_back(key.id()) {
+                let _ = self.0.unregister(key);
+            }
         }
     }
 }
@@ -324,6 +342,9 @@ mod system {
             Code::End => 0xff57,
             Code::Insert => 0xff63,
             Code::Delete => 0xffff,
+            Code::Pause => 0xff13,
+            Code::ScrollLock => 0xff14,
+            Code::PrintScreen => 0xff61,
             _ => return None,
         })
     }
@@ -339,7 +360,7 @@ mod tests {
 
     #[test]
     fn reads_and_round_trips() {
-        for s in ["Ctrl+Alt+N", "ctrl + shift + space", "Super+F5", "F9", "Alt+1"] {
+        for s in ["Ctrl+Alt+N", "ctrl + shift + space", "Super+F5", "F9", "Alt+1", "Insert", "Pause", "Super+Q", "Shift+PrintScreen"] {
             let (good, bad) = read(&map(&[("toggle_pin", s)]));
             assert!(bad.is_empty(), "{s}: {bad:?}");
             assert_eq!(good[0].key.to_string().parse::<HotKey>().unwrap(), good[0].key, "{s}");
@@ -350,7 +371,7 @@ mod tests {
 
     #[test]
     fn a_bad_one_leaves_the_others() {
-        for s in ["Ctrl+Nonsense", "Ctrl+", "N", "Shift+A", "Find", "Ctrl+Alt+N"] {
+        for s in ["Ctrl+Nonsense", "Ctrl+", "N", "Shift+A", "Space", "Shift+Enter", "Find", "Ctrl+Alt+N"] {
             let (good, bad) = read(&map(&[("toggle_pin", "Ctrl+Alt+N"), ("open_notch", s), ("capture", ""), ("search", ""), ("open_moon", "?")]));
             assert_eq!((good.len(), bad.len()), (1, 1), "{s}: {bad:?}");
             assert_eq!(good[0].what, Shortcut::TogglePin);

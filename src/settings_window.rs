@@ -361,12 +361,7 @@ impl SettingsWindow {
                 self.recording = None;
                 return None;
             }
-            let keys = keys_text(key, at, m)?;
-            self.recording = None;
-            let mut s = shown.settings.clone();
-            s.shortcuts.insert(name.into(), keys);
-            self.key_fault = hotkeys::fault(&s.shortcuts, name).map(|why| (name, why));
-            return (self.key_fault.is_none() && s != *shown.settings).then(|| Ask::Save(Box::new(s)));
+            return self.chosen(name, keys_text(key, at, m)?, shown);
         }
         if self.link.focused {
             match self.link.key(key, text, m, clip, e) {
@@ -391,6 +386,29 @@ impl SettingsWindow {
             _ => {}
         }
         None
+    }
+
+    /// These keys are for `name` from now on, if they can be.
+    fn chosen(&mut self, name: &'static str, keys: String, shown: &Shown) -> Option<Ask> {
+        self.recording = None;
+        let mut s = shown.settings.clone();
+        s.shortcuts.insert(name.into(), keys);
+        self.key_fault = hotkeys::fault(&s.shortcuts, name).map(|why| (name, why));
+        (self.key_fault.is_none() && s != *shown.settings).then(|| Ask::Save(Box::new(s)))
+    }
+
+    /// Something was pressed with the Windows key, or that one alone ("Super"): only Search has that.
+    pub fn caught(&mut self, keys: &str, shown: &Shown) -> Option<Ask> {
+        let name = self.recording?;
+        self.dirty = true;
+        if keys != "Super" {
+            return self.chosen(name, keys.into(), shown);
+        }
+        if name != "search" {
+            return None;
+        }
+        self.recording = None;
+        (!shown.settings.search_win).then(|| save(shown, |s| s.search_win = true)).flatten()
     }
 
     pub fn input_method(&mut self, text: &str, finished: bool, e: &mut TextEngine) {
@@ -547,6 +565,7 @@ impl SettingsWindow {
         }
         rows.heading(t("search.opens"));
         self.shortcut(rows, shown, "search");
+        rows.note(t("search.keys_hint"));
         if cfg!(windows) {
             rows.switch("search.win", Some("search.win_hint"), s.search_win, Act::Flip(|s| &mut s.search_win));
             rows.switch("search.win_s", Some("search.win_s_hint"), s.search_win_s, Act::Flip(|s| &mut s.search_win_s));
@@ -564,7 +583,9 @@ impl SettingsWindow {
     fn shortcut(&mut self, rows: &mut Rows, shown: &Shown, name: &'static str) {
         {
             let title = if name == "capture" { t("capture") } else { t(&format!("shortcut.{name}")) };
+            // (as the key is called there)
             let keys = hotkeys::keys(&shown.settings.shortcuts, name);
+            let keys = if cfg!(windows) { &keys.replace("Super+", "Win+") } else { keys };
             let fault = self.key_fault.iter().chain(shown.key_faults).find(|(n, _)| *n == name).map(|(_, why)| why.as_str());
             let waits = self.recording == Some(name);
             let label = match keys {
@@ -1313,6 +1334,26 @@ mod tests {
             let map = [("toggle_pin".to_string(), keys)].into();
             assert_eq!(hotkeys::fault(&map, "toggle_pin"), None);
         }
+    }
+
+    #[test]
+    fn a_shortcut_with_the_windows_key() {
+        let mut t = T::new();
+        t.go(Section::Search);
+        let start = |t: &mut T, name| {
+            t.w.act(Act::Record(name), &shown(&t.s));
+        };
+        assert_eq!(t.w.caught("Super+Q", &shown(&t.s)), None, "nobody waits");
+        start(&mut t, "search");
+        let Some(Ask::Save(s)) = t.w.caught("Super+Q", &shown(&t.s)) else { panic!("not saved") };
+        assert_eq!((s.shortcuts["search"].as_str(), t.w.recording()), ("Super+Q", false));
+        t.s.search_win = false;
+        start(&mut t, "search");
+        let Some(Ask::Save(s)) = t.w.caught("Super", &shown(&t.s)) else { panic!("not saved") };
+        assert!(s.search_win && s.shortcuts == t.s.shortcuts && !t.w.recording());
+        start(&mut t, "ask");
+        assert_eq!(t.w.caught("Super", &shown(&t.s)), None);
+        assert!(t.w.recording(), "alone it is no shortcut for others");
     }
 
     #[test]

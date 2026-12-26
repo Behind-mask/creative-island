@@ -229,6 +229,9 @@ pub enum AppEvent {
     /// The desktop is dark, or light (now).
     #[cfg_attr(windows, allow(dead_code))] // the window hears it there
     SystemTheme { dark: bool },
+    /// Pressed with the Windows key while the Settings wait for a shortcut: "Super+Q", or "Super" alone.
+    #[cfg_attr(unix, allow(dead_code))]
+    Caught(String),
     /// A shortcut was pressed (its id).
     Hotkey(u32),
     /// Win+A was pressed, which is ours.

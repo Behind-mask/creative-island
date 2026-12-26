@@ -297,6 +297,7 @@
   "search.words.off": "desligar,encerrar",
   "search.words.restart": "reiniciar",
   "search.on_hint": "Um só campo para programas, janelas, definições, ficheiros e respostas",
+  "search.keys_hint": "Clique e pressione o que quiser, também com a tecla Windows. Letras e números precisam de Ctrl, Alt ou da tecla Windows, porque você escreve com eles.",
   "search.opens": "Abre com",
   "search.finds": "Encontra",
   "search.files": "Ficheiros",

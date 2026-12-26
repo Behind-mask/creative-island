@@ -297,6 +297,7 @@
   "search.words.off": "matikan",
   "search.words.restart": "mula semula",
   "search.on_hint": "Satu medan untuk program, tetingkap, tetapan, fail dan jawapan",
+  "search.keys_hint": "Klik dan tekan kekunci yang anda mahu, juga dengan kekunci Windows. Huruf dan nombor perlu Ctrl, Alt atau kekunci Windows, kerana ia digunakan untuk menaip.",
   "search.opens": "Dibuka dengan",
   "search.finds": "Mencari",
   "search.files": "Fail",
