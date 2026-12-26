@@ -108,6 +108,7 @@ pub fn draw(
     s.at = s.at.clamp(0.0, s.end);
     let w = if s.end > 0.0 { r.w - 10.0 } else { r.w };
     let before = ui.hits.len();
+    let said = ui.p.text.said.as_ref().map_or(0, Vec::len);
     ui.p.push_clip(r.x, r.y, r.w, r.h, 18.0);
     // (what is under the edge is not under the pointer)
     let pointer = ui.pointer;
@@ -136,6 +137,14 @@ pub fn draw(
     }
     ui.pointer = pointer;
     ui.p.pop_clip();
+    // (nor is it to be read out)
+    let sc = ui.p.scale;
+    for s in ui.p.text.said.iter_mut().flat_map(|all| all.iter_mut().skip(said)) {
+        let y = (s.rect.y + s.rect.h / 2.0) / sc;
+        if y < r.y || y > r.y + r.h {
+            s.text.clear();
+        }
+    }
     let mut hits = ui.hits.split_off(before);
     hits.retain_mut(|h| {
         let (top, end) = (h.rect.y.max(r.y), (h.rect.y + h.rect.h).min(r.y + r.h));
@@ -180,7 +189,7 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) 
         const W: f32 = 230.0;
         let word = t(if l.muted { "music.unmute" } else { "music.mute" });
         let mute = sound::Do::MuteApp(l.id.clone(), !l.muted);
-        ui.click(Rect::new(r.x + 10.0, cy - 18.0, 36.0, 36.0), word, Action::Near(Step::Sound(mute)));
+        ui.of(&row.title, |ui| ui.click(Rect::new(r.x + 10.0, cy - 18.0, 36.0, 36.0), word, Action::Near(Step::Sound(mute))));
         let shown = if l.muted { 0.0 } else { l.value };
         ui.label(&super::percent(shown), right, cy, 9.5, false, th.dim, None, Align::Right);
         let id = l.id.clone();
@@ -195,7 +204,7 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) 
     }
     if let Some((label, step)) = &row.button {
         let w = (ui.p.text_width(label, 9.5, true) + 28.0).max(84.0);
-        ui.tint_button(Rect::new(right - w, cy - 15.0, w, 30.0), label, th.accents.control, Action::Near(step.clone()));
+        ui.of(&row.title, |ui| ui.tint_button(Rect::new(right - w, cy - 15.0, w, 30.0), label, th.accents.control, Action::Near(step.clone())));
         right -= w + 12.0;
     }
     if row.lock {

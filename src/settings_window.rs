@@ -11,6 +11,7 @@ use crate::hotkeys;
 use crate::i18n::{self, duration, minutes, t, tf, tn, Lang};
 use crate::pages::{arrange, PageId};
 use crate::settings::Settings;
+use crate::ui::access::{self, Field, Is, Said, Scene, What, Wish};
 use crate::ui::textfield::{Clip, TextField, Typed};
 use crate::ui::theme::Theme;
 use crate::ui::{hit_at, Hit, Rect, Ui};
@@ -186,6 +187,7 @@ pub struct SettingsWindow {
     pointer: Option<(f32, f32)>,
     pressed: Option<Rect>,
     hits: Vec<Hit<Act>>,
+    fields: Vec<Field>,
     /// The control the keyboard is on, where it was drawn.
     at: Option<Rect>,
     link: TextField,
@@ -210,6 +212,7 @@ impl SettingsWindow {
             pointer: None,
             pressed: None,
             hits: Vec::new(),
+            fields: Vec::new(),
             at: None,
             link: TextField::new("", false),
             link_at: None,
@@ -352,13 +355,28 @@ impl SettingsWindow {
 
     /// Everything the keyboard can go to, in reading order: the options, then the sections.
     fn stops(&self) -> Vec<Rect> {
-        let mut all: Vec<Rect> = self.hits.iter().map(|h| h.rect).collect();
-        if let Some(r) = self.link_at {
-            // (the sections are drawn last)
-            let i = all.iter().position(|a| a.x < SIDE || a.y > r.y || a.y == r.y && a.x > r.x).unwrap_or(all.len());
-            all.insert(i, r);
+        access::stops(&self.hits, &self.fields, 0).into_iter().map(|s| s.rect).collect()
+    }
+
+    /// The window for a screen reader; `said` are the texts on it.
+    pub fn tree(&self, said: &[Said], scale: f32) -> accesskit::TreeUpdate {
+        let at = access::stops(&self.hits, &self.fields, 0).into_iter().find(|s| Some(s.rect) == self.at).map(|s| s.id);
+        access::tree(&Scene {
+            window: t("settings.title"), title: t(self.section.look().0), news: false, hits: &self.hits, fields: &self.fields, head: 0, said, scale,
+            size: (self.size.0 * scale, self.size.1 * scale), at,
+        })
+    }
+
+    /// A screen reader asks for something.
+    pub fn wish(&mut self, id: u64, wish: Wish, shown: &Shown, e: &mut TextEngine) -> Option<Ask> {
+        let stop = access::stops(&self.hits, &self.fields, 0).into_iter().find(|s| s.id == id)?;
+        self.go(stop.rect);
+        match (wish, stop.what) {
+            (Wish::Press, What::Hit(_)) => return self.use_it(shown),
+            (Wish::Write(text), What::Field(_)) => self.link.set_text(&text, e),
+            _ => {}
         }
-        all
+        None
     }
 
     /// The keyboard goes to the next control, or the one before.
@@ -372,6 +390,11 @@ impl SettingsWindow {
             None if back => n.saturating_sub(1),
             None => 0,
         }).copied() else { return };
+        self.go(r);
+    }
+
+    /// The keyboard goes to this control, and it comes into view.
+    fn go(&mut self, r: Rect) {
         self.at = Some(r);
         self.link.focus(self.link_at == Some(r));
         if r.x >= SIDE {
@@ -563,6 +586,7 @@ impl SettingsWindow {
         }
 
         ui.p.round_rect(0.0, 0.0, SIDE, size.1, 0.0, th.bg_top, 1.0);
+        (ui.of, ui.about) = (t("settings.title").into(), String::new());
         // (closer together where the window is low)
         let line = ((size.1 - 2.0 * (EDGE - 8.0)) / Section::ALL.len() as f32).clamp(28.0, 38.0);
         for (i, s) in Section::ALL.into_iter().enumerate() {
@@ -574,9 +598,9 @@ impl SettingsWindow {
             let ((name, icon), cy) = (s.look(), r.y + r.h / 2.0);
             ui.p.icon(icon, r.x + 11.0, cy - 8.0, 16.0, if on { th.accents.control } else { th.dim }, 1.0);
             name_in(&mut ui, t(name), r.x + 38.0, cy, 10.0, on, r.w - 46.0);
-            ui.click(r, t(name), Act::Go(s));
+            ui.click_is(r, t(name), Is::Tab(on), Act::Go(s));
         }
-        self.hits = std::mem::take(&mut ui.hits);
+        (self.hits, self.fields) = (std::mem::take(&mut ui.hits), std::mem::take(&mut ui.fields));
         if let Some(r) = self.at {
             // what was used may be gone now, as "less" is at the least: then the nearest one
             let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -628,7 +652,7 @@ impl SettingsWindow {
                 rows.ui.p.circle(r.x + 15.0 + dx, cy - 5.0 + dy, 1.4, th.dim, 1.0);
             }
             rows.ui.label(p.title(), r.x + 34.0, cy, 10.0, true, if shows { th.text } else { th.dim }, Some(r.w - 100.0), Align::Left);
-            rows.ui.click(r, p.title(), Act::Grab(p));
+            rows.ui.click(r, &tf("pages.move", &[("name", p.title())]), Act::Grab(p));
             let only = shows && on.len() == 1;
             rows.ui.switch(r.x + r.w - PAD, cy, shows, p.title(), (!only).then_some(Act::HidePage(p, shows)));
         }
@@ -723,6 +747,7 @@ impl SettingsWindow {
         }
         let add = t("calendar.add");
         let w = rows.ui.p.text_width(add, 9.5, true) + 28.0;
+        rows.clear();
         self.link.placeholder = t("calendar.link").into();
         let field = Rect::new(rows.x, rows.y + 4.0, rows.w - w - 8.0, 34.0);
         self.link.draw(rows.ui, field, now);
@@ -768,13 +793,21 @@ struct Rows<'r, 'a, 'b> {
 }
 
 impl Rows<'_, '_, '_> {
+    /// What comes now does not belong to the last option.
+    fn clear(&mut self) {
+        self.ui.of.clear();
+        self.ui.about.clear();
+    }
+
     fn title(&mut self, text: &str) {
+        self.clear();
         let c = self.ui.theme.text;
         self.ui.label(text, self.x, self.y + 10.0, 15.0, true, c, Some(self.w), Align::Left);
         self.y += 36.0;
     }
 
     fn heading(&mut self, text: &str) {
+        self.clear();
         let c = self.ui.theme.dim;
         self.ui.label(text, self.x + 2.0, self.y + 18.0, 9.5, true, c, Some(self.w), Align::Left);
         self.y += 32.0;
@@ -782,6 +815,7 @@ impl Rows<'_, '_, '_> {
 
     /// Some lines of plain text.
     fn note(&mut self, text: &str) {
+        self.clear();
         let c = self.ui.theme.dim;
         self.y += self.ui.p.text_block(text, self.x + 2.0, self.y, self.w - 4.0, 6, 9.0, false, c, 1.0) + 10.0;
     }
@@ -790,6 +824,7 @@ impl Rows<'_, '_, '_> {
     /// Returns its right end and its middle.
     fn row(&mut self, title: &str, hint: Option<&str>, hint_rgb: Option<Rgb>, control: f32) -> (f32, f32) {
         let th = *self.ui.theme;
+        (self.ui.of, self.ui.about) = (title.into(), hint.unwrap_or_default().into());
         let (x, w) = (self.x + PAD, self.w - 2.0 * PAD - control - 12.0);
         let p = &mut self.ui.p;
         let high = p.text_block(title, x, 0.0, w, 3, 10.0, true, th.text, 0.0);
@@ -828,6 +863,7 @@ impl Rows<'_, '_, '_> {
             Rect::new(right - w, cy - 15.0, w, 30.0)
         } else {
             let th = *self.ui.theme;
+            (self.ui.of, self.ui.about) = (t(title).into(), String::new());
             let (x, y) = (self.x, self.y);
             self.ui.p.round_rect(x, y, self.w, 78.0, 10.0, th.control, 0.55);
             self.ui.label(t(title), x + PAD, y + 20.0, 10.0, true, th.text, Some(self.w - 2.0 * PAD), Align::Left);
@@ -843,6 +879,7 @@ impl Rows<'_, '_, '_> {
         let (right, cy) = self.row(t(title), None, None, VALUE + 56.0);
         let less = steps.iter().rev().find(|s| **s < value - 0.01).map(|s| act(*s));
         let more = steps.iter().find(|s| **s > value + 0.01).map(|s| act(*s));
+        self.ui.of = format!("{}, {text}", t(title));
         self.ui.icon_button(Icon::ChevronLeft, right - VALUE - 43.0, cy, 26.0, None, t("less"), less);
         self.ui.icon_button(Icon::ChevronRight, right - 13.0, cy, 26.0, None, t("more"), more);
         let c = self.ui.theme.text;
@@ -870,6 +907,7 @@ fn name_in(ui: &mut Ui<Act>, name: &str, x: f32, cy: f32, size: f32, bold: bool,
 fn general(rows: &mut Rows, shown: &Shown) {
     let s = shown.settings;
     rows.heading(t("language"));
+    rows.ui.of = t("language").into();
     let chosen = Lang::from_tag(&s.language);
     let system = format!("{} · {}", t("language.system"), i18n::system().name());
     let all = std::iter::once((None, system.as_str(), "system")).chain(Lang::ALL.map(|l| (Some(l), l.name(), l.code())));
@@ -890,7 +928,7 @@ fn general(rows: &mut Rows, shown: &Shown) {
         if on {
             rows.ui.p.icon(Icon::Check, r.x + r.w - 26.0, cy - 7.0, 14.0, th.accents.control, 1.0);
         }
-        rows.ui.click(r, name, Act::Language(code));
+        rows.ui.click_is(r, name, Is::Choice(on), Act::Language(code));
     }
     rows.y += (36.0 + GAP) * 5.0 + 8.0;
     rows.switch("option.autostart", None, shown.autostart, Act::Ask(Ask::Autostart(!shown.autostart)));
@@ -1478,6 +1516,75 @@ mod tests {
             assert_eq!(ask.is_some(), i < 2, "{i}");
         }
         assert_eq!(t.s.hidden_pages, ["focus", "calendar"]);
+    }
+
+    /// What a screen reader is told, and the tree itself.
+    fn told(t: &mut T) -> (Vec<String>, accesskit::TreeUpdate) {
+        t.e.said = Some(Vec::new());
+        t.draw();
+        let said = t.e.said.take().unwrap();
+        let tree = t.w.tree(&said, 1.0);
+        (access::read(&tree), tree)
+    }
+
+    #[test]
+    fn screen_readers_get_names_roles_and_states() {
+        let mut t = T::new();
+        t.s.calendars = vec!["https://a.b/c.ics".into()];
+        for section in Section::ALL {
+            t.go(section);
+            let (all, tree) = told(&mut t);
+            assert_eq!(all[..2], ["Window creative-island settings".to_string(), format!("Heading {}", super::t(section.look().0))], "{section:?}");
+            // every control once, by a name that no other has
+            let mut names: Vec<&String> = all.iter().filter(|l| !l.starts_with("Label") && !l.starts_with("Radio") && !l.starts_with("TextRun")).collect();
+            let n = names.len();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), n, "{section:?}: {all:#?}");
+            assert!(tree.nodes.iter().all(|(_, n)| n.role() == accesskit::Role::TextRun || n.label().or(n.value()).is_some_and(|l| !l.is_empty())), "{section:?}: {all:#?}");
+            let tabs = all.iter().filter(|l| l.starts_with("Tab ")).count();
+            assert_eq!((tabs, all.iter().filter(|l| l.starts_with("Tab ") && l.ends_with("[on]")).count()), (Section::ALL.len(), 1));
+        }
+        let has = |all: &[String], line: &str| assert!(all.iter().any(|l| l == line), "{line}: {all:#?}");
+        t.go(Section::Appearance);
+        let all = told(&mut t).0;
+        for line in ["RadioGroup Theme", "RadioButton Dark [on]", "RadioButton Light [off]", "Switch Keep the notch open [off]", "Button Size of the notch, 100%: More"] {
+            has(&all, line);
+        }
+        t.go(Section::Calendar);
+        has(&told(&mut t).0, &format!("TextInput {}", super::t("calendar.link")));
+        t.go(Section::Pages);
+        has(&told(&mut t).0, "Button Move Music: Alt+Up, Alt+Down");
+    }
+
+    #[test]
+    fn screen_readers_can_press_and_go() {
+        let mut t = T::new();
+        t.size = (MIN_SIZE.0 as f32, MIN_SIZE.1 as f32);
+        t.go(Section::Music);
+        let id = |t: &mut T, name: &str| told(t).1.nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap_or_else(|| panic!("{name}")).0;
+        let name = super::t("option.show_battery");
+        let battery = id(&mut t, name);
+        let wish = |t: &mut T, id: accesskit::NodeId, w: Wish| t.w.wish(id.0, w, &shown(&t.s), &mut t.e);
+        assert_eq!(wish(&mut t, battery, Wish::Go), None);
+        let (all, tree) = told(&mut t);
+        assert_eq!(tree.focus, battery);
+        assert!(all.contains(&format!("Switch {name} [on]")));
+        assert!(t.w.at.is_some_and(|r| r.y + r.h <= t.size.1), "it has come into view");
+        let Some(Ask::Save(s)) = wish(&mut t, battery, Wish::Press) else { panic!() };
+        t.s = *s;
+        let (all, tree) = told(&mut t);
+        assert!(!t.s.show_battery && all.contains(&format!("Switch {name} [off]")));
+        assert_eq!(tree.focus, battery, "still the same one");
+        // a link is typed
+        t.go(Section::Calendar);
+        let link = id(&mut t, super::t("calendar.link"));
+        wish(&mut t, link, Wish::Write("https://a.b/c.ics".into()));
+        let (all, tree) = told(&mut t);
+        assert_eq!((tree.focus, t.w.link.text().as_str()), (link, "https://a.b/c.ics"));
+        assert!(all.contains(&"TextRun https://a.b/c.ics".into()));
+        // something that is not there any more
+        assert_eq!(wish(&mut t, battery, Wish::Press), None);
     }
 
     #[test]

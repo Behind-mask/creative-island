@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tiny_skia::Pixmap;
-use winit::keyboard::{Key, ModifiersState};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::battery::{Alert, Reading};
 use crate::draw::{hex_rgb, mmss, pt, Align, Icon, NotchLook, NotchPart, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
@@ -29,6 +29,7 @@ use crate::focus::{self, phase_word};
 use crate::pages::{self, clock_time, day, Action, Cx, Outcome, Page, PageId, SPINNER};
 use crate::remind::{self, Bell};
 use crate::timer::{Phase, Plan};
+use crate::ui::access::{self, Field, Is, Said, Scene, Stop, What, Wish};
 use crate::ui::textfield::{Clip, TextField, Typed};
 use crate::ui::{hit_at, theme::Theme, Hit, Rect, Ui};
 
@@ -108,6 +109,13 @@ enum Mode {
     Hud,
     Event,
     Open,
+}
+
+/// The control the keyboard is on.
+#[derive(Clone, Copy)]
+struct Spot {
+    stop: Stop,
+    page: PageId,
 }
 
 /// Whether a level is good or bad news.
@@ -199,6 +207,17 @@ pub struct Island {
     stay: Option<Stay>,
     finger: Option<Finger>,
     hits: Vec<Hit<Action>>,
+    fields: Vec<Field>,
+    /// So many of the `hits` are the header's.
+    head: usize,
+    /// It was opened by a shortcut: it has the keyboard, also when nobody types.
+    keys: bool,
+    /// Where that is on the page, and on a message with buttons.
+    at: Option<Spot>,
+    at_event: Option<Spot>,
+    /// A screen reader wants to know what is on it, and these texts are new to it.
+    pub listened: bool,
+    said: Option<Vec<Said>>,
     grab: Option<(std::path::PathBuf, (f32, f32))>, // a file that may be dragged out, and where it was taken
     dragged: bool, // it was: letting go is no click
     before: PageId, // the page to go back to from Ask
@@ -272,6 +291,7 @@ struct Still {
     scale: f32,
     what: Pixmap,
     hits: Vec<Hit<Action>>,
+    fields: Vec<Field>,
 }
 
 /// Where the arrows to the other pages are.
@@ -416,6 +436,9 @@ impl Island {
             stay: None,
             finger: None,
             hits: Vec::new(),
+            fields: Vec::new(), head: 0,
+            keys: false, at: None, at_event: None,
+            listened: false, said: None,
             grab: None,
             dragged: false,
             before: shown[0],
@@ -829,9 +852,20 @@ impl Island {
         self.pages.iter().map(|p| p.id()).collect()
     }
 
-    /// A field is waiting for text: the window needs the keyboard.
-    pub fn wants_keyboard(&mut self) -> bool {
+    /// A field is waiting for text.
+    pub fn types(&mut self) -> bool {
         self.expanded && self.typing_in().is_some()
+    }
+
+    /// The window needs the keyboard.
+    pub fn wants_keyboard(&mut self) -> bool {
+        self.expanded && (self.keys || self.typing_in().is_some())
+    }
+
+    /// It was opened by a shortcut (if it is open): Tab and the like are for it, until it closes or
+    /// another window gets the keyboard.
+    pub fn take_keys(&mut self) {
+        self.keys = self.expanded;
     }
 
     fn stop_typing(&mut self) {
@@ -848,18 +882,35 @@ impl Island {
 
     /// Another window has the keyboard now.
     pub fn lost_keyboard(&mut self) {
+        // (someone who has only opened it may go on elsewhere, and look at it)
+        let used = self.types() || self.at.is_some();
         self.stop_typing();
-        if !self.pinned {
+        (self.keys, self.at, self.at_event) = (false, None, None);
+        self.dirty = true;
+        if used && !self.pinned {
             self.expanded = false;
-            self.dirty = true;
         }
     }
 
     pub fn key(&mut self, key: &Key, text: Option<&str>, m: ModifiersState, clip: &mut dyn Clip, e: &mut TextEngine) -> Option<Outcome> {
         self.dirty = true;
-        self.typing_in()?;
+        let tab = *key == Key::Named(NamedKey::Tab);
+        if tab && m.control_key() {
+            self.turn(if m.shift_key() { -1 } else { 1 });
+            return None;
+        }
+        // (a message lies over the page: the keys are for that)
+        if self.typing_in().is_none() || self.content == Some(Mode::Event) {
+            return self.move_key(key, m);
+        }
         let i = self.pages.iter().position(|p| p.id() == self.page)?;
+        let from = self.pages[i].chooses().and_then(|of| self.choice(of)).or_else(|| self.typing_stop());
         if self.pages[i].key(key, m, &mut self.cx) {
+            return None;
+        }
+        if tab {
+            (self.keys, self.at) = (true, from.map(|stop| Spot { stop, page: self.page }));
+            self.step_on(m.shift_key());
             return None;
         }
         match self.typing_in()?.key(key, text, m, clip, e) {
@@ -875,6 +926,233 @@ impl Island {
             Typed::Yes | Typed::No => {}
         }
         None
+    }
+
+    // -- moving about with the keyboard -------------------------------------
+
+    fn stops(&self) -> Vec<Stop> {
+        access::stops(&self.hits, &self.fields, self.head)
+    }
+
+    fn spot(&mut self) -> &mut Option<Spot> {
+        if self.content == Some(Mode::Event) { &mut self.at_event } else { &mut self.at }
+    }
+
+    /// The field someone types in.
+    fn typing_stop(&self) -> Option<Stop> {
+        self.stops().into_iter().find(|s| matches!(s.what, What::Field(i) if self.fields[i].focused))
+    }
+
+    /// What is chosen now, of the choices that belong to `of`; or the first button that does.
+    fn choice(&self, of: &str) -> Option<Stop> {
+        let hit = |s: &Stop| if let What::Hit(i) = s.what { Some(&self.hits[i]) } else { None };
+        let all = self.stops();
+        let chosen = all.iter().find(|s| hit(s).is_some_and(|h| h.of == of && h.is == Is::Choice(true)));
+        chosen.or_else(|| all.iter().find(|s| hit(s).is_some_and(|h| h.of.strip_prefix(of).is_some_and(|r| r.starts_with(','))))).copied()
+    }
+
+    /// The control the keyboard is on is somewhere else now, or gone: then the nearest one.
+    fn find_spot(&mut self) {
+        let (page, typing) = (self.page, self.typing_stop());
+        let all = self.stops();
+        let keys = self.keys;
+        let at = self.spot();
+        if let (Some(stop), true) = (typing, keys) {
+            *at = Some(Spot { stop, page });
+            return;
+        }
+        let Some(was) = at.take().filter(|s| s.page == page) else { return };
+        let mid = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let far = |s: &Stop| {
+            let ((ax, ay), (bx, by)) = (mid(s.rect), mid(was.stop.rect));
+            (ax - bx).hypot(ay - by)
+        };
+        let same = all.iter().find(|s| s.id == was.stop.id);
+        // (a field is only gone to by someone who wants to type)
+        let near = || all.iter().filter(|s| matches!(s.what, What::Hit(i) if self.hits[i].is != Is::Thing)).min_by(|a, b| far(a).total_cmp(&far(b)));
+        let stop = same.or_else(near).copied();
+        *self.spot() = stop.map(|stop| Spot { stop, page });
+    }
+
+    /// A line around it. `f`: the scale it is drawn at.
+    fn draw_spot(&self, p: &mut Painter, f: f32, a: f32) {
+        let at = if self.content == Some(Mode::Event) { &self.at_event } else { &self.at };
+        if let Some(Spot { stop: Stop { rect: r, what: What::Hit(_), .. }, .. }) = at {
+            let r = Rect::new(r.x / f, r.y / f, r.w / f, r.h / f);
+            p.frame(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0, 11.0_f32.min(r.h / 2.0 + 2.0), 2.0, self.theme.text, a);
+        }
+    }
+
+    /// The keyboard goes to this control.
+    fn go_to(&mut self, stop: Stop) {
+        self.stop_typing();
+        let page = self.page;
+        *self.spot() = Some(Spot { stop, page });
+        if let What::Field(_) = stop.what {
+            let f = self.fitted(self.current()).2;
+            let (x, y) = ((stop.rect.x + stop.rect.w / 2.0) / f, (stop.rect.y + stop.rect.h / 2.0) / f);
+            if let Some(field) = self.fields().into_iter().find(|t| t.contains(x, y)) {
+                field.focus(true);
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn step_on(&mut self, back: bool) {
+        let from = self.spot().map(|s| s.stop.id);
+        if let Some(to) = access::next(&self.hits, &self.stops(), from, back) {
+            self.go_to(to);
+        }
+    }
+
+    /// A key while nobody types.
+    fn move_key(&mut self, key: &Key, m: ModifiersState) -> Option<Outcome> {
+        if !self.keys {
+            return None;
+        }
+        let Key::Named(key) = key else { return None };
+        let at = self.spot().map(|s| s.stop);
+        let hit = at.and_then(|s| if let What::Hit(i) = s.what { self.hits.get(i).cloned() } else { None });
+        let side = match key {
+            NamedKey::ArrowLeft => (-1.0, 0.0),
+            NamedKey::ArrowRight => (1.0, 0.0),
+            NamedKey::ArrowUp => (0.0, -1.0),
+            NamedKey::ArrowDown => (0.0, 1.0),
+            _ => (0.0, 0.0),
+        };
+        match key {
+            NamedKey::Tab => self.step_on(m.shift_key()),
+            NamedKey::Enter | NamedKey::Space => return self.use_it(&hit?),
+            NamedKey::Escape if self.content == Some(Mode::Event) => self.event = None,
+            NamedKey::Escape if self.fields().is_empty() => {
+                // (one that is to stay open only gives the keyboard back)
+                (self.keys, self.at) = (false, None);
+                if !self.pinned {
+                    self.close();
+                }
+            }
+            NamedKey::Escape => {
+                let i = self.pages.iter().position(|p| p.id() == self.page)?;
+                let what = self.pages[i].escaped(&mut self.cx);
+                return self.done(what);
+            }
+            NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::ArrowUp | NamedKey::ArrowDown => {
+                if let Some(to) = at.and_then(|s| access::beside(&self.hits, &self.stops(), s.id, side)) {
+                    self.go_to(to);
+                } else if let Some(to) = hit.as_ref().and_then(|h| h.stepped((side.0 - side.1) as i32)) {
+                    return self.set(&hit?, to);
+                } else if side.1 != 0.0 {
+                    self.move_list(side.1 * LINES, at);
+                }
+            }
+            NamedKey::PageUp => self.move_list(-3.0 * LINES, at),
+            NamedKey::PageDown => self.move_list(3.0 * LINES, at),
+            _ => {}
+        }
+        None
+    }
+
+    /// Where the keyboard is, or in the middle of the page.
+    fn move_list(&mut self, by: f32, at: Option<Stop>) {
+        let (x, y, w, h, _) = self.pill_rect();
+        let mid = (x + w / 2.0, y + h / 2.0);
+        let on = at.map_or(mid, |s| (s.rect.x + s.rect.w / 2.0, s.rect.y + s.rect.h / 2.0));
+        if self.scroll(on, by).or_else(|| self.scroll(mid, by)).is_none() && self.content == Some(Mode::Open) {
+            let page = self.page;
+            if let Some(p) = self.pages.iter_mut().find(|p| p.id() == page) {
+                p.wheel(by / LINES);
+            }
+        }
+    }
+
+    /// Press this one. (Not where it is: something may lie above it there.)
+    fn use_it(&mut self, h: &Hit<Action>) -> Option<Outcome> {
+        if h.is_drag() || h.is == Is::Thing {
+            return None;
+        }
+        let a = h.action(h.rect.x + h.rect.w / 2.0, h.rect.y + h.rect.h / 2.0);
+        self.dirty = true;
+        if self.content == Some(Mode::Event) { self.answer(Some(a)) } else { self.act(a) }
+    }
+
+    /// A slider goes to this place, from 0 to 1, as if it had been pulled there and let go.
+    fn set(&mut self, h: &Hit<Action>, to: f32) -> Option<Outcome> {
+        let a = h.to(to)?;
+        self.held = Some(h.clone());
+        let now = self.act(a);
+        let then = self.release(true).1;
+        // (the next key may come before the next picture)
+        for other in &mut self.hits {
+            if let (true, Is::Slider { at, .. }) = (other.name() == h.name(), &mut other.is) {
+                *at = to;
+            }
+        }
+        now.or(then)
+    }
+
+    // -- for screen readers -------------------------------------------------
+
+    /// It is closed, and this opens it.
+    fn opener(&self) -> Hit<Action> {
+        let (x, y, w, h, _) = self.pill_rect();
+        Hit::new(Rect::new(x, y, w, h), crate::ui::HitKind::Click(Action::GoTo(self.page)), t("shell.open"))
+    }
+
+    /// What is on it, when that is news. `scale`: pixels in a point.
+    pub fn tree(&mut self, scale: f32) -> Option<accesskit::TreeUpdate> {
+        let said = self.said.take()?;
+        const NAME: &str = "creative-island";
+        let Some(content) = self.content.filter(|_| self.alpha > 0.01) else { return Some(access::nothing(NAME)) };
+        let open = content == Mode::Open;
+        let own = [self.opener()];
+        let hits = if open || content == Mode::Event { &self.hits[..] } else { &own[..] };
+        let at = match content {
+            // (the caret stays in the line, but the keys are for something else)
+            Mode::Open if self.typing_stop().is_some() => {
+                let chosen = self.current().chooses().and_then(|of| self.choice(of));
+                chosen.or_else(|| self.typing_stop()).map(|s| s.id)
+            }
+            Mode::Open => self.at.map(|s| s.stop.id),
+            Mode::Event => self.at_event.map(|s| s.stop.id),
+            _ => None,
+        };
+        let news = content == Mode::Event || self.hud.as_ref().is_some_and(|h| content == Mode::Hud && !h.label.is_empty());
+        Some(access::tree(&Scene {
+            window: NAME, title: if open { self.page.title() } else { "" }, news, hits, fields: if open { &self.fields } else { &[] },
+            head: if open { self.head } else { 0 }, said: &said, scale, size: (self.win.0 * scale, self.win.1 * scale), at,
+        }))
+    }
+
+    /// A screen reader asks for something.
+    pub fn wish(&mut self, id: u64, wish: Wish, e: &mut TextEngine) -> Option<Outcome> {
+        self.dirty = true;
+        if !matches!(self.content, Some(Mode::Open | Mode::Event)) {
+            if wish == Wish::Press && self.content.is_some() && access::stops(&[self.opener()], &[], 0)[0].id == id {
+                self.open();
+                self.summoned = true;
+                self.take_keys();
+            }
+            return None;
+        }
+        let stop = self.stops().into_iter().find(|s| s.id == id)?;
+        let hit = if let What::Hit(i) = stop.what { self.hits.get(i).cloned() } else { None };
+        if self.expanded {
+            self.keys = true;
+            self.go_to(stop);
+        }
+        match (wish, hit) {
+            (Wish::Press, Some(h)) => self.use_it(&h),
+            (Wish::Step(by), Some(h)) => self.set(&h, h.stepped(by)?),
+            (Wish::To(v), Some(h)) => {
+                let Is::Slider { most, .. } = h.is else { return None };
+                self.set(&h, (v as f32 / most).clamp(0.0, 1.0))
+            }
+            (Wish::Write(text), None) => {
+                self.typing_in()?.set_text(&text, e);
+                None
+            }
+            _ => None,
+        }
     }
 
     /// Finished text from an input method, or text it is still working on.
@@ -1311,7 +1589,7 @@ impl Island {
         if self.fullscreen {
             self.no_notes(); // (also those that came before it)
         }
-        if self.event.is_none() && !self.wants_keyboard() {
+        if self.event.is_none() && !self.types() {
             if let Some(b) = self.waiting.pop_front() {
                 self.event = Some(Announcement { until: now + BELL, ..b });
                 self.dirty = true;
@@ -1340,7 +1618,7 @@ impl Island {
         self.summoned &= self.expanded && !self.inside;
         self.cx.full = self.fullscreen;
         self.cx.side = self.rim(self.current()).side;
-        let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.cx.dropping || self.wants_keyboard() || (self.expanded && self.current().holds(&self.cx));
+        let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.cx.dropping || self.types() || (self.keys && self.at.is_some()) || (self.expanded && self.current().holds(&self.cx));
         if self.expanded && (stays || self.mode != Some(Mode::Open)) {
             self.leave_since = None; // or a level or message is in its place: wait for it to end
         } else if self.expanded && !self.inside {
@@ -1462,6 +1740,7 @@ impl Island {
         let (opened, closed) = (self.expanded && !self.was_open, !self.expanded && self.was_open);
         self.was_open = self.expanded;
         if closed {
+            (self.keys, self.at, self.at_event) = (false, None, None);
             self.stop_typing();
             self.leave_page();
         }
@@ -1617,7 +1896,7 @@ impl Island {
 
     /// The button goes down at (x, y): a slider there follows the pointer from now on.
     pub fn press(&mut self, x: f32, y: f32, shift: bool, e: &mut TextEngine) -> Option<Outcome> {
-        self.held = None;
+        (self.held, self.at) = (None, None);
         self.selecting = false;
         (self.grab, self.dragged) = (None, false);
         if self.content != Some(Mode::Open) {
@@ -1834,12 +2113,7 @@ impl Island {
             }
             Some(Mode::Event) => {
                 let what = hit_at(&self.hits, x, y).map(|h| h.action(x, y));
-                self.event = None;
-                if let Some(Action::GoTo(p)) = what {
-                    self.open();
-                    self.page = p;
-                }
-                self.act(what?)
+                self.answer(what)
             }
             _ if self.cx.timer.done.is_some() => {
                 self.cx.timer.done = None;
@@ -1851,6 +2125,16 @@ impl Island {
                 None
             }
         }
+    }
+
+    /// The message has been clicked, or this button of it.
+    fn answer(&mut self, what: Option<Action>) -> Option<Outcome> {
+        self.event = None;
+        if let Some(Action::GoTo(p)) = what {
+            self.open();
+            self.page = p;
+        }
+        self.act(what?)
     }
 
     fn act(&mut self, a: Action) -> Option<Outcome> {
@@ -1928,7 +2212,13 @@ impl Island {
         };
         self.drawn = now;
         p.clear(damage);
+        // (what is told is how it is once it stands still)
+        let tells = self.listened && !self.moving;
+        p.text.said = tells.then(Vec::new);
         self.paint(p, false);
+        if tells {
+            self.said = p.text.said.take();
+        }
         damage
     }
 
@@ -1944,7 +2234,7 @@ impl Island {
         self.cur = cur;
         // (they belong to that picture)
         self.under.clear();
-        self.still = Some(Still { page: self.page, scale: p.scale, what, hits: std::mem::take(&mut self.hits) });
+        self.still = Some(Still { page: self.page, scale: p.scale, what, hits: std::mem::take(&mut self.hits), fields: std::mem::take(&mut self.fields) });
     }
 
     /// Paint only what moves by itself on the page, when the page says where that is.
@@ -2027,11 +2317,11 @@ impl Island {
                 Some(i) => i,
                 None => {
                     let mut what = Pixmap::new(w as u32, h as u32)?;
-                    let hits = self.hits.clone();
+                    let (hits, fields) = (self.hits.clone(), self.fields.clone());
                     self.cx.only_still = true;
                     self.paint(&mut Painter::part(what.as_mut(), at, p.scale, p.text), true);
                     self.cx.only_still = false;
-                    self.hits = hits;
+                    (self.hits, self.fields) = (hits, fields);
                     self.beneath.push(Beneath { part: r, look, what });
                     self.beneath.len() - 1
                 }
@@ -2062,10 +2352,12 @@ impl Island {
             let side = self.rim(self.current()).side;
             arrows(&mut ui, side_arrows(area.x - side, area.w + 2.0 * side, area));
         }
+        self.draw_spot(p, f, 1.0);
     }
 
     fn paint(&mut self, p: &mut Painter, whole: bool) {
         self.hits.clear();
+        self.fields.clear();
         if self.alpha <= 0.01 {
             return;
         }
@@ -2130,12 +2422,17 @@ impl Island {
             Mode::Glance => self.draw_glance(p, x, y, w, h, a),
             Mode::Live => self.draw_live(p, x, y, w, h, a),
             Mode::Hud => self.draw_hud(p, x, y, w, h, a),
-            Mode::Event => self.draw_event(p, x, y, w, h, a),
+            Mode::Event => {
+                self.draw_event(p, x, y, w, h, a);
+                self.find_spot();
+                self.draw_spot(p, 1.0, a);
+            }
             Mode::Open => {
                 // the page has its final size at once: cut it off where the notch still grows
                 match &self.still {
                     Some(s) => {
                         self.hits.clone_from(&s.hits);
+                        self.fields.clone_from(&s.fields);
                         let down = ((self.cur[3] - self.target[3]) * p.scale).round() as i32;
                         p.lay(&s.what, (x, w, y + h), down, a);
                     }
@@ -2417,6 +2714,7 @@ impl Island {
         }
         }
 
+        self.head = ui.hits.len();
         let page = page_area(self.current(), rim, x, y, pw, ph);
         ui.a = a * (1.0 - self.slide.abs());
         let area = Rect { x: page.x + 24.0 * self.slide, ..page };
@@ -2441,11 +2739,14 @@ impl Island {
             }
         }
 
-        self.hits = std::mem::take(&mut ui.hits);
-        for h in &mut self.hits {
-            let r = h.rect;
-            h.rect = Rect::new(r.x * f, r.y * f, r.w * f, r.h * f);
+        (self.hits, self.fields) = (std::mem::take(&mut ui.hits), std::mem::take(&mut ui.fields));
+        for r in self.hits.iter_mut().map(|h| &mut h.rect).chain(self.fields.iter_mut().map(|t| &mut t.rect)) {
+            *r = Rect::new(r.x * f, r.y * f, r.w * f, r.h * f);
         }
+        if !self.in_part {
+            self.find_spot();
+        }
+        self.draw_spot(p, f, a);
         p.scale /= f;
         if !self.in_part {
             self.begin_turning(p, f, a * (1.0 - self.slide.abs()));
@@ -2459,3 +2760,5 @@ impl Island {
 mod tests;
 #[cfg(test)]
 mod connected;
+#[cfg(test)]
+mod by_keyboard;

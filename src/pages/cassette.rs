@@ -209,7 +209,7 @@ impl Cassette {
         ui.label(&mmss(pos), r.x, y, 8.5, false, th.dim, None, Align::Left);
         ui.label(&format!("-{}", mmss(length - pos)), r.x + r.w - 2.5, y, 8.5, false, th.dim, None, Align::Right);
         if can_seek {
-            ui.drag(r, Axis::Horizontal, t("music.progress"), Action::Seek);
+            ui.drag(r, Axis::Horizontal, t("music.progress"), part / BLOCKS as f32, Action::Seek);
         }
     }
 

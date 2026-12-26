@@ -10,6 +10,8 @@ keywords = ["notch", "now-playing", "desktop", "timer", "tray"]
 categories = ["gui"]
 
 [dependencies]
+accesskit = "0.25.2"
+accesskit_winit = "0.34.3"
 arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 chrono-tz = { version = "0.10.4", default-features = false }

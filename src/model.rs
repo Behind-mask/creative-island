@@ -263,6 +263,14 @@ pub enum AppEvent {
     Heard(Result<String, String>),
     /// Something is new in the exchange with a phone.
     Transfer,
+    /// From a screen reader.
+    Access(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for AppEvent {
+    fn from(e: accesskit_winit::Event) -> AppEvent {
+        AppEvent::Access(e)
+    }
 }
 
 /// Sends to the window's event loop from any thread.

@@ -581,6 +581,7 @@ src/media/        per system: what's playing
 src/volume.rs     per system: pactl / Windows endpoint volume
 src/pages/        the pages of the opened notch, one file each
 src/ui/           the controls they are made of
+                    access     what screen readers are told, and the order of Tab
 src/focus.rs, water.rs, tasks.rs, note.rs, weather.rs, place.rs, prayer.rs
                   what the pages know (no drawing)
 src/finance.rs, shelf.rs, clipboard.rs, lyrics.rs

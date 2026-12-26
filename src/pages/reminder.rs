@@ -7,6 +7,7 @@ use crate::draw::{mmss, Align, Icon};
 use crate::i18n::{duration, t, tf};
 use crate::note::STEPS;
 use crate::pick::What;
+use crate::ui::access::Is;
 use crate::ui::textfield::TextField;
 use crate::ui::theme::rgb;
 use crate::ui::{Rect, Ui};
@@ -74,7 +75,7 @@ impl Page for Reminder {
             ui.name(t("reminder.every"), x + 2.0, cy, 10.0, th.text, 140.0);
             let less = STEPS.iter().rev().find(|m| **m < every).map(|m| Action::Reminder(Do::Minutes(*m)));
             let more = STEPS.iter().find(|m| **m > every).map(|m| Action::Reminder(Do::Minutes(*m)));
-            ui.stepper(x + 146.0, cy, 170.0, &duration(every as f64 * 60.0), (t("less"), less), (t("more"), more));
+            ui.of(t("reminder.every"), |ui| ui.stepper(x + 146.0, cy, 170.0, &duration(every as f64 * 60.0), (t("less"), less), (t("more"), more)));
             let y = area.y + 104.0;
             ui.button(Rect::new(x, y, 150.0, 32.0), t("pick.picture"), Action::Pick(What::Picture));
             ui.tint_button(Rect::new(x + 166.0, y, 150.0, 32.0), t("done"), th.accents.music, Action::Reminder(Do::Done));
@@ -92,6 +93,7 @@ impl Page for Reminder {
         ui.round_button(Icon::Sliders, x + 258.0, cy, 34.0, None, t("reminder.change"), Action::Reminder(Do::Edit));
         let on = note.on();
         ui.round_button(Icon::Bell, x + 300.0, cy, 34.0, if on { Some(pink) } else { None }, t("page.reminder"), Action::Reminder(Do::Turn(!on)));
+        ui.is(Is::Switch(on));
     }
 
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {

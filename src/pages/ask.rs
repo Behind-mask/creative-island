@@ -193,7 +193,7 @@ impl Page for Ask {
             ui.round_button(Icon::Mic, right - 14.0, cy, 28.0, cx.listening.then_some(th.accents.calendar), t("speech.speak"), Action::Ask(Do::Speak));
             right -= 38.0;
         }
-        self.field.draw(ui, Rect::new(area.x + 36.0, cy - 18.0, right - area.x - 36.0, 36.0), cx.now);
+        ui.of(t("ask"), |ui| self.field.draw(ui, Rect::new(area.x + 36.0, cy - 18.0, right - area.x - 36.0, 36.0), cx.now));
         let mut h = LOW;
 
         // what can be done with the text
