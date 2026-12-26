@@ -389,9 +389,10 @@ fn take(me: usize, inbox: Receiver<Ask>, stage: Pane, orders: Post<Order>) {
                 Ask::Take { id, seen, icon, edge, stands: over } => {
                     let live = Thumbnail::new(stage.0, handle(id));
                     let mut shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, over.as_deref()));
-                    // (one that is back has perhaps not painted itself yet: nobody sees it, so there is time)
+                    // (one that is back is perhaps not in its place yet, or has not painted itself: nobody sees
+                    // it, so there is time)
                     let begun = Instant::now();
-                    while over.is_none() && begun.elapsed() < PAINTED && !away(id) && shot.as_ref().is_some_and(Shot::is_blank) {
+                    while over.is_none() && begun.elapsed() < PAINTED && !away(id) && shot.as_ref().is_none_or(Shot::is_blank) {
                         std::thread::sleep(Duration::from_millis(8));
                         shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, None));
                     }
@@ -420,7 +421,7 @@ fn shoot(stage: &Pane, live: &Thumbnail, id: u64, seen: Option<Area>, edge: Edge
     let h = handle(id);
     let size = live.size()?;
     let at = if unsafe { IsIconic(h) }.as_bool() { place_of(h, size, seen)? } else { visible(h)? };
-    if at.w <= 0 || at.h <= 0 || at.w as i64 * at.h as i64 > LARGEST {
+    if at.w <= 0 || at.h <= 0 || at.w as i64 * at.h as i64 > LARGEST || is_parked(at) {
         return None;
     }
     live.fill(at.w, at.h);
@@ -1305,6 +1306,12 @@ fn both(a: Painted, b: Painted) -> Painted {
     (x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y)
 }
 
+/// Where Windows puts those that are minimised: one that comes back is there a moment longer, although it
+/// is not minimised any more.
+fn is_parked(at: Area) -> bool {
+    at.x < -30_000 && at.y < -30_000
+}
+
 /// Whether it is minimised, or has hidden itself.
 fn away(id: u64) -> bool {
     unsafe { IsIconic(handle(id)).as_bool() || !IsWindowVisible(handle(id)).as_bool() }
@@ -1452,7 +1459,7 @@ fn behind(not: &[u64], over: &[u64]) -> Vec<(HWND, Area)> {
         let ours = String::from_utf16_lossy(&name[..n.max(0) as usize]) == "creative-island genie";
         if !away(id) && cloaked == 0 && !ours && !not.contains(&id) && !over.contains(&id) {
             // (some have a tiny one for themselves, with nothing on it)
-            all.extend(visible(at).filter(|a| a.w > 32 || a.h > 32).map(|a| (at, a)));
+            all.extend(visible(at).filter(|a| (a.w > 32 || a.h > 32) && !is_parked(*a)).map(|a| (at, a)));
         }
         h = unsafe { GetWindow(at, GW_HWNDNEXT) }.ok();
     }

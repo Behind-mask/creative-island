@@ -117,6 +117,12 @@ fn where_a_window_comes_back() {
 }
 
 #[test]
+fn where_minimised_ones_are() {
+    let at = |x, y| is_parked(Area { x, y, w: 215, h: 28 });
+    assert!(at(-31989, -32000) && !at(0, 0) && !at(-3840, -2160));
+}
+
+#[test]
 fn round_corners_are_see_through() {
     let mut pm = Pixmap::new(60, 40).unwrap();
     for (i, p) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
