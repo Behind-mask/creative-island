@@ -741,8 +741,11 @@ fn real_genie_with_many() {
         let own = colour(120, 160);
         let itself = |how| all.iter().for_each(|o| _ = unsafe { ShowWindowAsync(handle(o.id), how) });
         for round in 0..3 {
+            let foremost = || in_order(&all.iter().map(|o| o.id).collect::<Vec<_>>())[0].0 as u64;
+            let front = foremost();
             itself(SW_SHOWMINNOACTIVE);
-            f.over();
+            // (one behind it may go long before it, and is taken for the one at first)
+            assert_eq!(f.over().last(), Some(&one(front, Way::In)), "{n}");
             std::thread::sleep(Duration::from_millis(300));
             let away = late().3;
             f.g.set(layout());
@@ -761,7 +764,7 @@ fn real_genie_with_many() {
             println!("{n} windows, round {round}: {} fly, over after {took:.0?}: {text}\n    (away: {away})", told.iter().map(Vec::len).max().unwrap_or(0));
             assert!(shown() == 0 && all.iter().all(|o| !o.iconic()));
             // (the one in front, however many there are)
-            assert!(told.iter().all(|t| t.len() <= 1) && told.iter().any(|t| t.len() == 1), "{n}: {told:?}");
+            assert_eq!(told.last(), Some(&one(foremost(), Way::Out)), "{n}: {told:?}");
             // (to look at the screen holds up a picture)
             assert!(std::env::var_os("ANYHOW").is_some() || round == 2 || late <= if n == 1 { 1 } else { 2 } && pictures > 30 && most < 60.0, "{n}: that is not smooth");
         }
