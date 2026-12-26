@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::rank::Used;
-use super::{answers, find, more, with_files, Act, Item, Known, Sign};
+use super::peek::Peek;
+use super::{answers, find, more, short, with_files, Act, Item, Known, Sign};
 use crate::control::power::End;
 use crate::draw::{Align, Icon, Painter, TextEngine};
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 use crate::shell::Art;
 use crate::ui::textfield::{Clip, TextField, Typed};
 use crate::ui::theme::Theme;
@@ -37,6 +38,8 @@ const BUTTONS: usize = 100;
 /// double click.
 const THINKS: Duration = Duration::from_millis(700);
 const PAD: f32 = 10.0;
+/// How high a look into a file is.
+const PEEK: f32 = 420.0;
 /// How stiff the plate's height and the mark behind the chosen line are.
 const GROWS: f32 = 30.0;
 const MARKS: f32 = 42.0;
@@ -66,6 +69,11 @@ struct More {
     since: Instant,
     all: Vec<(&'static str, Icon, Act)>,
     at: usize,
+}
+
+/// Whether this cannot be taken back: it takes a clear yes.
+fn is_final(a: &Act) -> bool {
+    matches!(a, Act::End(_) | Act::Uninstall(_))
 }
 
 /// Moves to its place: where it is, and how fast.
@@ -101,11 +109,19 @@ pub struct View {
     items: Vec<Item>,
     at: usize,
     more: Option<More>,
+    /// The file that is looked into, and how it looks once that is known.
+    peek: Option<(PathBuf, Option<Peek>)>,
+    wants_peek: bool,
+    /// What gets a short word: that is what is typed now.
+    naming: Option<Item>,
+    /// The line was chosen with the arrow keys: then Space is a look into it, and no letter.
+    by_key: bool,
     /// Someone has chosen a line: it stays that one, whatever comes later.
     chose: bool,
     /// Counts what was typed: files that come for something older are not taken.
     number: u64,
     files: Vec<PathBuf>,
+    inside: Vec<PathBuf>,
     wants_files: bool,
     high: Moves,
     mark: Moves,
@@ -121,7 +137,7 @@ impl View {
         let mut field = TextField::bare(t("search.hint"), LARGE);
         field.focus(true);
         let mut v = View {
-            field, known, icons, asked: Vec::new(), typed: String::new(), items: Vec::new(), at: 0, more: None, chose: false, number: NUMBER.fetch_add(1, Ordering::Relaxed), files: Vec::new(), wants_files: false,
+            field, known, icons, asked: Vec::new(), typed: String::new(), items: Vec::new(), at: 0, more: None, peek: None, wants_peek: false, naming: None, by_key: false, chose: false, number: NUMBER.fetch_add(1, Ordering::Relaxed), files: Vec::new(), inside: Vec::new(), wants_files: false,
             high: Moves::default(), mark: Moves::default(), stepped: None, pointer: None, pressed: None, hits: Vec::new(), dirty: true,
         };
         v.look(now);
@@ -137,12 +153,19 @@ impl View {
         if !same {
             // (from a window that was closed something may still come: never the same number)
             (self.number, self.wants_files, self.more, self.chose) = (NUMBER.fetch_add(1, Ordering::Relaxed), true, None, false);
+            (self.peek, self.by_key) = (None, false);
             self.files.clear();
+            self.inside.clear();
+        }
+        if let Some(of) = &self.naming {
+            (self.items, self.at, self.wants_files) = (short::offer(typed.trim(), &of.key, &of.title).into_iter().collect(), 0, false);
+            (self.typed, self.dirty) = (typed, true);
+            return;
         }
         let answer = answers::answer(&typed, now.time, now.own, now.convert);
         self.items = find(&typed, &self.known, now.used, answer, now.time);
         if !typed.trim().is_empty() {
-            with_files(&mut self.items, &self.files);
+            with_files(&mut self.items, &self.files, self.known.inside.then_some(&self.inside[..]));
         }
         self.at = was.and_then(|w| self.items.iter().position(|i| i.act == w)).unwrap_or(0);
         (self.typed, self.dirty) = (typed, true);
@@ -158,10 +181,60 @@ impl View {
         std::mem::take(&mut self.wants_files).then(|| (self.number, self.typed.trim().to_string())).filter(|(_, t)| !t.is_empty())
     }
 
-    pub fn set_files(&mut self, number: u64, all: Vec<PathBuf>, now: &Now) {
-        if number == self.number && all != self.files {
-            self.files = all;
+    /// `inside`: the words are in their texts.
+    pub fn set_files(&mut self, number: u64, all: Vec<PathBuf>, inside: bool, now: &Now) {
+        let old = if inside { &mut self.inside } else { &mut self.files };
+        if number == self.number && all != *old {
+            *old = all;
             self.look(now);
+        }
+    }
+
+    /// A look into this file is wanted, once.
+    pub fn wants_peek(&mut self) -> Option<PathBuf> {
+        std::mem::take(&mut self.wants_peek).then(|| self.peek.as_ref().map(|p| p.0.clone())).flatten()
+    }
+
+    pub fn set_peek(&mut self, file: &std::path::Path, p: Peek) {
+        if let Some(o) = self.peek.as_mut().filter(|o| o.0 == file) {
+            o.1 = Some(p);
+            self.dirty = true;
+        }
+    }
+
+    /// The chosen one, if it can be looked into.
+    fn file(&self) -> Option<&PathBuf> {
+        match &self.items.get(self.at)?.act {
+            Act::File(f) if self.more.is_none() => Some(f),
+            _ => None,
+        }
+    }
+
+    fn look_into(&mut self) {
+        self.peek = self.file().map(|f| (f.clone(), None));
+        (self.wants_peek, self.dirty) = (self.peek.is_some(), true);
+    }
+
+    /// Ask for a short word for the chosen one, or for none any more.
+    fn name(&mut self, of: Option<Item>, e: &mut TextEngine, now: &Now) {
+        self.field.placeholder = of.as_ref().map_or_else(|| t("search.hint").to_string(), |_| t("search.word_hint").to_string());
+        (self.naming, self.more) = (of, None);
+        self.field.set_text("", e);
+        self.look(now);
+    }
+
+    /// This is typed now, instead of what was.
+    pub fn set_typed(&mut self, s: &str, e: &mut TextEngine, now: &Now) {
+        self.name(None, e, now);
+        self.field.set_text(s, e);
+        self.look(now);
+    }
+
+    /// What uninstalling it would be: ask whether that is to be done. Someone may have gone on meanwhile.
+    pub fn ask_removal(&mut self, key: &str, found: super::remove::Found) {
+        if self.items.get(self.at).is_some_and(|i| i.key == key) {
+            let of = Item { key: String::new(), title: found.name.clone(), about: found.by.clone(), kind: "", sign: Sign::Icon(Icon::Close), act: Act::Uninstall(Box::new(found)) };
+            self.list_more(of);
         }
     }
 
@@ -207,7 +280,7 @@ impl View {
 
     fn head(&self) -> f32 {
         // (what the lines are about stands above them)
-        if self.more.is_some() || self.typed.trim().is_empty() && !self.items.is_empty() { HEAD + 24.0 } else { HEAD }
+        if self.more.is_some() || self.peek.is_some() || self.naming.is_some() || self.typed.trim().is_empty() && !self.items.is_empty() { HEAD + 24.0 } else { HEAD }
     }
 
     fn line(&self, i: usize) -> f32 {
@@ -215,12 +288,15 @@ impl View {
     }
 
     fn height(&self) -> f32 {
+        if self.peek.is_some() {
+            return self.head() + PEEK + 8.0;
+        }
         self.line(self.lines()) + if self.is_plain() { BAR } else { FOOT + 6.0 }
     }
 
     /// Nothing is typed, and nothing chosen.
     fn is_plain(&self) -> bool {
-        self.typed.trim().is_empty() && self.more.is_none()
+        self.typed.trim().is_empty() && self.more.is_none() && self.peek.is_none() && self.naming.is_none()
     }
 
     /// The buttons there: all programs first, the others at the right.
@@ -241,7 +317,7 @@ impl View {
     /// How the chosen name goes on after what is typed; None: it does not begin with that.
     fn rest(&self) -> Option<String> {
         // (what is made of the typed words is no name)
-        let i = self.items.get(self.at).filter(|i| self.more.is_none() && !self.typed.is_empty() && !matches!(i.act, Act::Web(_) | Act::Ask(_) | Act::Order(_) | Act::Copy(_)))?;
+        let i = self.items.get(self.at).filter(|i| self.more.is_none() && !self.typed.is_empty() && !matches!(i.act, Act::Web(_) | Act::Ask(_) | Act::Order(_) | Act::Copy(_) | Act::Url(_) | Act::Learn(..)))?;
         let (title, n) = (i.title.as_str(), self.typed.chars().count());
         let begins: String = title.chars().take(n).collect();
         let rest: String = title.chars().skip(n).collect();
@@ -269,6 +345,10 @@ impl View {
             // (it is asked first, also when someone presses Enter twice)
             Act::Sure(_) => self.list_more(of),
             Act::Back => (self.more, self.dirty) = (None, true),
+            Act::Peek(_) => {
+                self.more = None;
+                self.look_into();
+            }
             act => return Some(Out::Do(act, of.key)),
         }
         None
@@ -301,9 +381,19 @@ impl View {
         self.dirty = true;
         let (n, at) = (self.lines(), self.chosen());
         match key {
-            Key::Named(NamedKey::ArrowDown) if n > 0 => self.choose((at + 1) % n),
-            Key::Named(NamedKey::ArrowUp) if n > 0 => self.choose((at + n - 1) % n),
-            Key::Named(NamedKey::Tab) => match self.more.take() {
+            Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) if n > 0 => {
+                self.choose((at + if *key == Key::Named(NamedKey::ArrowDown) { 1 } else { n - 1 }) % n);
+                self.by_key = true;
+                // (a look goes on to the next one)
+                if self.peek.is_some() {
+                    self.look_into();
+                }
+            }
+            Key::Named(NamedKey::Space | NamedKey::Escape) if self.peek.is_some() => self.peek = None,
+            Key::Named(NamedKey::Space) if m.is_empty() && self.by_key && self.file().is_some() => self.look_into(),
+            Key::Named(NamedKey::Escape) if self.naming.is_some() => self.name(None, e, now),
+            Key::Named(NamedKey::Tab) if self.naming.is_some() => {}
+            Key::Named(NamedKey::Tab) => match self.peek.take().map_or(self.more.take(), |_| None) {
                 Some(_) => {}
                 None => self.open_more(),
             },
@@ -313,7 +403,10 @@ impl View {
                 self.field.set_text(&all, e);
                 self.look(now);
             }
-            Key::Named(NamedKey::Enter) => return self.enter(m.control_key()),
+            Key::Named(NamedKey::Enter) => {
+                let out = self.enter(m.control_key());
+                return self.named(out, e, now);
+            }
             Key::Named(NamedKey::Escape) if self.more.take().is_some() => {}
             Key::Named(NamedKey::Escape) if !self.typed.is_empty() => {
                 self.field.set_text("", e);
@@ -332,6 +425,15 @@ impl View {
         None
     }
 
+    /// To give something a short word needs no one else.
+    fn named(&mut self, out: Option<Out>, e: &mut TextEngine, now: &Now) -> Option<Out> {
+        if let Some(Out::Do(Act::Name, _)) = out {
+            self.name(self.items.get(self.at).cloned(), e, now);
+            return None;
+        }
+        out
+    }
+
     /// Text from an input method.
     pub fn insert(&mut self, text: &str, e: &mut TextEngine, now: &Now) {
         self.field.insert(text, e);
@@ -344,8 +446,9 @@ impl View {
         // (and not at first: the window came to it; nor what ends the session: that takes a click, or the
         // arrow keys, so that Enter never does it by accident)
         self.dirty |= was.and_then(|(x, y)| self.line_at(x, y)) != at.and_then(|(x, y)| self.line_at(x, y));
-        if let Some(i) = at.filter(|_| was.is_some() && was != at).and_then(|(x, y)| self.act_at(x, y)).filter(|(i, a)| *i < BUTTONS && *i != self.chosen() && !matches!(a, Act::End(_))).map(|(i, _)| i) {
+        if let Some(i) = at.filter(|_| was.is_some() && was != at).and_then(|(x, y)| self.act_at(x, y)).filter(|(i, a)| *i < BUTTONS && *i != self.chosen() && !is_final(a)).map(|(i, _)| i) {
             self.choose(i);
+            self.by_key = false;
         }
     }
 
@@ -370,9 +473,14 @@ impl View {
         self.pressed = self.pointer.and_then(|(x, y)| self.act_at(x, y)).map(|(_, a)| (a, Instant::now()));
     }
 
-    pub fn release(&mut self) -> Option<Out> {
+    pub fn release(&mut self, e: &mut TextEngine, now: &Now) -> Option<Out> {
+        let out = self.let_go();
+        self.named(out, e, now)
+    }
+
+    fn let_go(&mut self) -> Option<Out> {
         let (was, at) = self.pressed.take()?;
-        if matches!(was, Act::End(_)) && self.more.as_ref().is_none_or(|m| at < m.since + THINKS) {
+        if is_final(&was) && self.more.as_ref().is_none_or(|m| at < m.since + THINKS) {
             return None;
         }
         let (x, y) = self.pointer?;
@@ -388,7 +496,7 @@ impl View {
 
     /// The other button: what else can be done with it.
     pub fn other(&mut self) {
-        if let Some(i) = self.pointer.and_then(|(x, y)| self.line_at(x, y)).filter(|i| self.more.is_none() && *i < BUTTONS) {
+        if let Some(i) = self.pointer.and_then(|(x, y)| self.line_at(x, y)).filter(|i| self.more.is_none() && self.peek.is_none() && self.naming.is_none() && *i < BUTTONS) {
             self.choose(i);
             self.open_more();
         }
@@ -429,6 +537,15 @@ impl View {
             ui.p.round_rect(m.x + 1.0, m.y + HEAD - 5.0, m.w - 2.0, 1.0, 0.0, th.text, 0.08);
             if self.head() > HEAD {
                 let (icon, s) = match &self.more {
+                    _ if self.peek.is_some() => {
+                        let about = self.peek.as_ref().and_then(|p| p.1.as_ref()).map_or("", |p| &p.about);
+                        let name = self.items.get(self.at).map_or("", |i| &i.title);
+                        (Icon::Eye(true), if about.is_empty() { name.into() } else { format!("{name}  ·  {about}") })
+                    }
+                    _ if self.naming.is_some() => (Icon::Pen, self.naming.as_ref().map(|i| tf("search.word_for", &[("name", &i.title)])).unwrap_or_default()),
+                    Some(m) if matches!(m.of.act, Act::Uninstall(_)) => {
+                        (Icon::Info, format!("{}{}", tf("search.remove_sure", &[("name", &m.of.title)]), if m.of.about.is_empty() { String::new() } else { format!("  ·  {}", m.of.about) }))
+                    }
                     Some(m) if matches!(m.of.act, Act::Sure(_)) => (Icon::Info, format!("{}? {}", m.of.title, t("top.save_first"))),
                     Some(m) => (Icon::ChevronLeft, m.of.title.clone()),
                     None => (Icon::Again, t("search.often").into()),
@@ -436,10 +553,11 @@ impl View {
                 ui.p.icon(icon, m.x + 20.0, m.y + HEAD + 9.0, 11.0, th.dim, 1.0);
                 ui.label(&s, m.x + 37.0, m.y + HEAD + 14.5, 8.5, true, th.dim, Some(m.w - 60.0), Align::Left);
             }
-            if self.lines() > 0 {
+            if self.lines() > 0 && self.peek.is_none() {
                 ui.p.round_rect(m.x + PAD, m.y + self.mark.0 + 1.0, m.w - 2.0 * PAD, LINE - 2.0, 13.0, th.text, 0.09);
             }
             match &self.more {
+                _ if self.peek.is_some() => self.draw_peek(&mut ui, Rect::new(m.x + PAD, m.y + self.head(), m.w - 2.0 * PAD, PEEK)),
                 Some(o) => {
                     for (i, (name, icon, _)) in o.all.iter().enumerate() {
                         let r = Rect::new(m.x + PAD, m.y + self.line(i), m.w - 2.0 * PAD, LINE);
@@ -479,13 +597,43 @@ impl View {
         let s = match self.rest() {
             Some(rest) => rest,
             None if i.kind == answers::label() => format!(" {}", if i.title.starts_with('=') { i.title.clone() } else { format!("= {}", i.title) }),
-            None if matches!(i.act, Act::Web(_) | Act::Ask(_)) => return,
+            None if matches!(i.act, Act::Web(_) | Act::Ask(_) | Act::Learn(..)) => return,
             None => format!(" — {}", i.title),
         };
         let from = field.x + ui.p.text_width(&self.typed, LARGE, false) + if self.typed.ends_with(' ') { 5.0 } else { 0.0 };
         let room = field.x + field.w - from;
         if room > 30.0 {
             ui.label(&s, from, field.y + field.h / 2.0, LARGE, false, th.dim, Some(room), Align::Left);
+        }
+    }
+
+    /// A look into the chosen file; a click opens it.
+    #[inline(never)]
+    fn draw_peek(&self, ui: &mut Ui<usize>, r: Rect) {
+        let th = *ui.theme;
+        let Some((_, p)) = &self.peek else { return };
+        ui.p.round_rect(r.x, r.y, r.w, r.h, 14.0, th.text, 0.05);
+        ui.click(r, t("notify.open"), self.at);
+        // (until it is there nothing is said: mostly that takes no time)
+        let Some(p) = p else { return };
+        if let Some(pic) = &p.picture {
+            // (never larger than it is on the screen)
+            let (w, h) = (pic.width() as f32, pic.height() as f32);
+            let k = ((r.w - 24.0) / w).min((r.h - 24.0) / h).min(1.0 / ui.p.scale);
+            let (w, h) = (w * k, h * k);
+            ui.p.picture(pic, r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h, 8.0, 1.0);
+        } else if p.text.is_empty() {
+            ui.label(t("search.no_preview"), r.x + r.w / 2.0, r.y + r.h / 2.0, 10.0, false, th.dim, Some(r.w - 40.0), Align::Center);
+        }
+        const STEP: f32 = 13.4;
+        for (i, l) in p.text.iter().enumerate().take(((r.h - 24.0) / STEP) as usize) {
+            // (the end of a long line is not to be seen; its beginning is what it is for)
+            let mut end = l.chars().count().min(130);
+            while end > 8 && ui.p.text_width(&l.chars().take(end).collect::<String>(), 8.5, false) > r.w - 28.0 {
+                end -= 1 + end / 12;
+            }
+            let shown: String = l.chars().take(end).collect();
+            ui.label(&shown, r.x + 14.0, r.y + 12.0 + STEP * (i as f32 + 0.5), 8.5, false, th.text, None, Align::Left);
         }
     }
 
@@ -512,7 +660,10 @@ impl View {
         let mut right = r.x + r.w - 14.0;
         if chosen {
             let all = more(i, &self.known);
-            if all.len() > 1 {
+            if self.by_key && matches!(i.act, Act::File(_)) {
+                right = draw_key(ui, t("search.space"), t("search.preview"), right, cy);
+            }
+            if all.len() > 1 && self.naming.is_none() {
                 right = draw_key(ui, "Tab", t("search.more"), right, cy);
             }
             if let Some(first) = all.first().filter(|_| !matches!(i.act, Act::Sure(_))) {
@@ -520,6 +671,7 @@ impl View {
             }
         } else {
             let from = match &i.act {
+                Act::File(_) if i.kind == t("search.inside") => i.kind.to_string(),
                 Act::File(p) => p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 Act::Window(_) => i.kind.to_string(),
                 Act::Open(_) | Act::Web(_) | Act::Ask(_) => String::new(),
@@ -601,7 +753,7 @@ pub mod tests {
             apps: ["Visual Studio Code", "Spotify", "Paint", "Word", "Microsoft Excel", "Settings", "Notepad"].map(app).into(),
             windows: vec![Window { id: 7, program: "file:C:\\Apps\\word.exe".into(), name: "Word".into(), title: "Report for March - Word".into() }],
             recent: vec![Recent { title: "report march.docx".into(), file: "C:/Files/report march.docx".into() }],
-            pages: vec![PageId::Music, PageId::Weather], can_sleep: true, dock: true, outside: true, pins: vec!["file:C:\\Apps\\spotify.exe".into()],
+            pages: vec![PageId::Music, PageId::Weather], can_sleep: true, dock: true, outside: true, words: Default::default(), inside: false, pins: vec!["file:C:\\Apps\\spotify.exe".into()],
         }
     }
 
@@ -681,11 +833,11 @@ pub mod tests {
         assert!(wanted == "report" && r.v.wants_files().is_none());
         let before: Vec<String> = r.titles().into_iter().map(String::from).collect();
         let files: Vec<PathBuf> = ["C:/Files/report march.docx", "D:/old/report.pdf", "D:/old/reports"].map(PathBuf::from).into();
-        with(&r.used, |now| r.v.set_files(n - 1, files.clone(), now));
+        with(&r.used, |now| r.v.set_files(n - 1, files.clone(), false, now));
         assert_eq!(r.titles(), before, "too late");
         r.v.choose(1);
         let chosen = r.v.items[1].act.clone();
-        with(&r.used, |now| r.v.set_files(n, files, now));
+        with(&r.used, |now| r.v.set_files(n, files, false, now));
         let after = r.titles();
         let known = before.len() - 2;
         assert_eq!(after[..known], before[..known]);
@@ -704,7 +856,7 @@ pub mod tests {
         let all: Vec<Act> = r.v.more.as_ref().unwrap().all.iter().map(|a| a.2.clone()).collect();
         assert!(all[0] == open && all.contains(&Act::Pin("file:C:\\Apps\\spotify.exe".into())) && all.contains(&Act::Copy("C:\\Apps\\spotify.exe".into())));
         r.press(NamedKey::ArrowUp, PLAIN);
-        assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(Act::Copy(_), _))), "from the first one up to the last");
+        assert_eq!(r.v.chosen(), all.len() - 1, "from the first one up to the last");
         // Esc: back, then empty, then away
         assert_eq!([r.press(NamedKey::Escape, PLAIN), r.press(NamedKey::Escape, PLAIN)], [None, None]);
         assert!(r.v.more.is_none() && r.v.typed().is_empty());
@@ -791,11 +943,11 @@ pub mod tests {
         assert_eq!(r.v.at, 3, "it rests there: the keys have chosen");
         r.v.press();
         let want = r.v.items[2].act.clone();
-        assert!(matches!(r.v.release(), Some(Out::Do(a, _)) if a == want));
+        assert!(matches!(with(&r.used, |n| r.v.release(&mut r.e, n)), Some(Out::Do(a, _)) if a == want));
         // something else lies there when the button is let go
         r.v.press();
         r.v.items.insert(0, r.v.items[5].clone());
-        assert_eq!(r.v.release(), None);
+        assert_eq!(with(&r.used, |n| r.v.release(&mut r.e, n)), None);
     }
 
     /// The ways to end the session ask first, whoever presses what.
@@ -823,7 +975,7 @@ pub mod tests {
             assert!(at.1 < r.v.plate().y + r.v.plate().h);
             r.v.moved(Some(at));
             r.v.press();
-            r.v.release()
+            with(&r.used, |n| r.v.release(&mut r.e, n))
         };
         let last = r.v.bar().len() - 1;
         assert_eq!(click(&mut r, BUTTONS + last), None);
@@ -862,6 +1014,141 @@ pub mod tests {
         r.v.known.apps.clear();
         with(&r.used, |n| r.v.look(n));
         assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(a, k)) if a == first && k == "file:C:\\Apps\\word.exe"));
+    }
+
+    fn picture(r: &mut Run, name: &str, th: Theme) {
+        r.v.step(Instant::now(), true);
+        let mut pm = tiny_skia::Pixmap::new(SIZE.0 as u32 * 2, SIZE.1 as u32 * 2).unwrap();
+        r.v.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.e), &th, Instant::now());
+        assert!(r.v.plate().h + 2.0 * AROUND <= SIZE.1, "{name}: {}", r.v.plate().h);
+        if let Some(d) = std::env::var_os("UI_GALLERY").map(PathBuf::from) {
+            pm.save_png(d.join(format!("search-{name}.png"))).unwrap();
+        }
+    }
+
+    /// Those with the words in their texts come last, and push nothing away.
+    #[test]
+    fn found_by_what_is_in_them() {
+        let mut r = Run::new();
+        r.v.known.inside = true;
+        r.typed("report");
+        let n = r.v.wants_files().unwrap().0;
+        let some = |a: &str, n: usize| (0..n).map(|i| PathBuf::from(format!("C:/{a}/{i}.txt"))).collect::<Vec<_>>();
+        with(&r.used, |now| r.v.set_files(n, some("names", 20), false, now));
+        let before: Vec<Act> = r.v.items.iter().map(|i| i.act.clone()).collect();
+        with(&r.used, |now| r.v.set_files(n, [some("names", 1), some("texts", 20)].concat(), true, now));
+        let after: Vec<Act> = r.v.items.iter().map(|i| i.act.clone()).collect();
+        let end = before.len() - 2;
+        assert_eq!(after[..end], before[..end]);
+        assert_eq!(r.v.items.iter().filter(|i| i.kind == t("search.inside")).count(), 2);
+        assert_eq!(after.len(), crate::search::MOST + 2);
+        picture(&mut r, "inside", Theme::dark());
+    }
+
+    #[test]
+    fn a_look_into_a_file() {
+        let mut r = Run::new();
+        r.typed("report");
+        let n = r.v.wants_files().unwrap().0;
+        with(&r.used, |now| r.v.set_files(n, vec!["C:/Files/report.txt".into()], false, now));
+        let i = r.v.items.iter().position(|i| matches!(i.act, Act::File(_))).unwrap();
+        // the pointer chose it: Space is a letter
+        r.v.choose(i);
+        r.press(NamedKey::Space, PLAIN);
+        assert!(r.v.peek.is_none());
+        let n = r.v.wants_files().unwrap().0;
+        with(&r.used, |now| r.v.set_files(n, vec!["C:/Files/report.txt".into()], false, now));
+        r.v.choose(i - 1);
+        r.press(NamedKey::ArrowDown, PLAIN);
+        picture(&mut r, "chosen", Theme::dark());
+        r.press(NamedKey::Space, PLAIN);
+        let file = r.v.wants_peek().unwrap();
+        assert!(r.v.wants_peek().is_none() && r.v.typed() == "report ", "the first one was a letter");
+        let text = |s: &str| Peek { text: vec![s.into(); 40], about: "12 KB".into(), picture: None };
+        r.v.set_peek(std::path::Path::new("C:/other"), text("x"));
+        assert!(r.v.peek.as_ref().unwrap().1.is_none(), "of another one");
+        r.v.set_peek(&file, text("The first line of a report that is a little longer than the window is wide, so that its end is not to be seen there; it goes on and on"));
+        picture(&mut r, "peek", Theme::dark());
+        // on to the next one; Enter opens; Esc goes back
+        r.press(NamedKey::ArrowDown, PLAIN);
+        assert_ne!(r.v.wants_peek(), Some(file));
+        r.press(NamedKey::ArrowUp, PLAIN);
+        let mut pic = tiny_skia::Pixmap::new(900, 600).unwrap();
+        pic.fill(tiny_skia::Color::from_rgba8(70, 120, 190, 255));
+        let file = r.v.wants_peek().unwrap();
+        r.v.set_peek(&file, Peek { picture: Some(pic), ..Peek::default() });
+        picture(&mut r, "peek-picture", Theme::light());
+        assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(Act::File(f), _)) if f == file));
+        r.press(NamedKey::Escape, PLAIN);
+        assert!(r.v.peek.is_none() && r.v.typed() == "report ");
+        // with Tab, too
+        r.press(NamedKey::Tab, PLAIN);
+        let at = r.v.more.as_ref().unwrap().all.iter().position(|a| matches!(a.2, Act::Peek(_))).unwrap();
+        r.v.choose(at);
+        assert_eq!(r.press(NamedKey::Enter, PLAIN), None);
+        assert!(r.v.peek.is_some() && r.v.more.is_none());
+        r.typed("reports");
+        assert!(r.v.peek.is_none(), "something else is typed");
+    }
+
+    #[test]
+    fn a_short_word_for_it() {
+        let mut r = Run::new();
+        r.typed("spotify");
+        r.press(NamedKey::Tab, PLAIN);
+        let last = r.v.lines() - 1;
+        r.v.choose(last);
+        assert_eq!(r.press(NamedKey::Enter, PLAIN), None);
+        assert!(r.v.naming.is_some() && r.v.typed().is_empty() && r.v.items.is_empty());
+        r.typed("no word");
+        assert!(r.v.items.is_empty());
+        r.typed("mu");
+        picture(&mut r, "naming", Theme::dark());
+        let to = "file:C:\\Apps\\spotify.exe";
+        assert_eq!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(Act::Learn("mu".into(), to.into()), String::new())));
+        r.v.known.words.insert("mu".into(), to.into());
+        with(&r.used, |n| r.v.set_typed("mu", &mut r.e, n));
+        assert!(r.v.naming.is_none() && r.v.items[0].act == Act::Open(to.into()), "{:?}", r.titles());
+        assert!(more(&r.v.items[0], &r.v.known).iter().any(|a| a.2 == Act::Unlearn("mu".into())));
+        // typed as a whole
+        r.typed("gh = github.com");
+        picture(&mut r, "learn", Theme::light());
+        assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(Act::Learn(w, to), _)) if w == "gh" && to == "https://github.com"));
+        // Esc: rather not
+        r.typed("spotify");
+        r.press(NamedKey::Tab, PLAIN);
+        r.v.choose(0);
+        r.v.more = None;
+        with(&r.used, |n| r.v.name(r.v.items.first().cloned(), &mut r.e, n));
+        assert_eq!(r.press(NamedKey::Escape, PLAIN), None);
+        assert!(r.v.naming.is_none());
+    }
+
+    /// As with the ways to end: nothing goes without a clear yes.
+    #[test]
+    fn uninstalling_asks_first() {
+        use crate::search::remove::{Found, How};
+        let mut r = Run::new();
+        r.typed("paint");
+        let key = r.v.items[0].key.clone();
+        let found = || Found { name: "Paint 5.1".into(), by: "Some Company".into(), how: How::Package("x".into()) };
+        r.v.ask_removal("file:other", found());
+        assert!(r.v.more.is_none(), "someone went on");
+        r.v.ask_removal(&key, found());
+        picture(&mut r, "remove", Theme::dark());
+        assert_eq!(r.press(NamedKey::Enter, PLAIN), None);
+        assert!(r.v.more.is_none(), "Enter alone goes back");
+        r.v.ask_removal(&key, found());
+        let at = (AROUND + 100.0, AROUND + r.v.line(1) + 20.0);
+        picture(&mut r, "remove", Theme::dark());
+        r.v.moved(Some((at.0 - 1.0, at.1)));
+        r.v.moved(Some(at));
+        assert_eq!(r.v.chosen(), 0, "the pointer only rests there");
+        r.v.more.as_mut().unwrap().since = Instant::now();
+        r.v.press();
+        assert_eq!(with(&r.used, |n| r.v.release(&mut r.e, n)), None, "too soon to be an answer");
+        r.press(NamedKey::ArrowDown, PLAIN);
+        assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(Act::Uninstall(f), k)) if *f == found() && k.is_empty()));
     }
 
     /// Our own words can be read in each language; and pictures of it: UI_GALLERY=/some/folder

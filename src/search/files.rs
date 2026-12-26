@@ -1,4 +1,4 @@
-//! Files by their names, from the index that Windows keeps. One thread asks it, always for what was
+//! Files by their names, and then by the words in them, from the index that Windows keeps. One thread asks it, always for what was
 //! typed last; it ends with the search window.
 
 use std::path::PathBuf;
@@ -11,6 +11,9 @@ const MOST: usize = 24;
 #[cfg(windows)]
 const ASKED: usize = 80;
 
+/// Someone has stopped typing for so long: then the texts are looked through, too.
+const RESTS: std::time::Duration = std::time::Duration::from_millis(120);
+
 /// What programs keep for themselves: nobody looks for a file there.
 fn is_inside(p: &std::path::Path) -> bool {
     p.parent().is_some_and(|d| d.components().any(|c| {
@@ -20,26 +23,39 @@ fn is_inside(p: &std::path::Path) -> bool {
 }
 
 /// Ask for files with these words in their names; the number comes back with them.
-pub struct Files(Sender<(u64, Vec<String>)>);
+pub struct Files(Sender<(u64, Vec<String>, bool)>);
 
 impl Files {
     pub fn start(tx: Tx) -> Files {
-        let (ask, asked) = channel::<(u64, Vec<String>)>();
+        let (ask, asked) = channel::<(u64, Vec<String>, bool)>();
         let _ = std::thread::Builder::new().name("search".into()).spawn(move || {
             crate::control::prepare_thread();
             let mut index = imp::Index::default();
-            while let Ok(mut now) = asked.recv() {
+            let mut next = None;
+            while let Some(mut now) = next.take().or_else(|| asked.recv().ok()) {
                 // (someone types faster than it answers: only the last one counts)
                 while let Ok(newer) = asked.try_recv() {
                     now = newer;
                 }
-                let found = index.find(&now.1).unwrap_or_else(|e| {
-                    eprintln!("creative-island: Windows' index does not answer: {e}");
-                    Vec::new()
-                });
-                let found = found.into_iter().filter(|p| !is_inside(p)).take(MOST).collect();
-                if tx.send_event(AppEvent::Files(now.0, found)).is_err() {
-                    return;
+                for inside in [false, true] {
+                    // (the names come first; the texts take longer, and nobody waits for old ones)
+                    if inside {
+                        use std::sync::mpsc::RecvTimeoutError;
+                        let waited = asked.recv_timeout(RESTS);
+                        let gone = waited == Err(RecvTimeoutError::Disconnected);
+                        next = waited.ok();
+                        if gone || next.is_some() || !now.2 || !is_long_enough(&now.1) {
+                            break;
+                        }
+                    }
+                    let found = index.find(&now.1, inside).unwrap_or_else(|e| {
+                        eprintln!("creative-island: Windows' index does not answer: {e}");
+                        Vec::new()
+                    });
+                    let found = found.into_iter().filter(|p| !is_inside(p)).take(MOST).collect();
+                    if tx.send_event(AppEvent::Files(now.0, found, inside)).is_err() {
+                        return;
+                    }
                 }
             }
             // (what the index needed takes a few megabytes)
@@ -53,8 +69,9 @@ impl Files {
         Files(ask)
     }
 
-    pub fn ask(&self, number: u64, wanted: &str) {
-        let _ = self.0.send((number, parts(wanted)));
+    /// `inside`: also those with the words in their texts.
+    pub fn ask(&self, number: u64, wanted: &str, inside: bool) {
+        let _ = self.0.send((number, parts(wanted), inside));
     }
 }
 
@@ -65,9 +82,15 @@ fn parts(wanted: &str) -> Vec<String> {
     if all.iter().map(|w| w.chars().count()).max().unwrap_or(0) < 2 { Vec::new() } else { all }
 }
 
+/// (nearly every text has a word that begins with two given letters)
+fn is_long_enough(parts: &[String]) -> bool {
+    parts.iter().any(|w| w.chars().count() > 2)
+}
+
 #[cfg(windows)]
-fn question(parts: &[String]) -> String {
-    let names: Vec<String> = parts.iter().map(|w| format!("CONTAINS(System.FileName, '\"{w}*\"')")).collect();
+fn question(parts: &[String], inside: bool) -> String {
+    let place = if inside { "System.Search.Contents" } else { "System.FileName" };
+    let names: Vec<String> = parts.iter().map(|w| format!("CONTAINS({place}, '\"{w}*\"')")).collect();
     format!("SELECT TOP {ASKED} System.ItemPathDisplay FROM SYSTEMINDEX WHERE SCOPE='file:' AND {} ORDER BY System.DateModified DESC", names.join(" AND "))
 }
 
@@ -99,7 +122,7 @@ mod imp {
     }
 
     impl Index {
-        pub fn find(&mut self, parts: &[String]) -> Result<Vec<PathBuf>> {
+        pub fn find(&mut self, parts: &[String], inside: bool) -> Result<Vec<PathBuf>> {
             if parts.is_empty() {
                 return Ok(Vec::new());
             }
@@ -110,7 +133,7 @@ mod imp {
                 self.0 = Some(d);
             }
             let Some(d) = &self.0 else { return Err(Error::from(E_UNEXPECTED)) };
-            let rows = call(d, "Execute", &[VARIANT::from(question(parts).as_str())]);
+            let rows = call(d, "Execute", &[VARIANT::from(question(parts, inside).as_str())]);
             if rows.is_err() {
                 self.0 = None; // (a new connection the next time)
             }
@@ -141,7 +164,7 @@ mod imp {
     pub struct Index;
 
     impl Index {
-        pub fn find(&mut self, _: &[String]) -> Result<Vec<PathBuf>, String> {
+        pub fn find(&mut self, _: &[String], _: bool) -> Result<Vec<PathBuf>, String> {
             Ok(Vec::new())
         }
     }
@@ -164,8 +187,9 @@ mod tests {
         assert!(parts("a").is_empty() && parts("' \" ;--").is_empty());
         #[cfg(windows)]
         {
-            let q = question(&parts("x' OR 1=1 --\") DROP"));
+            let q = question(&parts("x' OR 1=1 --\") DROP"), true);
             assert_eq!(q.matches('\'').count(), 2 + 2 * 5, "{q}");
+            assert!(q.contains("Search.Contents") && !question(&parts("abc"), false).contains("Contents"));
         }
     }
 
@@ -177,9 +201,11 @@ mod tests {
         crate::control::prepare_thread();
         let mut i = imp::Index::default();
         for w in ["re", "report", "jpg", "zzqqxx"] {
-            let t = std::time::Instant::now();
-            let n = i.find(&parts(w)).unwrap().len();
-            println!("{w}: {n} in {:?}", t.elapsed());
+            for inside in [false, true] {
+                let t = std::time::Instant::now();
+                let n = i.find(&parts(w), inside).unwrap().len();
+                println!("{w} {inside}: {n} in {:?}", t.elapsed());
+            }
         }
     }
 }

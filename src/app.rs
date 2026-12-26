@@ -1486,7 +1486,13 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Names(all) => self.names_are(all),
             AppEvent::OpenWindows(all) => self.open_windows_are(all),
-            AppEvent::Files(n, all) => self.files_are(n, all),
+            AppEvent::Files(n, all, inside) => self.files_are(n, all, inside),
+            AppEvent::Peek(file, p) => self.search_peek_is(&file, *p),
+            AppEvent::Removable(key, found) => self.search_removable_is(&key, found),
+            AppEvent::Removed(name, went) => {
+                let key = if went.is_ok() { "search.removed" } else { "search.not_removed" };
+                self.announce(&crate::i18n::tf(key, &[("name", &name)]), &went.err().unwrap_or_default(), "info", "");
+            }
             AppEvent::IconIs(key, icon) => self.icon_is(key, icon),
             AppEvent::Failed(why) => self.announce(t("control.failed"), &why, "info", ""),
             AppEvent::NotOpened(why) => self.announce(t("drop.not_opened"), &why, "info", ""),

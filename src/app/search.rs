@@ -105,7 +105,7 @@ impl App {
         let c = &self.island.cx.control;
         let known = Known {
             apps: std::mem::take(&mut self.search.apps), windows: Vec::new(), recent: Vec::new(), pages: self.island.cx.pages.clone(),
-            can_sleep: !c.known || c.state.can_sleep, dock: self.settings.dock, outside: self.settings.search_outside, pins: self.settings.dock_pins.clone(),
+            can_sleep: !c.known || c.state.can_sleep, dock: self.settings.dock, outside: self.settings.search_outside, words: self.settings.search_words.clone(), inside: self.settings.search_files && self.settings.search_contents, pins: self.settings.dock_pins.clone(),
         };
         let none = Used::default();
         let now = Now { used: if self.settings.search_learns { used.get() } else { &none }, time: self.island.cx.time, own: "", convert: &|_, _, _| None };
@@ -184,11 +184,14 @@ impl App {
         }
         if let Some((n, wanted)) = o.view.wants_files() {
             if self.settings.search_files {
-                o.files.ask(n, &wanted);
+                o.files.ask(n, &wanted, self.settings.search_contents);
             }
             if answers::wants_rates(&wanted) {
                 self.island.cx.ask_rates();
             }
+        }
+        if let Some(f) = o.view.wants_peek() {
+            crate::search::peek::ask(f, self.tx.clone());
         }
         let icons = o.view.wants_icons();
         if !icons.is_empty() {
@@ -249,8 +252,26 @@ impl App {
         });
     }
 
-    pub(super) fn files_are(&mut self, number: u64, all: Vec<PathBuf>) {
-        self.with_search(|o, now, _| o.view.set_files(number, all, now));
+    pub(super) fn files_are(&mut self, number: u64, all: Vec<PathBuf>, inside: bool) {
+        self.with_search(|o, now, _| o.view.set_files(number, all, inside, now));
+    }
+
+    pub(super) fn search_peek_is(&mut self, file: &std::path::Path, p: crate::search::peek::Peek) {
+        self.with_search(|o, _, _| o.view.set_peek(file, p));
+    }
+
+    /// What uninstalling this would be: ask first. What we don't know, Windows' own list may.
+    pub(super) fn search_removable_is(&mut self, key: &str, found: Option<crate::search::remove::Found>) {
+        if self.search.open.is_none() {
+            return;
+        }
+        match found {
+            Some(f) => _ = self.with_search(|o, _, _| o.view.ask_removal(key, f)),
+            None => {
+                self.close_search();
+                crate::sys::open_settings_page("appsfeatures");
+            }
+        }
     }
 
     pub(super) fn icon_is(&mut self, key: String, icon: Option<Arc<Art>>) {
@@ -336,7 +357,7 @@ impl App {
                     }
                     return;
                 }
-                out = o.view.release();
+                out = self.with_search(|o, now, e| o.view.release(e, now)).flatten();
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => o.view.other(),
             WindowEvent::Touch(f) => {
@@ -344,8 +365,11 @@ impl App {
                 match f.phase {
                     TouchPhase::Started => o.view.press(),
                     TouchPhase::Ended => {
-                        out = o.view.release();
-                        o.view.moved(None);
+                        out = self.with_search(|o, now, e| {
+                            let out = o.view.release(e, now);
+                            o.view.moved(None);
+                            out
+                        }).flatten();
                     }
                     _ => {}
                 }
@@ -368,6 +392,24 @@ impl App {
             }
             self.with_search(|o, now, _| o.view.back(now));
             return;
+        }
+        if let Act::Learn(w, _) | Act::Unlearn(w) = &a {
+            let mut search_words = self.settings.search_words.clone();
+            match &a {
+                Act::Learn(_, to) => _ = search_words.insert(w.clone(), to.clone()),
+                _ => _ = search_words.remove(w),
+            }
+            // (it stays open: there it is, or it is gone)
+            self.with_search(|o, now, e| {
+                o.view.known.words = search_words.clone();
+                o.view.set_typed(w, e, now);
+            });
+            self.change_settings(Settings { search_words, ..self.settings.clone() });
+            return;
+        }
+        if let Act::Remove(k) = a {
+            let name = self.search.open.as_ref().and_then(|o| o.view.known.apps.iter().find(|p| p.key == k)).map(|p| p.name.clone()).unwrap_or_default();
+            return crate::search::remove::ask(k, name, self.tx.clone());
         }
         // (the keyboard goes back first, so that what opens can have it)
         self.close_search();
@@ -423,7 +465,9 @@ impl App {
                 self.island.cx.keep();
                 super::topbar::beside(&self.tx, move || crate::control::power::end(e));
             }
-            Act::Forget(_) | Act::Sure(_) | Act::Back => {}
+            Act::Url(u) => crate::sys::open_url(&u),
+            Act::Uninstall(f) => crate::search::remove::run(f.how, f.name, self.tx.clone()),
+            Act::Forget(_) | Act::Sure(_) | Act::Back | Act::Peek(_) | Act::Name | Act::Learn(..) | Act::Unlearn(_) | Act::Remove(_) => {}
             Act::Web(q) => crate::sys::open_url(&crate::capture::search_page(&q)),
         }
     }

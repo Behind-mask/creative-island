@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-use windows::Win32::UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY};
+use windows::Win32::UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY};
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus as Access};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 
@@ -159,14 +159,27 @@ fn item(id: &str) -> Option<IShellItem> {
 pub fn icon_of(item: &IShellItem, size: i32) -> Option<Pixmap> {
     let make: IShellItemImageFactory = item.cast().ok()?;
     let bitmap = unsafe { make.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK) }.ok()?;
-    let out = pixels(bitmap);
+    let out = pixels(bitmap, false);
     unsafe {
         let _ = DeleteObject(bitmap.into());
     }
     out
 }
 
-fn pixels(bitmap: HBITMAP) -> Option<Pixmap> {
+/// A picture of what is in it, as the Explorer has it. `make`: not only when there is one already.
+pub fn thumbnail_of(item: &IShellItem, sides: (u32, u32), make: bool) -> Option<Pixmap> {
+    let from: IShellItemImageFactory = item.cast().ok()?;
+    let how = if make { SIIGBF_THUMBNAILONLY } else { SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY };
+    let bitmap = unsafe { from.GetImage(SIZE { cx: sides.0 as i32, cy: sides.1 as i32 }, how) }.ok()?;
+    let out = pixels(bitmap, true);
+    unsafe {
+        let _ = DeleteObject(bitmap.into());
+    }
+    out
+}
+
+/// `full`: when nothing of it is to be seen, it only does not say how see-through it is.
+fn pixels(bitmap: HBITMAP, full: bool) -> Option<Pixmap> {
     unsafe {
         let mut b = BITMAP::default();
         if GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as *mut c_void)) == 0 {
@@ -186,6 +199,9 @@ fn pixels(bitmap: HBITMAP) -> Option<Pixmap> {
         ReleaseDC(None, dc);
         if lines == 0 {
             return None;
+        }
+        if full && data.iter().skip(3).step_by(4).all(|a| *a == 0) {
+            data.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
         }
         let mut pm = Pixmap::new(w as u32, h as u32)?;
         for (to, c) in pm.pixels_mut().iter_mut().zip(data.chunks_exact(4)) {

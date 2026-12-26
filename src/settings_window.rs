@@ -156,6 +156,8 @@ enum Act {
     Record(&'static str),
     NoKeys(&'static str),
     RemoveCalendar(usize),
+    /// A short word of Search's.
+    RemoveWord(String),
     AddLink,
     Ask(Ask),
 }
@@ -319,6 +321,7 @@ impl SettingsWindow {
                 self.key_fault = None;
                 save(shown, |s| _ = s.shortcuts.insert(name.into(), String::new()))
             }
+            Act::RemoveWord(w) => save(shown, |s| _ = s.search_words.remove(&w)),
             Act::RemoveCalendar(i) => save(shown, |s| {
                 if i < s.calendars.len() {
                     s.calendars.remove(i);
@@ -575,12 +578,21 @@ impl SettingsWindow {
         }
         rows.heading(t("search.finds"));
         rows.switch("search.files", Some("search.files_hint"), s.search_files, Act::Flip(|s| &mut s.search_files));
+        if s.search_files && cfg!(windows) {
+            rows.switch("search.contents", Some("search.contents_hint"), s.search_contents, Act::Flip(|s| &mut s.search_contents));
+        }
         rows.switch("search.outside", Some("search.outside_hint"), s.search_outside, Act::Flip(|s| &mut s.search_outside));
         rows.switch("search.learns", Some("search.learns_hint"), s.search_learns, Act::Flip(|s| &mut s.search_learns));
         let label = t("search.clear");
         let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
         let (right, cy) = rows.row(t("search.often"), None, None, w);
         rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(Ask::ForgetSearches));
+        rows.heading(t("search.words"));
+        rows.note(t("search.words_hint"));
+        for (word, to) in &s.search_words {
+            let (right, cy) = rows.row(word, Some(&crate::search::short::told(to)), None, 24.0);
+            rows.ui.icon_button(Icon::Close, right - 13.0, cy, 24.0, None, t("search.unlearn"), Some(Act::RemoveWord(word.clone())));
+        }
     }
 
     fn shortcut(&mut self, rows: &mut Rows, shown: &Shown, name: &'static str) {
@@ -1234,10 +1246,10 @@ mod tests {
             }
         }
         // by dragging: see below, and the search window; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
-        changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "control_tiles", "search_at"].map(String::from));
+        changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "control_tiles", "search_at", "search_words"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.extend(["dock_background", "dock_genie", "control_win_a", "search_win", "search_win_s", "show_keys"].map(String::from));
+            changed.extend(["dock_background", "dock_genie", "control_win_a", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);

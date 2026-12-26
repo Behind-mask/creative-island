@@ -35,8 +35,12 @@ pub struct Settings {
     /// the browser or with the assistant; it remembers what is opened often.
     pub search: bool,
     pub search_files: bool,
+    /// Also by the words in them.
+    pub search_contents: bool,
     pub search_outside: bool,
     pub search_learns: bool,
+    /// Short words of one's own: the key of a program or a file, an address, or "text:" and a text.
+    pub search_words: BTreeMap<String, String>,
     /// The Windows key alone opens our Search instead of Windows' Start menu; Win+S instead of its own
     /// search; and where its window is: its middle and its top,
     /// from 0 to 1 across the screen.
@@ -215,8 +219,10 @@ impl Default for Settings {
             control_win_a: true,
             search: true,
             search_files: true,
+            search_contents: true,
             search_outside: true,
             search_learns: true,
+            search_words: BTreeMap::new(),
             search_win: true,
             search_win_s: false,
             search_at: [0.5, 0.2],
