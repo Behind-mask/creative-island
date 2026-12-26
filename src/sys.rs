@@ -251,6 +251,15 @@ pub fn autostart_enabled() -> bool {
 
 pub fn set_autostart(on: bool) -> Result<(), String> {
     let exe = exe().ok_or("can't tell where the program is")?;
+    autostart(on, &exe)
+}
+
+/// Another copy is to start instead of this one.
+pub fn autostart_with(exe: &Path) -> Result<(), String> {
+    autostart(true, exe)
+}
+
+fn autostart(on: bool, exe: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         let st = if on {

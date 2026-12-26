@@ -150,10 +150,13 @@ pub enum Command {
     /// Keep the notch open, or no longer.
     TogglePin,
     Quit,
+    /// Another copy was started and has ended again: is it one that nobody knows of?
+    LookForCopies,
 }
 
 #[derive(Debug)]
 pub enum AppEvent {
+    Update(crate::update::News),
     Media(Option<MediaInfo>),
     /// `changed`: false for the first reading.
     Volume { level: f64, muted: bool, changed: bool },

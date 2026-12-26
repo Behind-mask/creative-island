@@ -17,6 +17,7 @@ mod capture;
 mod clipboard;
 mod commands;
 mod control;
+mod copies;
 mod days;
 mod dock;
 mod draw;
@@ -68,6 +69,7 @@ mod topbar;
 mod transfer;
 mod tray;
 mod ui;
+mod update;
 mod volume;
 mod weather;
 mod widgets;
@@ -80,6 +82,10 @@ fn main() {
     #[cfg(unix)]
     platform::name_the_charset();
 
+    // (the names of files, in whatever letters they are)
+    if update::sleeping(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(windows)]
     if let [platform::guard::ARGUMENT, pid] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -88,6 +94,7 @@ fn main() {
     if let [stage::Guard::ARGUMENT] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         return stage::Guard::run();
     }
+    let new = update::is_new();
     let cmd = match ipc::parse(&args) {
         Ok(c) => c,
         Err(msg) => {
@@ -96,6 +103,10 @@ fn main() {
             std::process::exit(if asked { 0 } else { 2 });
         }
     };
+    // (not those that are being worked on, nor those that only pass a command on)
+    if let (None, false, Ok(exe)) = (&cmd, cfg!(debug_assertions), std::env::current_exe()) {
+        copies::note(&store::data_dir(), &exe, copies::VERSION);
+    }
     let listener = match ipc::claim(cmd.as_ref()) {
         ipc::Start::Handed => return,
         ipc::Start::First(l) => l,
@@ -117,7 +128,7 @@ fn main() {
     if let Some(l) = listener {
         ipc::serve(l, tx.clone());
     }
-    let mut app = app::App::new(tx, cmd);
+    let mut app = app::App::new(tx, cmd, new);
     // (windows that wait beside the screen since a crash)
     stage::restore();
     // (still hidden when neither this app nor its guard could bring it back)

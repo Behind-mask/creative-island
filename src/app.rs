@@ -9,6 +9,7 @@ mod teleprompter;
 mod search;
 mod tools;
 mod topbar;
+mod update;
 mod widgets;
 mod writing;
 
@@ -122,6 +123,7 @@ pub struct App {
     lyrics_tx: Option<Sender<crate::lyrics::Ask>>,
     /// Whether there is a key for this service; None while that is being looked up.
     ask_key: Option<(&'static str, Option<crate::ask::Kept>)>,
+    updates: crate::update::Updates,
     stats: Option<Stats>, // CREATIVE_ISLAND_DEBUG=1: how often it wakes and draws
 }
 
@@ -202,7 +204,7 @@ fn make_sure_of_keyboard(s: &Surface, since: Instant, now: Instant) -> Option<In
 }
 
 impl App {
-    pub fn new(tx: Tx, first: Option<Command>) -> App {
+    pub fn new(tx: Tx, first: Option<Command>, updated: bool) -> App {
         let (settings, err) = Settings::load();
         if let Some(e) = err {
             eprintln!("creative-island: {e} (using the defaults)");
@@ -276,6 +278,7 @@ impl App {
             clip_watch: None,
             lyrics_tx: None,
             ask_key: None,
+            updates: crate::update::Updates::new(updated),
             stats: std::env::var_os("CREATIVE_ISLAND_DEBUG").map(|_| Stats::default()),
         }
     }
@@ -730,6 +733,9 @@ impl App {
             }
             After::Search(text) => sys::open_url(&capture::search_page(&text)),
             After::Translate(text) => sys::open_url(&capture::translate_page(&text)),
+            After::Page(url) => sys::open_url(&url),
+            After::Update => self.install_update(),
+            After::UseCopy(path) => self.use_copy(&path),
         }
     }
 
@@ -809,7 +815,7 @@ impl App {
     }
 
     fn paint_settings(&mut self) {
-        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows());
+        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows(), &self.updates.state);
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         s.paint(true, &mut self.text, |p, _, size| {
@@ -827,7 +833,7 @@ impl App {
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         let scale = s.scale;
-        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows());
+        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows(), &self.updates.state);
         let points = |p: PhysicalPosition<f64>| ((p.x / scale) as f32, (p.y / scale) as f32);
         let mut ask = None;
         match ev {
@@ -916,6 +922,8 @@ impl App {
                 sys::open_text_file(&settings::path());
             }
             Some(Ask::OpenUrl(url)) => sys::open_url(&url),
+            Some(Ask::LookForUpdate) => self.look_for_updates(),
+            Some(Ask::Update) => self.install_update(),
             Some(Ask::PasteKey) => match self.clipboard.get().as_deref().and_then(crate::ask::looks_like_key) {
                 Some(key) => self.keep_key(Some(key)),
                 None => self.announce(t("ask.key_not"), "", "clipboard", ""),
@@ -995,6 +1003,7 @@ impl App {
                 self.refresh_settings_window();
             }
             Command::Quit => self.quit = true,
+            Command::LookForCopies => self.look_for_copies(),
         }
     }
 
@@ -1051,6 +1060,7 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        self.run_updates();
         if self.slow_count == WARMS {
             self.prepare_search();
         }
@@ -1383,6 +1393,7 @@ impl ApplicationHandler<AppEvent> for App {
 
     fn user_event(&mut self, el: &ActiveEventLoop, ev: AppEvent) {
         match ev {
+            AppEvent::Update(n) => self.update_news(n),
             AppEvent::Lyrics(a) => {
                 self.island.cx.lyrics.answer(a);
                 self.island.touch();
@@ -1584,7 +1595,7 @@ impl ApplicationHandler<AppEvent> for App {
                 None => {}
             },
             AppEvent::Caught(keys) => {
-                let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows());
+                let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows(), &self.updates.state);
                 if let Some(Ask::Save(new)) = self.settings_window.as_mut().and_then(|(_, w)| w.caught(&keys, &shown)) {
                     self.change_settings(*new);
                 }
@@ -1777,7 +1788,7 @@ impl ApplicationHandler<AppEvent> for App {
 /// What the Settings window shows (of the parts, so that the rest stays free to change).
 fn shown<'a>(
     settings: &'a Settings, island: &Island, key_faults: &'a [Fault], autostart: bool, calendars: &CalendarStatus, dark: Option<bool>,
-    key: &Option<(&'static str, Option<crate::ask::Kept>)>, widgets: Vec<crate::widgets::Row>,
+    key: &Option<(&'static str, Option<crate::ask::Kept>)>, widgets: Vec<crate::widgets::Row>, update: &crate::update::State,
 ) -> Shown<'a> {
     Shown {
         settings,
@@ -1790,6 +1801,7 @@ fn shown<'a>(
         calendars: calendars.text(),
         key_faults,
         file: settings::path().display().to_string(),
+        update: update.clone(),
         key: key.as_ref().filter(|(p, _)| *p == crate::ask::provider(&settings.ask_provider).key()).and_then(|(_, k)| k.clone()),
     }
 }

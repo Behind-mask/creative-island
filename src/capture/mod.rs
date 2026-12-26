@@ -120,6 +120,11 @@ pub enum After {
     Copy(String),
     Search(String),
     Translate(String),
+    /// The same buttons are under what is said of updates and other copies: a web page, the new
+    /// version, and this copy instead of the one that runs.
+    Page(String),
+    Update,
+    UseCopy(PathBuf),
 }
 
 /// The desktop asks itself what to take: it does not let us look at the screen.

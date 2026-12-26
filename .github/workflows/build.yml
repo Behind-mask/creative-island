@@ -32,6 +32,14 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
 
+      # The app only installs an update that says it is the version of its tag.
+      - name: The tag is the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "$GITHUB_REF_NAME" = "v$VERSION" ] || { echo "The tag is $GITHUB_REF_NAME, Cargo.toml says $VERSION"; exit 1; }
+
       - uses: actions/cache@v4
         with:
           path: |

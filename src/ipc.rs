@@ -132,6 +132,8 @@ fn encode(c: &Command) -> String {
         Command::Search => "search".into(),
         Command::OpenSettings => "settings".into(),
         Command::Quit => "quit".into(),
+        // (older ones don't know it, and only answer)
+        Command::LookForCopies => "started".into(),
     }
 }
 
@@ -159,6 +161,7 @@ fn decode(line: &str) -> Option<Command> {
         ["search" | "start"] => Command::Search,
         ["settings"] => Command::OpenSettings,
         ["quit"] => Command::Quit,
+        ["started"] => Command::LookForCopies,
         _ => return None,
     })
 }
@@ -182,7 +185,7 @@ pub fn claim(cmd: Option<&Command>) -> Start {
             // something has the port: is it us?
             if let Ok(mut s) = TcpStream::connect_timeout(&addr(), Duration::from_millis(500)) {
                 let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-                let line = cmd.map(encode).unwrap_or_else(|| "hello".into());
+                let line = cmd.map(encode).unwrap_or_else(|| encode(&Command::LookForCopies));
                 if writeln!(s, "{line}").is_ok() {
                     let mut reply = String::new();
                     if BufReader::new(&s).read_line(&mut reply).is_ok() && reply.trim() == HELLO {
@@ -238,6 +241,7 @@ mod tests {
             Command::Stage,
             Command::Search,
             Command::Quit,
+            Command::LookForCopies,
         ] {
             let back = decode(&encode(&c)).unwrap();
             match (&c, &back) {
