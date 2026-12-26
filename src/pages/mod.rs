@@ -285,6 +285,8 @@ pub enum Outcome {
 /// What the pages show: shared, so that two pages never disagree.
 pub struct Cx {
     pub now: Instant,
+    /// A page that is `apart` is to leave out what moves.
+    pub only_still: bool,
     /// Unix seconds.
     pub time: f64,
     pub media: Option<MediaInfo>,
@@ -348,7 +350,7 @@ pub struct Cx {
 impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
-            now, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
+            now, only_still: false, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
             remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
             transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0, tools: Default::default(),
@@ -582,6 +584,19 @@ pub trait Page {
     fn moving_parts(&self, _cx: &Cx, _area: Rect) -> Vec<Rect> {
         Vec::new()
     }
+
+    /// Its `draw` leaves out what moves when `cx.only_still` is set, and `draw_moving` draws just
+    /// that. The shell then keeps a picture of the rest, instead of painting it for every frame.
+    fn apart(&self) -> bool {
+        false
+    }
+
+    /// Another number when what is behind its moving parts looks different by now.
+    fn behind(&self, _cx: &Cx) -> u32 {
+        0
+    }
+
+    fn draw_moving(&mut self, _ui: &mut Ui<Action>, _cx: &Cx, _area: Rect) {}
 
     /// The middles of the turning rings that say it is busy. The shell draws them on top, and
     /// between two frames repaints nothing else.

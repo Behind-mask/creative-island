@@ -168,6 +168,11 @@ pub struct Settings {
     pub clipboard_history: bool,
     /// Of new entries in Finance: "auto" (by language) or a code such as "EUR".
     pub currency: String,
+    /// Look for a new version once a day. Nothing is downloaded without a click.
+    pub update_check: bool,
+    /// What this version doesn't know: another copy, or a newer version before this one, wrote it.
+    #[serde(flatten)]
+    pub others: BTreeMap<String, serde_json::Value>,
 }
 
 /// Seconds.
@@ -288,6 +293,8 @@ impl Default for Settings {
             ask_models: BTreeMap::new(),
             clipboard_history: false,
             currency: "auto".into(),
+            update_check: true,
+            others: BTreeMap::new(),
         }
     }
 }
@@ -401,6 +408,14 @@ mod tests {
         let s = Settings::parse(r#"{"dock_pins": ["module:start", "file:a.exe", "module:clock", "module:start", "a group"], "shortcuts": {"start": "Ctrl+Alt+S", "ask": "F9"}, "start_side": "left"}"#).unwrap();
         assert_eq!(s.dock_pins, ["file:a.exe", "module:clock", "a group"]);
         assert!(!s.shortcuts.contains_key("start") && s.shortcuts["ask"] == "F9");
+    }
+
+    /// Two versions share the file: the older one keeps what only the newer one knows.
+    #[test]
+    fn keeps_what_it_does_not_know() {
+        let s = Settings::parse(r#"{"dock": true, "from_the_future": {"a": [1, 2.5]}}"#).unwrap();
+        let saved: serde_json::Value = serde_json::to_value(Settings { dock: false, ..s }).unwrap();
+        assert_eq!((&saved["dock"], &saved["from_the_future"]), (&false.into(), &serde_json::json!({"a": [1, 2.5]})));
     }
 
     #[test]

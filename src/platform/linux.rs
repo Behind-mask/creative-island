@@ -423,7 +423,7 @@ impl Presenter {
 
     /// Show a premultiplied RGBA picture the size of the window; only `damage` (pixels: x, y,
     /// width, height) changed since the last time.
-    pub fn present(&mut self, pm: &Pixmap, damage: (u32, u32, u32, u32), _at: Option<(i32, i32)>) {
+    pub fn present(&mut self, pm: &Pixmap, damage: &[(u32, u32, u32, u32)], _at: Option<(i32, i32)>) {
         let (w, h) = (pm.width(), pm.height());
         if self.size != (w, h) {
             let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) else { return };
@@ -433,26 +433,25 @@ impl Presenter {
             self.size = (w, h);
         }
         let Ok(mut buf) = self.surface.buffer_mut() else { return };
-        // a fresh buffer needs everything; one we filled before only the changed part
-        let (dx, dy, dw, dh) = if buf.age() == 0 { (0, 0, w, h) } else { damage };
-        let (x1, y1) = ((dx + dw).min(w), (dy + dh).min(h));
-        if dx >= x1 || dy >= y1 {
-            return;
-        }
+        // a fresh buffer needs everything; one we filled before only the changed parts
+        let all = [(0, 0, w, h)];
+        let damage = if buf.age() == 0 { &all } else { damage };
         let src = pm.data();
-        // 32-bit X visuals take premultiplied ARGB: the alpha byte is used as it is.
-        for row in dy..y1 {
-            let (a, b) = ((row * w + dx) as usize, (row * w + x1) as usize);
-            for (dst, p) in buf[a..b].iter_mut().zip(src[a * 4..b * 4].chunks_exact(4)) {
-                *dst = (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+        let mut rects = Vec::with_capacity(damage.len());
+        for &(dx, dy, dw, dh) in damage {
+            let (x1, y1) = ((dx + dw).min(w), (dy + dh).min(h));
+            let (Some(width), Some(height)) = (x1.checked_sub(dx).and_then(NonZeroU32::new), y1.checked_sub(dy).and_then(NonZeroU32::new)) else { continue };
+            // 32-bit X visuals take premultiplied ARGB: the alpha byte is used as it is.
+            for row in dy..y1 {
+                let (a, b) = ((row * w + dx) as usize, (row * w + x1) as usize);
+                for (dst, p) in buf[a..b].iter_mut().zip(src[a * 4..b * 4].chunks_exact(4)) {
+                    *dst = (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+                }
             }
+            rects.push(softbuffer::Rect { x: dx, y: dy, width, height });
         }
-        let rect = softbuffer::Rect {
-            x: dx,
-            y: dy,
-            width: NonZeroU32::new(x1 - dx).unwrap_or(NonZeroU32::MIN),
-            height: NonZeroU32::new(y1 - dy).unwrap_or(NonZeroU32::MIN),
-        };
-        let _ = buf.present_with_damage(&[rect]);
+        if !rects.is_empty() {
+            let _ = buf.present_with_damage(&rects);
+        }
     }
 }

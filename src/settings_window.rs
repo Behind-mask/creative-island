@@ -106,6 +106,7 @@ pub struct Shown<'a> {
     pub file: String,
     /// Whether there is a key for Ask's service; None: nobody knows yet.
     pub key: Option<crate::ask::Kept>,
+    pub update: crate::update::State,
 }
 
 /// What it asks of the app.
@@ -129,6 +130,9 @@ pub enum Ask {
     TrySound,
     OpenFile,
     OpenUrl(String),
+    LookForUpdate,
+    /// Install the one that was found.
+    Update,
     /// The clipboard has the key for Ask's service.
     PasteKey,
     RemoveKey,
@@ -1045,6 +1049,35 @@ fn about(rows: &mut Rows, shown: &Shown) {
         let (right, cy) = rows.row(t(title), Some(hint), None, w);
         rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(ask));
     }
+    updates(rows, shown);
+}
+
+fn updates(rows: &mut Rows, shown: &Shown) {
+    use crate::update::State;
+    let named = |key, v: &str| tf(key, &[("version", v)]);
+    let look = (t("update.check"), Ask::LookForUpdate);
+    let (hint, buttons) = match &shown.update {
+        State::Unknown => (None, vec![look]),
+        State::Looking => (Some(t("update.looking").to_string()), vec![]),
+        State::Newest => (Some(t("update.newest").to_string()), vec![look]),
+        State::Found(r) => {
+            let page = (t("update.news"), Ask::OpenUrl(r.page.clone()));
+            let install = r.file.is_some().then(|| (t("update.install"), Ask::Update));
+            (Some(named("update.found", &r.version)), [Some(page), install].into_iter().flatten().collect())
+        }
+        State::Loading(v) => (Some(named("update.loading", v)), vec![]),
+        State::Failed(e) => (Some(e.clone()), vec![look]),
+    };
+    let rgb = matches!(shown.update, State::Failed(_)).then_some(rows.ui.theme.accents.calendar);
+    let widths: Vec<f32> = buttons.iter().map(|(l, _)| rows.ui.p.text_width(l, 9.5, true) + 28.0).collect();
+    let (right, cy) = rows.row(t("update"), hint.as_deref(), rgb, widths.iter().map(|w| w + 8.0).sum());
+    let mut x = right;
+    for ((label, ask), w) in buttons.into_iter().zip(widths).rev() {
+        rows.ui.button(Rect::new(x - w, cy - 14.0, w, 28.0), label, Act::Ask(ask));
+        x -= w + 8.0;
+    }
+    rows.switch("option.update_check", None, shown.settings.update_check, Act::Flip(|s| &mut s.update_check));
+    rows.note(t("update.hint"));
 }
 
 /// A key press the way the settings file has it, such as "Ctrl+Alt+N". None: only Ctrl and
@@ -1174,6 +1207,7 @@ mod tests {
             key_faults: &[],
             file: "/home/someone/.config/creative-island/settings.json".into(),
             key: Some(Ok(true)),
+            update: Default::default(),
         }
     }
 
@@ -1297,6 +1331,37 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn updates_fit_in_every_language() {
+        use crate::update::{File, Release, State};
+        let found = |file| State::Found(Release { version: "10.20.30".into(), page: "https://github.com/x".into(), file });
+        let file = File { url: String::new(), size: 1, sum: String::new() };
+        let all = [
+            (State::Unknown, vec![Ask::LookForUpdate]), (State::Looking, vec![]), (State::Newest, vec![Ask::LookForUpdate]),
+            (found(Some(file)), vec![Ask::OpenUrl("https://github.com/x".into()), Ask::Update]),
+            (found(None), vec![Ask::OpenUrl("https://github.com/x".into())]),
+            (State::Loading("10.20.30".into()), vec![]), (State::Failed("no".into()), vec![Ask::LookForUpdate]),
+        ];
+        let mut t = T::new();
+        t.w.act(Act::Go(Section::About), &shown(&t.s));
+        for l in Lang::ALL {
+            i18n::choose(l.code());
+            for (update, wanted) in &all {
+                t.e.cut.clear();
+                let size = (MIN_SIZE.0 as f32, 1100.0);
+                let mut pm = Pixmap::new(size.0 as u32, size.1 as u32).unwrap();
+                t.w.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut t.e), size, &Shown { update: update.clone(), ..shown(&t.s) }, Instant::now());
+                assert!(t.e.cut.is_empty(), "{} {update:?}: {:?}", l.code(), t.e.cut);
+                let mut asks: Vec<Ask> = t.w.hits.iter().filter_map(|h| match h.action(h.rect.x, h.rect.y) {
+                    Act::Ask(a @ (Ask::LookForUpdate | Ask::Update | Ask::OpenUrl(_))) => Some(a),
+                    _ => None,
+                }).filter(|a| *a != Ask::OpenUrl(WEBSITE.into())).collect();
+                asks.sort_by_key(|a| *a == Ask::Update);
+                assert_eq!(&asks, wanted, "{}", l.code());
+            }
+        }
     }
 
     #[test]

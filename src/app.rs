@@ -9,6 +9,7 @@ mod teleprompter;
 mod search;
 mod tools;
 mod topbar;
+mod update;
 mod widgets;
 mod writing;
 
@@ -93,6 +94,9 @@ pub struct App {
     /// Where the pointer was the last time, and since when it has been there.
     pointer_rests: Option<((f64, f64), Instant)>,
     next_slow: Instant,
+    /// When there is something to do next, and whether anything was told to us since we looked.
+    wake: Instant,
+    told: bool,
     slow_count: u32,
     meter: crate::audio_meter::Meter,
     warnings: crate::accessories::Warnings,
@@ -122,6 +126,7 @@ pub struct App {
     lyrics_tx: Option<Sender<crate::lyrics::Ask>>,
     /// Whether there is a key for this service; None while that is being looked up.
     ask_key: Option<(&'static str, Option<crate::ask::Kept>)>,
+    updates: crate::update::Updates,
     stats: Option<Stats>, // CREATIVE_ISLAND_DEBUG=1: how often it wakes and draws
 }
 
@@ -202,7 +207,7 @@ fn make_sure_of_keyboard(s: &Surface, since: Instant, now: Instant) -> Option<In
 }
 
 impl App {
-    pub fn new(tx: Tx, first: Option<Command>) -> App {
+    pub fn new(tx: Tx, first: Option<Command>, updated: bool) -> App {
         let (settings, err) = Settings::load();
         if let Some(e) = err {
             eprintln!("creative-island: {e} (using the defaults)");
@@ -248,6 +253,8 @@ impl App {
             next_poll: now,
             pointer_rests: None,
             next_slow: now,
+            wake: now,
+            told: true,
             slow_count: 0,
             meter: crate::audio_meter::Meter::new(),
             warnings: Default::default(),
@@ -276,6 +283,7 @@ impl App {
             clip_watch: None,
             lyrics_tx: None,
             ask_key: None,
+            updates: crate::update::Updates::new(updated),
             stats: std::env::var_os("CREATIVE_ISLAND_DEBUG").map(|_| Stats::default()),
         }
     }
@@ -730,6 +738,9 @@ impl App {
             }
             After::Search(text) => sys::open_url(&capture::search_page(&text)),
             After::Translate(text) => sys::open_url(&capture::translate_page(&text)),
+            After::Page(url) => sys::open_url(&url),
+            After::Update => self.install_update(),
+            After::UseCopy(path) => self.use_copy(&path),
         }
     }
 
@@ -809,7 +820,7 @@ impl App {
     }
 
     fn paint_settings(&mut self) {
-        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows());
+        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows(), &self.updates.state);
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         s.paint(true, &mut self.text, |p, _, size| {
@@ -827,7 +838,7 @@ impl App {
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         let scale = s.scale;
-        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows());
+        let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows(), &self.updates.state);
         let points = |p: PhysicalPosition<f64>| ((p.x / scale) as f32, (p.y / scale) as f32);
         let mut ask = None;
         match ev {
@@ -916,6 +927,8 @@ impl App {
                 sys::open_text_file(&settings::path());
             }
             Some(Ask::OpenUrl(url)) => sys::open_url(&url),
+            Some(Ask::LookForUpdate) => self.look_for_updates(),
+            Some(Ask::Update) => self.install_update(),
             Some(Ask::PasteKey) => match self.clipboard.get().as_deref().and_then(crate::ask::looks_like_key) {
                 Some(key) => self.keep_key(Some(key)),
                 None => self.announce(t("ask.key_not"), "", "clipboard", ""),
@@ -995,6 +1008,7 @@ impl App {
                 self.refresh_settings_window();
             }
             Command::Quit => self.quit = true,
+            Command::LookForCopies => self.look_for_copies(),
         }
     }
 
@@ -1051,6 +1065,7 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        self.run_updates();
         if self.slow_count == WARMS {
             self.prepare_search();
         }
@@ -1350,6 +1365,7 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn window_event(&mut self, _el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+        self.told = true;
         // (also of a window that is gone already: it was closed with Alt+F4, and Alt is let go later)
         match &ev {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -1382,7 +1398,9 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, ev: AppEvent) {
+        self.told = true;
         match ev {
+            AppEvent::Update(n) => self.update_news(n),
             AppEvent::Lyrics(a) => {
                 self.island.cx.lyrics.answer(a);
                 self.island.touch();
@@ -1584,7 +1602,7 @@ impl ApplicationHandler<AppEvent> for App {
                 None => {}
             },
             AppEvent::Caught(keys) => {
-                let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows());
+                let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows(), &self.updates.state);
                 if let Some(Ask::Save(new)) = self.settings_window.as_mut().and_then(|(_, w)| w.caught(&keys, &shown)) {
                     self.change_settings(*new);
                 }
@@ -1617,6 +1635,11 @@ impl ApplicationHandler<AppEvent> for App {
             self.refresh_settings_window();
         }
         let now = Instant::now();
+        // Woken for nothing: the X server's answer to a picture, most often. (On Windows messages
+        // that winit does not tell of may have changed something.)
+        if cfg!(unix) && !std::mem::take(&mut self.told) && now < self.wake {
+            return;
+        }
         if let Some(st) = &mut self.stats {
             st.wakes += 1;
             let since = *st.since.get_or_insert(now);
@@ -1770,14 +1793,15 @@ impl ApplicationHandler<AppEvent> for App {
         // in step with the screen while something moves: the next picture is begun right after it
         // has shown the last one
         let earliest = if self.moves && platform::next_frame() { now } else { now + Duration::from_millis(4) };
-        el.set_control_flow(ControlFlow::WaitUntil(wake.max(earliest)));
+        self.wake = wake.max(earliest);
+        el.set_control_flow(ControlFlow::WaitUntil(self.wake));
     }
 }
 
 /// What the Settings window shows (of the parts, so that the rest stays free to change).
 fn shown<'a>(
     settings: &'a Settings, island: &Island, key_faults: &'a [Fault], autostart: bool, calendars: &CalendarStatus, dark: Option<bool>,
-    key: &Option<(&'static str, Option<crate::ask::Kept>)>, widgets: Vec<crate::widgets::Row>,
+    key: &Option<(&'static str, Option<crate::ask::Kept>)>, widgets: Vec<crate::widgets::Row>, update: &crate::update::State,
 ) -> Shown<'a> {
     Shown {
         settings,
@@ -1790,6 +1814,7 @@ fn shown<'a>(
         calendars: calendars.text(),
         key_faults,
         file: settings::path().display().to_string(),
+        update: update.clone(),
         key: key.as_ref().filter(|(p, _)| *p == crate::ask::provider(&settings.ask_provider).key()).and_then(|(_, k)| k.clone()),
     }
 }

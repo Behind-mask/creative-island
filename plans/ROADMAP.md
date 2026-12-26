@@ -45,69 +45,70 @@ features need window-manager access:
 
 ## 2. Feature checklist
 
-"P" marks a feature the site sells as Pro.
+"P" marks a feature the site sells as Pro. ✓: it is built (gone through for 08-03, 26 Dec 2026); that does not say that it
+was tried on Windows. *Limits*: it differs, or something is missing; the README tells what, under Limits.
 
 ### Notch shell
-| Feature as described | Plan |
-|---|---|
-| Quiet clock in the pill; eyes that blink; when idle the clock fades and the eyes take over | 01-05 |
-| Opens on hover or click (setting); closes on leaving or clicking elsewhere; clicks nearby go through | 01-03, 01-05 |
-| Pin (tray, Settings, Ctrl+Alt+N) | 01-04 |
-| Pages with dots, previous/next; reorder, hide, open on last page used | 01-03 |
-| Idle slim pill that peeks every few minutes; over full screen, glances at time, battery, focus, tasks, water | 01-05 |
-| Light notch, gentle gradients, own keyboard shortcuts | 01-05, 01-04 |
-| Settings window; 7 languages (EN, ID, MS, AR, RU, ES, PT) with flags; follows system language; Arabic right to left, layout not mirrored | 01-06 |
-| Tray: Open, Previous/Play/Next, Settings, Finance, Pomodoro, Pin, Dock, Exit | 04-06 |
-| Two installed copies: tell the user, offer newest settings | 08-01 |
-| Update check at most daily, can be turned off, never downloads | 08-01 |
+| Feature as described | Plan | Done |
+|---|---|---|
+| Quiet clock in the pill; eyes that blink; when idle the clock fades and the eyes take over | 01-05 | ✓ |
+| Opens on hover or click (setting); closes on leaving or clicking elsewhere; clicks nearby go through | 01-03, 01-05 | ✓ |
+| Pin (tray, Settings, Ctrl+Alt+N) | 01-04 | ✓ |
+| Pages with dots, previous/next; reorder, hide, open on last page used | 01-03 | ✓ |
+| Idle slim pill that peeks every few minutes; over full screen, glances at time, battery, focus, tasks, water | 01-05 | ✓ |
+| Light notch, gentle gradients, own keyboard shortcuts | 01-05, 01-04 | ✓ |
+| Settings window; 7 languages (EN, ID, MS, AR, RU, ES, PT) with flags; follows system language; Arabic right to left, layout not mirrored | 01-06 | ✓ |
+| Tray: Open, Previous/Play/Next, Settings, Finance, Pomodoro, Pin, Dock, Exit | 04-06 | ✓ |
+| Two installed copies: tell the user, offer newest settings | 08-01 | ✓, *Limits* |
+| Update check at most daily, can be turned off, never downloads by itself | 08-01 | ✓ |
 
 ### Pages
-| Feature | Plan |
-|---|---|
-| Home "Daily": music, 5-day strip with next event, weather, water with +200 ml; "Work" layout: clipboard and system stats; P wide layout | 02-08 |
-| Music: cover, seekable wavy progress, controls, volume; vinyl look | 02-01 |
-| Retro cassette: turning reels, colour from the cover, key-style buttons | 03-02 |
-| Synced lyrics (LRCLIB, then NetEase; backup can be turned off) | 03-01 |
-| Focus: Timer, Pomodoro, Stopwatch; 5–60 min blocks; short 5, long 15, 4 per long break; done today | 02-02 |
-| Water: ring with waves, % of goal, amount left, 7-day bars, +200 ml, active-hours reminders | 02-03 |
-| Tasks: ring n/m, start and due time, reminders, Focus button on a task | 02-04 |
-| Calendar: month, day agenda, + Task, `.ics` import, iCalendar links | 02-05 |
-| Reminder: note and picture, countdown, repeats every N minutes | 02-03 |
-| Weather: current, feels like, low/high arc, 4-day ranges; any city, star up to five; own city stays on widgets | 02-06 |
-| Prayer: next prayer ring, countdown, five times, location, reminders, sounds, manual mode, village lookup, detect location | 02-07 |
-| Finance: month balance, income, expense, savings, % used, transaction count, + Log, voice | 03-07 |
-| Quick log: one line or voice; Expense/Income, presets, category, account, date; Enter saves, Esc cancels, Tab moves | 03-07 |
-| Ask: Gemini, OpenAI, Claude, OpenRouter with own key; follow-ups (6 earlier pairs); translate, summarize, tidy; add suggested event/task | 03-03 |
-| Sums ending in `=` offline; commands ("open Spotify", "volume 40", "timer 10 minutes") without a key | 03-04 |
-| Shelf: drop files in, drag out, remove, count and size | 03-05 |
-| Clipboard: text, links, colours, code; filters; memory only; clear or turn off | 03-05 |
-| Phone transfer: QR, countdown, Detected/Receiving/Saved, copy link, Receive and Send, Done | 03-06 |
-| Control: brightness and volume sliders, Airplane, Wi-Fi, Bluetooth, Quiet, music, lock, capture, power | 04-01, 04-02 |
-| Sound panel: choose the output; volume of each app | 04-02 |
-| Notifications: one line, two for long text, buttons beside it, quiet mode, hide content | 04-03 |
-| P Screen capture; banner opens file or folder; Search or Translate recognised text in the browser | 04-04 |
-| Camera mirror: preview only, never saved | 04-05 |
+| Feature | Plan | Done |
+|---|---|---|
+| Home "Daily": music, 5-day strip with next event, weather, water with +200 ml; "Work" layout: clipboard and system stats; P wide layout | 02-08 | ✓ |
+| Music: cover, seekable wavy progress, controls, volume; vinyl look | 02-01 | ✓ |
+| Retro cassette: turning reels, colour from the cover, key-style buttons | 03-02 | ✓ |
+| Synced lyrics (LRCLIB, then NetEase; backup can be turned off) | 03-01 | ✓ |
+| Focus: Timer, Pomodoro, Stopwatch; 5–60 min blocks; short 5, long 15, 4 per long break; done today | 02-02 | ✓ |
+| Water: ring with waves, % of goal, amount left, 7-day bars, +200 ml, active-hours reminders | 02-03 | ✓ |
+| Tasks: ring n/m, start and due time, reminders, Focus button on a task | 02-04 | ✓ |
+| Calendar: month, day agenda, + Task, `.ics` import, iCalendar links | 02-05 | ✓ |
+| Reminder: note and picture, countdown, repeats every N minutes | 02-03 | ✓ |
+| Weather: current, feels like, low/high arc, 4-day ranges; any city, star up to five; own city stays on widgets | 02-06 | ✓ |
+| Prayer: next prayer ring, countdown, five times, location, reminders, sounds, manual mode, village lookup, detect location | 02-07 | ✓ |
+| Finance: month balance, income, expense, savings, % used, transaction count, + Log, voice | 03-07 | ✓, *Limits* |
+| Quick log: one line or voice; Expense/Income, presets, category, account, date; Enter saves, Esc cancels, Tab moves | 03-07 | ✓, *Limits* |
+| Ask: Gemini, OpenAI, Claude, OpenRouter with own key; follow-ups (6 earlier pairs); translate, summarize, tidy; add suggested event/task | 03-03 | ✓ |
+| Sums ending in `=` offline; commands ("open Spotify", "volume 40", "timer 10 minutes") without a key | 03-04 | ✓ |
+| Shelf: drop files in, drag out, remove, count and size | 03-05 | ✓ |
+| Clipboard: text, links, colours, code; filters; memory only; clear or turn off | 03-05 | ✓ |
+| Phone transfer: QR, countdown, Detected/Receiving/Saved, copy link, Receive and Send, Done | 03-06 | ✓ |
+| Control: brightness and volume sliders, Airplane, Wi-Fi, Bluetooth, Quiet, music, lock, capture, power | 04-01, 04-02 | ✓ |
+| Sound panel: choose the output; volume of each app | 04-02 | ✓ |
+| Notifications: one line, two for long text, buttons beside it, quiet mode, hide content | 04-03 | ✓, *Limits* |
+| P Screen capture; banner opens file or folder; Search or Translate recognised text in the browser | 04-04 | ✓, *Limits* |
+| Camera mirror: preview only, never saved | 04-05 | ✓ |
 
 ### Dock and desktop (all P on the site)
-| Feature | Plan |
-|---|---|
-| Dock: magnification, running dots, pins, size, position, auto-hide, every monitor | 05-02, 05-03 |
-| Window previews; several windows of one app in one popup | 05-04 |
-| Maximised windows end above the Dock; steps aside for tall dialogs; tidy on two screens | 05-05 |
-| Hide the system taskbar, restored when the Dock goes off or the app quits | 05-05 |
-| Glass Dock with blur and edge settings | 05-06 |
-| Icon theme, or an icon pack from a folder | 05-06 |
-| + panel: Apps, Modules, Widgets | 06-01 |
-| Modules: clock with seconds, music, weather, battery, CPU/RAM, prayer, agenda, tasks, microphone, Pomodoro, water, sun clock | 06-01 |
-| Modules: colour picker with loupe, currency, voice memo, repeat timer, notes, wallpapers | 06-02 |
-| Task Manager from the Dock menu, System module and top-bar logo | 06-03 |
-| Quick Panel / Control Center: themes, "Edit controls…", hotspot | 06-04 |
-| Top bar: active app, battery, Wi-Fi, clock | 06-03 |
-| Start menu: search, apps, recent files, power, Groups tab; opens left, centre or right | 06-05 |
-| Widgets: clock, weather, water, prayer, music, tasks, battery, notes (incl. Tall and Large), date, photos, System, World clock, Shortcuts, agenda, month | 07-01, 07-02 |
-| Standby: full screen clock, weather, prayer, music; Kinetic, Poster and Stacked lyrics | 07-03 |
-| Stage Manager: live stacks at the side, click to swap | 07-04 |
-| Teleprompter (named on the site, not described): scrolling script, speed, size, pause | 07-03 |
+| Feature | Plan | Done |
+|---|---|---|
+| Dock: magnification, running dots, pins, size, position, auto-hide, every monitor | 05-02, 05-03 | ✓ |
+| Window previews; several windows of one app in one popup | 05-04 | ✓ |
+| Maximised windows end above the Dock; steps aside for tall dialogs; tidy on two screens | 05-05 | ✓ |
+| Hide the system taskbar, restored when the Dock goes off or the app quits | 05-05 | ✓ |
+| Glass Dock with blur and edge settings | 05-06 | ✓, *Limits* |
+| Icon theme, or an icon pack from a folder | 05-06 | ✓, *Limits* |
+| + panel: Apps, Modules, Widgets | 06-01 | ✓ |
+| Modules: clock with seconds, music, weather, battery, CPU/RAM, prayer, agenda, tasks, microphone, Pomodoro, water, sun clock | 06-01 | ✓ |
+| Modules: colour picker with loupe, currency, voice memo, repeat timer, notes, wallpapers | 06-02 | ✓ |
+| Task Manager from the Dock menu, System module and top-bar logo | 06-03 | ✓ |
+| Quick Panel / Control Center: themes, "Edit controls…", hotspot | 06-04 | ✓, *Limits* |
+| Top bar: active app, battery, Wi-Fi, clock | 06-03 | ✓ |
+| Start menu: search, apps, recent files, power, Groups tab; opens left, centre or right | 06-05 | ✓, *Limits* |
+| Widgets: clock, weather, water, prayer, music, tasks, battery, notes (incl. Tall and Large), date, photos, System, World clock, Shortcuts, agenda, month | 07-01, 07-02 | ✓ |
+| Standby: full screen clock, weather, prayer, music; Kinetic, Poster and Stacked lyrics | 07-03 | ✓ |
+| Stage Manager: live stacks at the side, click to swap | 07-04 | ✓ |
+| Teleprompter (named on the site, not described): scrolling script, speed, size, pause | 07-03 | ✓ |
 
 ## 3. Look and behaviour to match
 
@@ -266,6 +267,24 @@ A killed app left no window behind: the second process brought back all four. 07
 | 08-01 Copies, updates | 1 | `ipc.rs`, `update.rs` | Second install detection; daily GitHub release check, can be turned off | Fake older/newer versions |
 | 08-02 Performance | 1 | `.github/workflows/build.yml` | Measure section 3 budgets in all three states | Numbers recorded in the README |
 | 08-03 Docs | 2 | `README.md`, `PRIVACY.md`, `docs/` | Feature list, what goes online and where, limits per system | Every row of section 2 ticked or listed under Limits |
+
+08-01 built, with one-click updates (checksum, trial start, way back); not tried on Windows yet. All copies share one
+settings file, so there are no "newest settings" to choose: an older copy keeps the options it does not know instead.
+
+08-02, 26 Dec 2026: `packaging/measure.py` measures the states, also in every Linux build (it fails only far above the goals).
+Numbers in the README. Before → after, on the i5-6200U: closed pill with music 6 → 2.3–3.9 % CPU, record 14–16 → 4.5–6.9 %, cassette
+10–11 → 2.7–4.4 %. How: what stands still on the Music page is painted once and kept; of the record only label and shine turn; 15
+frames a second instead of 20 there, and 30 instead of 60 for the bars on Linux; empty wake-ups end at once. **Goals missed:** the
+record (3 %), and the memory at rest: 24–25 MB instead of 20. That is mostly the program's own code (14 MB); making the libraries
+small (`opt-level = "s"`, one codegen unit) took 2.5 MB off the code and nothing off the memory in use. Not measured on Windows.
+
+08-03, 26 Dec 2026: section 2 gone through, README with limits per system. `PRIVACY.md` comes from the branch
+`feature/legal-accessibility`.
+
+**Signing** (looked up 26 Dec 2026): SignPath Foundation signs open source for free, in its own name; it wants a public
+repository, an OSI licence and automated builds, all of which we have. Azure Artifact Signing costs $9.99 a month and takes
+individuals from the USA and Canada only. Microsoft says that Azure's gives no SmartScreen trust at once, either: it grows with
+downloads. Until then, a wrong alarm by Defender can be reported on Microsoft's "Submit a file" page. To decide: apply to SignPath.
 
 ## 6. Risks to test first
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tiny_skia::Pixmap;
 
 use super::Action;
-use crate::draw::{mmss, Align, Icon, Rgb};
+use crate::draw::{mmss, Align, Icon, Painter, Rgb, TextEngine};
 use crate::i18n::t;
 use crate::model::{MediaCmd, MediaInfo};
 use crate::ui::theme::rgb;
@@ -26,6 +26,8 @@ const APART: f32 = 40.0;
 pub struct Cassette {
     /// How far each reel has turned, in degrees.
     turned: [f32; 2],
+    /// The teeth of a hub, as a picture.
+    teeth: Option<Pixmap>,
     /// The colour of this cover.
     colour: Option<(Option<Arc<Pixmap>>, Rgb)>,
 }
@@ -69,15 +71,44 @@ fn reels(part: f32) -> (f32, f32) {
     (r(1.0 - part), r(part))
 }
 
+/// The tape goes on in steps: the outer edge of a reel moves by a third of a point at most.
+/// The step it is at, and how much of the song is over there.
+pub fn wound(part: f32) -> (u32, f32) {
+    const STEPS: f32 = 120.0;
+    let step = (part.clamp(0.0, 1.0) * STEPS).floor();
+    (step as u32, step / STEPS)
+}
+
 /// The label on a cassette at `r`.
 fn label(r: Rect) -> Rect {
     Rect::new(r.x + 16.0, r.y + 12.0, r.w - 32.0, 90.0)
 }
 
-/// The window with the reels: all that moves in every frame.
-pub fn window(r: Rect) -> Rect {
+/// The window with the reels.
+fn window(r: Rect) -> Rect {
     let l = label(r);
     Rect::new(l.x + 18.0, l.y + 36.0, l.w - 36.0, 46.0)
+}
+
+/// Around both hubs: all that moves in every frame.
+pub fn hubs(r: Rect) -> Rect {
+    let w = window(r);
+    let half = TEETH / 2.0;
+    Rect::new(w.x + w.w / 2.0 - APART - half, w.y + w.h / 2.0 - half, 2.0 * (APART + half), TEETH)
+}
+
+/// So wide is the picture of the teeth, with an empty rim.
+const TEETH: f32 = 2.0 * HUB + 5.0;
+
+fn teeth(px: u32, text: &mut TextEngine) -> Option<Pixmap> {
+    let mut all = Pixmap::new(px, px)?;
+    let mut p = Painter::new(all.as_mut(), px as f32 / TEETH, text);
+    let c = TEETH / 2.0;
+    for k in 0..6 {
+        let (s, co) = (60.0 * k as f32).to_radians().sin_cos();
+        p.polyline(&[(c + co * (HUB - 4.0), c + s * (HUB - 4.0)), (c + co * HUB, c + s * HUB)], 2.4, rgb(0xF6F1E4), 1.0);
+    }
+    Some(all)
 }
 
 /// How many blocks are full, in eighths: smaller steps are not to be seen.
@@ -100,8 +131,8 @@ impl Cassette {
         c
     }
 
-    /// `part`: how much of the song is over; `seconds` since the last frame while it plays.
-    pub fn draw(&mut self, ui: &mut Ui<Action>, m: &MediaInfo, part: f32, seconds: f32, r: Rect) {
+    /// All but what `turn` draws. `part`: how much of the song is over.
+    pub fn draw(&mut self, ui: &mut Ui<Action>, m: &MediaInfo, part: f32, r: Rect) {
         let (c, a) = (self.colour(Some(m)), ui.a);
         let dark = rgb(0x17181D);
         let shade = |f: f32| (c.0 * f, c.1 * f, c.2 * f);
@@ -117,33 +148,46 @@ impl Cassette {
         ui.p.round_rect(l.x, l.y + 24.0, l.w, 3.0, 0.0, shade(0.9), a);
         ui.p.round_rect(l.x, l.y + 29.0, l.w, 1.5, 0.0, shade(0.9), a);
         ui.label(&m.title, l.x + 10.0, l.y + 12.0, 8.5, true, dark, Some(l.w - 20.0), Align::Left);
-        // the window with the reels
-        let w = window(r);
-        ui.p.round_rect(w.x, w.y, w.w, w.h, w.h / 2.0, dark, a);
-        let (mid, cy) = (w.x + w.w / 2.0, w.y + w.h / 2.0);
-        let (left, right) = reels(part);
-        ui.p.push_clip(w.x + 2.0, w.y + 2.0, w.w - 4.0, w.h - 4.0, w.h / 2.0 - 2.0);
-        for (i, (x, radius)) in [(mid - APART, left), (mid + APART, right)].into_iter().enumerate() {
-            // the tape runs at one speed: a full reel turns more slowly
-            self.turned[i] = (self.turned[i] - seconds * 360.0 / TURN * HUB / radius * 1.8) % 360.0;
-            ui.p.circle(x, cy, radius, rgb(0x4A3A31), a);
-            ui.p.arc(x, cy, radius - 3.0, 0.0, 360.0, 0.7, rgb(0x6B5648), a);
-        }
-        ui.p.pop_clip();
-        for (i, x) in [mid - APART, mid + APART].into_iter().enumerate() {
-            ui.p.circle(x, cy, HUB + 2.5, rgb(0xF6F1E4), a);
-            ui.p.circle(x, cy, HUB - 1.5, dark, a);
-            for k in 0..6 {
-                let (s, co) = (self.turned[i] + 60.0 * k as f32).to_radians().sin_cos();
-                ui.p.polyline(&[(x + co * (HUB - 4.0), cy + s * (HUB - 4.0)), (x + co * HUB, cy + s * HUB)], 2.4, rgb(0xF6F1E4), a);
-            }
-        }
         // the thicker edge at the bottom
         let b = r.y + r.h - 1.5;
         let (x0, x1) = (r.x + 38.0, r.x + r.w - 38.0);
         ui.p.polyline(&[(x0, b), (x0 + 8.0, b - 26.0), (x1 - 8.0, b - 26.0), (x1, b)], 1.4, shade(0.45), a);
         for x in [x0 + 26.0, x1 - 26.0] {
             ui.p.circle(x, b - 12.0, 4.0, shade(0.35), a);
+        }
+        // the window with the reels
+        let w = window(r);
+        ui.p.round_rect(w.x, w.y, w.w, w.h, w.h / 2.0, dark, a);
+        let (mid, cy) = (w.x + w.w / 2.0, w.y + w.h / 2.0);
+        let (left, right) = reels(wound(part).1);
+        ui.p.push_clip(w.x + 2.0, w.y + 2.0, w.w - 4.0, w.h - 4.0, w.h / 2.0 - 2.0);
+        for (x, radius) in [(mid - APART, left), (mid + APART, right)] {
+            ui.p.circle(x, cy, radius, rgb(0x4A3A31), a);
+            ui.p.arc(x, cy, radius - 3.0, 0.0, 360.0, 0.7, rgb(0x6B5648), a);
+        }
+        ui.p.pop_clip();
+        for x in [mid - APART, mid + APART] {
+            ui.p.circle(x, cy, HUB + 2.5, rgb(0xF6F1E4), a);
+            ui.p.circle(x, cy, HUB - 1.5, dark, a);
+        }
+    }
+
+    /// The teeth in the hubs. `seconds` since the last frame while it plays.
+    pub fn turn(&mut self, ui: &mut Ui<Action>, part: f32, seconds: f32, r: Rect) {
+        let w = window(r);
+        let (mid, cy) = (w.x + w.w / 2.0, w.y + w.h / 2.0);
+        let (left, right) = reels(part);
+        // (as one picture: a dozen short lines take ten times as long)
+        let px = (TEETH * ui.p.scale).round().max(1.0) as u32;
+        if self.teeth.as_ref().is_none_or(|t| t.width() != px) {
+            self.teeth = teeth(px, ui.p.text);
+        }
+        for (i, (x, radius)) in [(mid - APART, left), (mid + APART, right)].into_iter().enumerate() {
+            // the tape runs at one speed: a full reel turns more slowly
+            self.turned[i] = (self.turned[i] - seconds * 360.0 / TURN * HUB / radius * 1.8) % 360.0;
+            if let Some(t) = &self.teeth {
+                ui.p.turned(t, x, cy, TEETH, self.turned[i], ui.a);
+            }
         }
     }
 

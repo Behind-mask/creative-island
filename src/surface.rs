@@ -227,7 +227,7 @@ impl Surface {
 
     /// Paint and show it. `full`: send the whole window (it was just shown or exposed).
     /// `draw` gets that, and the size in points; it returns the part it changed (points: x, y,
-    /// width, height).
+    /// width, height), or tells several in `Painter::changed`.
     pub fn paint(
         &mut self, mut full: bool, text: &mut TextEngine,
         draw: impl FnOnce(&mut Painter, bool, (f32, f32)) -> (f32, f32, f32, f32),
@@ -249,14 +249,18 @@ impl Surface {
         let scale = self.scale as f32;
         let mut p = Painter::new(pm.as_mut(), scale, text);
         let (x, y, w, h) = draw(&mut p, full, (size.width as f32 / scale, size.height as f32 / scale));
+        let several = std::mem::take(&mut p.changed);
         let px = |v: f32| (v * scale).max(0.0);
+        let pixels = |(x, y, w, h)| (px(x).floor() as u32, px(y).floor() as u32, px(w).ceil() as u32 + 2, px(h).ceil() as u32 + 2);
         let damage = if full {
-            (0, 0, size.width, size.height)
+            vec![(0, 0, size.width, size.height)]
+        } else if several.is_empty() {
+            vec![pixels((x, y, w, h))]
         } else {
-            (px(x).floor() as u32, px(y).floor() as u32, px(w).ceil() as u32 + 2, px(h).ceil() as u32 + 2)
+            several.into_iter().map(pixels).collect()
         };
         let drawing = ms(t);
-        presenter.present(pm, damage, at.map(|a| (a.x, a.y)));
+        presenter.present(pm, &damage, at.map(|a| (a.x, a.y)));
         Some(Took { drawing, all: ms(t) })
     }
 }
