@@ -288,7 +288,7 @@ struct Flown {
 
 /// What is told of a window that flies alone.
 fn one(id: u64, way: Way) -> Vec<Flies> {
-    vec![Flies { id, way, icon: ICON }]
+    vec![Flies { id, way, icon: ICON, brings: false }]
 }
 
 impl Flown {
@@ -522,7 +522,7 @@ fn real_genie_and_the_icon() {
     f.g.minimise(o.id);
     std::thread::sleep(Duration::from_millis(200));
     assert!(right() >= there.x + there.w, "{}", right());
-    assert_eq!(f.over(), [vec![Flies { id: o.id, way: Way::In, icon: there }]]);
+    assert_eq!(f.over(), [vec![Flies { id: o.id, way: Way::In, icon: there, brings: false }]]);
     f.g.show(o.id);
     f.over();
     // it has set out, and counts as minimised before its picture is there: it goes where it was said to
@@ -800,4 +800,57 @@ fn real_genie_keeps_nobody_on_top() {
     put(HWND_TOPMOST);
     std::thread::sleep(Duration::from_millis(1000));
     assert!(is_on_top(o.id));
+}
+
+/// The same as a card: there and back, prepared or not, turned around on the way, and by itself.
+#[test]
+#[ignore = "shows windows"]
+fn real_card() {
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let (o, d) = (Other::kind("plain"), TestDir::new("card-real"));
+    let f = Flown::new(d.0.join("genie.txt"));
+    f.g.set(Layout { look: Look::Card, ..o.layout() });
+    std::thread::sleep(Duration::from_millis(200));
+    let ways = |all: Vec<Vec<Flies>>| { let mut w: Vec<Way> = all.into_iter().map(|t| t[0].way).collect(); w.dedup(); w };
+    let itself = |how| _ = unsafe { ShowWindowAsync(handle(o.id), how) };
+    for (way, expected) in [(Way::In, false), (Way::Out, false), (Way::In, true), (Way::Out, true), (Way::In, true), (Way::Out, true)] {
+        if expected {
+            f.g.expect(o.id, way);
+            std::thread::sleep(Duration::from_millis(200));
+            // (it is there, but too faint to be seen)
+            assert_eq!((shown(), o.iconic()), (1, way == Way::Out));
+        }
+        let t = Instant::now();
+        if way == Way::In { f.g.minimise(o.id) } else { f.g.show(o.id) }
+        while shown() == 0 && t.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        let first = t.elapsed();
+        let told = f.over();
+        println!("{way:?}, expected {expected}: seen after {:.0} ms, over after {:.0}", first.as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(told.iter().any(|t| t[0].brings), way == Way::In);
+        assert_eq!(ways(told), [way]);
+        assert_eq!((o.iconic(), shown()), (way == Way::In, 0));
+    }
+    // by itself, and turned around
+    itself(SW_SHOWMINNOACTIVE);
+    assert_eq!(ways(f.over()), [Way::In]);
+    itself(SW_RESTORE);
+    assert_eq!(ways(f.over()), [Way::Out]);
+    assert!(shown() == 0 && !o.iconic());
+    f.g.minimise(o.id);
+    std::thread::sleep(twice() + Duration::from_millis(100));
+    f.g.show(o.id);
+    assert_eq!(ways(f.over()), [Way::In, Way::Out]);
+    assert!(shown() == 0 && !o.iconic());
+    // the other look from now on, and nothing is left when it ends on the way
+    f.g.set(o.layout());
+    f.g.minimise(o.id);
+    assert_eq!(f.over(), [one(o.id, Way::In)]);
+    f.g.set(Layout { look: Look::Card, ..o.layout() });
+    f.g.show(o.id);
+    std::thread::sleep(Duration::from_millis(150));
+    drop(f);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(shown() == 0 && !o.iconic());
 }

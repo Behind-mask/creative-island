@@ -864,7 +864,12 @@ fn dock(rows: &mut Rows, shown: &Shown) {
     rows.switch("dock.previews", Some("option.dock_previews_hint"), s.dock_previews, Act::Flip(|s| &mut s.dock_previews));
     rows.switch("dock.bin", Some("option.dock_bin_hint"), s.dock_bin, Act::Flip(|s| &mut s.dock_bin));
     if cfg!(windows) {
-        rows.switch("dock.genie", Some("option.dock_genie_hint"), s.dock_genie, Act::Flip(|s| &mut s.dock_genie));
+        rows.choice("dock.genie", &[
+            ("dock.look.card", Act::Change(|s| (s.dock_genie, s.dock_look) = (true, "card".into()))),
+            ("dock.look.genie", Act::Change(|s| (s.dock_genie, s.dock_look) = (true, "genie".into()))),
+            ("control.off", Act::Change(|s| s.dock_genie = false)),
+        ], if !s.dock_genie { 2 } else { (s.dock_look == "genie") as usize });
+        rows.note(t("option.dock_genie_hint"));
         rows.switch("dock.background", Some("option.dock_background_hint"), s.dock_background, Act::Flip(|s| &mut s.dock_background));
     }
 }
@@ -1243,7 +1248,7 @@ mod tests {
         changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "control_tiles", "search_at", "search_words"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.extend(["dock_background", "dock_genie", "control_win_a", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
+            changed.extend(["dock_background", "dock_genie", "dock_look", "control_win_a", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);

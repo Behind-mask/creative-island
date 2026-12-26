@@ -419,6 +419,8 @@ pub struct Dock {
     flights: Vec<(u64, Way)>,
     told: Option<Instant>,
     here: Vec<(u64, Way, String)>,
+    /// Programs whose icon is away with a window.
+    lent: Vec<String>,
     /// Windows doesn't animate: nothing swings.
     still: bool,
     /// What a click would do with a window now, and since when.
@@ -1638,6 +1640,18 @@ impl Dock {
         }
     }
 
+    /// The icons of these windows are on their way with them: they are not here meanwhile.
+    pub fn lend(&mut self, all: &[u64]) {
+        let lent: Vec<String> = self.here.iter().filter(|(id, ..)| all.contains(id)).map(|(.., k)| k.clone()).collect();
+        self.dirty |= lent != self.lent;
+        self.lent = lent;
+    }
+
+    /// The icon a program has here.
+    pub fn face(&self, p: &Program) -> Option<Arc<Art>> {
+        self.icon_of(p).cloned()
+    }
+
     /// Something happens to the icon of this program: it swings.
     fn nudge(&mut self, key: &str, speed: f32) {
         if let Some(e) = self.entries.iter_mut().find(|e| e.has(key)).filter(|_| !self.still) {
@@ -1737,7 +1751,7 @@ impl Dock {
             let (size, up) = (s.size * e.swelled(), s.size * SHRINKS / 2.0 * e.held.at + if held { 5.0 } else { e.lift });
             let r = on(s.x - size / 2.0, foot - size - up, size, size);
             let dark = DARKENS * e.held.at.clamp(0.0, 1.0);
-            let seen = e.room.at.clamp(0.0, 1.0);
+            let seen = if self.lent.contains(&e.program.key) { 0.0 } else { e.room.at.clamp(0.0, 1.0) };
             let takes = match &into {
                 Some(Target::Program(k)) => *k == e.program.key,
                 Some(Target::Bin) => e.is_bin(),

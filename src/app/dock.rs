@@ -15,7 +15,7 @@ use crate::dock::add::Over;
 use crate::dock::layout::{Edge, ICON};
 use crate::dock::{members, modules, Act, Dock, Drawn, Hide, Step, Target, ROUND_CARD};
 use crate::draw::Painter;
-use crate::genie::{Flies, Layout, Spot, Way};
+use crate::genie::{Face, Flies, Layout, Look, Spot, Way};
 use crate::glass::{self, Behind};
 use crate::jumps::Jump;
 use crate::model::{AppEvent, Tx};
@@ -352,7 +352,10 @@ impl App {
         };
         let spots = s.windows.iter().filter_map(|w| Some(Spot { id: w.id, minimised: w.minimised, area: w.area, icon: icon(w)? })).collect();
         let over = d.all.iter().map(|o| o.id).chain(self.notch).filter_map(|id| Some(platform::genie::id(&self.surfaces.get(&id)?.window))).collect();
-        let new = Layout { spots, edge: Edge::named(&self.settings.dock_edge), over };
+        let look = if self.settings.dock_look == "genie" { Look::Genie } else { Look::Card };
+        let face = |w: &shell::Win| Some((w.id, Face(d.all.first()?.dock.face(s.programs.iter().find(|p| p.key == w.program)?)?)));
+        let faces = if look == Look::Card { s.windows.iter().filter_map(face).collect() } else { Vec::new() };
+        let new = Layout { spots, edge: Edge::named(&self.settings.dock_edge), over, look, faces };
         if d.told.as_ref() != Some(&new) {
             g.set(new.clone());
         }
@@ -860,7 +863,10 @@ impl App {
     pub(super) fn flies(&mut self, all: Vec<Flies>) {
         let ways: Vec<(u64, Way)> = all.iter().map(|f| (f.id, f.way)).collect();
         for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
-            one.dock.flies(&ways, &own(&all, one.at), Instant::now());
+            let own = own(&all, one.at);
+            one.dock.flies(&ways, &own, Instant::now());
+            let brings: Vec<u64> = all.iter().filter(|f| f.brings).map(|f| f.id).filter(|id| own.contains(id)).collect();
+            one.dock.lend(&brings);
         }
     }
 
@@ -1168,7 +1174,7 @@ mod tests {
     fn each_dock_has_its_own_flights() {
         let icon = |x| Area { x, y: 1100, w: 69, h: 69 };
         let (one, two) = (Area { x: 600, y: 990, w: 720, h: 210 }, Area { x: 2520, y: 990, w: 720, h: 210 });
-        let (a, b, c) = (Flies { id: 1, way: Way::In, icon: icon(700) }, Flies { id: 2, way: Way::Out, icon: icon(2600) }, Flies { id: 3, way: Way::In, icon: icon(800) });
+        let (a, b, c) = (Flies { id: 1, way: Way::In, icon: icon(700), brings: false }, Flies { id: 2, way: Way::Out, icon: icon(2600), brings: false }, Flies { id: 3, way: Way::In, icon: icon(800), brings: false });
         assert_eq!([own(&[a], one), own(&[a], two)], [vec![1], vec![]]);
         assert_eq!([own(&[a, b], one), own(&[a, b], two)], [vec![1], vec![2]], "the first is not let go for the second");
         assert_eq!([own(&[a, b, c], one), own(&[b, c], one), own(&[b], one), own(&[], two)], [vec![1, 3], vec![3], vec![], vec![]]);

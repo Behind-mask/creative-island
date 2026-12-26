@@ -31,12 +31,23 @@ const PATIENCE: Duration = Duration::from_millis(300);
 /// ... and so long to paint itself, under the picture, when it is back; then that fades.
 const PAINTS: Duration = Duration::from_millis(120);
 const FADES: Duration = Duration::from_millis(100);
+/// After so many seconds a card is so near to its icon that it covers the Dock's.
+const BRINGS: f32 = 0.34;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way {
     /// Into the icon.
     In,
     Out,
+}
+
+/// How it looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Look {
+    #[default]
+    Genie,
+    /// See `crate::card`.
+    Card,
 }
 
 /// A window on its way, as the Dock is told of it.
@@ -46,6 +57,8 @@ pub struct Flies {
     pub way: Way,
     /// The icon it flies into, or out of.
     pub icon: Area,
+    /// It brings the icon along: the Dock's is not to be seen.
+    pub brings: bool,
 }
 
 /// Is told all that fly now whenever that changes, the last to set out at the end.
@@ -57,11 +70,23 @@ pub type Tell = Box<dyn Fn(Vec<Flies>) + Send>;
 pub struct Moving {
     pub at: f32,
     speed: f32,
+    /// A card moves by itself: only how long it has done so (seconds), since it was told where to go.
+    card: Option<f32>,
 }
 
 impl Moving {
     pub fn begin(way: Way) -> Moving {
-        Moving { at: if way == Way::In { 0.0 } else { 1.0 }, speed: Moving::usual(way) }
+        Moving { at: if way == Way::In { 0.0 } else { 1.0 }, speed: Moving::usual(way), card: None }
+    }
+
+    /// It sets out anew.
+    fn anew(&self, way: Way) -> Moving {
+        Moving { card: self.card.map(|_| 0.0), ..Moving::begin(way) }
+    }
+
+    /// It goes the other way from now on.
+    fn turned(&mut self) {
+        self.card = self.card.map(|_| 0.0);
     }
 
     /// (the slow beginning and end are in the shape: `bend` and `slide`)
@@ -71,6 +96,10 @@ impl Moving {
 
     /// Go on for so long. True: it is there.
     pub fn step(&mut self, way: Way, time: Duration) -> bool {
+        if let Some(t) = &mut self.card {
+            *t += time.as_secs_f32();
+            return *t >= crate::card::LASTS.as_secs_f32();
+        }
         let (to, time) = (Moving::usual(way), time.as_secs_f32());
         let most = (Moving::usual(Way::In) - Moving::usual(Way::Out)) / TURNS.as_secs_f32() * time;
         let speed = self.speed + (to - self.speed).clamp(-most, most);
@@ -162,6 +191,22 @@ impl Trip {
         Trip { back: true, veiled: true, ..Trip::begin(Way::Out, false, time, now) }
     }
 
+    /// The same for a card.
+    pub fn as_card(mut self) -> Trip {
+        self.moving.card = Some(0.0);
+        self
+    }
+
+    /// Whether its picture moves, or has moved.
+    pub fn is_off(&self) -> bool {
+        self.stage != Stage::Leaves
+    }
+
+    /// Whether a card has the icon on it, and has not nearly brought it back yet.
+    pub fn brings(&self) -> bool {
+        self.way == Way::In && self.is_off() && self.moving.card.is_some_and(|t| t < BRINGS)
+    }
+
     /// Whether nobody is to see the window itself now.
     pub fn veiled(&self) -> bool {
         self.veiled
@@ -180,6 +225,9 @@ impl Trip {
     /// Someone else has brought the window back while its picture is on the way.
     pub fn came(&mut self, now: Instant) {
         if self.stage == Stage::Flies && !self.back {
+            if self.way != Way::Out {
+                self.moving.turned();
+            }
             (self.way, self.told, self.back, self.veiled) = (Way::Out, now, true, true);
         }
     }
@@ -197,6 +245,7 @@ impl Trip {
             return None;
         }
         (self.way, self.told) = (way, now);
+        self.moving.turned();
         // (it is there, and only waits behind: now it has to go, and the picture until it has)
         if std::mem::take(&mut self.back) {
             (self.stage, self.since) = (Stage::Leaves, now);
@@ -204,7 +253,7 @@ impl Trip {
         }
         let back = matches!(self.stage, Stage::Comes | Stage::Paints);
         if back {
-            (self.stage, self.since, self.moving) = (Stage::Leaves, now, Moving::begin(way));
+            (self.stage, self.since, self.moving) = (Stage::Leaves, now, self.moving.anew(way));
         }
         back.then_some(way)
     }
@@ -223,9 +272,10 @@ impl Trip {
     pub fn went(&mut self) {
         if std::mem::take(&mut self.back) {
             (self.way, self.veiled) = (Way::In, false);
+            self.moving.turned();
         }
         if matches!(self.stage, Stage::Comes | Stage::Paints) {
-            (self.way, self.stage, self.moving) = (Way::In, Stage::Flies, Moving::begin(Way::In));
+            (self.way, self.stage, self.moving) = (Way::In, Stage::Flies, self.moving.anew(Way::In));
         }
     }
 
@@ -294,6 +344,25 @@ pub struct Layout {
     pub edge: Edge,
     /// Windows of ours that a picture goes behind: the Dock and the pill.
     pub over: Vec<u64>,
+    pub look: Look,
+    /// What the icons of these windows look like, for a card.
+    pub faces: Vec<(u64, Face)>,
+}
+
+/// An icon.
+#[derive(Clone)]
+pub struct Face(pub std::sync::Arc<crate::shell::Art>);
+
+impl PartialEq for Face {
+    fn eq(&self, o: &Face) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
+impl std::fmt::Debug for Face {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Face")
+    }
 }
 
 fn smooth(x: f32) -> f32 {

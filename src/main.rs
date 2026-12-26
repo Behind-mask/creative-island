@@ -14,6 +14,7 @@ mod battery;
 mod brightness;
 mod calendar;
 mod capture;
+mod card;
 mod clipboard;
 mod commands;
 mod control;
