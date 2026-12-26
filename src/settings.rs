@@ -80,8 +80,10 @@ pub struct Settings {
     pub notch_size: f64,
     /// Show the open programs at the bottom of the screen.
     pub dock: bool,
-    /// Windows pour into their icon when they are put away (Windows only).
+    /// Windows fly into their icon when they are put away, and out of it (Windows only).
     pub dock_genie: bool,
+    /// ... as a "card", or as a "genie".
+    pub dock_look: String,
     /// It looks like glass, with the wallpaper behind it.
     pub dock_glass: bool,
     /// Icons: "own" (as the programs have them), "even" (all on the same shape) or "folder"
@@ -246,6 +248,7 @@ impl Default for Settings {
             notch_size: 100.0,
             dock: false,
             dock_genie: false,
+            dock_look: "card".into(),
             dock_glass: true,
             dock_icons: "own".into(),
             dock_bin: false,

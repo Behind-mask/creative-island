@@ -15,7 +15,7 @@ use crate::dock::add::Over;
 use crate::dock::layout::{Edge, ICON};
 use crate::dock::{members, modules, Act, Dock, Drawn, Hide, Step, Target, ROUND_CARD};
 use crate::draw::Painter;
-use crate::genie::{Flies, Layout, Spot, Way};
+use crate::genie::{Face, Flies, Layout, Look, Spot, Way};
 use crate::glass::{self, Behind};
 use crate::jumps::Jump;
 use crate::model::{AppEvent, Tx};
@@ -80,6 +80,8 @@ pub struct Docks {
     news: bool,
     told: Option<Layout>,
     placed: Vec<(Area, i32, i32, f64)>,
+    /// ... and of icons that are larger just now.
+    aims: Vec<(u64, Area)>,
     /// How icons look, counted; for which programs that was asked, by key and own icon; and what came.
     style: (u32, Style),
     asked: HashMap<String, usize>,
@@ -251,6 +253,12 @@ fn draw_card(c: &mut Card, cx: &crate::pages::Cx, th: &theme::Theme, text: &mut 
 }
 
 impl Docked {
+    /// A part of its window, in pixels of the desktop.
+    fn on_screen(&self, r: Rect) -> Area {
+        let px = |v: f32| (v as f64 * self.own).round() as i32;
+        Area { x: self.at.x + px(r.x), y: self.at.y + px(r.y), w: px(r.w), h: px(r.h) }
+    }
+
     /// Let the window that a click would put away or bring back be made ready.
     fn expect(&mut self, genie: &Genie, now: Instant) {
         let what = self.dock.expects(now);
@@ -331,7 +339,7 @@ impl App {
         if d.genie.is_none() && !d.no_genie {
             let tx = self.tx.clone();
             match Genie::start(Box::new(move |f| _ = tx.send_event(AppEvent::Flies(f)))) {
-                Ok(g) => (d.genie, d.told, d.news) = (Some(g), None, true),
+                Ok(g) => (d.genie, d.told, d.news, d.aims) = (Some(g), None, true, Vec::new()),
                 Err(e) => {
                     eprintln!("creative-island: no genie effect: {e}");
                     d.no_genie = true;
@@ -339,20 +347,30 @@ impl App {
             }
         }
         let (Some(g), Some(s)) = (&d.genie, &d.state) else { return };
+        // (a card is as large as its icon is, wherever that is)
+        let aims: Vec<(u64, Area)> = d.all.iter().flat_map(|o| o.dock.places().into_iter().map(|(id, r)| (id, o.on_screen(r)))).collect();
+        if aims != d.aims {
+            g.aim(aims.clone());
+            d.aims = aims;
+        }
         let places: Vec<(Area, i32, i32, f64)> = d.all.iter().map(|o| (o.screen.area, o.at.x, o.at.y, o.own)).collect();
         if !d.news && d.placed == places {
             return;
         }
+        let card = self.settings.dock_look != "genie";
+        d.all.iter_mut().for_each(|o| o.dock.set_one(card));
         let icon = |w: &shell::Win| {
             // (the Dock on its own screen, or the first)
             let one = d.all.iter().find(|o| !w.minimised && o.screen.area.meets(&w.area)).or(d.all.first())?;
             let r = one.dock.icon_at_rest(&w.program)?;
-            let px = |v: f32| (v as f64 * one.own).round() as i32;
-            Some(Area { x: one.at.x + px(r.x), y: one.at.y + px(r.y), w: px(r.w), h: px(r.h) })
+            Some(one.on_screen(r))
         };
         let spots = s.windows.iter().filter_map(|w| Some(Spot { id: w.id, minimised: w.minimised, area: w.area, icon: icon(w)? })).collect();
         let over = d.all.iter().map(|o| o.id).chain(self.notch).filter_map(|id| Some(platform::genie::id(&self.surfaces.get(&id)?.window))).collect();
-        let new = Layout { spots, edge: Edge::named(&self.settings.dock_edge), over };
+        let look = if self.settings.dock_look == "genie" { Look::Genie } else { Look::Card };
+        let face = |w: &shell::Win| Some((w.id, Face(d.all.first()?.dock.face(s.programs.iter().find(|p| p.key == w.program)?)?)));
+        let faces = if look == Look::Card { s.windows.iter().filter_map(face).collect() } else { Vec::new() };
+        let new = Layout { spots, edge: Edge::named(&self.settings.dock_edge), over, look, faces };
         if d.told.as_ref() != Some(&new) {
             g.set(new.clone());
         }
@@ -387,7 +405,7 @@ impl App {
         }
         self.dock = Some(Docks {
             all: Vec::new(), _watch: Watch::start(self.tx.clone()), alone: alone.is_ok(), state: None, background: None, folder: false,
-            screens: Vec::new(), looked: None, frugal: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(), listened: None, ghost: None, handed: false, held: None,
+            screens: Vec::new(), looked: None, frugal: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), aims: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(), listened: None, ghost: None, handed: false, held: None,
         });
     }
 
@@ -860,7 +878,10 @@ impl App {
     pub(super) fn flies(&mut self, all: Vec<Flies>) {
         let ways: Vec<(u64, Way)> = all.iter().map(|f| (f.id, f.way)).collect();
         for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
-            one.dock.flies(&ways, &own(&all, one.at), Instant::now());
+            let own = own(&all, one.at);
+            one.dock.flies(&ways, &own, Instant::now());
+            let brings: Vec<u64> = all.iter().filter(|f| f.brings).map(|f| f.id).filter(|id| own.contains(id)).collect();
+            one.dock.lend(&brings);
         }
     }
 
@@ -1168,7 +1189,7 @@ mod tests {
     fn each_dock_has_its_own_flights() {
         let icon = |x| Area { x, y: 1100, w: 69, h: 69 };
         let (one, two) = (Area { x: 600, y: 990, w: 720, h: 210 }, Area { x: 2520, y: 990, w: 720, h: 210 });
-        let (a, b, c) = (Flies { id: 1, way: Way::In, icon: icon(700) }, Flies { id: 2, way: Way::Out, icon: icon(2600) }, Flies { id: 3, way: Way::In, icon: icon(800) });
+        let (a, b, c) = (Flies { id: 1, way: Way::In, icon: icon(700), brings: false }, Flies { id: 2, way: Way::Out, icon: icon(2600), brings: false }, Flies { id: 3, way: Way::In, icon: icon(800), brings: false });
         assert_eq!([own(&[a], one), own(&[a], two)], [vec![1], vec![]]);
         assert_eq!([own(&[a, b], one), own(&[a, b], two)], [vec![1], vec![2]], "the first is not let go for the second");
         assert_eq!([own(&[a, b, c], one), own(&[b, c], one), own(&[b], one), own(&[], two)], [vec![1, 3], vec![3], vec![], vec![]]);

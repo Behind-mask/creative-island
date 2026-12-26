@@ -24,7 +24,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NUMLOCK, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG, PM_REMOVE, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
+    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, LLKHF_UP, MSG, PM_REMOVE, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
 };
 
 use super::maker_popup;
@@ -34,6 +34,10 @@ use crate::model::{AppEvent, Keyboard, Tx};
 static WIN_A: Ours = Ours::new(VK_A, OPEN);
 static WIN_S: Ours = Ours::new(VK_S, SEARCH);
 static LOCKS: AtomicBool = AtomicBool::new(false);
+/// Windows fly: `asked` tells `genie` of keys that move them.
+static FLIES: AtomicBool = AtomicBool::new(false);
+/// Alt is held, and Tab was pressed with it: when it is let go, another window comes to the front.
+static TABBED: AtomicBool = AtomicBool::new(false);
 /// More than one keyboard language is set up.
 static SEVERAL: AtomicBool = AtomicBool::new(false);
 /// What the thread tells itself, to be done after Windows got its answer.
@@ -267,6 +271,19 @@ unsafe extern "system" fn asked(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if k.is_some_and(|k| [0x44, 0x4D].contains(&k.vkCode) && !k.flags.contains(LLKHF_UP)) && (held(VK_LWIN) || held(VK_RWIN)) && ![VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(held) {
         super::genie::soon();
     }
+    // (and Alt+Tab brings one to the front once Alt is let go; Esc: none)
+    if let Some(k) = k.filter(|_| FLIES.load(Ordering::Relaxed)) {
+        match (k.vkCode, k.flags.contains(LLKHF_UP)) {
+            (0x09, false) if k.flags.contains(LLKHF_ALTDOWN) => {
+                if !TABBED.swap(!held(VK_CONTROL), Ordering::Relaxed) {
+                    super::genie::settle();
+                }
+            }
+            (0x1B, false) => TABBED.store(false, Ordering::Relaxed),
+            (0x12 | 0xA4 | 0xA5, true) if TABBED.swap(false, Ordering::Relaxed) => super::genie::switches(),
+            _ => {}
+        }
+    }
     if let Some(k) = k.filter(|_| LOCKS.load(Ordering::Relaxed)) {
         let (key, up) = (VIRTUAL_KEY(k.vkCode as u16), k.flags.contains(LLKHF_UP));
         if let Some(what) = lock_or_language(key, up, SEVERAL.load(Ordering::Relaxed)) {
@@ -390,7 +407,7 @@ fn let_go(win: u16) {
 }
 
 /// Whether the window in front shows another computer, which gets the Windows key itself.
-fn elsewhere() -> bool {
+pub fn elsewhere() -> bool {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
     let mut pid = 0;
@@ -525,6 +542,12 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
 }
 
 /// Whether the pill can show a notice now.
+/// Whether windows fly: then the keys that move them are of interest.
+pub fn tell_genie(on: bool) {
+    FLIES.store(on, Ordering::Relaxed);
+    run();
+}
+
 pub fn pill_tells(on: bool) {
     TELLS.store(on, Ordering::Relaxed);
 }
@@ -561,7 +584,10 @@ pub fn watch_keys(Keys { win_a, win_s, win, locks, catch }: Keys, tx: &Tx) {
 
 /// Keys are looked at only while somebody wants one.
 fn run() {
-    let wanted = [&WIN_A.wanted, &WIN_S.wanted, &WIN, &LOCKS].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours.wanted)).chain([&NEW_ONE.held]).any(|w| w.load(Ordering::Relaxed));
+    // (several threads want that)
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let wanted = [&WIN_A.wanted, &WIN_S.wanted, &WIN, &LOCKS, &FLIES].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours.wanted)).chain([&NEW_ONE.held]).any(|w| w.load(Ordering::Relaxed));
     match (wanted, THREAD.load(Ordering::Relaxed)) {
         (true, 0) => {
             let (ready, is) = std::sync::mpsc::channel();

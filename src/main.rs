@@ -14,6 +14,8 @@ mod battery;
 mod brightness;
 mod calendar;
 mod capture;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod card;
 mod clipboard;
 mod commands;
 mod control;
