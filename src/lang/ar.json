@@ -326,6 +326,7 @@
   "search.remove_sure": "إلغاء تثبيت {name}؟",
   "search.removed": "تم إلغاء تثبيت {name}",
   "search.not_removed": "تعذّر إلغاء تثبيت {name}",
+  "search.learn_instead": "بدلاً من {to}",
   "search.clear": "مسح القائمة",
   "search.win_s": "يفتح Win+S البحث",
   "search.win_s_hint": "بدلًا من بحث Windows",

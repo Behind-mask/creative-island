@@ -326,6 +326,7 @@
   "search.remove_sure": "Copot {name}?",
   "search.removed": "{name} sudah dicopot",
   "search.not_removed": "{name} tidak dapat dicopot",
+  "search.learn_instead": "Menggantikan {to}",
   "search.clear": "Kosongkan daftar",
   "search.win_s": "Win+S membuka Pencarian",
   "search.win_s_hint": "Alih-alih pencarian Windows",

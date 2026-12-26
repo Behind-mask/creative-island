@@ -326,6 +326,7 @@
   "search.remove_sure": "Uninstall {name}?",
   "search.removed": "{name} is uninstalled",
   "search.not_removed": "{name} could not be uninstalled",
+  "search.learn_instead": "Instead of {to}",
   "search.clear": "Clear the list",
   "search.win_s": "Win+S opens Search",
   "search.win_s_hint": "Instead of Windows' own search",

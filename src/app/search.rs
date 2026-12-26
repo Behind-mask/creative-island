@@ -262,7 +262,8 @@ impl App {
 
     /// What uninstalling this would be: ask first. What we don't know, Windows' own list may.
     pub(super) fn search_removable_is(&mut self, key: &str, found: Option<crate::search::remove::Found>) {
-        if self.search.open.is_none() {
+        // (someone may have gone on meanwhile)
+        if !self.search.open.as_ref().is_some_and(|o| o.view.is_on(key)) {
             return;
         }
         match found {
@@ -305,6 +306,10 @@ impl App {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
                 let (key, mods) = (latin_with(&event, self.mods), self.mods);
+                // (a held one would open and close it all the time)
+                if event.repeat && key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Space) && o.view.space_looks() {
+                    return;
+                }
                 let mut clip = std::mem::replace(&mut self.clipboard, super::Clipboard(None));
                 out = self.with_search(|o, now, e| o.view.key(&key, event.text.as_deref(), mods, &mut clip, e, now)).flatten();
                 self.clipboard = clip;
@@ -396,7 +401,10 @@ impl App {
         if let Act::Learn(w, _) | Act::Unlearn(w) = &a {
             let mut search_words = self.settings.search_words.clone();
             match &a {
-                Act::Learn(_, to) => _ = search_words.insert(w.clone(), to.clone()),
+                Act::Learn(_, to) => {
+                    search_words.retain(|k, _| !crate::search::short::is_same(k, w));
+                    search_words.insert(w.clone(), to.clone());
+                }
                 _ => _ = search_words.remove(w),
             }
             // (it stays open: there it is, or it is gone)

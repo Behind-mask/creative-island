@@ -326,6 +326,7 @@
   "search.remove_sure": "Nyahpasang {name}?",
   "search.removed": "{name} telah dinyahpasang",
   "search.not_removed": "{name} tidak dapat dinyahpasang",
+  "search.learn_instead": "Menggantikan {to}",
   "search.clear": "Kosongkan senarai",
   "search.win_s": "Win+S membuka Carian",
   "search.win_s_hint": "Bukannya carian Windows",

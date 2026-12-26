@@ -271,12 +271,12 @@ fn asks(typed: &str) -> [Item; 2] {
 pub fn with_files(items: &mut Vec<Item>, files: &[PathBuf], inside: Option<&[PathBuf]>) {
     let last = items.iter().position(|i| matches!(i.act, Act::Web(_))).unwrap_or(items.len());
     let room = MOST.saturating_sub(last);
-    let names = if inside.is_some() { room.saturating_sub(2) } else { room };
+    let names = if inside.is_some() && room > 2 { room - 2 } else { room };
     let is_new = |n: &Item| !items.iter().any(|i| i.act == n.act);
     let mut new: Vec<Item> = files.iter().map(|p| of_file(p)).filter(is_new).take(names).collect();
     for p in inside.unwrap_or_default() {
         let i = Item { kind: t("search.inside"), ..of_file(p) };
-        if new.len() < room && is_new(&i) && !files.contains(p) {
+        if new.len() < room && is_new(&i) && !new.iter().any(|n| n.act == i.act) {
             new.push(i);
         }
     }

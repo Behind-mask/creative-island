@@ -37,14 +37,15 @@ fn parts(command: &str) -> Option<(String, String)> {
     let (file, rest) = match c.strip_prefix('"') {
         Some(r) => r.split_once('"')?,
         // (many write a place with spaces, and no quotes)
-        None => match c.to_ascii_lowercase().find(".exe") {
+        None => match [".exe", ".bat", ".cmd"].iter().filter_map(|e| c.to_ascii_lowercase().find(e)).min() {
             Some(i) => c.split_at(i + 4),
             None => c.split_once(' ').unwrap_or((c, "")),
         },
     };
     let (file, rest) = (file.trim(), rest.trim());
     let msi = file.to_ascii_lowercase().trim_end_matches(".exe").ends_with("msiexec");
-    let rest = if msi { rest.replace("/I{", "/X{").replace("/i{", "/X{") } else { rest.into() };
+    let change = rest.get(..2).filter(|o| msi && o.eq_ignore_ascii_case("/i")).and_then(|_| rest.get(2..)).map(str::trim_start).filter(|r| r.starts_with('{'));
+    let rest = change.map_or_else(|| rest.to_string(), |r| format!("/X{r}"));
     (!file.is_empty()).then(|| (file.into(), rest))
 }
 
@@ -64,7 +65,10 @@ fn choose<'a>(all: &'a [Entry], file: Option<&str>, name: &str) -> Option<&'a En
         let inside = deep && file.as_ref().is_some_and(|f| f.strip_prefix(&place).is_some_and(|r| r.starts_with('\\')));
         let icon = small(e.icon.rsplit_once(',').filter(|(_, n)| n.trim().trim_start_matches('-').chars().all(|c| c.is_ascii_digit())).map_or(e.icon.as_str(), |(f, _)| f));
         let own = file.as_ref().is_some_and(|f| *f == icon);
-        (inside as i32 * 2 + own as i32 * 2 + same as i32 * 3, place.len())
+        // (the same name in another folder is another copy, or another version)
+        let elsewhere = deep && file.is_some() && !inside && !own;
+        let same = same && !elsewhere;
+        (inside as i32 * 4 + own as i32 * 4 + same as i32 * 3, if inside { place.len() } else { 0 })
     };
     let mut good: Vec<_> = all.iter().map(|e| (fits(e), e)).filter(|((v, _), _)| *v > 0).collect();
     good.sort_by_key(|(v, _)| std::cmp::Reverse(*v));
@@ -214,6 +218,8 @@ mod tests {
         assert_eq!(p(r#""C:\Program Files\A b\un.exe" /S x"#), of(r"C:\Program Files\A b\un.exe", "/S x"));
         assert_eq!(p(r"C:\Program Files\A b\Un.EXE --all"), of(r"C:\Program Files\A b\Un.EXE", "--all"));
         assert_eq!(p("MsiExec.exe /I{12-34}"), of("MsiExec.exe", "/X{12-34}"));
+        assert_eq!(p("msiexec /i {12-34} /q"), of("msiexec", "/X{12-34} /q"));
+        assert_eq!(p(r"C:\Some Files\un.cmd /x"), of(r"C:\Some Files\un.cmd", "/x"));
         assert_eq!(p("MsiExec.exe /X{12-34}"), of("MsiExec.exe", "/X{12-34}"));
         assert_eq!([parts(""), parts("\"C:\\never ends")], [None, None]);
     }
@@ -233,6 +239,10 @@ mod tests {
         assert_eq!(get(Some(r"C:\Program Files\Other\o.exe"), "Other"), None, "a folder that all are in says nothing");
         assert_eq!(get(Some(r"C:\Program Files\Paintings\p.exe"), "Paintings"), None);
         assert_eq!(get(None, "Twice"), None, "two of them");
+        // two versions: the one that it is in; and without a file neither
+        let all = [e("Foo 1.0", r"C:\Apps\Foo", ""), e("Foo 2.0", r"D:\Other\Foo Two", "")];
+        let get = |file: Option<&str>| choose(&all, file, "Foo").map(|e| e.name.as_str());
+        assert_eq!([get(Some(r"C:\Apps\Foo\foo.exe")), get(Some(r"D:\Other\Foo Two\foo.exe")), get(Some(r"E:\Copy\foo.exe")), get(None)], [Some("Foo 1.0"), Some("Foo 2.0"), None, None]);
     }
 
     /// What would be uninstalled for each program here (nothing is): cargo test real_removable -- --ignored --nocapture

@@ -35,20 +35,22 @@ fn brief(s: &str) -> String {
 }
 
 /// An offer to remember `word`; `to`: what it is to mean, and `name` how to call that.
-pub fn offer(word: &str, to: &str, name: &str) -> Option<Item> {
+pub fn offer(word: &str, to: &str, name: &str, k: &Known) -> Option<Item> {
+    // (it is said when it means something already)
+    let now = k.words.iter().find(|(w, t)| is_same(w, word) && *t != to).map(|(_, t)| tf("search.learn_instead", &[("to", &told(t))]));
     let how = if to.starts_with("text:") { "search.learn_copies" } else { "search.learn_opens" };
     is_word(word).then(|| Item {
-        key: String::new(), title: tf(how, &[("word", word), ("to", name)]), about: String::new(), kind: t("search.words"), sign: icon(Icon::Plus), act: Act::Learn(word.into(), to.into()),
+        key: String::new(), title: tf(how, &[("word", word), ("to", name)]), about: now.unwrap_or_default(), kind: t("search.words"), sign: icon(Icon::Plus), act: Act::Learn(word.into(), to.into()),
     })
 }
 
 /// "gh = github.com": what that can mean.
 pub fn offers(typed: &str, k: &Known) -> Vec<Item> {
     let Some((word, to)) = typed.split_once('=').map(|(w, to)| (w.trim(), to.trim())).filter(|(_, to)| !to.is_empty()) else { return Vec::new() };
-    let page = address(to).and_then(|a| offer(word, &a, to));
+    let page = address(to).and_then(|a| offer(word, &a, to, k));
     let best = Wanted::new(to).and_then(|w| k.apps.iter().filter_map(|p| Some((w.fits(&p.name)?, p))).filter(|(v, _)| *v >= 800).max_by_key(|(v, _)| *v));
-    let program = best.and_then(|(_, p)| offer(word, &p.key, &p.name));
-    page.into_iter().chain(program).chain(offer(word, &format!("text:{to}"), &brief(to))).collect()
+    let program = best.and_then(|(_, p)| offer(word, &p.key, &p.name, k));
+    page.into_iter().chain(program).chain(offer(word, &format!("text:{to}"), &brief(to), k)).collect()
 }
 
 /// What a word means; `rest`: what was typed after it.
@@ -85,11 +87,23 @@ pub fn begun<'a>(typed: &'a str, k: &'a Known) -> impl Iterator<Item = Item> + '
 
 /// The word that something was found with, or can be.
 pub fn word_of<'a>(i: &Item, k: &'a Known) -> Option<&'a str> {
-    k.words.iter().find(|(_, to)| match &i.act {
+    // (of two addresses that fit, the longer one)
+    k.words.iter().filter(|(_, to)| match &i.act {
         Act::Copy(s) => to.strip_prefix("text:") == Some(s),
-        Act::Url(u) => u.starts_with(to.split(REST).next().unwrap_or(to)),
+        Act::Url(u) => to.split_once(REST).map_or(u == *to, |(a, _)| u.starts_with(a)),
         _ => !i.key.is_empty() && **to == i.key,
-    }).map(|(w, _)| w.as_str())
+    }).max_by_key(|(_, to)| to.len()).map(|(w, _)| w.as_str())
+}
+
+/// The same word, however it is written: "GH" is "gh".
+pub fn is_same(a: &str, b: &str) -> bool {
+    plain(a) == plain(b)
+}
+
+/// The word that was typed just now, if it means the same as this one.
+pub fn said<'a>(typed: &str, other: &str, k: &'a Known) -> Option<&'a str> {
+    let first = typed.split_whitespace().next()?;
+    k.words.iter().find(|(w, to)| is_same(w, first) && k.words.get(other) == Some(to)).map(|(w, _)| w.as_str())
 }
 
 /// How the settings show what a word means.
@@ -135,6 +149,12 @@ mod tests {
         for w in ["w", "sp", "adr"] {
             assert_eq!(word_of(&meant(w, &k).unwrap(), &k), Some(w));
         }
+        // one address within another; the same word written in another way
+        k.words = [("GH", "https://github.com"), ("gm", "https://github.com/me")].map(|(a, b)| (a.to_string(), b.to_string())).into();
+        assert_eq!(word_of(&meant("gm", &k).unwrap(), &k), Some("gm"));
+        assert!(offers("gh = x.org", &k)[0].about.contains("https://github.com") && offers("other = x.org", &k)[0].about.is_empty());
+        k.words.insert("zz".into(), "https://github.com".into());
+        assert_eq!(said("zz", "GH", &k), Some("zz"));
         assert_eq!(["file:C:\\Apps\\a.exe", "do:lock", "text:x", "https://a.example"].map(told), ["a.exe", "lock", "“x”", "https://a.example"]);
     }
 }

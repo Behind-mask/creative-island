@@ -37,6 +37,8 @@ const BUTTONS: usize = 100;
 /// Only a press that comes so long after the question is an answer to it: not the second half of a
 /// double click.
 const THINKS: Duration = Duration::from_millis(700);
+/// Nobody can have seen what came so lately.
+const SEEN: Duration = Duration::from_millis(350);
 const PAD: f32 = 10.0;
 /// How high a look into a file is.
 const PEEK: f32 = 420.0;
@@ -110,12 +112,14 @@ pub struct View {
     at: usize,
     more: Option<More>,
     /// The file that is looked into, and how it looks once that is known.
-    peek: Option<(PathBuf, Option<Peek>)>,
+    peek: Option<(PathBuf, Option<Peek>, Instant)>,
     wants_peek: bool,
     /// What gets a short word: that is what is typed now.
     naming: Option<Item>,
     /// The line was chosen with the arrow keys: then Space is a look into it, and no letter.
     by_key: bool,
+    /// What Enter would have opened until a moment ago: something better came just now.
+    before: Option<(Item, Instant)>,
     /// Someone has chosen a line: it stays that one, whatever comes later.
     chose: bool,
     /// Counts what was typed: files that come for something older are not taken.
@@ -137,7 +141,7 @@ impl View {
         let mut field = TextField::bare(t("search.hint"), LARGE);
         field.focus(true);
         let mut v = View {
-            field, known, icons, asked: Vec::new(), typed: String::new(), items: Vec::new(), at: 0, more: None, peek: None, wants_peek: false, naming: None, by_key: false, chose: false, number: NUMBER.fetch_add(1, Ordering::Relaxed), files: Vec::new(), inside: Vec::new(), wants_files: false,
+            field, known, icons, asked: Vec::new(), typed: String::new(), items: Vec::new(), at: 0, more: None, peek: None, wants_peek: false, naming: None, by_key: false, before: None, chose: false, number: NUMBER.fetch_add(1, Ordering::Relaxed), files: Vec::new(), inside: Vec::new(), wants_files: false,
             high: Moves::default(), mark: Moves::default(), stepped: None, pointer: None, pressed: None, hits: Vec::new(), dirty: true,
         };
         v.look(now);
@@ -149,7 +153,8 @@ impl View {
     pub fn look(&mut self, now: &Now) {
         let typed = self.field.text();
         let same = typed == self.typed;
-        let was = self.items.get(self.at).map(|i| i.act.clone()).filter(|_| same && self.chose);
+        let last = self.items.get(self.at).cloned().filter(|_| same && !typed.trim().is_empty());
+        let was = last.as_ref().map(|i| i.act.clone()).filter(|_| self.chose);
         if !same {
             // (from a window that was closed something may still come: never the same number)
             (self.number, self.wants_files, self.more, self.chose) = (NUMBER.fetch_add(1, Ordering::Relaxed), true, None, false);
@@ -158,7 +163,7 @@ impl View {
             self.inside.clear();
         }
         if let Some(of) = &self.naming {
-            (self.items, self.at, self.wants_files) = (short::offer(typed.trim(), &of.key, &of.title).into_iter().collect(), 0, false);
+            (self.items, self.at, self.wants_files) = (short::offer(typed.trim(), &of.key, &of.title, &self.known).into_iter().collect(), 0, false);
             (self.typed, self.dirty) = (typed, true);
             return;
         }
@@ -168,6 +173,10 @@ impl View {
             with_files(&mut self.items, &self.files, self.known.inside.then_some(&self.inside[..]));
         }
         self.at = was.and_then(|w| self.items.iter().position(|i| i.act == w)).unwrap_or(0);
+        self.before = last.filter(|l| self.items.get(self.at).is_some_and(|i| i.act != l.act)).map(|l| (l, Instant::now()));
+        if self.peek.as_ref().is_some_and(|p| self.file() != Some(&p.0)) {
+            self.peek = None;
+        }
         (self.typed, self.dirty) = (typed, true);
     }
 
@@ -211,7 +220,7 @@ impl View {
     }
 
     fn look_into(&mut self) {
-        self.peek = self.file().map(|f| (f.clone(), None));
+        self.peek = self.file().map(|f| (f.clone(), None, Instant::now()));
         (self.wants_peek, self.dirty) = (self.peek.is_some(), true);
     }
 
@@ -230,9 +239,19 @@ impl View {
         self.look(now);
     }
 
+    /// Someone is still at what can be done with this one.
+    pub fn is_on(&self, key: &str) -> bool {
+        self.more.as_ref().is_some_and(|m| m.of.key == key)
+    }
+
+    /// Space opens or closes a look now, and is no letter.
+    pub fn space_looks(&self) -> bool {
+        self.peek.is_some() || self.by_key && self.file().is_some()
+    }
+
     /// What uninstalling it would be: ask whether that is to be done. Someone may have gone on meanwhile.
     pub fn ask_removal(&mut self, key: &str, found: super::remove::Found) {
-        if self.items.get(self.at).is_some_and(|i| i.key == key) {
+        if self.is_on(key) {
             let of = Item { key: String::new(), title: found.name.clone(), about: found.by.clone(), kind: "", sign: Sign::Icon(Icon::Close), act: Act::Uninstall(Box::new(found)) };
             self.list_more(of);
         }
@@ -333,8 +352,11 @@ impl View {
         let (act, of) = match &self.more {
             Some(m) => (m.all.get(m.at)?.2.clone(), m.of.clone()),
             None => {
-                let i = self.items.get(self.at)?.clone();
-                (if second && !matches!(i.act, Act::Sure(_)) { more(&i, &self.known).get(1)?.2.clone() } else { i.act.clone() }, i)
+                let late = self.before.take().filter(|(_, t)| !self.chose && self.peek.is_none() && t.elapsed() < SEEN).map(|(i, _)| i);
+                let i = late.or_else(|| self.items.get(self.at).cloned())?;
+                // (nothing is forgotten that way)
+                let other = || more(&i, &self.known).get(1).map(|a| a.2.clone()).filter(|a| !matches!(a, Act::Unlearn(_) | Act::Name));
+                (if second && !matches!(i.act, Act::Sure(_)) { other()? } else { i.act.clone() }, i)
             }
         };
         self.take(act, of)
@@ -362,6 +384,14 @@ impl View {
     fn open_more(&mut self) {
         if let Some(i) = self.items.get(self.at) {
             let mut all = more(i, &self.known);
+            // (two words may mean the same: the one that was typed is meant)
+            for a in &mut all {
+                if let Act::Unlearn(w) = &mut a.2 {
+                    if let Some(s) = short::said(&self.typed, w, &self.known) {
+                        *w = s.into();
+                    }
+                }
+            }
             // (one of those that are used often)
             if self.typed.trim().is_empty() {
                 all.push((t("search.forget"), Icon::Close, Act::Forget(i.key.clone())));
@@ -428,7 +458,8 @@ impl View {
     /// To give something a short word needs no one else.
     fn named(&mut self, out: Option<Out>, e: &mut TextEngine, now: &Now) -> Option<Out> {
         if let Some(Out::Do(Act::Name, _)) = out {
-            self.name(self.items.get(self.at).cloned(), e, now);
+            let of = self.more.as_ref().map(|m| m.of.clone()).or_else(|| self.items.get(self.at).cloned());
+            self.name(of, e, now);
             return None;
         }
         out
@@ -481,6 +512,10 @@ impl View {
     fn let_go(&mut self) -> Option<Out> {
         let (was, at) = self.pressed.take()?;
         if is_final(&was) && self.more.as_ref().is_none_or(|m| at < m.since + THINKS) {
+            return None;
+        }
+        // (nor does the second half of the click that opened a look open the file)
+        if self.peek.as_ref().is_some_and(|p| at < p.2 + THINKS) {
             return None;
         }
         let (x, y) = self.pointer?;
@@ -611,7 +646,7 @@ impl View {
     #[inline(never)]
     fn draw_peek(&self, ui: &mut Ui<usize>, r: Rect) {
         let th = *ui.theme;
-        let Some((_, p)) = &self.peek else { return };
+        let Some((_, p, _)) = &self.peek else { return };
         ui.p.round_rect(r.x, r.y, r.w, r.h, 14.0, th.text, 0.05);
         ui.click(r, t("notify.open"), self.at);
         // (until it is there nothing is said: mostly that takes no time)
@@ -1045,6 +1080,30 @@ pub mod tests {
         picture(&mut r, "inside", Theme::dark());
     }
 
+    /// Someone presses Enter for what is there, and just then something else takes its place.
+    #[test]
+    fn enter_is_for_what_was_seen() {
+        let mut r = Run::new();
+        r.v.known.inside = true;
+        r.typed("zzqqxx");
+        let n = r.v.wants_files().unwrap().0;
+        with(&r.used, |now| r.v.set_files(n, vec!["C:/Files/a.txt".into()], true, now));
+        assert!(matches!(r.v.items[0].act, Act::File(_)));
+        assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(Act::Web(_), _))));
+        assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(Act::File(_), _))), "now it was seen");
+        // few places left: the names have them
+        let mut items = r.v.items.clone();
+        items.truncate(1);
+        items = (0..7).map(|_| items[0].clone()).collect();
+        with_files(&mut items, &["C:/Files/b.txt".into()], Some(&["C:/Files/b.txt".into(), "C:/Files/c.txt".into()]));
+        assert_eq!(items.len(), 8);
+        assert_eq!(items[7].title, "b.txt");
+        // Ctrl+Enter forgets no word
+        r.v.known.words.insert("adr".into(), "text:1 Long Road".into());
+        r.typed("adr");
+        assert_eq!(r.press(NamedKey::Enter, ModifiersState::CONTROL), None);
+    }
+
     #[test]
     fn a_look_into_a_file() {
         let mut r = Run::new();
@@ -1132,12 +1191,16 @@ pub mod tests {
         r.typed("paint");
         let key = r.v.items[0].key.clone();
         let found = || Found { name: "Paint 5.1".into(), by: "Some Company".into(), how: How::Package("x".into()) };
+        r.press(NamedKey::Tab, PLAIN);
         r.v.ask_removal("file:other", found());
-        assert!(r.v.more.is_none(), "someone went on");
+        assert!(!r.v.more.as_ref().unwrap().all.iter().any(|a| is_final(&a.2)), "someone went on");
         r.v.ask_removal(&key, found());
         picture(&mut r, "remove", Theme::dark());
         assert_eq!(r.press(NamedKey::Enter, PLAIN), None);
         assert!(r.v.more.is_none(), "Enter alone goes back");
+        r.v.ask_removal(&key, found());
+        assert!(r.v.more.is_none(), "the answer came too late");
+        r.press(NamedKey::Tab, PLAIN);
         r.v.ask_removal(&key, found());
         let at = (AROUND + 100.0, AROUND + r.v.line(1) + 20.0);
         picture(&mut r, "remove", Theme::dark());

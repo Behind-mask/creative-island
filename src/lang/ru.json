@@ -326,6 +326,7 @@
   "search.remove_sure": "Удалить {name}?",
   "search.removed": "{name}: программа удалена",
   "search.not_removed": "{name}: не удалось удалить",
+  "search.learn_instead": "Вместо {to}",
   "search.clear": "Очистить список",
   "search.win_s": "Win+S открывает поиск",
   "search.win_s_hint": "Вместо поиска Windows",

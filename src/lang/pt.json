@@ -326,6 +326,7 @@
   "search.remove_sure": "Desinstalar {name}?",
   "search.removed": "{name} foi desinstalado",
   "search.not_removed": "Não foi possível desinstalar {name}",
+  "search.learn_instead": "Em vez de {to}",
   "search.clear": "Limpar a lista",
   "search.win_s": "Win+S abre a procura",
   "search.win_s_hint": "Em vez da procura do Windows",

@@ -62,6 +62,10 @@ pub fn look(file: &Path) -> Peek {
         text.truncate(LINES);
         return Peek { text, about, picture: None };
     }
+    // (others may never end)
+    if !m.is_file() {
+        return Peek { about, ..Peek::default() };
+    }
     let text = if here { begins(file) } else { Vec::new() };
     Peek { picture: if text.is_empty() { picture(file, here) } else { None }, text, about }
 }
