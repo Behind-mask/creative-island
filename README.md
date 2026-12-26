@@ -85,6 +85,20 @@ for calendars, weather and prayer times; all are there on usual desktops. Choosi
 sound file uses `zenity` or `kdialog`. An own sound for prayers is played by `mpv`, `ffplay`,
 `pw-play` or `paplay`, whichever is there (the last two know fewer kinds of files).
 
+### Updates
+
+Once a day at most, creative-island asks GitHub whether there is a newer version, and says so in the
+pill. Nothing is downloaded until you click **Update** there or in **Settings → About**. Then the
+file must have the checksum GitHub names for it, and the new version must start: if it doesn't, the
+old one comes back by itself. Turn off **Look for updates once a day** there and GitHub is only asked
+when you click **Check now**.
+
+If the program is in a folder you can't write to (`/usr/bin`, `C:\Program Files`), update it the way
+you installed it.
+
+If you start a second copy from another folder, the running one tells you and offers to change over
+to it. All copies use the same settings, and an older one keeps those that only a newer one knows.
+
 ## Using it
 
 Right-click the tray icon:
@@ -593,6 +607,8 @@ src/search/       Search: what is found and how it looks (no windows)
 src/widgets/      widgets on the desktop: what is on them, where they are (no system code)
 src/standby.rs, src/teleprompter.rs, src/stage.rs, src/topbar.rs
                   what they show and do (no system code); their windows are in src/app/
+src/update.rs     newer versions: looking, installing, going back
+src/copies.rs     which copies there are on this computer
 src/ipc.rs        one copy at a time, commands from the command line (local port 48651)
 ```
 

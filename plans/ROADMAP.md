@@ -59,7 +59,7 @@ features need window-manager access:
 | Settings window; 7 languages (EN, ID, MS, AR, RU, ES, PT) with flags; follows system language; Arabic right to left, layout not mirrored | 01-06 |
 | Tray: Open, Previous/Play/Next, Settings, Finance, Pomodoro, Pin, Dock, Exit | 04-06 |
 | Two installed copies: tell the user, offer newest settings | 08-01 |
-| Update check at most daily, can be turned off, never downloads | 08-01 |
+| Update check at most daily, can be turned off, never downloads by itself | 08-01 |
 
 ### Pages
 | Feature | Plan |
@@ -266,6 +266,13 @@ A killed app left no window behind: the second process brought back all four. 07
 | 08-01 Copies, updates | 1 | `ipc.rs`, `update.rs` | Second install detection; daily GitHub release check, can be turned off | Fake older/newer versions |
 | 08-02 Performance | 1 | `.github/workflows/build.yml` | Measure section 3 budgets in all three states | Numbers recorded in the README |
 | 08-03 Docs | 2 | `README.md`, `PRIVACY.md`, `docs/` | Feature list, what goes online and where, limits per system | Every row of section 2 ticked or listed under Limits |
+
+08-01 built, with one-click updates (checksum, trial start, way back); not tried on Windows yet. All copies share one
+settings file, so there are no "newest settings" to choose: an older copy keeps the options it does not know instead.
+**Signing** (looked up 26 Dec 2026): SignPath Foundation signs open source for free, in its own name; it wants a public
+repository, an OSI licence and automated builds, all of which we have. Azure Artifact Signing costs $9.99 a month and takes
+individuals from the USA and Canada only. Microsoft says that Azure's gives no SmartScreen trust at once, either: it grows with
+downloads. Until then, a wrong alarm by Defender can be reported on Microsoft's "Submit a file" page. To decide: apply to SignPath.
 
 ## 6. Risks to test first
 
