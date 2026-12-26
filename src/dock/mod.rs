@@ -1666,6 +1666,7 @@ impl Dock {
             // (nobody knows what became of them: no icon swings for that)
             self.here.iter_mut().for_each(|(_, way, _)| *way = Way::Out);
             self.flies(&[], &[], now);
+            self.lend(&[]);
             return None;
         }
         let (.., key) = self.here.last()?;
@@ -1751,7 +1752,7 @@ impl Dock {
             let (size, up) = (s.size * e.swelled(), s.size * SHRINKS / 2.0 * e.held.at + if held { 5.0 } else { e.lift });
             let r = on(s.x - size / 2.0, foot - size - up, size, size);
             let dark = DARKENS * e.held.at.clamp(0.0, 1.0);
-            let seen = if self.lent.contains(&e.program.key) { 0.0 } else { e.room.at.clamp(0.0, 1.0) };
+            let seen = if self.lent.iter().any(|k| same(k, &e.program.key)) { 0.0 } else { e.room.at.clamp(0.0, 1.0) };
             let takes = match &into {
                 Some(Target::Program(k)) => *k == e.program.key,
                 Some(Target::Bin) => e.is_bin(),

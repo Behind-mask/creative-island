@@ -358,6 +358,8 @@ struct Shot {
     turned: Option<Pixmap>,
     /// At which edge the Dock was then.
     edge: Edge,
+    /// What it was taken for.
+    look: Look,
     at: Area,
     /// Pixels in a point there.
     point: f32,
@@ -445,7 +447,7 @@ fn shoot(stage: &Pane, live: &Thumbnail, id: u64, seen: Option<Area>, edge: Edge
     let turned = if edge.stands() && look == Look::Genie { Some(turned(canvas.picture()?, edge)?) } else { None };
     // (then the first one is not needed any more)
     let canvas = if turned.is_some() { Canvas::new(1, 1)? } else { canvas };
-    Some(Shot { canvas, turned, edge, at, point: dpi as f32 / 96.0, taken: Instant::now(), room: None })
+    Some(Shot { canvas, turned, edge, look, at, point: dpi as f32 / 96.0, taken: Instant::now(), room: None })
 }
 
 // ---- its thread ----
@@ -858,9 +860,11 @@ impl Worker {
         // (a program that is busy may take long to do it)
         self.ours.retain(|(.., t)| t.elapsed() < Duration::from_secs(10));
         let mut all = WENT.take();
+        // (those we knew of already: see below)
+        all.retain(|n| n.1 != News::Went || !self.leaving.contains(&n.0));
         // (Windows says it late sometimes, and by then another one would have set out)
         if self.all_go && !self.leaving.is_empty() {
-            let late = |id: &u64| self.calm.has(*id) && unsafe { IsIconic(handle(*id)) }.as_bool() && !self.leaving.contains(id) && !all.contains(&(*id, News::Went));
+            let late = |id: &u64| self.calm.has(*id) && !self.ours.iter().any(|o| (o.0, o.1) == (*id, Way::In)) && unsafe { IsIconic(handle(*id)) }.as_bool() && !self.leaving.contains(id) && !all.contains(&(*id, News::Went));
             let late: Vec<u64> = self.seen.iter().map(|s| s.0).filter(late).collect();
             all.extend(late.into_iter().map(|id| (id, News::Went)));
         }
@@ -910,7 +914,13 @@ impl Worker {
             let covered = *news == News::Went && (self.is_covered(id) || self.goes_behind(id) || self.all_go && !self.leaving.is_empty() && self.in_front() != Some(id));
             let flies = self.flying.iter_mut().find(|f| f.id == id);
             match (news, flies) {
-                (News::Went, Some(f)) => f.trip.went(),
+                (News::Went, Some(f)) => {
+                    f.trip.went();
+                    // (it may have begun to fade)
+                    if let (Some(c), Some(d)) = (&f.card, &self.deck) {
+                        let _ = d.fade(&c.table, 1.0);
+                    }
+                }
                 (News::Back, Some(f)) => f.trip.came(Instant::now()),
                 (News::Comes, Some(_)) => {}
                 // (one behind another nobody sees go: to show it now would be a flash)
@@ -973,13 +983,13 @@ impl Worker {
             self.prepare();
             self.look();
         }
+        self.holds = Some(Instant::now());
         // (its picture at once: that takes a while)
         if goes {
             self.expect(Flight { id, way: Way::In, gone: false });
         } else if let Some(id) = self.flew {
             self.expect(Flight { id, way: Way::Out, gone: false });
         }
-        self.holds = Some(Instant::now());
         unsafe { SetTimer(None, 0, HOLDS.as_millis() as u32 + 10, None) };
         // (nobody says when one is before the veil: look for it)
         self.came.push((0, Instant::now()));
@@ -1310,7 +1320,7 @@ impl Worker {
 
     fn ask(&mut self, f: Flight) -> bool {
         let icon = self.layout.spots.iter().find(|s| s.id == f.id).map(|s| s.icon);
-        let ask = Ask::Take { id: f.id, seen: self.areas.get(&f.id).copied(), icon, back: f.way == Way::Out && (f.gone || self.coming.iter().any(|c| c.0 == f.id)), edge: self.layout.edge, look: self.layout.look };
+        let ask = Ask::Take { id: f.id, seen: self.areas.get(&f.id).copied(), icon, back: f.way == Way::Out && (f.gone || self.holds.is_some() || self.coming.iter().any(|c| c.0 == f.id)), edge: self.layout.edge, look: self.layout.look };
         let free = (0..FLOCK).min_by_key(|i| self.busy[*i]).unwrap_or(0);
         self.busy[free] += 1;
         self.pictures[free].send(ask).is_ok()
@@ -1346,8 +1356,9 @@ impl Worker {
         }
         // (it sets out in a moment. Wanted elsewhere it is there, and only has to be shown)
         if let Some(i) = self.gathered.iter().position(|(o, _)| o.id == f.id) {
-            if f.way == Way::In {
-                self.gathered.remove(i);
+            if f.way == Way::In && self.gathered[i].0.way == Way::Out {
+                let (_, new) = self.gathered.remove(i);
+                self.put_back(Some(new));
                 self.plainly(f);
             }
             return;
@@ -1415,8 +1426,15 @@ impl Worker {
         let icon = waits.map_or_else(|| self.icon(f).or_else(back), |(_, icon, _)| self.can(f).then_some(icon));
         let new = shot.zip(icon).and_then(|(shot, icon)| {
             self.every = period();
-            if self.layout.look == Look::Card {
-                return self.deal(f, shot, icon);
+            let mut shot = shot;
+            if shot.look == Look::Card {
+                if let Some(c) = self.deal(f, &shot, icon) {
+                    return Flying::card(f, shot, icon, c, self.every);
+                }
+                // (Windows can't: painted, then)
+                if shot.edge.stands() {
+                    shot.turned = turned(shot.canvas.picture()?, shot.edge);
+                }
             }
             Flying::new(f, shot, icon, self.spare.pop().or_else(Pane::sky)?, self.every)
         });
@@ -1442,6 +1460,10 @@ impl Worker {
     /// It does not fly after all.
     fn put_back(&mut self, f: Option<Flying>) {
         if let Some(c) = f.and_then(|f| f.card) {
+            // (or it would be seen once more as it was, the next time)
+            if let Some(d) = &self.deck {
+                let _ = d.fade(&c.table, 0.0);
+            }
             c.table.clear();
             if self.tables.len() < 2 {
                 self.tables.push(c.table);
@@ -1461,19 +1483,26 @@ impl Worker {
     }
 
     /// Make a card of it.
-    fn deal(&mut self, f: Flight, shot: Shot, icon: Area) -> Option<Flying> {
-        let say = |e: windows::core::Error| eprintln!("creative-island: no card for a window: {e}");
+    fn deal(&mut self, f: Flight, shot: &Shot, icon: Area) -> Option<card::Played> {
         if self.deck.is_none() {
             self.lay_out();
         }
         let deck = self.deck.as_ref()?;
-        let table = match self.tables.pop() {
-            Some(t) => t,
-            None => deck.table().map_err(say).ok()?,
-        };
         let face = self.layout.faces.iter().find(|a| a.0 == f.id).map(|a| &*a.1.0);
-        let played = deck.lay(table, &shot, icon, face, f.way).map_err(say).ok()?;
-        Flying::card(f, shot, icon, played, self.every)
+        // (nothing is to wait while windows come back or fly: they are looked after here. One that goes is still
+        // in its place)
+        let calm = (f.way == Way::In || !self.up) && self.flying.is_empty();
+        let table = self.tables.pop().map_or_else(|| deck.table(), Ok);
+        match table.and_then(|t| deck.lay(t, shot, icon, face, f.way, calm)) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                // (Windows' part of it may have been started anew: so is ours, the next time)
+                eprintln!("creative-island: no card for a window: {e}");
+                self.deck = None;
+                self.tables.clear();
+                None
+            }
+        }
     }
 
     /// From now on its picture stands for the window.

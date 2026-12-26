@@ -90,8 +90,9 @@ impl Deck {
         }
     }
 
-    /// The app on a table, at rest where it sets out. Nobody sees it yet: see `fade`.
-    pub fn lay(&self, mut table: Table, shot: &Shot, icon: Area, art: Option<&Art>, way: Way) -> Result<Played> {
+    /// The app on a table, at rest where it sets out. Nobody sees it yet: see `fade`. `wait`: until Windows has
+    /// it ready.
+    pub fn lay(&self, mut table: Table, shot: &Shot, icon: Area, art: Option<&Art>, way: Way, wait: bool) -> Result<Played> {
         let all = all_screens();
         table.corner = (all.x, all.y);
         table.sky.lie(all);
@@ -127,9 +128,11 @@ impl Deck {
         // screen for that: so it is shown already, too faint for anybody to see)
         self.fade(&played.table, FAINT)?;
         played.table.sky.show(&[], None);
-        unsafe {
-            self.device.WaitForCommitCompletion()?;
-            let _ = DwmFlush();
+        if wait {
+            unsafe {
+                self.device.WaitForCommitCompletion()?;
+                let _ = DwmFlush();
+            }
         }
         Ok(played)
     }

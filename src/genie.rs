@@ -32,6 +32,7 @@ const PATIENCE: Duration = Duration::from_millis(300);
 const PAINTS: Duration = Duration::from_millis(120);
 const FADES: Duration = Duration::from_millis(100);
 /// After so many seconds a card is so near to its icon that it covers the Dock's.
+#[cfg_attr(not(windows), allow(dead_code))]
 const BRINGS: f32 = 0.34;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
