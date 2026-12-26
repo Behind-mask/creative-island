@@ -625,7 +625,11 @@ fn real_genie_brought_back() {
 fn brought_back(kind: &str) {
     let (o, d) = (Other::kind(kind), TestDir::new("genie-back"));
     let f = Flown::new(d.0.join("genie.txt"));
-    f.g.set(o.layout());
+    // (something of ours is before it, as the Dock)
+    let dock = Pane::sky().unwrap();
+    dock.picture(&Canvas::new(40, 40).unwrap(), Area { x: 0, y: 0, w: 40, h: 40 }, None);
+    dock.show(&[], None);
+    f.g.set(Layout { over: vec![dock.0.0 as u64], ..o.layout() });
     std::thread::sleep(Duration::from_millis(200));
     // (far away from the icon: there the picture comes last)
     let at = visible(handle(o.id)).unwrap();
@@ -660,7 +664,7 @@ fn brought_back(kind: &str) {
         let first = seen.iter().find(|s| s.1 == own).map_or(999, |s| s.0);
         println!("{kind} {round}: {}", seen.iter().map(|(ms, c)| format!("{ms} ms {}", if *c == own { "window" } else if *c == desktop { "desktop" } else { "other" })).collect::<Vec<_>>().join(", "));
         assert_eq!(f.over(), [one(o.id, Way::Out)]);
-        assert!(shown() == 0 && !o.iconic() && colour(x, y) == own);
+        assert!(shown() == 1 && !o.iconic() && colour(x, y) == own);
         println!("  the veil took {:?}", std::mem::take(&mut *VEILED.lock().unwrap()));
         assert!(first > 100, "it was to be seen after {first} ms");
     }
@@ -671,14 +675,14 @@ fn brought_back(kind: &str) {
     std::thread::sleep(Duration::from_millis(150));
     itself(SW_SHOWMINNOACTIVE);
     assert_eq!(f.over(), [one(o.id, Way::Out), one(o.id, Way::In)]);
-    assert!(shown() == 0 && o.iconic());
+    assert!(shown() == 1 && o.iconic());
     f.g.show(o.id);
     f.over();
     itself(SW_SHOWMINNOACTIVE);
     std::thread::sleep(Duration::from_millis(150));
     itself(SW_RESTORE);
     assert_eq!(f.over(), [one(o.id, Way::In), one(o.id, Way::Out)]);
-    assert!(shown() == 0 && !o.iconic());
+    assert!(shown() == 1 && !o.iconic());
     // the effect ends meanwhile: there it is, and nothing is before it
     f.g.minimise(o.id);
     f.over();
@@ -686,5 +690,67 @@ fn brought_back(kind: &str) {
     std::thread::sleep(Duration::from_millis(120));
     drop(f);
     std::thread::sleep(Duration::from_millis(50));
-    assert!(shown() == 0 && !o.iconic() && colour(x, y) == own);
+    assert!(shown() == 1 && !o.iconic() && colour(x, y) == own);
+}
+
+/// The pictures of the last flights: how many, how many of them came late, the longest gap (ms), and how
+/// long they took to make.
+fn late() -> (usize, usize, f64, String) {
+    let all = std::mem::take(&mut *FRAMES.lock().unwrap());
+    // (with a pause in between they belong to different flights)
+    let gaps: Vec<f64> = all.windows(2).map(|w| (w[1].0 - w[0].0).as_secs_f64() * 1000.0).filter(|g| *g < 200.0).collect();
+    let every = period().as_secs_f64() * 1000.0;
+    let mut took: Vec<f64> = all.iter().map(|f| f.1.as_secs_f64() * 1000.0).collect();
+    took.sort_by(f64::total_cmp);
+    let most = gaps.iter().copied().fold(0.0, f64::max);
+    let late = gaps.iter().filter(|g| **g > every * 1.5).count();
+    (all.len(), late, most, format!("{} pictures, {late} late, at most {most:.1} ms apart, each took {:.1} ms (at most {:.1})", all.len(), took[took.len() / 2], took[took.len() - 1]))
+}
+
+/// Many large windows come back at once, as with a swipe: none is to be seen before it flies, and it
+/// is smooth all the same.
+#[test]
+#[ignore]
+fn real_genie_with_many() {
+    let d = TestDir::new("genie-many");
+    let screen = all_screens();
+    for n in [1, 2, 3, 5] {
+        let all: Vec<Other> = (0..n).map(|_| Other::kind("plain")).collect();
+        for (i, o) in all.iter().enumerate() {
+            let i = i as i32 * 12;
+            for top in [HWND_TOPMOST, windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST] {
+                let _ = unsafe { SetWindowPos(handle(o.id), Some(top), i, i, screen.w - 60, screen.h - 100, SWP_NOACTIVATE) };
+            }
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let f = Flown::new(d.0.join("genie.txt"));
+        let layout = || Layout { spots: all.iter().map(|o| o.layout().spots[0]).collect(), ..Default::default() };
+        f.g.set(layout());
+        std::thread::sleep(Duration::from_millis(200));
+        let own = colour(120, 160);
+        let itself = |how| all.iter().for_each(|o| _ = unsafe { ShowWindowAsync(handle(o.id), how) });
+        for round in 0..3 {
+            itself(SW_SHOWMINNOACTIVE);
+            f.over();
+            std::thread::sleep(Duration::from_millis(300));
+            let away = late().3;
+            f.g.set(layout());
+            std::thread::sleep(Duration::from_millis(150));
+            let desktop = colour(120, 160);
+            let t = Instant::now();
+            itself(SW_RESTORE);
+            if round == 2 {
+                std::thread::sleep((t + Duration::from_millis(60)).saturating_duration_since(Instant::now()));
+                assert!(desktop == own || colour(120, 160) != own, "{n}: one was to be seen");
+            }
+            let told = f.over();
+            let took = t.elapsed();
+            std::thread::sleep(Duration::from_millis(200));
+            let (pictures, late, most, text) = late();
+            println!("{n} windows, round {round}: {} fly, over after {took:.0?}: {text}\n    (away: {away})", told.iter().map(Vec::len).max().unwrap_or(0));
+            assert!(shown() == 0 && all.iter().all(|o| !o.iconic()));
+            // (to look at the screen holds up a picture)
+            assert!(round == 2 || late * 20 <= pictures && most < 60.0, "{n}: that is not smooth");
+        }
+    }
 }
