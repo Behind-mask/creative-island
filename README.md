@@ -321,7 +321,16 @@ Esc closes it.
   else can be done: open as administrator, copy the path, keep in the Dock, put on the shelf, close a window.
 - The last two lines search the web in your browser, or ask your assistant. Nothing you type goes there before you
   choose them.
-- Files come from the index that Windows keeps, by name. (On Linux: the files used lately.)
+- Files come from the index that Windows keeps: by name, and a moment later by the **words in them**. (On Linux: the
+  files used lately.)
+- **Space** looks into a file that you chose with the arrow keys: a picture of it, or how its text begins. The arrow keys
+  go on to the next one. (While you type, Space is a space; **Tab** › Preview does the same.)
+- **Short words**: type `gh = github.com`, and from then on `gh` opens that page. It works with a program (`sp = spotify`)
+  and with a text (`adr = 1 Long Road`), which is copied. `{q}` in an address is what you type after the word:
+  `w = https://en.wikipedia.org/w/index.php?search={q}`, then `w cats`. **Tab** › *Give it a short word* does it for a
+  result. The list is in **Settings › Search**.
+- **Tab** › *Uninstall…* on a program (Windows): it says what would go, and asks first. If it is not sure which one that
+  is, Windows' own list opens.
 - Drag the magnifying glass to move the window; it opens there from then on.
 - **Any other shortcut**: click the one in **Settings › Search** and press it. On Windows also those it has for itself
   (Win+Q, Win+S; only Win+L stays with Windows), the Windows key alone, or a single key nobody writes with (F9, Insert,
@@ -427,8 +436,10 @@ The window keeps the settings in a small text file, which you can also edit by h
   "stage": false,
   "search": true,
   "search_files": true,
+  "search_contents": true,
   "search_outside": true,
   "search_learns": true,
+  "search_words": {},
   "search_win": true,
   "search_win_s": false,
   "search_at": [0.5, 0.2],

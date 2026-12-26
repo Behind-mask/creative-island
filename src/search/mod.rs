@@ -4,10 +4,14 @@
 
 pub mod answers;
 pub mod files;
+pub mod peek;
 mod places;
 pub mod rank;
+pub mod remove;
+pub mod short;
 pub mod view;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::commands::{self, Command};
@@ -55,6 +59,17 @@ pub enum Act {
     Back,
     /// Do not remember this any more.
     Forget(String),
+    /// Look into this file here.
+    Peek(PathBuf),
+    /// An address in the browser.
+    Url(String),
+    /// Give it a short word; this word means that from now on; or nothing any more.
+    Name,
+    Learn(String, String),
+    Unlearn(String),
+    /// Uninstall this program: find out what that is, ask first, and then do it.
+    Remove(String),
+    Uninstall(Box<remove::Found>),
     /// Ask the assistant, or the browser's search.
     Ask(String),
     Web(String),
@@ -103,6 +118,9 @@ pub struct Known {
     pub outside: bool,
     /// The programs that are pinned to it.
     pub pins: Vec<String>,
+    /// Short words of one's own, and what they mean; and files are found by what is in them, too.
+    pub words: BTreeMap<String, String>,
+    pub inside: bool,
 }
 
 fn icon(i: Icon) -> Sign {
@@ -204,6 +222,9 @@ pub fn find(typed: &str, k: &Known, used: &Used, answer: Option<answers::Answer>
         let fits = w.fits(&o.title).max(w.fits(&o.name).map(|v| v - 15));
         add(fits, 30, &|| Item { key: String::new(), title: o.title.clone(), about: o.name.clone(), kind: t("search.window"), sign: Sign::Of(o.program.clone()), act: Act::Window(o.id) });
     }
+    for i in short::begun(typed, k) {
+        add(Some(700), 0, &|| i.clone());
+    }
     for (i, more) in own(k) {
         let other = (!more.is_empty()).then(|| words(more).iter().filter_map(|m| w.fits(m)).max()).flatten().map(|v| v - 40);
         add(w.fits(&i.title).max(other), 60, &|| i.clone());
@@ -223,8 +244,15 @@ pub fn find(typed: &str, k: &Known, used: &Used, answer: Option<answers::Answer>
     // ("Phoenix" is a city, and may be a program)
     let first = answer.as_ref().is_some_and(|a| a.maybe && all.first().is_some_and(|(v, _)| *v >= 900));
     let first = first.then(|| all.remove(0).1);
+    // (a word of one's own means what someone wanted it to)
+    let short: Vec<Item> = short::meant(typed, k).into_iter().chain(short::offers(typed, k)).collect();
     let answer = answer.map(|a| Item { key: String::new(), title: a.title, about: a.about, kind: answers::label(), sign: icon(Icon::Check), act: Act::Copy(a.copy) });
-    let mut out: Vec<Item> = first.into_iter().chain(answer).chain(order(typed)).chain(all.into_iter().map(|(_, i)| i)).take(MOST - 1).collect();
+    let mut out: Vec<Item> = Vec::new();
+    for i in short.into_iter().chain(first).chain(answer).chain(order(typed)).chain(all.into_iter().map(|(_, i)| i)) {
+        if out.len() + 1 < MOST && !out.iter().any(|o| o.act == i.act) {
+            out.push(i);
+        }
+    }
     if k.outside {
         out.extend(asks(typed));
     }
@@ -237,23 +265,35 @@ fn asks(typed: &str) -> [Item; 2] {
     [one("search.web", Icon::Search, t("search.browser"), Act::Web(typed.into())), one("search.ask", Icon::Star(true), t("ask"), Act::Ask(typed.into()))]
 }
 
-/// Files that came later: below what is there, but above the last two; none twice.
-pub fn with_files(items: &mut Vec<Item>, files: &[PathBuf]) {
+/// Files that came later: below what is there, but above the last two; none twice. `inside`: those with
+/// the words in their texts, which come last; None: nobody looks for them. There is room for two
+/// of them from the beginning, so that they push none away.
+pub fn with_files(items: &mut Vec<Item>, files: &[PathBuf], inside: Option<&[PathBuf]>) {
     let last = items.iter().position(|i| matches!(i.act, Act::Web(_))).unwrap_or(items.len());
     let room = MOST.saturating_sub(last);
-    let new: Vec<Item> = files.iter().map(|p| of_file(p)).filter(|n| !items.iter().any(|i| i.act == n.act)).take(room).collect();
+    let names = if inside.is_some() && room > 2 { room - 2 } else { room };
+    let is_new = |n: &Item| !items.iter().any(|i| i.act == n.act);
+    let mut new: Vec<Item> = files.iter().map(|p| of_file(p)).filter(is_new).take(names).collect();
+    for p in inside.unwrap_or_default() {
+        let i = Item { kind: t("search.inside"), ..of_file(p) };
+        if new.len() < room && is_new(&i) && !new.iter().any(|n| n.act == i.act) {
+            new.push(i);
+        }
+    }
     items.splice(last..last, new);
 }
 
 /// Before anything is typed: what is opened most.
 fn lately(k: &Known, used: &Used, time: f64) -> Vec<Item> {
-    let own = own(k);
-    used.often(time).into_iter().filter_map(|key| {
-        k.apps.iter().find(|a| a.key == key).map(of_program)
-            .or_else(|| own.iter().find(|(i, _)| i.key == key).map(|(i, _)| i.clone()))
+    used.often(time).into_iter().filter_map(|key| by_key(key, k)).take(6).collect()
+}
+
+/// What has this key. None: it is not there any more.
+fn by_key(key: &str, k: &Known) -> Option<Item> {
+    k.apps.iter().find(|a| a.key == key).map(of_program)
+            .or_else(|| own(k).into_iter().find(|(i, _)| i.key == key).map(|(i, _)| i))
             .or_else(|| places::ALL.iter().find(|p| p.page == key).map(|p| Item { key: key.into(), title: t(p.title).into(), about: String::new(), kind: t("search.setting"), sign: icon(Icon::Gear), act: Act::Settings(p.page) }))
             .or_else(|| key.strip_prefix("file:").map(Path::new).filter(|f| !k.apps.is_empty() && f.exists()).map(of_file))
-    }).take(6).collect()
 }
 
 /// What else can be done with it. The first one is what Enter does.
@@ -277,16 +317,28 @@ pub fn more(i: &Item, k: &Known) -> Vec<(&'static str, Icon, Act)> {
             if let Some(f) = file {
                 all.push((t("search.path"), Icon::Clipboard, Act::Copy(f.into())));
             }
+            if cfg!(windows) {
+                all.push((t("search.remove"), Icon::Close, Act::Remove(key.clone())));
+            }
         }
         Act::File(p) => all.extend([
             (t("notify.open"), Icon::Expand, i.act.clone()), (t("search.folder"), Icon::Folder, Act::Folder(p.clone())),
-            (t("search.path"), Icon::Clipboard, Act::Copy(p.to_string_lossy().into())), (t("search.shelf"), Icon::Plus, Act::Shelf(p.clone())),
+            (t("search.preview"), Icon::Eye(true), Act::Peek(p.clone())), (t("search.path"), Icon::Clipboard, Act::Copy(p.to_string_lossy().into())), (t("search.shelf"), Icon::Plus, Act::Shelf(p.clone())),
         ]),
         Act::Window(id) => all.extend([(t("search.show"), Icon::Expand, i.act.clone()), (t("search.close"), Icon::Close, Act::CloseWindow(*id))]),
         // (what does nothing comes first)
         Act::Sure(e) => all.extend([(t("timer.cancel"), Icon::ChevronLeft, Act::Back), (e.label(), end_icon(*e), Act::End(*e))]),
         Act::Copy(_) => all.push((t("start.copy"), Icon::Clipboard, i.act.clone())),
+        Act::Url(u) => all.extend([(t("notify.open"), Icon::Expand, i.act.clone()), (t("start.copy"), Icon::Clipboard, Act::Copy(u.clone()))]),
+        Act::Learn(..) => all.push((t("search.learn"), Icon::Check, i.act.clone())),
+        // (what does nothing comes first here, too)
+        Act::Uninstall(_) => all.extend([(t("timer.cancel"), Icon::ChevronLeft, Act::Back), (t("search.do_remove"), Icon::Close, i.act.clone())]),
         _ => all.push((t("notify.open"), Icon::Expand, i.act.clone())),
+    }
+    if let Some(w) = short::word_of(i, k) {
+        all.push((t("search.unlearn"), Icon::Close, Act::Unlearn(w.into())));
+    } else if !i.key.is_empty() && !matches!(i.act, Act::Sure(_)) {
+        all.push((t("search.name_it"), Icon::Pen, Act::Name));
     }
     all
 }

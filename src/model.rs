@@ -197,7 +197,14 @@ pub enum AppEvent {
     /// number, and the icon of a program or file.
     Names(Vec<crate::shell::Program>),
     OpenWindows(Vec<crate::search::Window>),
-    Files(u64, Vec<std::path::PathBuf>),
+    /// (true: the words are in their texts, not in their names)
+    Files(u64, Vec<std::path::PathBuf>, bool),
+    /// How a file looks; what uninstalling a program would be; and how that went (its name).
+    Peek(std::path::PathBuf, Box<crate::search::peek::Peek>),
+    #[cfg_attr(unix, allow(dead_code))]
+    Removable(String, Option<crate::search::remove::Found>),
+    #[cfg_attr(unix, allow(dead_code))]
+    Removed(String, Result<(), String>),
     IconIs(String, Option<std::sync::Arc<crate::shell::Art>>),
     /// Something the system was asked for did not work.
     Failed(String),
