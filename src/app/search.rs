@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, Ime, MouseButton, TouchPhase, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
@@ -17,10 +17,9 @@ use crate::platform;
 use crate::search::files::Files;
 use crate::search::rank::Used;
 use crate::search::view::{Now, Out, View, AROUND, SIZE};
-use crate::search::{answers, Act, Known, Window};
+use crate::search::{answers, Act, Known, Recent, Window};
 use crate::settings::Settings;
 use crate::shell::{self, Area, Art, Program};
-use crate::startmenu::Recent;
 use crate::store::Store;
 use crate::surface::{Place, Surface};
 use crate::ui::textfield::Clip;
@@ -100,7 +99,6 @@ impl App {
         let (p, s, scale) = (mon.position(), mon.size(), mon.scale_factor());
         let free = platform::work_area(Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 });
         self.close_dock_panels();
-        self.close_start();
         let used = self.search.used.get_or_insert_with(|| Store::load("search", 1).0);
         let c = &self.island.cx.control;
         let known = Known {
@@ -245,9 +243,9 @@ impl App {
         });
     }
 
-    pub(super) fn search_recent_are(&mut self, all: &[Recent]) {
+    pub(super) fn search_recent_are(&mut self, all: Vec<Recent>) {
         self.with_search(|o, now, _| {
-            o.view.known.recent = all.to_vec();
+            o.view.known.recent = all;
             o.view.look(now);
         });
     }
@@ -336,6 +334,10 @@ impl App {
                 }
             }
             WindowEvent::CursorLeft { .. } => o.view.moved(None),
+            WindowEvent::MouseWheel { delta, .. } => o.view.wheel(match delta {
+                MouseScrollDelta::LineDelta(_, y) => -y * 3.0,
+                MouseScrollDelta::PixelDelta(p) => -(p.y / scale) as f32 / crate::search::view::LINE,
+            }),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 if !platform::has_keyboard(&s.window) {
                     platform::take_keyboard(&s.window);
@@ -475,7 +477,7 @@ impl App {
             }
             Act::Url(u) => crate::sys::open_url(&u),
             Act::Uninstall(f) => crate::search::remove::run(f.how, f.name, self.tx.clone()),
-            Act::Forget(_) | Act::Sure(_) | Act::Back | Act::Peek(_) | Act::Name | Act::Learn(..) | Act::Unlearn(_) | Act::Remove(_) => {}
+            Act::Forget(_) | Act::Sure(_) | Act::Back | Act::Peek(_) | Act::Name | Act::Programs | Act::Learn(..) | Act::Unlearn(_) | Act::Remove(_) => {}
             Act::Web(q) => crate::sys::open_url(&crate::capture::search_page(&q)),
         }
     }

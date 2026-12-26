@@ -222,7 +222,7 @@ one in use.
   run without a window. A click opens one.
 - On Windows the system's own taskbar is hidden meanwhile. It comes back when you turn the Dock off
   or quit, and also after a crash: a second, sleeping `creative-island.exe` sees to that. Without the
-  taskbar, the **Windows key** still opens the Start menu, **Win+A** the quick settings, **Win+N** the
+  taskbar, the **Windows key** opens Search (or Windows' Start menu, if you turn that off), **Win+A** the quick settings, **Win+N** the
   notifications and **Win+B** the tray icons.
 - On Linux it needs X11, and your desktop's own panel stays. A pinned program has a letter instead of
   its icon until it runs, when its picture is not a PNG.
@@ -238,17 +238,6 @@ program that fills the whole screen hides it.
 - A click on processor, memory or network opens the **Task Manager** (also in the Dock's menu, and by a click on the
   System module's card). On the clock it opens the calendar, on the battery or connection the Control Center.
 - On Linux it needs X11, and a task manager of your desktop. Your desktop's own panel at the top would be below or above it.
-
-### Start menu
-
-It opens with the **Start menu** widget in the Dock (right-click › Add widgets…), with a shortcut (Settings › Shortcuts), or
-with `creative-island --start`; at the left, in the centre or at the right, as **Settings › Desktop** says.
-
-- Type to search programs and recent files: the arrow keys choose, Enter opens. First letters work too ("vsc"), and so do
-  sums ("7*12"; Enter copies the result).
-- **Programs** has all of them, with the files used last below. **Groups** has the groups of your Dock.
-- At the bottom: Settings, Lock, Sleep, Sign out, Restart and Shut down. The last three ask first.
-- Your system's own Start menu and its key stay as they are.
 
 ### Weather and prayer times
 
@@ -314,8 +303,8 @@ Esc closes it.
   ("vsc"), and small typing mistakes are forgiven ("chrme"). What you open often comes first.
 - **Answers** while you type: sums (`7*12`), measures (`10 km in mi`), money (`20 usd in eur`), the time elsewhere
   (`tokyo`). Enter copies them. Orders work too: `volume 40`, `timer 10 minutes`.
-- Before you type: **All programs** (the Start menu of this app), the settings, lock, sleep, sign out, restart and shut
-  down. The last three ask first.
+- Before you type: **All programs** from A to Z (arrow keys, Page Up and Down, or the wheel), the settings, lock, sleep,
+  sign out, restart and shut down. The last three ask first.
 - The field shows how the chosen name goes on: **→** or **End** takes it.
 - The arrow keys choose, **Enter** opens, **Ctrl+Enter** shows a file in its folder. **Tab** or a right click shows what
   else can be done: open as administrator, copy the path, keep in the Dock, put on the shelf, close a window.
@@ -445,7 +434,6 @@ The window keeps the settings in a small text file, which you can also edit by h
   "search_at": [0.5, 0.2],
   "topbar": false,
   "topbar_load": true,
-  "start_side": "centre",
   "standby_lyrics": "kinetic",
   "hide_in_fullscreen": true,
   "timer_sound": true,
@@ -474,7 +462,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "ask_models": {},
   "clipboard_history": false,
   "currency": "auto",
-  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "", "start": "", "search": "Alt+Space" }
+  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "", "search": "Alt+Space" }
 }
 ```
 
@@ -533,7 +521,7 @@ Pomodoro step), `--level volume 40` (or `brightness`), `--announce "Title" "Text
 (add `--icon wifi` and `--color "#30d158"` for a different icon and colour: `battery`,
 `battery-charging`, `bluetooth`, `wifi`, `wifi-off`, `calendar`, `alarm`, `music`),
 `--pin` (keep the notch open, or no longer), `--ask`, `--capture`, `--standby`, `--teleprompter`,
-`--stage` (Stage Manager on or off), `--start` (the Start menu), `--search` (Search), `--settings`, `--quit` and `--help`.
+`--stage` (Stage Manager on or off), `--search` (Search), `--settings`, `--quit` and `--help`.
 
 Other programs can skip starting a copy: they connect to `127.0.0.1:48651`, send one line of
 tab-separated fields (for example `announce`, title, text, icon, colour) and get the line
@@ -601,7 +589,7 @@ src/shell/        the windows of other programs: Win32 / EWMH
 src/dock/         the Dock: where its icons are, how it moves and looks, its widgets and the gallery (no system code)
 src/search/       Search: what is found and how it looks (no windows)
 src/widgets/      widgets on the desktop: what is on them, where they are (no system code)
-src/standby.rs, src/teleprompter.rs, src/stage.rs, src/topbar.rs, src/startmenu.rs
+src/standby.rs, src/teleprompter.rs, src/stage.rs, src/topbar.rs
                   what they show and do (no system code); their windows are in src/app/
 src/ipc.rs        one copy at a time, commands from the command line (local port 48651)
 ```

@@ -113,8 +113,6 @@ pub struct Settings {
     /// The bar at the top of the main screen; and whether it says how busy the computer is.
     pub topbar: bool,
     pub topbar_load: bool,
-    /// Where the Start menu opens: "left", "centre" or "right".
-    pub start_side: String,
     /// How the words of a song look in Standby: "kinetic", "poster" or "stacked".
     pub standby_lyrics: String,
     /// Hide the pill while a program is full screen.
@@ -258,7 +256,6 @@ impl Default for Settings {
             stage: false,
             topbar: false,
             topbar_load: true,
-            start_side: "centre".into(),
             standby_lyrics: "kinetic".into(),
             hide_in_fullscreen: true,
             timer_sound: true,
@@ -360,6 +357,13 @@ impl Settings {
             if let (Some(on), false) = (o.remove("always_show").and_then(|a| a.as_bool()), o.contains_key("idle_style")) {
                 o.insert("idle_style".into(), if on { "clock" } else { "hidden" }.into());
             }
+            // ... and the Start menu that was there before Search: its icon in the Dock, and its shortcut
+            if let Some(pins) = o.get_mut("dock_pins").and_then(|p| p.as_array_mut()) {
+                pins.retain(|p| p != "module:start");
+            }
+            if let Some(keys) = o.get_mut("shortcuts").and_then(|k| k.as_object_mut()) {
+                keys.remove("start");
+            }
         }
         serde_json::from_value(v)
     }
@@ -386,6 +390,14 @@ mod tests {
         for bad in ["", "https://", "a.b/c.ics", "https://a.b/c d", "file:///etc/hosts"] {
             assert_eq!(calendar_link(bad), None, "{bad}");
         }
+    }
+
+    /// The Start menu is gone: from older files goes what belonged to it, and nothing else.
+    #[test]
+    fn the_old_start_menu_leaves_no_gap() {
+        let s = Settings::parse(r#"{"dock_pins": ["module:start", "file:a.exe", "module:clock", "module:start", "a group"], "shortcuts": {"start": "Ctrl+Alt+S", "ask": "F9"}, "start_side": "left"}"#).unwrap();
+        assert_eq!(s.dock_pins, ["file:a.exe", "module:clock", "a group"]);
+        assert!(!s.shortcuts.contains_key("start") && s.shortcuts["ask"] == "F9");
     }
 
     #[test]

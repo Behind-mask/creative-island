@@ -43,7 +43,7 @@ const WAITS: Duration = Duration::from_secs(6);
 /// In this order. (A widget may be made for the Dock, for the desktop, or for both.)
 const ALL: &[&str] = &[
     "clock", "music", "weather", "system", "battery", "date", "agenda", "month", "tasks", "water", "world", "prayer", "sun", "notes", "photos", "shortcuts", "currency", "picker", "memo", "repeat",
-    "wallpaper", "pomodoro", "mic", "start",
+    "wallpaper", "pomodoro", "mic",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

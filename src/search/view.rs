@@ -21,11 +21,13 @@ use crate::ui::theme::Theme;
 use crate::ui::{hit_at, spring, Hit, Rect, Ui};
 
 /// Its window (points): the plate grows and shrinks in it.
-pub const SIZE: (f32, f32) = (WIDE + 2.0 * AROUND, HEAD + 24.0 + 10.0 * LINE + FOOT + 6.0 + 2.0 * AROUND);
+pub const SIZE: (f32, f32) = (WIDE + 2.0 * AROUND, HEAD + 24.0 + ROWS as f32 * LINE + FOOT + 6.0 + 2.0 * AROUND);
 pub const AROUND: f32 = 12.0;
 const WIDE: f32 = 660.0;
 const HEAD: f32 = 66.0;
-const LINE: f32 = 44.0;
+pub const LINE: f32 = 44.0;
+/// So many lines are to be seen at once.
+const ROWS: usize = 10;
 /// Below the last line.
 const FOOT: f32 = 4.0;
 /// The letters in the field.
@@ -116,6 +118,12 @@ pub struct View {
     wants_peek: bool,
     /// What gets a short word: that is what is typed now.
     naming: Option<Item>,
+    /// All programs are listed: which line is the first to be seen, where the list is on its way there, and
+    /// how far the wheel has turned towards the next line.
+    all: bool,
+    first: usize,
+    scroll: Moves,
+    turned: f32,
     /// The line was chosen with the arrow keys: then Space is a look into it, and no letter.
     by_key: bool,
     /// What Enter would have opened until a moment ago: something better came just now.
@@ -141,7 +149,7 @@ impl View {
         let mut field = TextField::bare(t("search.hint"), LARGE);
         field.focus(true);
         let mut v = View {
-            field, known, icons, asked: Vec::new(), typed: String::new(), items: Vec::new(), at: 0, more: None, peek: None, wants_peek: false, naming: None, by_key: false, before: None, chose: false, number: NUMBER.fetch_add(1, Ordering::Relaxed), files: Vec::new(), inside: Vec::new(), wants_files: false,
+            field, known, icons, asked: Vec::new(), typed: String::new(), items: Vec::new(), at: 0, more: None, peek: None, wants_peek: false, naming: None, all: false, first: 0, scroll: Moves::default(), turned: 0.0, by_key: false, before: None, chose: false, number: NUMBER.fetch_add(1, Ordering::Relaxed), files: Vec::new(), inside: Vec::new(), wants_files: false,
             high: Moves::default(), mark: Moves::default(), stepped: None, pointer: None, pressed: None, hits: Vec::new(), dirty: true,
         };
         v.look(now);
@@ -161,11 +169,20 @@ impl View {
             (self.peek, self.by_key) = (None, false);
             self.files.clear();
             self.inside.clear();
+            // (what is typed is looked for everywhere)
+            self.all = false;
         }
         if let Some(of) = &self.naming {
             (self.items, self.at, self.wants_files) = (short::offer(typed.trim(), &of.key, &of.title, &self.known).into_iter().collect(), 0, false);
             (self.typed, self.dirty) = (typed, true);
             return;
+        }
+        if self.all {
+            self.items = super::programs(&self.known);
+            self.at = was.and_then(|w| self.items.iter().position(|i| i.act == w)).unwrap_or(0);
+            self.wants_files = false;
+            self.dirty = true;
+            return self.follow();
         }
         let answer = answers::answer(&typed, now.time, now.own, now.convert);
         self.items = find(&typed, &self.known, now.used, answer, now.time);
@@ -257,9 +274,48 @@ impl View {
         }
     }
 
+    /// All programs, or what was there before.
+    fn list_all(&mut self, on: bool, e: &mut TextEngine, now: &Now) {
+        self.name(None, e, now);
+        (self.all, self.chose, self.by_key) = (on, false, false);
+        (self.first, self.at, self.scroll, self.turned) = (0, 0, Moves::default(), 0.0);
+        self.look(now);
+    }
+
+    /// The list goes to where the chosen line is to be seen.
+    fn follow(&mut self) {
+        let last = self.items.len().saturating_sub(ROWS);
+        self.first = self.first.clamp((self.at + 1).saturating_sub(ROWS), self.at).min(last);
+    }
+
+    /// By so many lines; down is forward.
+    pub fn wheel(&mut self, by: f32) {
+        if !self.scrolls() {
+            return;
+        }
+        self.turned += by;
+        let lines = self.turned.trunc();
+        self.turned -= lines;
+        let to = (self.first as f32 + lines).clamp(0.0, self.items.len().saturating_sub(ROWS) as f32) as usize;
+        self.dirty |= to != self.first;
+        self.first = to;
+    }
+
+    /// It is the list of all programs that is to be seen.
+    fn scrolls(&self) -> bool {
+        self.all && self.more.is_none() && self.peek.is_none()
+    }
+
+    /// How far the lines are scrolled now.
+    fn off(&self) -> f32 {
+        if self.scrolls() { self.scroll.0 } else { 0.0 }
+    }
+
     /// The icons that are to be seen and were not asked for yet.
     pub fn wants_icons(&mut self) -> Vec<String> {
-        let new: Vec<String> = self.items.iter().filter_map(|i| match &i.sign {
+        // (of all programs only those that are near)
+        let from = if self.all { self.first.saturating_sub(2) } else { 0 };
+        let new: Vec<String> = self.items.iter().skip(from).take(ROWS + 6).filter_map(|i| match &i.sign {
             Sign::Of(k) if !self.icons.contains_key(k) && !self.asked.contains(k) => Some(k.clone()),
             _ => None,
         }).collect();
@@ -307,6 +363,9 @@ impl View {
     }
 
     fn height(&self) -> f32 {
+        if self.scrolls() {
+            return self.head() + self.lines().min(ROWS) as f32 * LINE + FOOT + 6.0;
+        }
         if self.peek.is_some() {
             return self.head() + PEEK + 8.0;
         }
@@ -315,14 +374,14 @@ impl View {
 
     /// Nothing is typed, and nothing chosen.
     fn is_plain(&self) -> bool {
-        self.typed.trim().is_empty() && self.more.is_none() && self.peek.is_none() && self.naming.is_none()
+        self.typed.trim().is_empty() && self.more.is_none() && self.peek.is_none() && self.naming.is_none() && !self.all
     }
 
     /// The buttons there: all programs first, the others at the right.
     fn bar(&self) -> Vec<(Icon, &'static str, Act)> {
         let go = |a: crate::pages::Action| Act::Do(a);
         let mut all = vec![
-            (Icon::Computer, t("search.programs"), go(crate::pages::Action::StartMenu)),
+            (Icon::Computer, t("search.programs"), Act::Programs),
             (Icon::Gear, t("tray.settings"), go(crate::pages::Action::Settings(crate::settings_window::Section::General))),
             (Icon::Lock, t("top.lock"), go(crate::pages::Action::Control(crate::control::Do::Lock))),
         ];
@@ -393,7 +452,7 @@ impl View {
                 }
             }
             // (one of those that are used often)
-            if self.typed.trim().is_empty() {
+            if self.typed.trim().is_empty() && !self.all {
                 all.push((t("search.forget"), Icon::Close, Act::Forget(i.key.clone())));
             }
             self.more = Some(More { of: i.clone(), since: Instant::now(), all, at: 0 });
@@ -414,6 +473,9 @@ impl View {
             Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) if n > 0 => {
                 self.choose((at + if *key == Key::Named(NamedKey::ArrowDown) { 1 } else { n - 1 }) % n);
                 self.by_key = true;
+                if self.scrolls() {
+                    self.follow();
+                }
                 // (a look goes on to the next one)
                 if self.peek.is_some() {
                     self.look_into();
@@ -421,6 +483,16 @@ impl View {
             }
             Key::Named(NamedKey::Space | NamedKey::Escape) if self.peek.is_some() => self.peek = None,
             Key::Named(NamedKey::Space) if m.is_empty() && self.by_key && self.file().is_some() => self.look_into(),
+            Key::Named(k @ (NamedKey::PageDown | NamedKey::PageUp | NamedKey::Home | NamedKey::End)) if self.scrolls() && n > 0 => {
+                self.choose(match k {
+                    NamedKey::PageDown => (at + ROWS - 1).min(n - 1),
+                    NamedKey::PageUp => (at + 1).saturating_sub(ROWS),
+                    NamedKey::Home => 0,
+                    _ => n - 1,
+                });
+                self.follow();
+            }
+            Key::Named(NamedKey::Escape) if self.scrolls() => self.list_all(false, e, now),
             Key::Named(NamedKey::Escape) if self.naming.is_some() => self.name(None, e, now),
             Key::Named(NamedKey::Tab) if self.naming.is_some() => {}
             Key::Named(NamedKey::Tab) => match self.peek.take().map_or(self.more.take(), |_| None) {
@@ -457,6 +529,10 @@ impl View {
 
     /// To give something a short word needs no one else.
     fn named(&mut self, out: Option<Out>, e: &mut TextEngine, now: &Now) -> Option<Out> {
+        if let Some(Out::Do(Act::Programs, _)) = out {
+            self.list_all(true, e, now);
+            return None;
+        }
         if let Some(Out::Do(Act::Name, _)) = out {
             let of = self.more.as_ref().map(|m| m.of.clone()).or_else(|| self.items.get(self.at).cloned());
             self.name(of, e, now);
@@ -540,13 +616,13 @@ impl View {
     /// True: it moves, and is to be drawn again.
     pub fn step(&mut self, now: Instant, still: bool) -> bool {
         let dt = self.stepped.map_or(1.0 / 60.0, |t| (now - t).as_secs_f32()).clamp(0.001, 0.05);
-        let (high, mark) = (self.height(), self.line(self.chosen()));
+        let (high, mark, scroll) = (self.height(), self.line(self.chosen()), if self.all { self.first as f32 * LINE } else { 0.0 });
         if still {
-            let news = self.high.0 != high || self.mark.0 != mark;
-            (self.high, self.mark) = (Moves(high, 0.0), Moves(mark, 0.0));
+            let news = self.high.0 != high || self.mark.0 != mark || self.scroll.0 != scroll;
+            (self.high, self.mark, self.scroll) = (Moves(high, 0.0), Moves(mark, 0.0), Moves(scroll, 0.0));
             return news;
         }
-        let moves = self.high.step(high, GROWS, dt) | self.mark.step(mark, MARKS, dt);
+        let moves = self.high.step(high, GROWS, dt) | self.mark.step(mark, MARKS, dt) | self.scroll.step(scroll, MARKS, dt);
         self.stepped = moves.then_some(now);
         moves
     }
@@ -583,13 +659,17 @@ impl View {
                     }
                     Some(m) if matches!(m.of.act, Act::Sure(_)) => (Icon::Info, format!("{}? {}", m.of.title, t("top.save_first"))),
                     Some(m) => (Icon::ChevronLeft, m.of.title.clone()),
+                    None if self.all => (Icon::Computer, t("search.programs").into()),
                     None => (Icon::Again, t("search.often").into()),
                 };
                 ui.p.icon(icon, m.x + 20.0, m.y + HEAD + 9.0, 11.0, th.dim, 1.0);
                 ui.label(&s, m.x + 37.0, m.y + HEAD + 14.5, 8.5, true, th.dim, Some(m.w - 60.0), Align::Left);
             }
+            // (the lines go away below what stands above them)
+            let (top, off) = (m.y + self.head(), self.off());
+            ui.p.push_clip(m.x, top, m.w, (m.y + m.h - top).max(0.0), 0.0);
             if self.lines() > 0 && self.peek.is_none() {
-                ui.p.round_rect(m.x + PAD, m.y + self.mark.0 + 1.0, m.w - 2.0 * PAD, LINE - 2.0, 13.0, th.text, 0.09);
+                ui.p.round_rect(m.x + PAD, m.y + self.mark.0 - off + 1.0, m.w - 2.0 * PAD, LINE - 2.0, 13.0, th.text, 0.09);
             }
             match &self.more {
                 _ if self.peek.is_some() => self.draw_peek(&mut ui, Rect::new(m.x + PAD, m.y + self.head(), m.w - 2.0 * PAD, PEEK)),
@@ -603,19 +683,29 @@ impl View {
                 }
                 None => {
                     for (i, one) in self.items.iter().enumerate() {
-                        let r = Rect::new(m.x + PAD, m.y + self.line(i), m.w - 2.0 * PAD, LINE);
+                        let r = Rect::new(m.x + PAD, m.y + self.line(i) - off, m.w - 2.0 * PAD, LINE);
+                        if r.y + LINE <= top || r.y >= m.y + m.h {
+                            continue;
+                        }
                         // (the last two are no results)
                         if i > 0 && matches!(one.act, Act::Web(_)) {
                             ui.p.round_rect(r.x + 12.0, r.y - 0.5, r.w - 24.0, 1.0, 0.0, th.text, 0.07);
                         }
                         self.draw_item(&mut ui, one, r, i == self.at);
-                        ui.click(r, &one.title, i);
+                        let y = r.y.max(top);
+                        ui.click(Rect::new(r.x, y, r.w, r.y + LINE - y), &one.title, i);
                     }
                 }
+            }
+            if self.scrolls() && self.lines() > ROWS {
+                let (h, n) = (ROWS as f32 * LINE - 8.0, self.lines() as f32);
+                let long = h * ROWS as f32 / n;
+                ui.p.round_rect(m.x + m.w - 7.0, top + 4.0 + (h - long) * off / ((n - ROWS as f32) * LINE), 3.0, long, 1.5, th.text, 0.25);
             }
             if self.is_plain() {
                 self.draw_bar(&mut ui, m);
             }
+            ui.p.pop_clip();
             ui.p.pop_clip();
         }
         self.hits = ui.hits;
@@ -778,9 +868,8 @@ pub mod tests {
     use super::*;
     use crate::i18n::{self, Lang};
     use crate::pages::PageId;
-    use crate::search::Window;
+    use crate::search::{Recent, Window};
     use crate::shell::Program;
-    use crate::startmenu::Recent;
 
     pub fn known() -> Known {
         let app = |name: &str| Program { key: format!("file:C:\\Apps\\{}.exe", name.to_lowercase().replace(' ', "")), name: name.into(), icon: None };
@@ -1024,7 +1113,8 @@ pub mod tests {
         r.v.more.as_mut().unwrap().since -= THINKS;
         assert!(matches!(click(&mut r, 1), Some(Out::Do(Act::End(End::Off), k)) if k.is_empty()));
         r.press(NamedKey::Escape, PLAIN);
-        assert_eq!(click(&mut r, BUTTONS), Some(Out::Do(Act::Do(crate::pages::Action::StartMenu), String::new())), "all programs");
+        assert_eq!(click(&mut r, BUTTONS), None);
+        assert!(r.v.all, "all programs");
     }
 
     /// What is chosen, or opened with Tab, stays the same when more is found.
@@ -1059,6 +1149,58 @@ pub mod tests {
         if let Some(d) = std::env::var_os("UI_GALLERY").map(PathBuf::from) {
             pm.save_png(d.join(format!("search-{name}.png"))).unwrap();
         }
+    }
+
+    /// All programs, with the wheel and with the keys.
+    #[test]
+    fn all_programs_from_a_to_z() {
+        let mut r = Run::new();
+        r.v.known.apps = (0..60).map(|i| Program { key: format!("file:{i}"), name: format!("Program {i:02}"), icon: None }).collect();
+        r.typed("all programs");
+        assert_eq!((r.v.items[0].act.clone(), r.press(NamedKey::Enter, PLAIN)), (Act::Programs, None));
+        assert!(r.v.all && r.v.typed().is_empty() && r.v.items.len() == 60 && r.v.wants_files().is_none());
+        assert!(r.v.wants_icons().len() < 20, "only those that are near");
+        picture(&mut r, "all", Theme::dark());
+        assert!(r.v.hits.len() <= ROWS + 1);
+        // the chosen one is always to be seen
+        let seen = |r: &Run| (r.v.first..r.v.first + ROWS).contains(&r.v.at);
+        for k in [NamedKey::ArrowDown, NamedKey::PageDown, NamedKey::PageDown, NamedKey::ArrowUp, NamedKey::End, NamedKey::ArrowDown, NamedKey::ArrowUp, NamedKey::PageUp, NamedKey::Home] {
+            r.press(k, PLAIN);
+            assert!(seen(&r), "{k:?}: {} from {}", r.v.at, r.v.first);
+        }
+        assert_eq!((r.v.at, r.v.first), (0, 0));
+        r.press(NamedKey::ArrowUp, PLAIN);
+        assert_eq!((r.v.at, r.v.first), (59, 50), "round and round");
+        // the wheel stops at both ends, and a click opens what is there
+        r.v.wheel(-500.0);
+        assert_eq!(r.v.first, 0);
+        r.v.wheel(3.5);
+        r.v.wheel(0.5);
+        assert_eq!(r.v.first, 4);
+        picture(&mut r, "all-scrolled", Theme::light());
+        let p = (AROUND + 100.0, AROUND + r.v.head() + 20.0);
+        r.v.moved(Some((p.0 - 1.0, p.1)));
+        r.v.moved(Some(p));
+        assert_eq!((r.v.at, r.v.first), (4, 4));
+        r.v.press();
+        assert_eq!(with(&r.used, |n| r.v.release(&mut r.e, n)), Some(Out::Do(Act::Open("file:4".into()), "file:4".into())));
+        // what else can be done with it, and back to the same place
+        r.press(NamedKey::Tab, PLAIN);
+        picture(&mut r, "all-more", Theme::dark());
+        assert!(!r.v.more.as_ref().unwrap().all.iter().any(|a| matches!(a.2, Act::Forget(_))));
+        r.press(NamedKey::Escape, PLAIN);
+        assert_eq!((r.v.at, r.v.first, r.v.all), (4, 4, true));
+        // fewer all at once
+        r.v.known.apps.truncate(3);
+        with(&r.used, |n| r.v.look(n));
+        assert_eq!((r.v.items.len(), r.v.first), (3, 0));
+        // someone types: everything is searched; and Esc goes back from the list
+        r.typed("program 01");
+        assert!(!r.v.all && r.v.items[0].title == "Program 01");
+        r.typed("");
+        with(&r.used, |n| r.v.list_all(true, &mut r.e, n));
+        assert_eq!(r.press(NamedKey::Escape, PLAIN), None);
+        assert!(!r.v.all && r.v.is_plain());
     }
 
     /// Those with the words in their texts come last, and push nothing away.
