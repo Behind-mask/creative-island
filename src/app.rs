@@ -94,6 +94,9 @@ pub struct App {
     /// Where the pointer was the last time, and since when it has been there.
     pointer_rests: Option<((f64, f64), Instant)>,
     next_slow: Instant,
+    /// When there is something to do next, and whether anything was told to us since we looked.
+    wake: Instant,
+    told: bool,
     slow_count: u32,
     meter: crate::audio_meter::Meter,
     warnings: crate::accessories::Warnings,
@@ -250,6 +253,8 @@ impl App {
             next_poll: now,
             pointer_rests: None,
             next_slow: now,
+            wake: now,
+            told: true,
             slow_count: 0,
             meter: crate::audio_meter::Meter::new(),
             warnings: Default::default(),
@@ -1360,6 +1365,7 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn window_event(&mut self, _el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+        self.told = true;
         // (also of a window that is gone already: it was closed with Alt+F4, and Alt is let go later)
         match &ev {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
@@ -1392,6 +1398,7 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, ev: AppEvent) {
+        self.told = true;
         match ev {
             AppEvent::Update(n) => self.update_news(n),
             AppEvent::Lyrics(a) => {
@@ -1628,6 +1635,11 @@ impl ApplicationHandler<AppEvent> for App {
             self.refresh_settings_window();
         }
         let now = Instant::now();
+        // Woken for nothing: the X server's answer to a picture, most often. (On Windows messages
+        // that winit does not tell of may have changed something.)
+        if cfg!(unix) && !std::mem::take(&mut self.told) && now < self.wake {
+            return;
+        }
         if let Some(st) = &mut self.stats {
             st.wakes += 1;
             let since = *st.since.get_or_insert(now);
@@ -1781,7 +1793,8 @@ impl ApplicationHandler<AppEvent> for App {
         // in step with the screen while something moves: the next picture is begun right after it
         // has shown the last one
         let earliest = if self.moves && platform::next_frame() { now } else { now + Duration::from_millis(4) };
-        el.set_control_flow(ControlFlow::WaitUntil(wake.max(earliest)));
+        self.wake = wake.max(earliest);
+        el.set_control_flow(ControlFlow::WaitUntil(self.wake));
     }
 }
 

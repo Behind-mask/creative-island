@@ -46,7 +46,7 @@ underneath.
 
 It runs on **Windows 10/11** and **Linux** (X11 desktops such as Xfce,
 Cinnamon, MATE, KDE on X11; see [Limits](#limits) for Wayland). It's a single small program
-(written in Rust), uses about 10–20 MB of memory and next to no processor time while idle.
+(written in Rust) that needs little: see [Memory and processor](#memory-and-processor).
 
 ## Install
 
@@ -610,9 +610,55 @@ src/standby.rs, src/teleprompter.rs, src/stage.rs, src/topbar.rs
 src/update.rs     newer versions: looking, installing, going back
 src/copies.rs     which copies there are on this computer
 src/ipc.rs        one copy at a time, commands from the command line (local port 48651)
+packaging/measure.py   how much memory and processor time it takes (Linux)
 ```
 
+## Memory and processor
+
+Measured on 26 December 2026 on Linux, with a laptop from 2015 (Core i5-6200U, on a virtual screen, scale 1). The processor
+is one core; the numbers go up and down with its clock speed, so these are the least and the most of three runs.
+
+| | Memory | Processor | Our goal |
+|---|---|---|---|
+| At rest, with the clock | 24–25 MB | 0.4–0.7 % | 20 MB, 1 % |
+| Music plays, the pill is closed | 25–26 MB | 2.3–3.9 % | 45 MB, 3 % |
+| Music page with the record and lyrics | 30–31 MB | 4.5–6.9 % | 45 MB, 3 % |
+| Music page as a cassette, with lyrics | 30–31 MB | 2.7–4.4 % | 45 MB, 3 % |
+
+So the memory at rest and the turning record are still above their goals; the closed pill and the cassette are around theirs.
+The Dock, the top bar and widgets take a little more. Windows has not been measured yet.
+
+`packaging/measure.py` measures it on your computer (Linux), with settings and a music player of its own; every build on
+GitHub does so, too.
+
 ## Limits
+
+What only one of the two systems has:
+
+| | Windows 10/11 | Linux (X11) |
+|---|---|---|
+| **Control Center** | everything the page describes | Wi-Fi, Bluetooth, airplane mode, brightness, sound, microphone, screenshot, mirror, lock, sleep. No hotspot, night light, dark mode, energy saver, captions, cast or other quick settings |
+| **Notifications** | instead of Windows' own popup | as well as the desktop's own popup |
+| **Speaking** instead of typing | yes | no: Linux has no such service |
+| **Search** | files by name and by their words, Windows' settings, uninstalling | programs, windows and the files used lately |
+| **Dock** | hides the task bar; recent files and tasks of a program, background apps, genie effect | the desktop's own panel stays |
+| **Caps Lock, Num Lock, keyboard language** in the pill | yes | no |
+| **The bars** while music plays | follow the sound | move by themselves |
+| **Text in a screenshot** | read by Windows | needs `tesseract` |
+| **Mirror** | nothing else needed | needs `ffmpeg` |
+
+What you may look for, and is not there:
+
+- There is no **Start menu** of its own: Search took its place, with all programs, the power keys and the web. It has no
+  groups; the Dock has them.
+- The **Control Center** has no colour themes of its own; it follows the theme of the app.
+- The **Dock's** glass is on or off: how much it blurs and its edge can't be set. There is no icon theme of our own, only the
+  programs' icons, the same in one shape, or a folder of yours.
+- All **copies** of the program share one settings file, so there are no "newest settings" to take over from another one.
+- No **adhan** comes with it: choose a sound file of your own, or the tone.
+- **Prayer times** are official for Indonesia and Malaysia only; elsewhere you write them yourself.
+
+And on both, or in detail:
 
 - **Wayland** (GNOME and KDE on Wayland): Wayland doesn't let programs keep a window on top or
   see the pointer, so the app uses XWayland where it's available, which works on most desktops.
@@ -634,7 +680,6 @@ src/ipc.rs        one copy at a time, commands from the command line (local port
   of bare desktop beside the stacks belongs to the windows that wait: a click there brings one of them. On Windows,
   windows of programs that run as administrator can't be moved, and stay where they are.
 - On **Linux** the lists need NetworkManager and BlueZ; without them there are only the switches.
-- **Speaking** instead of typing works on Windows only; Linux has no such service.
 - **Dragging out of the shelf** on Linux works to programs that take XDND drags, as file managers do.
 - **Ask on Linux** needs a keyring (GNOME Keyring, KWallet) for the key.
 - **Windows' own volume and brightness popup** is kept out of sight, because the pill shows the

@@ -60,7 +60,8 @@ const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
 const SAME_SPOT: f32 = 12.0; // a hand at rest moves the pointer less than this
-const BARS: Duration = Duration::from_millis(16);
+/// On Linux they only bounce by themselves; on Windows they follow the sound, in step with the screen.
+const BARS: Duration = Duration::from_millis(if cfg!(windows) { 16 } else { 33 });
 const BARS_END: f32 = 26.0; // from the pill's right end to their left one
 const LINES: f32 = 48.0; // a list moves this far with one turn of the wheel
 const ROLL_REST: Duration = Duration::from_millis(500); // at its end the wheel stops this long
@@ -259,6 +260,7 @@ pub struct Island {
     /// The open page gets another size, and is to be seen meanwhile (`Page::flows`).
     flows: bool, // the frame to draw now is only due to what moves by itself on a page
     parts: Vec<Pixmap>, // where that is painted
+    beneath: Vec<Beneath>, // what is behind the parts of a page that is `apart`
     in_part: bool,      // only a part is painted now
     under: Vec<Under>,  // the turning rings, with what is behind them
     born: Instant,
@@ -321,6 +323,17 @@ fn page_area(page: &dyn Page, rim: Rim, x: f32, y: f32, w: f32, h: f32) -> Rect 
     Rect::new(x + rim.side, y + HEADER, w - 2.0 * rim.side, h - HEADER - rim.foot)
 }
 
+/// The arrows beside a page of a notch at `x`, `w` wide: the middles of the left and the right one,
+/// and how large they are.
+fn side_arrows(x: f32, w: f32, page: Rect) -> (f32, f32, f32, f32) {
+    (x + 22.0, x + w - 22.0, page.y + page.h / 2.0, 24.0)
+}
+
+fn arrows(ui: &mut Ui<Action>, (left, right, cy, d): (f32, f32, f32, f32)) {
+    ui.icon_button(Icon::ChevronLeft, left, cy, d, None, t("shell.previous_page"), Some(Action::Turn(-1)));
+    ui.icon_button(Icon::ChevronRight, right, cy, d, None, t("shell.next_page"), Some(Action::Turn(1)));
+}
+
 fn union(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
     let (x0, y0) = (a.0.min(b.0), a.1.min(b.1));
     let (x1, y1) = ((a.0 + a.2).max(b.0 + b.2), (a.1 + a.3).max(b.1 + b.3));
@@ -332,6 +345,14 @@ struct Under {
     middle: (f32, f32),
     /// Its left upper pixel.
     at: (usize, usize),
+    what: Pixmap,
+}
+
+/// A moving part of a page, and the picture behind it.
+struct Beneath {
+    part: Rect,
+    /// What the page said (`Page::behind`).
+    look: u32,
     what: Pixmap,
 }
 
@@ -437,6 +458,7 @@ impl Island {
             drawn: None,
             only_moving: false, flows: false,
             parts: Vec::new(),
+            beneath: Vec::new(),
             in_part: false,
             under: Vec::new(),
             born: now,
@@ -1892,6 +1914,7 @@ impl Island {
                 return r;
             }
         }
+        self.beneath.clear();
         let now = if self.alpha > 0.01 {
             let (x, y, w, h, _) = self.pill_rect();
             Some((x - 10.0, 0.0, w + 20.0, y + h + 14.0)) // with the shadow
@@ -1946,11 +1969,12 @@ impl Island {
         let mut all = std::mem::take(&mut self.parts);
         all.resize_with(rects.len(), || Pixmap::new(1, 1).expect("not empty"));
         self.in_part = true;
-        let done = rects.into_iter().zip(&mut all).map(|(r, to)| self.draw_rect(p, f, r, to)).collect::<Option<Vec<_>>>();
+        let done = rects.into_iter().zip(&mut all).map(|(r, to)| self.draw_rect(p, f, r, to, area)).collect::<Option<Vec<_>>>();
         self.in_part = false;
         self.parts = all;
         let turned = self.turn_rings(p, f);
-        done?.into_iter().chain(turned).reduce(union)
+        p.changed = done?.into_iter().chain(turned).collect();
+        p.changed.iter().copied().reduce(union)
     }
 
     /// Keep what is behind the page's rings, and draw them. After the rest of the page.
@@ -1980,7 +2004,7 @@ impl Island {
     }
 
     /// Paint what is inside `r`, in the page's own measures (`f` to a window point).
-    fn draw_rect(&mut self, p: &mut Painter, f: f32, r: Rect, part: &mut Pixmap) -> Option<(f32, f32, f32, f32)> {
+    fn draw_rect(&mut self, p: &mut Painter, f: f32, r: Rect, part: &mut Pixmap, area: Rect) -> Option<(f32, f32, f32, f32)> {
         // whole pixels, inside the window
         let s = p.scale * f;
         let (x0, y0) = ((r.x * s).floor().max(0.0) as usize, (r.y * s).floor().max(0.0) as usize);
@@ -1995,7 +2019,28 @@ impl Island {
         } else {
             *part = Pixmap::new(w as u32, h as u32)?;
         }
-        self.paint(&mut Painter::part(part.as_mut(), (x0 as i32, y0 as i32), p.scale, p.text), true);
+        let at = (x0 as i32, y0 as i32);
+        if self.current().apart() {
+            let look = self.current().behind(&self.cx);
+            self.beneath.retain(|b| b.look == look);
+            let i = match self.beneath.iter().position(|b| b.part == r && (b.what.width(), b.what.height()) == (w as u32, h as u32)) {
+                Some(i) => i,
+                None => {
+                    let mut what = Pixmap::new(w as u32, h as u32)?;
+                    let hits = self.hits.clone();
+                    self.cx.only_still = true;
+                    self.paint(&mut Painter::part(what.as_mut(), at, p.scale, p.text), true);
+                    self.cx.only_still = false;
+                    self.hits = hits;
+                    self.beneath.push(Beneath { part: r, look, what });
+                    self.beneath.len() - 1
+                }
+            };
+            part.data_mut().copy_from_slice(self.beneath[i].what.data());
+            self.draw_over(&mut Painter::part(part.as_mut(), at, p.scale * f, p.text), f, area);
+        } else {
+            self.paint(&mut Painter::part(part.as_mut(), at, p.scale, p.text), true);
+        }
         let to = p.pm.data_mut();
         for (i, row) in part.data().chunks_exact(w * 4).enumerate() {
             let at = ((y0 + i) * full + x0) * 4;
@@ -2003,6 +2048,20 @@ impl Island {
         }
         let s = p.scale;
         Some((x0 as f32 / s, y0 as f32 / s, w as f32 / s, h as f32 / s))
+    }
+
+    /// What moves on the page, and the arrows beside it: they lie above. In the page's own measures.
+    fn draw_over(&mut self, p: &mut Painter, f: f32, area: Rect) {
+        let theme = self.theme;
+        let mut ui = Ui::new(p, &theme, 1.0, self.pointer.map(|(x, y)| (x / f, y / f)));
+        let page = self.page;
+        if let Some(p) = self.pages.iter_mut().find(|p| p.id() == page) {
+            p.draw_moving(&mut ui, &self.cx, area);
+        }
+        if self.arrows == Arrows::Sides && self.in_row(self.current()) {
+            let side = self.rim(self.current()).side;
+            arrows(&mut ui, side_arrows(area.x - side, area.w + 2.0 * side, area));
+        }
     }
 
     fn paint(&mut self, p: &mut Painter, whole: bool) {
@@ -2371,13 +2430,14 @@ impl Island {
             let low = y + ph - rim.dots;
             let wide = if self.dots { ui.dots(mid, low, &names, at, |i| Action::GoTo(self.shown[i])) } else { 0.0 };
             let places = match self.arrows {
-                Arrows::Sides => Some((x + 22.0, x + pw - 22.0, page.y + page.h / 2.0, 24.0)),
+                // (not behind what moves: they are drawn above it)
+                Arrows::Sides if self.cx.only_still => None,
+                Arrows::Sides => Some(side_arrows(x, pw, page)),
                 Arrows::Bottom => Some((mid - wide / 2.0 - 20.0, mid + wide / 2.0 + 20.0, low, 20.0)),
                 Arrows::Hidden => None,
             };
-            if let Some((left, right, cy, d)) = places {
-                ui.icon_button(Icon::ChevronLeft, left, cy, d, None, t("shell.previous_page"), Some(Action::Turn(-1)));
-                ui.icon_button(Icon::ChevronRight, right, cy, d, None, t("shell.next_page"), Some(Action::Turn(1)));
+            if let Some(places) = places {
+                arrows(&mut ui, places);
             }
         }
 
