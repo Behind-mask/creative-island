@@ -757,6 +757,7 @@ impl App {
     fn close_settings(&mut self) {
         if let Some((id, _)) = self.settings_window.take() {
             self.surfaces.remove(&id);
+            self.mods = Default::default();
         }
         self.settings_window_changed();
         self.text.forget();
@@ -1354,6 +1355,12 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn window_event(&mut self, _el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+        // (also of a window that is gone already: it was closed with Alt+F4, and Alt is let go later)
+        match &ev {
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::Focused(false) => self.mods = Default::default(),
+            _ => {}
+        }
         if Some(id) == self.notch {
             self.notch_event(ev);
         } else if self.settings_window.as_ref().is_some_and(|(w, _)| *w == id) {
