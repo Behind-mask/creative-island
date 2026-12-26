@@ -288,7 +288,7 @@ struct Flown {
 
 /// What is told of a window that flies alone.
 fn one(id: u64, way: Way) -> Vec<Flies> {
-    vec![Flies { id, way, icon: ICON }]
+    vec![Flies { id, way, icon: ICON, brings: false }]
 }
 
 impl Flown {
@@ -522,7 +522,7 @@ fn real_genie_and_the_icon() {
     f.g.minimise(o.id);
     std::thread::sleep(Duration::from_millis(200));
     assert!(right() >= there.x + there.w, "{}", right());
-    assert_eq!(f.over(), [vec![Flies { id: o.id, way: Way::In, icon: there }]]);
+    assert_eq!(f.over(), [vec![Flies { id: o.id, way: Way::In, icon: there, brings: false }]]);
     f.g.show(o.id);
     f.over();
     // it has set out, and counts as minimised before its picture is there: it goes where it was said to
@@ -800,4 +800,166 @@ fn real_genie_keeps_nobody_on_top() {
     put(HWND_TOPMOST);
     std::thread::sleep(Duration::from_millis(1000));
     assert!(is_on_top(o.id));
+}
+
+/// The same as a card: there and back, prepared or not, turned around on the way, and by itself.
+#[test]
+#[ignore = "shows windows"]
+fn real_card() {
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let (o, d) = (Other::kind("plain"), TestDir::new("card-real"));
+    let f = Flown::new(d.0.join("genie.txt"));
+    f.g.set(Layout { look: Look::Card, ..o.layout() });
+    std::thread::sleep(Duration::from_millis(200));
+    let ways = |all: Vec<Vec<Flies>>| { let mut w: Vec<Way> = all.into_iter().map(|t| t[0].way).collect(); w.dedup(); w };
+    let itself = |how| _ = unsafe { ShowWindowAsync(handle(o.id), how) };
+    for (way, expected) in [(Way::In, false), (Way::Out, false), (Way::In, true), (Way::Out, true), (Way::In, true), (Way::Out, true)] {
+        if expected {
+            f.g.expect(o.id, way);
+            std::thread::sleep(Duration::from_millis(200));
+            // (it is there, but too faint to be seen)
+            assert_eq!((shown(), o.iconic()), (1, way == Way::Out));
+        }
+        let t = Instant::now();
+        if way == Way::In { f.g.minimise(o.id) } else { f.g.show(o.id) }
+        while shown() == 0 && t.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        let first = t.elapsed();
+        let told = f.over();
+        println!("{way:?}, expected {expected}: seen after {:.0} ms, over after {:.0}", first.as_secs_f64() * 1000.0, t.elapsed().as_secs_f64() * 1000.0);
+        // (there is one icon only, both ways; and in the end it is in the Dock)
+        assert!(told.iter().any(|t| t[0].brings) && !told.last().unwrap()[0].brings);
+        assert_eq!(ways(told), [way]);
+        assert_eq!((o.iconic(), shown()), (way == Way::In, 0));
+    }
+    // by itself, and turned around
+    itself(SW_SHOWMINNOACTIVE);
+    assert_eq!(ways(f.over()), [Way::In]);
+    itself(SW_RESTORE);
+    assert_eq!(ways(f.over()), [Way::Out]);
+    assert!(shown() == 0 && !o.iconic());
+    f.g.minimise(o.id);
+    std::thread::sleep(twice() + Duration::from_millis(100));
+    f.g.show(o.id);
+    assert_eq!(ways(f.over()), [Way::In, Way::Out]);
+    assert!(shown() == 0 && !o.iconic());
+    // the other look from now on, and nothing is left when it ends on the way
+    f.g.set(o.layout());
+    f.g.minimise(o.id);
+    assert_eq!(f.over(), [one(o.id, Way::In)]);
+    f.g.set(Layout { look: Look::Card, ..o.layout() });
+    f.g.show(o.id);
+    std::thread::sleep(Duration::from_millis(150));
+    drop(f);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(shown() == 0 && !o.iconic());
+}
+
+/// One that is open behind another flies to the front, too, when it is chosen; not the one in front.
+#[test]
+#[ignore = "shows windows"]
+fn real_card_from_behind() {
+    use windows::Win32::System::Threading::AttachThreadInput;
+    use windows::Win32::UI::WindowsAndMessaging::{BringWindowToTop, SetForegroundWindow};
+    use windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST;
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let (a, b, d) = (Other::kind("plain"), Other::kind("plain"), TestDir::new("card-behind"));
+    for o in [&a, &b] {
+        for top in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            let _ = unsafe { SetWindowPos(handle(o.id), Some(top), 200, 150, 900, 600, SWP_NOACTIVATE) };
+        }
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let f = Flown::new(d.0.join("genie.txt"));
+    f.g.set(Layout { look: Look::Card, spots: [&a, &b].map(|o| o.layout().spots[0]).to_vec(), ..Default::default() });
+    std::thread::sleep(Duration::from_millis(500));
+    let first = || in_order(&[a.id, b.id])[0].0 as u64;
+    // (Windows lets a program do that only when it is in use: this one is, as long as it is tied to that)
+    let choose = |id: u64| {
+        // (nobody is quicker than that)
+        settle();
+        std::thread::sleep(Duration::from_millis(40));
+        switches();
+        std::thread::sleep(Duration::from_millis(8));
+        unsafe {
+            let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), None));
+            let tied = AttachThreadInput(me, other, true).as_bool();
+            let _ = SetForegroundWindow(handle(id));
+            let _ = BringWindowToTop(handle(id));
+            if tied {
+                let _ = AttachThreadInput(me, other, false);
+            }
+        }
+    };
+    assert_eq!(first(), b.id);
+    choose(b.id);
+    std::thread::sleep(Duration::from_millis(1000));
+    while f.told.try_recv().is_ok() {}
+    for o in [&a, &b, &a] {
+        choose(o.id);
+        let told = f.over();
+        assert!(told.iter().all(|t| t[0].id == o.id && t[0].way == Way::Out), "{told:?}");
+        assert_eq!((first(), shown(), a.iconic(), b.iconic()), (o.id, 0, false, false), "a is {}", a.id);
+        assert!(!is_on_top(a.id) && !is_on_top(b.id));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let quiet = |why: &str| assert!(f.told.recv_timeout(Duration::from_millis(700)).is_err() && shown() == 0, "{why}");
+    choose(a.id);
+    quiet("it is in front already");
+    // someone chooses a window, and then none; or the same one; or lets go of the keys for nothing
+    for _ in 0..3 {
+        settle();
+        switches();
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(shown(), 1, "the veil");
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(shown(), 0, "it goes by itself");
+    }
+    quiet("none was chosen");
+    // one always on top stays so, before and after
+    let top = |id: u64, on: bool| _ = unsafe { SetWindowPos(handle(id), Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    top(a.id, true);
+    std::thread::sleep(Duration::from_millis(100));
+    choose(b.id);
+    std::thread::sleep(Duration::from_millis(1200));
+    while f.told.try_recv().is_ok() {}
+    assert!(is_on_top(a.id) && !is_on_top(b.id) && shown() == 0);
+    top(a.id, false);
+    std::thread::sleep(Duration::from_millis(100));
+    // the next one is chosen while the last one still flies
+    choose(b.id);
+    std::thread::sleep(Duration::from_millis(900));
+    choose(a.id);
+    std::thread::sleep(Duration::from_millis(250));
+    settle();
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!((shown(), first()), (0, a.id), "it is there at once");
+    choose(b.id);
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!((shown(), first()), (0, b.id));
+    while f.told.try_recv().is_ok() {}
+    // side by side, both are to be seen: nothing flies
+    let _ = unsafe { SetWindowPos(handle(a.id), None, 1100, 150, 700, 600, SWP_NOACTIVATE | SWP_NOZORDER) };
+    let area = |o: &Other| visible(handle(o.id)).unwrap();
+    f.g.set(Layout { look: Look::Card, spots: [&a, &b].map(|o| o.layout().spots[0]).to_vec(), ..Default::default() });
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(area(&a).x >= area(&b).x + area(&b).w);
+    choose(a.id);
+    quiet("side by side");
+    // it is closed on the way
+    let _ = unsafe { SetWindowPos(handle(a.id), None, 200, 150, 900, 600, SWP_NOACTIVATE | SWP_NOZORDER) };
+    f.g.set(Layout { look: Look::Card, spots: [&a, &b].map(|o| o.layout().spots[0]).to_vec(), ..Default::default() });
+    std::thread::sleep(Duration::from_millis(400));
+    choose(b.id);
+    std::thread::sleep(Duration::from_millis(200));
+    drop(b);
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(shown(), 0, "nothing stays of one that is gone");
+    // and the effect ends in the middle of it
+    f.g.minimise(a.id);
+    std::thread::sleep(Duration::from_millis(150));
+    drop(f);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(shown(), 0);
 }
