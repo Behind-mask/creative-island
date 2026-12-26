@@ -382,12 +382,16 @@ impl Presenter {
         true
     }
 
-    /// Show a premultiplied RGBA picture the size of the window. `damage`: the part that
-    /// changed (x, y, width, height); only that is handed on.
+    /// Show a premultiplied RGBA picture the size of the window. `damage`: the parts that
+    /// changed (x, y, width, height); only what is around them is handed on.
     /// `at`: where the window is to be from now on; it also gets the picture's size.
-    pub fn present(&mut self, pm: &Pixmap, damage: (u32, u32, u32, u32), at: Option<(i32, i32)>) {
+    pub fn present(&mut self, pm: &Pixmap, damage: &[(u32, u32, u32, u32)], at: Option<(i32, i32)>) {
         let (w, h) = (pm.width(), pm.height());
-        let mut damage = damage;
+        // (Windows takes one)
+        let Some(mut damage) = damage.iter().copied().reduce(|a, b| {
+            let (x, y) = (a.0.min(b.0), a.1.min(b.1));
+            (x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y)
+        }) else { return };
         if self.size != (w, h) {
             if !self.resize(w, h) {
                 return;

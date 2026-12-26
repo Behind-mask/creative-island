@@ -18,6 +18,11 @@ const COVER: f32 = 132.0;
 /// The record, across, and the round cover in its middle.
 const RECORD: f32 = 182.0;
 const LABEL: f32 = 83.0;
+/// The label's picture, with an empty rim: that makes its edge soft.
+const OUTER: f32 = LABEL + 3.0;
+/// The grooves were measured on a record 133 across.
+const GROOVE: f32 = RECORD / 133.0;
+const SHINE: Rgb = (1.0, 1.0, 1.0);
 /// Seconds for one turn.
 const TURN: f32 = 9.0;
 /// With a cassette and the song's words at its right.
@@ -44,6 +49,8 @@ struct Shown {
     row: Option<(String, String, u32)>,
     /// The line of the words, and how much of it has been sung.
     words: Option<(Option<usize>, usize)>,
+    /// The step the wave is at.
+    wave: i64,
 }
 
 impl Shown {
@@ -56,32 +63,46 @@ impl Shown {
             }
             _ => None,
         };
-        Shown { row, words }
+        Shown { row, words, wave: (m.position_now(cx.now) * WAVES).floor() as i64 }
     }
 }
 
-/// The record as a picture, for one size and cover.
+/// The light on the grooves is seen twice, at opposite sides. Its picture is so wide...
+const GLEAM: f32 = 64.0;
+
+/// ... and its middle is there, seen from the record's, when that has turned so far.
+fn gleam(turned: f32) -> (f32, f32) {
+    let (s, c) = (310.0 + turned).to_radians().sin_cos();
+    (71.0 * s, -71.0 * c)
+}
+
+/// So often in a second the wave goes on: it moves by about a point.
+const WAVES: f64 = 7.5;
+
+/// The record as pictures, for one size and cover: the disc, which looks the same however far it has
+/// turned, and its label. Only that and the shine turn, which is a fifth of the work.
 struct Record {
-    image: Pixmap,
+    disc: Pixmap,
+    label: Pixmap,
+    shine: Pixmap,
     art: Option<Arc<Pixmap>>,
 }
 
 impl Record {
     fn draw(px: u32, art: Option<Arc<Pixmap>>, text: &mut TextEngine) -> Option<Record> {
-        const SHINE: Rgb = (1.0, 1.0, 1.0);
-        let mut image = Pixmap::new(px, px)?;
-        // measured on a record 133 across
-        let mut p = Painter::new(image.as_mut(), px as f32 / RECORD, text);
-        let (c, k) = (RECORD / 2.0, RECORD / 133.0);
+        let mut disc = Pixmap::new(px, px)?;
+        let scale = px as f32 / RECORD;
+        let mut p = Painter::new(disc.as_mut(), scale, text);
+        let (c, k) = (RECORD / 2.0, GROOVE);
         p.circle(c, c, c - 0.5, rgb(0x494A50), 1.0);
         p.circle(c, c, c - 0.5 - k, rgb(0x2B2C32), 1.0);
         for r in [62.0, 58.0, 54.0, 50.0, 46.0, 42.0, 38.0, 34.0] {
             p.arc(c, c, r * k, 0.0, 360.0, 0.8 * k, SHINE, 0.075);
         }
-        for (r, from, sweep) in [(60.0, 290.0, 40.0), (53.0, 292.0, 34.0), (46.0, 295.0, 30.0)] {
-            p.arc(c, c, r * k, from, sweep, k, SHINE, 0.3);
-            p.arc(c, c, r * k, from - 180.0, sweep, k, SHINE, 0.3);
-        }
+        let side = (OUTER * scale).round().max(1.0);
+        let mut label = Pixmap::new(side as u32, side as u32)?;
+        let mut p = Painter::new(label.as_mut(), side / OUTER, text);
+        let c = OUTER / 2.0;
         match &art {
             Some(img) => p.image(img, c - LABEL / 2.0, c - LABEL / 2.0, LABEL, LABEL / 2.0, 1.0),
             None => {
@@ -89,11 +110,19 @@ impl Record {
                 p.icon(Icon::Note, c - 20.0, c - 20.0, 40.0, rgb(0xC9CCD4), 1.0);
             }
         }
-        Some(Record { image, art })
+        let side = (GLEAM * scale).round().max(1.0);
+        let mut shine = Pixmap::new(side as u32, side as u32)?;
+        let mut p = Painter::new(shine.as_mut(), side / GLEAM, text);
+        // (the record's middle, seen from the middle of this picture)
+        let (x, y) = gleam(180.0);
+        for (r, from, sweep) in [(60.0, 290.0, 40.0), (53.0, 292.0, 34.0), (46.0, 295.0, 30.0)] {
+            p.arc(GLEAM / 2.0 + x, GLEAM / 2.0 + y, r * GROOVE, from, sweep, GROOVE, SHINE, 0.3);
+        }
+        Some(Record { disc, label, shine, art })
     }
 
     fn fits(&self, px: u32, art: &Option<Arc<Pixmap>>) -> bool {
-        self.image.width() == px
+        self.disc.width() == px
             && match (&self.art, art) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -168,20 +197,11 @@ impl Music {
     fn draw_cassette(&mut self, ui: &mut Ui<Action>, cx: &Cx, m: &MediaInfo, area: Rect) {
         let th = *ui.theme;
         let at = parts(cx, area);
-        let now = m.position_now(cx.now);
-        let pos = self.held(m).map_or(now, |f| f as f64 * m.length);
-        let part = if m.length > 0.0 { (pos / m.length) as f32 } else { 0.0 };
-        let passed = self.passed(m, cx.now);
-        self.shown = Shown::of(cx, m, pos);
-        self.cassette.draw(ui, m, part, passed, at.tape);
+        let part = if m.length > 0.0 { (self.place(cx, m) / m.length) as f32 } else { 0.0 };
+        self.cassette.draw(ui, m, part, at.tape);
         let r = at.left;
         ui.label(&m.title, r.x, r.y + 12.0, 13.0, true, th.text, Some(r.w), Align::Left);
         ui.label(&artist(m), r.x, r.y + 34.0, 10.0, false, th.dim, Some(r.w), Align::Left);
-        if m.length > 0.0 {
-            // on a light background the cover's colour would be too pale
-            let c = if th.text.0 > 0.5 { self.cassette.colour(Some(m)) } else { th.accents.music };
-            Cassette::blocks(ui, Rect::new(r.x, r.y + 54.0, r.w, 12.0), pos, m.length, c, m.can_seek);
-        }
         let sound = cx.volume.filter(|_| at.words.is_none());
         let w = if sound.is_some() { r.w - 118.0 } else { r.w };
         Cassette::keys(ui, m, r.x, r.y + 98.0, w);
@@ -190,10 +210,26 @@ impl Music {
         }
         let Some(r) = at.words else { return };
         ui.p.round_rect(r.x - 10.0, r.y + 10.0, 1.0, r.h - 20.0, 0.0, th.faint, ui.a);
-        let Some(State::Found(l)) = cx.words() else {
+        if !matches!(cx.words(), Some(State::Found(_))) {
             ui.p.text_block(no_words(cx.words()), r.x + 6.0, r.y + r.h / 2.0 - 16.0, r.w - 8.0, 3, 9.5, false, th.dim, ui.a);
-            return;
-        };
+        }
+    }
+
+    /// The reels, the times and the words.
+    fn move_cassette(&mut self, ui: &mut Ui<Action>, cx: &Cx, m: &MediaInfo, area: Rect) {
+        let th = *ui.theme;
+        let at = parts(cx, area);
+        let pos = self.place(cx, m);
+        let part = if m.length > 0.0 { (pos / m.length) as f32 } else { 0.0 };
+        let passed = self.passed(m, cx.now);
+        self.cassette.turn(ui, part, passed, at.tape);
+        let r = at.left;
+        if m.length > 0.0 {
+            // on a light background the cover's colour would be too pale
+            let c = if th.text.0 > 0.5 { self.cassette.colour(Some(m)) } else { th.accents.music };
+            Cassette::blocks(ui, Rect::new(r.x, r.y + 54.0, r.w, 12.0), pos, m.length, c, m.can_seek);
+        }
+        let (Some(r), Some(State::Found(l))) = (at.words, cx.words()) else { return };
         let current = l.line_at(pos);
         let first = current.unwrap_or(0) as isize - 1;
         for k in 0..LINES as isize {
@@ -212,14 +248,30 @@ impl Music {
         self.held.as_ref().filter(|(_, title, artist)| m.can_seek && *title == m.title && *artist == m.artist).map(|h| h.0)
     }
 
-    fn draw_record(&mut self, ui: &mut Ui<Action>, m: &MediaInfo, now: Instant, (cx, cy): (f32, f32)) {
-        self.angle = (self.angle + self.passed(m, now) * 360.0 / TURN) % 360.0;
+    /// Seconds into the song: where the handle is held, else where it plays.
+    fn place(&self, cx: &Cx, m: &MediaInfo) -> f64 {
+        self.held(m).map_or(m.position_now(cx.now), |f| f as f64 * m.length)
+    }
+
+    /// The part of it that stands still.
+    fn draw_disc(&mut self, ui: &mut Ui<Action>, m: &MediaInfo, (cx, cy): (f32, f32)) {
         let px = (RECORD * ui.p.scale).round().max(1.0) as u32;
         if !self.record.as_ref().is_some_and(|r| r.fits(px, &m.art)) {
             self.record = Record::draw(px, m.art.clone(), ui.p.text);
         }
         if let Some(r) = &self.record {
-            ui.p.turned(&r.image, cx, cy, RECORD, self.angle, ui.a);
+            ui.p.turned(&r.disc, cx, cy, RECORD, 0.0, ui.a);
+        }
+    }
+
+    fn turn_record(&mut self, ui: &mut Ui<Action>, m: &MediaInfo, now: Instant, at: (f32, f32)) {
+        self.angle = (self.angle + self.passed(m, now) * 360.0 / TURN) % 360.0;
+        if let Some(r) = &self.record {
+            for turned in [self.angle, self.angle + 180.0] {
+                let (x, y) = gleam(turned);
+                ui.p.turned(&r.shine, at.0 + x, at.1 + y, GLEAM, turned, ui.a);
+            }
+            ui.p.turned(&r.label, at.0, at.1, OUTER, self.angle, ui.a);
         }
     }
 }
@@ -248,13 +300,17 @@ impl Page for Music {
             return;
         };
         if cx.cassette {
-            return self.draw_cassette(ui, cx, m, area);
+            self.draw_cassette(ui, cx, m, area);
+            if !cx.only_still {
+                self.draw_moving(ui, cx, area);
+            }
+            return;
         }
         let (text, dim) = (ui.theme.text, ui.theme.dim);
         let at = places(cx, area);
         let top = at.top;
         match &m.art {
-            _ if cx.vinyl => self.draw_record(ui, m, cx.now, at.record),
+            _ if cx.vinyl => self.draw_disc(ui, m, at.record),
             Some(img) => ui.p.image(img, area.x, top, COVER, 18.0, ui.a),
             None => {
                 let c = ui.theme.control;
@@ -265,16 +321,6 @@ impl Page for Music {
         let (l, r) = (at.left, area.x + area.w);
         ui.label(&m.title, l, top + 16.0, 14.0, true, text, Some(r - l), Align::Left);
         ui.label(&artist(m), l, top + 41.0, 10.5, false, dim, Some(r - l), Align::Left);
-        let cy = top + 71.0;
-        if m.length > 0.0 {
-            let now = m.position_now(cx.now);
-            let pos = self.held(m).map_or(now, |f| f as f64 * m.length);
-            ui.label(&mmss(pos), l, cy, 9.0, false, text, None, Align::Left);
-            ui.label(&format!("-{}", mmss(m.length - pos)), r, cy, 9.0, false, text, None, Align::Right);
-            let bar = Rect::new(l + 48.0, cy - 8.0, r - l - 104.0, 16.0);
-            let seek: Option<Box<dyn Fn(f32) -> Action>> = if m.can_seek { Some(Box::new(Action::Seek)) } else { None };
-            ui.progress_wave(bar, (pos / m.length) as f32, -(now * 2.0 % std::f64::consts::TAU) as f32, text, t("music.progress"), seek);
-        }
         let (mid, cy) = ((l + r) / 2.0, top + 112.0);
         let play = if m.playing { (Icon::Pause, t("music.pause")) } else { (Icon::Play, t("music.play")) };
         ui.icon_button(Icon::Previous, mid - 58.0, cy, 36.0, None, t("music.previous"), m.can_prev.then_some(Action::Media(MediaCmd::Previous)));
@@ -283,9 +329,47 @@ impl Page for Music {
         if let Some(v) = cx.volume {
             volume(ui, v, r, cy);
         }
+        if !cx.only_still {
+            self.draw_moving(ui, cx, area);
+        }
+    }
+
+    fn apart(&self) -> bool {
+        true
+    }
+
+    fn behind(&self, cx: &Cx) -> u32 {
+        let part = cx.media.as_ref().filter(|m| cx.cassette && m.length > 0.0).map_or(0.0, |m| self.place(cx, m) / m.length);
+        cassette::wound(part as f32).0
+    }
+
+    /// The record, the row with the times and the wave, and the words.
+    fn draw_moving(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
+        let Some(m) = &cx.media else { return };
+        let pos = self.place(cx, m);
+        self.shown = Shown::of(cx, m, pos);
+        if cx.cassette {
+            return self.move_cassette(ui, cx, m, area);
+        }
+        let at = places(cx, area);
+        if cx.vinyl {
+            self.turn_record(ui, m, cx.now, at.record);
+        }
+        let (l, r, top, text) = (at.left, area.x + area.w, at.top, ui.theme.text);
+        let cy = top + 71.0;
+        if m.length > 0.0 {
+            // (the wave and the handle as they were at the last step)
+            let step = |t: f64| (t * WAVES).floor() / WAVES;
+            let now = step(m.position_now(cx.now));
+            ui.label(&mmss(pos), l, cy, 9.0, false, text, None, Align::Left);
+            ui.label(&format!("-{}", mmss(m.length - pos)), r, cy, 9.0, false, text, None, Align::Right);
+            let bar = Rect::new(l + 48.0, cy - 8.0, r - l - 104.0, 16.0);
+            let seek: Option<Box<dyn Fn(f32) -> Action>> = if m.can_seek { Some(Box::new(Action::Seek)) } else { None };
+            let at = if self.held(m).is_some() { pos } else { step(pos) };
+            ui.progress_wave(bar, (at / m.length) as f32, -(now * 2.0 % std::f64::consts::TAU) as f32, text, t("music.progress"), seek);
+        }
         // one line of the song's words, when there are any
         if let Some(State::Found(words)) = cx.words() {
-            let pos = self.held(m).map_or(m.position_now(cx.now), |f| f as f64 * m.length);
             if let Some(i) = words.line_at(pos) {
                 line(ui, words, i, pos, l, top + 146.0, 9.5, r - l);
             }
@@ -322,18 +406,23 @@ impl Page for Music {
             let p = parts(cx, area);
             let more = |r: Rect, by: f32| Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by);
             let row = Rect::new(p.left.x - 2.0, p.left.y + 52.0, p.left.w + 4.0, 34.0);
-            let next = cx.media.as_ref().map(|m| Shown::of(cx, m, self.held(m).map_or(m.position_now(cx.now), |f| f as f64 * m.length)));
+            let next = cx.media.as_ref().map(|m| Shown::of(cx, m, self.place(cx, m)));
             let (times, words) = next.map_or((true, true), |n| (n.row != self.shown.row, n.words != self.shown.words));
-            return [Some(more(cassette::window(p.tape), 1.0)), times.then_some(row), p.words.filter(|_| words)].into_iter().flatten().collect();
+            return [Some(more(cassette::hubs(p.tape), 1.0)), times.then_some(row), p.words.filter(|_| words)].into_iter().flatten().collect();
         }
         // the row with the times and the wave, and the record
         let at = places(cx, area);
-        let mut parts = vec![Rect::new(at.left - 2.0, at.top + 61.0, area.x + area.w - at.left + 4.0, 20.0)];
+        let next = cx.media.as_ref().map(|m| Shown::of(cx, m, self.place(cx, m)));
+        let mut parts = Vec::new();
+        if next.as_ref().is_none_or(|n| n.wave != self.shown.wave || n.row != self.shown.row) {
+            parts.push(Rect::new(at.left - 2.0, at.top + 61.0, area.x + area.w - at.left + 4.0, 20.0));
+        }
         if cx.vinyl {
             let half = RECORD / 2.0 + 1.0;
             parts.push(Rect::new(at.record.0 - half, at.record.1 - half, 2.0 * half, 2.0 * half));
         }
-        if let Some(State::Found(_)) = cx.words() {
+        // (the words only when they go on)
+        if next.is_some_and(|n| n.words.is_some() && n.words != self.shown.words) {
             parts.push(Rect::new(at.left - 2.0, at.top + 134.0, area.x + area.w - at.left + 4.0, 24.0));
         }
         parts
@@ -341,7 +430,7 @@ impl Page for Music {
 
     fn frame_every(&self, cx: &Cx) -> Option<Duration> {
         let moves = cx.media.as_ref().is_some_and(|m| m.playing && (cx.vinyl || cx.cassette || m.length > 0.0));
-        moves.then_some(Duration::from_millis(50))
+        moves.then_some(Duration::from_millis(1000 / 15))
     }
 }
 

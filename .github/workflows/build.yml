@@ -54,6 +54,16 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      # The numbers are on the run's page. It fails only when they are far over the goals:
+      # these computers are shared, and not two runs are alike.
+      - name: Memory and processor
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends xvfb xfwm4 dbus dbus-user-session python3-gi >/dev/null
+          set -o pipefail
+          /usr/bin/python3 packaging/measure.py --check | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Package
         shell: bash
         run: |
