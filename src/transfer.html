@@ -13,7 +13,7 @@ body { margin: 0; padding: 24px 16px; font: 17px/1.4 system-ui, sans-serif; back
 main { max-width: 480px; margin: 0 auto }
 h1 { font-size: 22px; margin: 8px 0 20px }
 .button { display: block; width: 100%; padding: 18px; border-radius: 18px; background: var(--accent); color: var(--on); font-weight: 600; text-align: center }
-input:focus-visible + .button { outline: 3px solid var(--text); outline-offset: 3px }
+a:focus-visible, input:focus-visible + .button { outline: 3px solid var(--text); outline-offset: 3px }
 input[type=file] { position: absolute; opacity: 0; width: 1px; height: 1px }
 ul { list-style: none; margin: 20px 0; padding: 0 }
 li { background: var(--card); border-radius: 14px; padding: 12px 14px; margin: 8px 0; overflow-wrap: anywhere }
@@ -30,7 +30,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent) }
 <p id="take" hidden>{phone.take}</p>
 <p id="none" hidden>{phone.none}</p>
 <ul id="list" aria-live="polite"></ul>
-<p id="over" hidden>{phone.over}</p>
+<p id="over" role="alert" hidden>{phone.over}</p>
 </main>
 <script>
 const say = { sending: "{phone.sending}", sent: "{phone.sent}", failed: "{phone.failed}" };
@@ -52,6 +52,7 @@ function next() {
   busy = true;
   const bar = document.createElement("progress"), small = job.li.querySelector("small");
   bar.max = 1; bar.value = 0;
+  bar.setAttribute("aria-label", job.file.name);
   job.li.append(bar);
   const x = new XMLHttpRequest();
   x.open("POST", "upload?name=" + encodeURIComponent(job.file.name));

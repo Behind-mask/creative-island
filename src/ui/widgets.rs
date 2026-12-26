@@ -3,6 +3,9 @@
 use super::{Axis, Rect, Ui};
 use crate::draw::{Align, Icon, Rgb};
 
+/// How strong the tone behind an icon in the same colour is under the pointer.
+pub const HOVERED_TINT: f32 = 0.30;
+
 /// Height in window points of a line of text of `size` typographic points.
 pub fn line_height(size: f32) -> f32 {
     (size * 4.0 / 3.0 * 1.25).ceil()
@@ -54,12 +57,12 @@ impl<A> Ui<'_, '_, A> {
         self.click(r, label, act);
     }
 
-    /// A button in a pale tone of `accent`.
+    /// A button in a pale tone of `accent`. (Its text is not in that colour: too little contrast.)
     pub fn tint_button(&mut self, r: Rect, label: &str, accent: Rgb, act: A) {
         let strength = if self.hovered(r) { 0.36 } else { 0.24 };
         self.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, accent, self.a * strength);
         let size = if r.h > 32.0 { 10.5 } else { 9.5 };
-        self.label(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, true, accent, Some(r.w - 12.0), Align::Center);
+        self.label(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, true, self.theme.text, Some(r.w - 12.0), Align::Center);
         self.click(r, label, act);
     }
 
@@ -104,7 +107,7 @@ impl<A> Ui<'_, '_, A> {
         let r = Rect::new(cx - d / 2.0, cy - d / 2.0, d, d);
         let fg = match accent {
             Some(c) => {
-                self.p.circle(cx, cy, d / 2.0, c, self.a * if self.hovered(r) { 0.36 } else { 0.24 });
+                self.p.circle(cx, cy, d / 2.0, c, self.a * if self.hovered(r) { HOVERED_TINT } else { 0.24 });
                 c
             }
             None => {
@@ -125,8 +128,12 @@ impl<A> Ui<'_, '_, A> {
         let track = if on { self.theme.accents.control } else { self.theme.faint };
         let a = self.a * if act.is_some() { 1.0 } else { 0.4 };
         self.p.round_rect(r.x, r.y, W, H, H / 2.0, track, a);
-        let x = if on { r.x + W - H / 2.0 } else { r.x + H / 2.0 };
-        self.p.circle(x, cy, H / 2.0 - 3.0, (1.0, 1.0, 1.0), a);
+        let (x, knob) = if on { (r.x + W - H / 2.0, self.theme.on_accent) } else { (r.x + H / 2.0, self.theme.dim) };
+        if !on {
+            // the track alone can hardly be told from what is behind it
+            self.p.frame(r.x + 0.5, r.y + 0.5, W - 1.0, H - 1.0, H / 2.0 - 0.5, 1.0, self.theme.dim, a);
+        }
+        self.p.circle(x, cy, H / 2.0 - 3.0, knob, a);
         if let Some(act) = act {
             self.click(r, label, act);
         }

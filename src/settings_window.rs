@@ -25,6 +25,10 @@ const PAD: f32 = 14.0; // inside a row
 const GAP: f32 = 6.0;
 const PAGE_ROW: f32 = 42.0;
 const WEBSITE: &str = env!("CARGO_PKG_REPOSITORY");
+/// What people may want to read before they trust the app, and the file each is in.
+const LEGAL: [(&str, &str); 4] = [
+    ("about.privacy", "PRIVACY.md"), ("about.terms", "TERMS.md"), ("about.accessibility", "ACCESSIBILITY.md"), ("about.credits", "CREDITS.md"),
+];
 
 const LONG: [f64; 10] = [15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0];
 const SHORT: [f64; 8] = [2.0, 3.0, 4.0, 5.0, 8.0, 10.0, 15.0, 30.0];
@@ -182,7 +186,10 @@ pub struct SettingsWindow {
     pointer: Option<(f32, f32)>,
     pressed: Option<Rect>,
     hits: Vec<Hit<Act>>,
+    /// The control the keyboard is on, where it was drawn.
+    at: Option<Rect>,
     link: TextField,
+    link_at: Option<Rect>,
     typing: bool, // the pointer was pressed in the field
     recording: Option<&'static str>,
     key_fault: Option<hotkeys::Fault>,
@@ -203,7 +210,9 @@ impl SettingsWindow {
             pointer: None,
             pressed: None,
             hits: Vec::new(),
+            at: None,
             link: TextField::new("", false),
+            link_at: None,
             typing: false,
             recording: None,
             key_fault: None,
@@ -255,7 +264,7 @@ impl SettingsWindow {
     pub fn press(&mut self, x: f32, y: f32, shift: bool, now: Instant, shown: &Shown, e: &mut TextEngine) {
         self.dirty = true;
         self.pointer = Some((x, y));
-        self.recording = None;
+        (self.recording, self.at) = (None, None);
         let in_field = self.section == Section::Calendar && self.link.contains(x, y);
         if in_field != self.link.focused {
             self.link.focus(in_field);
@@ -281,11 +290,7 @@ impl SettingsWindow {
             if d.order == arrange(&shown.pages, &shown.settings.page_order, &[]) {
                 return None;
             }
-            // (pages of a newer version keep their place at the end)
-            let mut order: Vec<String> = d.order.iter().map(|p| p.key().to_string()).collect();
-            let others: Vec<String> = shown.settings.page_order.iter().filter(|k| !order.contains(k)).cloned().collect();
-            order.extend(others);
-            return save(shown, |s| s.page_order = order);
+            return reorder(shown, &d.order);
         }
         let (was, (x, y)) = (self.pressed.take()?, self.pointer?);
         let act = hit_at(&self.hits, x, y).filter(|h| h.rect == was)?.action(x, y);
@@ -296,8 +301,7 @@ impl SettingsWindow {
         match a {
             Act::Go(s) => {
                 if s != self.section {
-                    (self.section, self.scroll, self.key_fault) = (s, 0.0, None);
-                    self.link.focus(false);
+                    self.show(s);
                 }
                 None
             }
@@ -341,9 +345,60 @@ impl SettingsWindow {
     }
 
     pub fn show(&mut self, s: Section) {
-        (self.section, self.scroll, self.key_fault) = (s, 0.0, None);
+        (self.section, self.scroll, self.key_fault, self.at) = (s, 0.0, None, None);
         self.link.focus(false);
         self.dirty = true;
+    }
+
+    /// Everything the keyboard can go to, in reading order: the options, then the sections.
+    fn stops(&self) -> Vec<Rect> {
+        let mut all: Vec<Rect> = self.hits.iter().map(|h| h.rect).collect();
+        if let Some(r) = self.link_at {
+            // (the sections are drawn last)
+            let i = all.iter().position(|a| a.x < SIDE || a.y > r.y || a.y == r.y && a.x > r.x).unwrap_or(all.len());
+            all.insert(i, r);
+        }
+        all
+    }
+
+    /// The keyboard goes to the next control, or the one before.
+    fn step(&mut self, back: bool) {
+        let all = self.stops();
+        let n = all.len();
+        let was = self.at.and_then(|r| all.iter().position(|a| *a == r));
+        let Some(r) = all.get(match was {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None if back => n.saturating_sub(1),
+            None => 0,
+        }).copied() else { return };
+        self.at = Some(r);
+        self.link.focus(self.link_at == Some(r));
+        if r.x >= SIDE {
+            let (above, below) = (r.y - EDGE, r.y + r.h + EDGE - self.size.1);
+            self.wheel(if above < 0.0 { above } else { below.max(0.0) });
+        }
+        self.dirty = true;
+    }
+
+    /// Press the control the keyboard is on.
+    fn use_it(&mut self, shown: &Shown) -> Option<Ask> {
+        let r = self.at?;
+        let act = self.hits.iter().find(|h| h.rect == r)?.action(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        self.act(act, shown)
+    }
+
+    /// The page the keyboard is on goes up or down in the list. None: it is on something else.
+    fn move_page(&mut self, up: bool, shown: &Shown) -> Option<Option<Ask>> {
+        let r = self.at?;
+        let Act::Grab(page) = self.hits.iter().find(|h| h.rect == r)?.action(r.x, r.y) else { return None };
+        let mut order = arrange(&shown.pages, &shown.settings.page_order, &[]);
+        let i = order.iter().position(|p| *p == page)?;
+        let to = if up { i.checked_sub(1) } else { Some(i + 1).filter(|to| *to < order.len()) };
+        let Some(to) = to else { return Some(None) };
+        order.swap(i, to);
+        self.at = Some(Rect::new(r.x, r.y + (PAGE_ROW + GAP) * (to as f32 - i as f32), r.w, r.h));
+        Some(reorder(shown, &order))
     }
 
     /// The link was good: make room for another one.
@@ -356,6 +411,9 @@ impl SettingsWindow {
     /// Down is forward.
     pub fn wheel(&mut self, points: f32) {
         let to = (self.scroll + points).clamp(0.0, (self.tall - self.size.1).max(0.0));
+        if let Some(r) = self.at.as_mut().filter(|r| r.x >= SIDE) {
+            r.y -= to - self.scroll;
+        }
         self.dirty |= to != self.scroll;
         self.scroll = to;
     }
@@ -370,6 +428,19 @@ impl SettingsWindow {
             }
             return self.chosen(name, keys_text(key, at, m)?, shown);
         }
+        if *key == Key::Named(NamedKey::Tab) {
+            if m.control_key() {
+                let n = Section::ALL.len();
+                let i = Section::ALL.iter().position(|s| *s == self.section).unwrap_or(0);
+                self.show(Section::ALL[(if m.shift_key() { i + n - 1 } else { i + 1 }) % n]);
+            } else {
+                if self.link.focused {
+                    self.at = self.link_at;
+                }
+                self.step(m.shift_key());
+            }
+            return None;
+        }
         if self.link.focused {
             match self.link.key(key, text, m, clip, e) {
                 Typed::Submit => return Some(Ask::AddCalendar(self.link.text())),
@@ -380,16 +451,15 @@ impl SettingsWindow {
         }
         let page = self.size.1 - 60.0;
         match key {
+            Key::Named(k @ (NamedKey::ArrowDown | NamedKey::ArrowUp)) if m.alt_key() => {
+                return self.move_page(*k == NamedKey::ArrowUp, shown).flatten();
+            }
+            Key::Named(NamedKey::Enter | NamedKey::Space) => return self.use_it(shown),
+            Key::Named(NamedKey::Escape) => self.at = None,
             Key::Named(NamedKey::ArrowDown) => self.wheel(40.0),
             Key::Named(NamedKey::ArrowUp) => self.wheel(-40.0),
             Key::Named(NamedKey::PageDown) => self.wheel(page),
             Key::Named(NamedKey::PageUp) => self.wheel(-page),
-            Key::Named(NamedKey::Tab) => {
-                let n = Section::ALL.len();
-                let i = Section::ALL.iter().position(|s| *s == self.section).unwrap_or(0);
-                let to = if m.shift_key() { i + n - 1 } else { i + 1 };
-                self.act(Act::Go(Section::ALL[to % n]), shown);
-            }
             _ => {}
         }
         None
@@ -443,6 +513,7 @@ impl SettingsWindow {
         self.scroll = self.scroll.clamp(0.0, (self.tall - size.1).max(0.0));
         let th = shown.theme;
         p.round_rect(0.0, 0.0, size.0, size.1, 0.0, th.bg_bottom, 1.0);
+        self.link_at = None;
         let pointer = self.pointer.filter(|_| self.dragged.is_none());
         let mut ui = Ui::new(p, &th, 1.0, pointer);
 
@@ -506,6 +577,18 @@ impl SettingsWindow {
             ui.click(r, t(name), Act::Go(s));
         }
         self.hits = std::mem::take(&mut ui.hits);
+        if let Some(r) = self.at {
+            // what was used may be gone now, as "less" is at the least: then the nearest one
+            let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            let same = |a: &Rect| (a.x < SIDE) == (r.x < SIDE);
+            self.at = self.stops().into_iter().filter(same).min_by(|a, b| {
+                let far = |r: &Rect| (r.x + r.w / 2.0 - x).powi(2) + (r.y + r.h / 2.0 - y).powi(2);
+                far(a).total_cmp(&far(b))
+            });
+        }
+        if let Some(r) = self.at.filter(|r| Some(*r) != self.link_at) {
+            p.frame(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0, 11.0_f32.min(r.h / 2.0 + 2.0), 2.0, th.text, 1.0);
+        }
     }
 
     fn pages(&mut self, rows: &mut Rows, shown: &Shown) {
@@ -641,7 +724,9 @@ impl SettingsWindow {
         let add = t("calendar.add");
         let w = rows.ui.p.text_width(add, 9.5, true) + 28.0;
         self.link.placeholder = t("calendar.link").into();
-        self.link.draw(rows.ui, Rect::new(rows.x, rows.y + 4.0, rows.w - w - 8.0, 34.0), now);
+        let field = Rect::new(rows.x, rows.y + 4.0, rows.w - w - 8.0, 34.0);
+        self.link.draw(rows.ui, field, now);
+        self.link_at = Some(field);
         let accent = rows.ui.theme.accents.control;
         rows.ui.pill_button(rows.x + rows.w - w, rows.y + 4.0, 34.0, None, add, accent, Act::AddLink);
         rows.y += 34.0 + 12.0;
@@ -658,6 +743,14 @@ impl SettingsWindow {
             rows.y += 32.0 + GAP;
         }
     }
+}
+
+fn reorder(shown: &Shown, pages: &[PageId]) -> Option<Ask> {
+    // (pages of a newer version keep their place at the end)
+    let mut order: Vec<String> = pages.iter().map(|p| p.key().to_string()).collect();
+    let others: Vec<String> = shown.settings.page_order.iter().filter(|k| !order.contains(k)).cloned().collect();
+    order.extend(others);
+    save(shown, |s| s.page_order = order)
 }
 
 fn save(shown: &Shown, f: impl FnOnce(&mut Settings)) -> Option<Ask> {
@@ -1050,6 +1143,11 @@ fn about(rows: &mut Rows, shown: &Shown) {
         rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(ask));
     }
     updates(rows, shown);
+    rows.heading(t("about.legal"));
+    for (title, file) in LEGAL {
+        let (right, cy) = rows.row(t(title), None, None, w);
+        rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(Ask::OpenUrl(format!("{WEBSITE}/blob/main/{file}"))));
+    }
 }
 
 fn updates(rows: &mut Rows, shown: &Shown) {
@@ -1357,7 +1455,7 @@ mod tests {
                 let mut asks: Vec<Ask> = t.w.hits.iter().filter_map(|h| match h.action(h.rect.x, h.rect.y) {
                     Act::Ask(a @ (Ask::LookForUpdate | Ask::Update | Ask::OpenUrl(_))) => Some(a),
                     _ => None,
-                }).filter(|a| *a != Ask::OpenUrl(WEBSITE.into())).collect();
+                }).filter(|a| !matches!(a, Ask::OpenUrl(u) if u.starts_with(WEBSITE))).collect();
                 asks.sort_by_key(|a| *a == Ask::Update);
                 assert_eq!(&asks, wanted, "{}", l.code());
             }
@@ -1385,6 +1483,67 @@ mod tests {
             assert_eq!(ask.is_some(), i < 2, "{i}");
         }
         assert_eq!(t.s.hidden_pages, ["focus", "calendar"]);
+    }
+
+    #[test]
+    fn the_keyboard_reaches_everything() {
+        let named = |t: &mut T, k, m| {
+            let ask = t.w.key(&Key::Named(k), PhysicalKey::Code(KeyCode::Tab), None, m, &shown(&t.s), &mut NoClip, &mut t.e);
+            if let Some(Ask::Save(s)) = &ask {
+                t.s = (**s).clone();
+            }
+            t.draw();
+            ask
+        };
+        let (none, shift, alt) = (ModifiersState::empty(), ModifiersState::SHIFT, ModifiersState::ALT);
+        let mut t = T::new();
+        t.size = (MIN_SIZE.0 as f32, MIN_SIZE.1 as f32); // most sections have to scroll
+        for section in Section::ALL {
+            t.go(section);
+            let n = t.w.stops().len();
+            let mut seen = Vec::new();
+            for _ in 0..n {
+                named(&mut t, NamedKey::Tab, none);
+                let r = t.w.at.unwrap();
+                assert!(r.y >= 0.0 && r.y + r.h <= t.size.1, "{section:?}: out of sight, {r:?}");
+                let y = if r.x < SIDE { r.y } else { r.y + t.w.scroll };
+                seen.push((r.x.round() as i32, y.round() as i32));
+            }
+            let last = t.w.at;
+            seen.sort();
+            seen.dedup();
+            assert_eq!(seen.len(), n, "{section:?}");
+            named(&mut t, NamedKey::Tab, none);
+            named(&mut t, NamedKey::Tab, shift);
+            assert_eq!(t.w.at, last, "{section:?}: around and back");
+        }
+        // a switch, and it stays there
+        t.go(Section::Music);
+        named(&mut t, NamedKey::Tab, none);
+        assert!(matches!(named(&mut t, NamedKey::Space, none), Some(Ask::Save(_))) && !t.s.show_media);
+        assert!(matches!(named(&mut t, NamedKey::Enter, none), Some(Ask::Save(_))) && t.s.show_media);
+        // a click ends it, another section begins anew
+        t.press(1.0, 1.0);
+        assert_eq!(t.w.at, None);
+        named(&mut t, NamedKey::Tab, ModifiersState::CONTROL);
+        assert_eq!((t.w.section, t.w.at), (Section::Timer, None));
+        // the pages' order, without dragging
+        t.go(Section::Pages);
+        while !t.w.at.is_some_and(|r| r.h == PAGE_ROW) {
+            named(&mut t, NamedKey::Tab, none);
+        }
+        assert_eq!(named(&mut t, NamedKey::ArrowUp, alt), None, "the first one");
+        for _ in 0..2 {
+            assert!(matches!(named(&mut t, NamedKey::ArrowDown, alt), Some(Ask::Save(_))));
+        }
+        assert_eq!(t.s.page_order, ["focus", "calendar", "music"]);
+        // the field for a link: typing goes there, Tab leaves it
+        t.go(Section::Calendar);
+        while !t.w.link.focused {
+            named(&mut t, NamedKey::Tab, none);
+        }
+        named(&mut t, NamedKey::Tab, none);
+        assert!(!t.w.link.focused && t.w.at.is_some());
     }
 
     #[test]

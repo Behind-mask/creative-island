@@ -6,7 +6,7 @@ description = "A pill at the top of the screen for music, timers, volume and mee
 license = "MIT"
 repository = "https://github.com/Behind-mask/creative-island"
 readme = "README.md"
-keywords = ["dynamic-island", "now-playing", "desktop", "timer", "tray"]
+keywords = ["notch", "now-playing", "desktop", "timer", "tray"]
 categories = ["gui"]
 
 [dependencies]

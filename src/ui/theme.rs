@@ -170,6 +170,20 @@ mod tests {
                 assert!(contrast(t.text, bg) >= 4.5, "{name} button text");
             }
             assert!(contrast(t.on_level, t.level) >= 4.5 && contrast(t.level, t.control) >= 3.0, "{name} slider");
+            // icons on a pale tone of their own colour, text there, and switches (WCAG 1.4.11: 3 to 1)
+            let mix = |a: Rgb, b: Rgb, k: f32| (a.0 * k + b.0 * (1.0 - k), a.1 * k + b.1 * (1.0 - k), a.2 * k + b.2 * (1.0 - k));
+            for bg in [t.bg_top, t.bg_bottom] {
+                for (i, a) in accents.iter().enumerate() {
+                    let c = contrast(*a, mix(*a, bg, crate::ui::widgets::HOVERED_TINT));
+                    assert!(c >= 3.0, "{name} icon on tint {i}: {c}");
+                    assert!(contrast(t.text, mix(*a, bg, 0.36)) >= 4.5, "{name} text on tint {i}");
+                }
+            }
+            let card = mix(t.control, t.bg_bottom, 0.55);
+            assert!(contrast(t.dim, card) >= 4.5, "{name} hint in a row");
+            for (part, on) in [(t.dim, card), (t.dim, t.faint), (c.control, card), (t.on_accent, c.control)] {
+                assert!(contrast(part, on) >= 3.0, "{name} switch: {}", contrast(part, on));
+            }
             for (i, a) in accents.iter().enumerate() {
                 assert!(contrast(t.on_accent, *a) >= 4.5, "{name} on accent {i}: {}", contrast(t.on_accent, *a));
             }
