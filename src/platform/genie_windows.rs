@@ -21,8 +21,13 @@
 //! Put away with a click in the Dock, a window is covered with its own picture before it goes.
 //! With its own button, it is gone when we hear of it (some 2 ms later): its picture, or the stage
 //! while there is none yet, takes its place at once, but for one frame the desktop may show
-//! through. Only code inside of every program could prevent that, which we don't want. One that is
-//! brought back in another way than by the Dock just appears.
+//! through. Only code inside of every program could prevent that, which we don't want.
+//!
+//! One that is brought back in another way than by the Dock (a swipe on the touchpad, Win+D, Alt+Tab)
+//! is on the screen when we hear of it, or a moment later: Windows mostly says some 20 ms before that
+//! it will be in front. So nothing is done to the window; a veil goes before it, on which DWM shows
+//! live what is on the screen without it: the desktop and all other windows. The picture flies before
+//! that, and once it is in its place the veil goes.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -38,7 +43,7 @@ use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT,
 use windows::Win32::Graphics::Dwm::{
     DwmFlush, DwmGetCompositionTimingInfo, DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmSetWindowAttribute,
     DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWMWA_CLOAK, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DWMWINDOWATTRIBUTE, DWM_THUMBNAIL_PROPERTIES, DWM_TIMING_INFO, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
+    DWMWINDOWATTRIBUTE, DWM_THUMBNAIL_PROPERTIES, DWM_TIMING_INFO, DWMWA_CLOAKED, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromRect, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
@@ -50,11 +55,11 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetTopWindow, GetWindow, GetWindowPlacement,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowPlacement,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, RegisterClassW,
     SetLayeredWindowAttributes, SetPropW, SetTimer, SetWindowPos, ShowWindowAsync, SystemParametersInfoW, UpdateLayeredWindowIndirect, ANIMATIONINFO,
-    EVENT_SYSTEM_MINIMIZESTART, GW_HWNDNEXT, HWND_TOPMOST, LWA_ALPHA, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, SPI_GETANIMATION,
-    SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GetClassNameW, GW_HWNDNEXT, GW_HWNDPREV, HWND_TOPMOST, LWA_ALPHA, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, SPI_GETANIMATION,
+    SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_TIMER,
     WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
@@ -76,6 +81,8 @@ const FLOCK: usize = 3;
 /// for only so long.
 const KEPT: Duration = Duration::from_secs(4);
 const FRESH: Duration = Duration::from_millis(800);
+/// Windows said that a window comes back: it does so within this time, or not at all.
+const COMES: Duration = Duration::from_millis(250);
 /// More pixels than this are too much to paint (three large screens).
 const LARGEST: i64 = 30_000_000;
 
@@ -360,7 +367,7 @@ fn take(inbox: Receiver<Ask>, stage: Pane, orders: Post<Order>) {
             }
             match ask {
                 Ask::Take { id, seen, edge, stands: over } => {
-                    let live = Thumbnail::new(&stage, handle(id));
+                    let live = Thumbnail::new(stage.0, handle(id));
                     let shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, over.as_deref()));
                     match over {
                         Some(_) if shot.is_some() => stands = live,
@@ -411,13 +418,27 @@ fn shoot(stage: &Pane, live: &Thumbnail, id: u64, seen: Option<Area>, edge: Edge
 // ---- its thread ----
 
 thread_local! {
-    /// Windows that were just minimised, by whomever.
-    static WENT: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// Windows that were just minimised, or brought back, or are about to be, by whomever.
+    static WENT: RefCell<Vec<(u64, News)>> = const { RefCell::new(Vec::new()) };
 }
 
-unsafe extern "system" fn heard(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
-    if object == OBJID_WINDOW.0 && child == 0 {
-        WENT.with_borrow_mut(|w| w.push(h.0 as u64));
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum News {
+    Went,
+    Comes,
+    Back,
+}
+
+unsafe extern "system" fn heard(_: HWINEVENTHOOK, what: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
+    let news = match what {
+        EVENT_SYSTEM_MINIMIZESTART => Some(News::Went),
+        EVENT_SYSTEM_MINIMIZEEND => Some(News::Back),
+        // (in front, and still minimised)
+        EVENT_SYSTEM_FOREGROUND if unsafe { IsIconic(h) }.as_bool() => Some(News::Comes),
+        _ => None,
+    };
+    if let Some(news) = news.filter(|_| object == OBJID_WINDOW.0 && child == 0) {
+        WENT.with_borrow_mut(|w| w.push((h.0 as u64, news)));
         // (waiting for a message does not end by itself when this is called)
         let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0)) };
     }
@@ -449,8 +470,8 @@ fn work(mut w: Worker) {
     w.end();
 }
 
-/// A window that is to fly, or was put away without us and is only to be shown on its way: then
-/// nothing may be done to it, it may have hidden itself since.
+/// A window that is to fly, or was put away or brought back without us and is only to be shown on its
+/// way (`gone`): then nothing may be done to it, it may have hidden itself since.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Flight {
     id: u64,
@@ -479,7 +500,7 @@ impl Flying {
         if all.w as i64 * all.h as i64 > LARGEST {
             return None;
         }
-        let (canvas, trip) = (Canvas::new(all.w, all.h)?, Trip::begin(f.way, f.gone, every, Instant::now()));
+        let (canvas, trip) = (Canvas::new(all.w, all.h)?, trip(f, every));
         let mut new = Flying { id: f.id, trip, from: rect(shot.at), icon, shot, sky, canvas, all, last: (0, 0, 0, 0) };
         new.paint(trip.at(), true, true);
         Some(new)
@@ -508,19 +529,30 @@ impl Flying {
     }
 }
 
+/// How this one sets out.
+fn trip(f: Flight, every: Duration) -> Trip {
+    if f.way == Way::Out && f.gone { Trip::come(every, Instant::now()) } else { Trip::begin(f.way, f.gone, every, Instant::now()) }
+}
+
 struct Worker {
     inbox: Receiver<Order>,
     pictures: Post<Ask>,
     taker: Option<JoinHandle<()>>,
     tell: Tell,
     note: PathBuf,
-    _hook: Hook,
+    _hooks: [Hook; 2],
+    /// What goes before windows that are back too soon, and the live pictures on it; and those that are
+    /// about to come back.
+    veil: Pane,
+    behind: Vec<(u64, Area, Thumbnail)>,
+    veils: Vec<u64>,
+    coming: Vec<(u64, Instant)>,
     layout: Layout,
     /// Where windows were when they were last seen.
     areas: HashMap<u64, Area>,
     calm: Calm,
-    /// What we have put away ourselves just now: that is no news.
-    ours: Vec<(u64, Instant)>,
+    /// What we have put away or brought back ourselves just now: that is no news.
+    ours: Vec<(u64, Way, Instant)>,
     /// Those that wait for their picture, and the icon they were said to fly to.
     waiting: Vec<(Flight, Area)>,
     flying: Vec<Flying>,
@@ -542,6 +574,9 @@ struct Worker {
     stops: bool,
 }
 
+/// How long it took to put the veil before all windows.
+#[cfg(test)]
+static VEILED: std::sync::Mutex<Vec<Duration>> = std::sync::Mutex::new(Vec::new());
 /// How many pictures of windows were taken, or tried.
 #[cfg(test)]
 static SHOTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -551,7 +586,8 @@ static FRAMES: std::sync::Mutex<Vec<(Instant, Duration)>> = std::sync::Mutex::ne
 
 impl Worker {
     fn new(inbox: Receiver<Order>, me: Post<Order>, note: PathBuf, tell: Tell) -> Option<Worker> {
-        let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, None, Some(heard), 0, 0, WINEVENT_OUTOFCONTEXT) };
+        let hook = |from, to| Hook(unsafe { SetWinEventHook(from, to, None, Some(heard), 0, 0, WINEVENT_OUTOFCONTEXT) });
+        let hooks = [hook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND), hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND)];
         let (pictures, taker) = thread("genie pictures", |inbox, _| Some((inbox, Pane::stage()?)), move |(inbox, stage)| take(inbox, stage, me)).ok()?;
         Some(Worker {
             inbox,
@@ -559,7 +595,11 @@ impl Worker {
             taker: Some(taker),
             tell,
             note,
-            _hook: Hook(hook),
+            _hooks: hooks,
+            veil: Pane::stage()?,
+            behind: Vec::new(),
+            veils: Vec::new(),
+            coming: Vec::new(),
             layout: Layout::default(),
             areas: HashMap::new(),
             calm: Calm::default(),
@@ -606,21 +646,115 @@ impl Worker {
                 Order::Stop => self.stops = true,
             }
         }
-        self.ours.retain(|(_, t)| t.elapsed() < Duration::from_secs(1));
-        let mut new = None;
-        for id in WENT.take() {
-            if let Some(f) = self.flying.iter_mut().find(|f| f.id == id) {
-                f.trip.went();
-            } else if self.calm.has(id) && !self.ours.iter().any(|o| o.0 == id) {
-                new = Some(id);
+        self.ours.retain(|(.., t)| t.elapsed() < Duration::from_secs(1));
+        let (mut new, all) = (None, WENT.take());
+        for (id, news) in &all {
+            let (id, way) = (*id, if *news == News::Went { Way::In } else { Way::Out });
+            let theirs = self.calm.has(id) && !self.ours.iter().any(|o| (o.0, o.1) == (id, way));
+            let flies = self.flying.iter_mut().find(|f| f.id == id);
+            match (news, flies) {
+                (News::Went, Some(f)) => f.trip.went(),
+                (News::Back, Some(f)) => f.trip.came(Instant::now()),
+                (News::Comes, Some(_)) => {}
+                (News::Went, None) if theirs => new = Some(id),
+                (News::Back, None) if theirs => self.go(Flight { id, way, gone: true }),
+                // (its picture is taken now, and the veil is there before the window is)
+                (News::Comes, None) if theirs && allowed() => {
+                    self.coming.push((id, Instant::now()));
+                    self.expect(Flight { id, way, gone: false });
+                    unsafe { SetTimer(None, 0, COMES.as_millis() as u32 + 20, None) };
+                }
+                _ => {}
+            }
+            if *news != News::Comes {
+                self.coming.retain(|c| c.0 != id);
             }
         }
+        self.coming.retain(|c| c.1.elapsed() < COMES);
+        self.cover();
+        self.hold();
         // (many at once, as with "show the desktop", can't all fly: only the last one does)
         if let Some(id) = new.filter(|_| self.went.is_none_or(|t| t.elapsed() > AT_ONCE)) {
             self.went = Some(Instant::now());
             self.go(Flight { id, way: Way::In, gone: true });
         }
         self.report();
+    }
+
+    /// The veil is before all windows that nobody is to see yet.
+    fn cover(&mut self) {
+        let flies = self.flying.iter().filter(|f| f.trip.veiled()).map(|f| f.id);
+        let waits = self.waiting.iter().filter(|(f, _)| f.way == Way::Out && f.gone).map(|(f, _)| f.id);
+        let now: Vec<u64> = flies.chain(waits).chain(self.coming.iter().map(|c| c.0)).collect();
+        let was = std::mem::replace(&mut self.veils, now);
+        match (was.is_empty(), self.veils.is_empty()) {
+            (true, false) => {
+                #[cfg(test)]
+                let t = Instant::now();
+                // (first of all it is there: each frame counts. Mostly nothing has changed since)
+                let ready = !self.behind.is_empty();
+                if !ready {
+                    self.prepare();
+                }
+                self.veil.show(&self.before(), Some(all_screens()));
+                #[cfg(test)]
+                VEILED.lock().unwrap().push(t.elapsed());
+                if ready {
+                    self.prepare();
+                }
+            }
+            (false, true) => {
+                self.veil.hide();
+                self.prepare();
+            }
+            _ => {}
+        }
+    }
+
+    /// The veil shows all that is on the screen, without what is to stay unseen. DWM takes a frame or
+    /// two for that while something moves, so it is done beforehand, as long as a window may come
+    /// back. (Nothing is painted while the veil is hidden.)
+    fn prepare(&mut self) {
+        if self.veils.is_empty() && !self.layout.spots.iter().any(|s| away(s.id)) {
+            return self.behind.clear();
+        }
+        let (all, now) = (all_screens(), behind(&self.veils, &self.layout.over));
+        // (the later one is before the others: what comes after the first change is made anew)
+        let same = self.behind.iter().zip(&now).take_while(|((id, at, _), (h, a))| *id == h.0 as u64 && at == a).count();
+        self.behind.truncate(same);
+        for (h, at) in now.into_iter().skip(same) {
+            if let Some(live) = Thumbnail::new(self.veil.0, h) {
+                live.place(Area { x: at.x - all.x, y: at.y - all.y, ..at });
+                self.behind.push((h.0 as u64, at, live));
+            }
+        }
+    }
+
+    /// What is before the veil.
+    fn before(&self) -> Vec<u64> {
+        self.layout.over.iter().copied().chain(self.flying.iter().map(|f| f.sky.0.0 as u64)).collect()
+    }
+
+    /// A window that is always on top comes back before all others, also before the veil: that goes
+    /// before it again.
+    fn hold(&self) {
+        let above = |id: &u64| {
+            let mut h = unsafe { GetWindow(self.veil.0, GW_HWNDPREV) }.ok();
+            for _ in 0..2000 {
+                let Some(at) = h.filter(|h| !h.is_invalid()) else { return false };
+                if at.0 as u64 == *id {
+                    return true;
+                }
+                h = unsafe { GetWindow(at, GW_HWNDPREV) }.ok();
+            }
+            false
+        };
+        if self.veils.iter().any(above) {
+            for f in &self.flying {
+                f.sky.show(&self.layout.over, None);
+            }
+            self.veil.show(&self.before(), None);
+        }
     }
 
     /// Say at once that this one sets out: the Dock needs a moment to come.
@@ -666,12 +800,20 @@ impl Worker {
             }
         }
         self.layout = l;
+        // (not while something flies: that would have to wait)
+        if self.idle() {
+            self.prepare();
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.flying.is_empty() && self.waiting.is_empty() && self.veils.is_empty()
     }
 
     fn can(&self, f: Flight) -> bool {
         let away = away(f.id);
-        // (one that went by itself may be back already)
-        let there = if f.way == Way::In { f.gone == away } else { away };
+        // (one that went by itself may be back already, and the other way round)
+        let there = if f.way == Way::In { f.gone == away } else { f.gone != away };
         there && self.calm.has(f.id) && allowed()
     }
 
@@ -681,7 +823,7 @@ impl Worker {
     }
 
     fn ask(&self, f: Flight) -> bool {
-        let stands = f.gone.then(|| self.layout.over.clone());
+        let stands = (f.gone && f.way == Way::In).then(|| self.layout.over.clone());
         let ask = Ask::Take { id: f.id, seen: self.areas.get(&f.id).copied(), edge: self.layout.edge, stands };
         self.pictures.send(ask).is_ok()
     }
@@ -772,7 +914,7 @@ impl Worker {
 
     /// From now on its picture stands for the window.
     fn launch(&mut self, f: Flight, mut new: Flying) {
-        new.trip = Trip::begin(f.way, f.gone, self.every, Instant::now());
+        new.trip = trip(f, self.every);
         new.sky.show(&self.layout.over, None);
         let leaves = f.way == Way::In && !f.gone;
         if leaves {
@@ -792,6 +934,7 @@ impl Worker {
 
     /// Wait until the screen has shown the last pictures, and make the next ones of all that fly.
     fn frame(&mut self) {
+        self.hold();
         let waits = Instant::now();
         if unsafe { DwmFlush() }.is_err() || waits.elapsed() < Duration::from_micros(200) {
             std::thread::sleep(self.every / 2); // (there is no screen just now)
@@ -800,6 +943,9 @@ impl Worker {
         if let Some(time) = self.beat.next(started) {
             for f in std::mem::take(&mut self.flying) {
                 self.step(f, time);
+            }
+            if self.idle() {
+                self.prepare();
             }
             if self.flying.is_empty() {
                 self.go_on();
@@ -811,6 +957,11 @@ impl Worker {
 
     fn step(&mut self, mut f: Flying, time: Duration) {
         let id = f.id;
+        // (one that is there waits for the others: the veil is before it, too)
+        if f.trip.is_there() && !self.veils.is_empty() {
+            f.trip.rest(Instant::now());
+            return self.flying.push(f);
+        }
         // (a window that is no more does not come back)
         if f.trip.way == Way::Out && !unsafe { IsWindow(Some(handle(id))) }.as_bool() {
             return self.land(f);
@@ -830,8 +981,12 @@ impl Worker {
             }
             self.flying.push(f);
         }
+        self.cover();
         match tell {
-            Some(_) if over => call_back(id),
+            Some(_) if over => {
+                self.ours.push((id, Way::Out, Instant::now()));
+                call_back(id);
+            }
             Some(way) => self.plainly(Flight { id, way, gone: false }),
             None => {}
         }
@@ -853,9 +1008,7 @@ impl Worker {
         if f.gone {
             return;
         }
-        if f.way == Way::In {
-            self.ours.push((f.id, Instant::now()));
-        }
+        self.ours.push((f.id, f.way, Instant::now()));
         plainly(f.id, f.way);
     }
 
@@ -870,6 +1023,8 @@ impl Worker {
         }
         self.report();
         self.ready = None;
+        self.coming.clear();
+        self.cover();
         let _ = self.pictures.send(Ask::Stop);
         if let Some(t) = self.taker.take() {
             let _ = t.join();
@@ -1067,6 +1222,36 @@ impl Drop for Pane {
     }
 }
 
+/// All screens together.
+fn all_screens() -> Area {
+    let [x, y, w, h] = [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|m| unsafe { GetSystemMetrics(m) });
+    Area { x, y, w, h }
+}
+
+/// All that is to be seen besides `not`, and is not before the veil anyway: the lowest first.
+fn behind(not: &[u64], over: &[u64]) -> Vec<(HWND, Area)> {
+    let mut all = Vec::new();
+    let mut h = unsafe { GetTopWindow(None) }.ok();
+    for _ in 0..2000 {
+        let Some(at) = h.filter(|h| !h.is_invalid()) else { break };
+        let id = at.0 as u64;
+        let (mut cloaked, mut name) = (0u32, [0u16; 32]);
+        // SAFETY: both have room for what is asked for.
+        let n = unsafe {
+            let _ = DwmGetWindowAttribute(at, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+            GetClassNameW(at, &mut name)
+        };
+        let ours = String::from_utf16_lossy(&name[..n.max(0) as usize]) == "creative-island genie";
+        if !away(id) && cloaked == 0 && !ours && !not.contains(&id) && !over.contains(&id) {
+            // (some have a tiny one for themselves, with nothing on it)
+            all.extend(visible(at).filter(|a| a.w > 32 || a.h > 32).map(|a| (at, a)));
+        }
+        h = unsafe { GetWindow(at, GW_HWNDNEXT) }.ok();
+    }
+    all.reverse();
+    all
+}
+
 /// The one of these windows that all others of them are before.
 fn lowest(of: &[u64]) -> Option<HWND> {
     let mut last = None;
@@ -1181,8 +1366,8 @@ impl Drop for Canvas {
 struct Thumbnail(isize);
 
 impl Thumbnail {
-    fn new(on: &Pane, of: HWND) -> Option<Thumbnail> {
-        unsafe { DwmRegisterThumbnail(on.0, of) }.ok().map(Thumbnail)
+    fn new(on: HWND, of: HWND) -> Option<Thumbnail> {
+        unsafe { DwmRegisterThumbnail(on, of) }.ok().map(Thumbnail)
     }
 
     fn size(&self) -> Option<(i32, i32)> {
@@ -1190,9 +1375,13 @@ impl Thumbnail {
     }
 
     fn fill(&self, w: i32, h: i32) {
+        self.place(Area { x: 0, y: 0, w, h });
+    }
+
+    fn place(&self, a: Area) {
         let how = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
-            rcDestination: RECT { left: 0, top: 0, right: w, bottom: h },
+            rcDestination: RECT { left: a.x, top: a.y, right: a.x + a.w, bottom: a.y + a.h },
             opacity: 255,
             fVisible: true.into(),
             ..Default::default()

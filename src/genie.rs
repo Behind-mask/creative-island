@@ -118,6 +118,10 @@ pub struct Trip {
     since: Instant,
     /// When it was last told where to go.
     told: Instant,
+    /// The window is there already, brought back by someone else: it only has to stay unseen until the
+    /// picture is there; and nobody has to tell it to come.
+    back: bool,
+    veiled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -150,7 +154,34 @@ impl Trip {
     pub fn begin(way: Way, gone: bool, time: Duration, now: Instant) -> Trip {
         let mut moving = Moving::begin(way);
         moving.step(way, time);
-        Trip { way, moving, stage: if way == Way::In && !gone { Stage::Leaves } else { Stage::Flies }, since: now, told: now }
+        Trip { way, moving, stage: if way == Way::In && !gone { Stage::Leaves } else { Stage::Flies }, since: now, told: now, back: false, veiled: false }
+    }
+
+    /// The window has come back by itself, and flies out of its icon all the same.
+    pub fn come(time: Duration, now: Instant) -> Trip {
+        Trip { back: true, veiled: true, ..Trip::begin(Way::Out, false, time, now) }
+    }
+
+    /// Whether nobody is to see the window itself now.
+    pub fn veiled(&self) -> bool {
+        self.veiled
+    }
+
+    /// Its picture is in its place, and the window under it.
+    pub fn is_there(&self) -> bool {
+        self.stage == Stage::Paints
+    }
+
+    /// ... and stays a moment longer.
+    pub fn rest(&mut self, now: Instant) {
+        self.since = now;
+    }
+
+    /// Someone else has brought the window back while its picture is on the way.
+    pub fn came(&mut self, now: Instant) {
+        if self.stage == Stage::Flies && !self.back {
+            (self.way, self.told, self.back, self.veiled) = (Way::Out, now, true, true);
+        }
     }
 
     /// Where it is, from 0 (its place) to 1 (in the icon).
@@ -166,6 +197,11 @@ impl Trip {
             return None;
         }
         (self.way, self.told) = (way, now);
+        // (it is there, and only waits behind: now it has to go, and the picture until it has)
+        if std::mem::take(&mut self.back) {
+            (self.stage, self.since) = (Stage::Leaves, now);
+            return Some(way);
+        }
         let back = matches!(self.stage, Stage::Comes | Stage::Paints);
         if back {
             (self.stage, self.since, self.moving) = (Stage::Leaves, now, Moving::begin(way));
@@ -175,7 +211,7 @@ impl Trip {
 
     /// Whether the window has yet to be told to come back, if the trip ends here.
     pub fn owes(&self) -> bool {
-        self.way == Way::Out && matches!(self.stage, Stage::Leaves | Stage::Flies)
+        self.way == Way::Out && !self.back && matches!(self.stage, Stage::Leaves | Stage::Flies)
     }
 
     /// Whether the window has done so when it was told to go.
@@ -185,6 +221,9 @@ impl Trip {
 
     /// The window was put away, by whomever.
     pub fn went(&mut self) {
+        if std::mem::take(&mut self.back) {
+            (self.way, self.veiled) = (Way::In, false);
+        }
         if matches!(self.stage, Stage::Comes | Stage::Paints) {
             (self.way, self.stage, self.moving) = (Way::In, Stage::Flies, Moving::begin(Way::In));
         }
@@ -195,19 +234,27 @@ impl Trip {
         let waited = now.saturating_duration_since(self.since);
         let over = Next { over: true, ..Next::default() };
         if self.stage == Stage::Leaves && away {
-            self.stage = Stage::Flies;
+            (self.stage, self.veiled) = (Stage::Flies, false);
+        }
+        // (someone else has brought it back: then it flies back from where it is)
+        if !away {
+            self.came(now);
+        } else if self.back {
+            self.went();
         }
         match self.stage {
             // (one that hangs stays where it is)
             Stage::Leaves if waited > PATIENCE => Next { tell: Some(Way::Out).filter(|_| self.way == Way::Out), ..over },
             Stage::Leaves => Next::default(),
-            // (someone else has brought it back)
-            Stage::Flies if !away => over,
             Stage::Flies => {
                 let there = self.moving.step(self.way, time);
                 let paint = Some((self.moving.at, true));
                 match self.way {
                     Way::In => Next { paint, over: there, ..Next::default() },
+                    Way::Out if there && self.back => {
+                        (self.stage, self.since, self.back, self.veiled) = (Stage::Paints, now, false, false);
+                        Next { paint: Some((0.0, false)), ..Next::default() }
+                    }
                     Way::Out if there => {
                         (self.stage, self.since) = (Stage::Comes, now);
                         Next { paint, tell: Some(Way::Out), ..Next::default() }
@@ -1169,6 +1216,41 @@ mod tests {
         assert!(f.away);
     }
 
+    /// A swipe on the touchpad: the window is there before it could fly.
+    #[test]
+    fn one_that_is_back_already() {
+        let come = || {
+            let mut f = Fake::new(Way::Out, false, SOON);
+            f.trip = Trip::come(FRAME, f.t);
+            f.away = false;
+            f
+        };
+        let mut f = come();
+        f.steps(LATER);
+        assert!(f.trip.veiled() && f.trip.at() < 1.0 && !f.trip.owes());
+        f.end();
+        assert!(f.log.is_empty() && !f.away && !f.trip.veiled());
+        // it is clicked on the way: now it has to go, and is not to be seen until it has
+        let mut f = come();
+        f.steps(LATER);
+        let at = f.trip.at();
+        f.turn(Way::In);
+        assert!(f.trip.veiled() && f.trip.at() == at);
+        f.end();
+        assert_eq!((f.log.clone(), f.away, f.trip.veiled(), f.trip.at()), (vec![Way::In], true, false, 1.0));
+        // someone else puts it away again: the same picture turns around, and it is told nothing
+        for heard in [true, false] {
+            let mut f = come();
+            f.steps(LATER);
+            f.away = true;
+            if heard {
+                f.trip.went();
+            }
+            f.end();
+            assert_eq!((f.log.len(), f.trip.veiled(), f.trip.way, f.trip.at()), (0, false, Way::In, 1.0));
+        }
+    }
+
     #[test]
     fn windows_do_what_they_like() {
         // one that hangs stays, and its picture goes
@@ -1177,12 +1259,21 @@ mod tests {
         let mut f = Fake::new(Way::Out, false, None);
         f.end();
         assert_eq!(f.log, [Way::Out]);
-        // someone else brings it back meanwhile: no picture may lie over it
+        // someone else brings it back meanwhile: it flies on to its place, or back there, and is not
+        // to be seen until then
         for way in [Way::In, Way::Out] {
             let mut f = Fake::new(way, way == Way::In, SOON);
             f.steps(9);
+            assert!(!f.trip.veiled());
             f.away = false;
-            assert!(!f.step() && f.last.paint.is_none() && f.log.is_empty());
+            f.steps(1);
+            assert!(f.trip.veiled() && f.trip.way == Way::Out && !f.trip.owes());
+            while f.last.paint != Some((0.0, false)) {
+                assert!(f.trip.veiled() && f.step());
+            }
+            assert!(!f.trip.veiled(), "its picture is before it");
+            f.end();
+            assert!(f.log.is_empty() && !f.away, "nobody tells it anything");
         }
         // put away with its own button while its picture still fades: off it goes again
         let mut f = Fake::new(Way::Out, false, SOON);
