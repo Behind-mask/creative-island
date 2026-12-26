@@ -213,7 +213,8 @@ one in use.
   effects are off, it is a plain colour.
 - **Icons**: the programs' own, all in the same shape, or your own pictures from a folder.
 - **Genie effect** (Windows, off unless you turn it on): windows pour into their icon when they are put away, and
-  back out of it. A Dock that is out of sight comes up for that. Another click on the way turns the window around.
+  back out of it, also when a swipe on the touchpad, Win+D or Alt+Tab brings them back. A Dock that is out of sight
+  comes up for that. Another click on the way turns the window around.
 - Icons **react**: they go down when you press them, duck when a window sets out, and swell when one lands.
 - **Settings…** is in the same menu. There you choose the **icon size**, the **screen edge** (bottom, left or
   right), on **which screens** it is, and when it **hides**: when a window covers it, always, or never. With

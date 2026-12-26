@@ -136,6 +136,8 @@ pub mod taskbar {
 pub mod reserve;
 #[cfg(windows)]
 pub mod toast;
+#[cfg(windows)]
+mod touchpad;
 /// Live pictures of other windows.
 #[cfg(windows)]
 pub mod thumbs;
