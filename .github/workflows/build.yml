@@ -59,15 +59,17 @@ jobs:
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           mkdir -p dist
+          TEXTS="README.md LICENSE PRIVACY.md TERMS.md ACCESSIBILITY.md CREDITS.md THIRD-PARTY-LICENCES.txt"
+          python3 packaging/licences.py "$(rustc -vV | sed -n 's/^host: //p')" THIRD-PARTY-LICENCES.txt
           case "${{ runner.os }}" in
             Linux)
               mkdir -p pkg/creative-island
-              cp target/release/creative-island packaging/linux/creative-island.desktop README.md LICENSE pkg/creative-island/
+              cp target/release/creative-island packaging/linux/creative-island.desktop $TEXTS pkg/creative-island/
               tar -C pkg -czf dist/creative-island-$VERSION-${{ matrix.name }}.tar.gz creative-island
               ;;
             Windows)
               mkdir -p pkg
-              cp target/release/creative-island.exe README.md LICENSE pkg/
+              cp target/release/creative-island.exe $TEXTS pkg/
               (cd pkg && 7z a ../dist/creative-island-$VERSION-${{ matrix.name }}.zip .)
               ;;
           esac

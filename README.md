@@ -38,11 +38,11 @@ for Gemini, OpenAI, Claude or OpenRouter with a key of your own.
 Move away and it closes again. Everywhere else, clicks go straight through to the windows
 underneath.
 
-![The pill, opened](docs/open.png)
+![The opened pill: a song with its cover, progress bar and keys, the next meeting with a Join button, and four timer lengths](docs/open.png)
 
-![Playing](docs/compact.png)
-![Volume](docs/volume.png)
-![Timer](docs/timer.png)
+![The closed pill while music plays: a small cover at the left, green bars at the right](docs/compact.png)
+![The pill after the volume changed: a loudspeaker, a level bar and the number 40](docs/volume.png)
+![The pill with a running timer: an alarm clock and six seconds left](docs/timer.png)
 
 It runs on **Windows 10/11** and **Linux** (X11 desktops such as Xfce,
 Cinnamon, MATE, KDE on X11; see [Limits](#limits) for Wayland). It's a single small program
@@ -649,6 +649,12 @@ src/ipc.rs        one copy at a time, commands from the command line (local port
 Start it from a terminal with `CREATIVE_ISLAND_DEBUG=1 creative-island` to see what it does
 (how often it wakes up and draws), and any error messages.
 
-## Licence
+## Privacy, terms and licence
 
-MIT: see [LICENSE](LICENSE).
+- [Privacy policy](PRIVACY.md): no account, no tracking; what goes to which service, and how to turn it off
+- [Terms of use](TERMS.md): free, without warranty, and what not to rely on
+- [Accessibility](ACCESSIBILITY.md): what works with a keyboard and what doesn't work yet
+- [Licences and credits](CREDITS.md): where the data and libraries come from
+
+The licence is MIT: see [LICENSE](LICENSE). This is an independent project, not made or approved by Apple, Microsoft or
+any other company named here.
