@@ -12,6 +12,8 @@ use crate::ui::{Rect, Ui};
 use crate::weather::{degrees, look, Forecast};
 
 const DAYS: usize = 4;
+/// Its licence (CC BY 4.0) wants a link beside the data.
+const SOURCE: &str = "https://open-meteo.com/";
 const OLD: f64 = 3600.0; // then it says from when it is
 const SUN: Rgb = rgb(0xFFC60A);
 const ARC: f32 = 137.0; // degrees to each side of the top
@@ -127,6 +129,13 @@ impl Page for Weather {
             return;
         };
         arc(ui, f, x, area.y + 76.0, today);
+        let source = tf("weather.source", &[("name", "Open-Meteo.com")]);
+        let (right, cy) = (area.x + area.w - 8.0, area.y + area.h - 7.0);
+        let w = ui.p.text_width(&source, 8.0, false);
+        let r = Rect::new(right - w, cy - 7.0, w, 14.0);
+        let rgb = if ui.hovered(r) { th.text } else { th.dim };
+        ui.label(&source, right, cy, 8.0, false, rgb, None, Align::Right);
+        ui.click(r, &source, Action::WeatherSource);
 
         let days: Vec<_> = f.from(today).take(DAYS).collect();
         let low = days.iter().map(|(_, d)| d.low).fold(f64::MAX, f64::min);
@@ -152,7 +161,11 @@ impl Page for Weather {
     }
 
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {
-        let Action::Place(what) = a else { return None };
+        let what = match a {
+            Action::Place(what) => what,
+            Action::WeatherSource => return Some(Outcome::OpenUrl(SOURCE.into())),
+            _ => return None,
+        };
         if what == place::Do::Again {
             cx.weather.again();
         }

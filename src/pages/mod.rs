@@ -224,6 +224,8 @@ pub enum Action {
     Widget(crate::widgets::Do),
     /// On a tool in the Dock.
     Tool(crate::dock::modules::tools::Do),
+    /// Where the weather is from.
+    WeatherSource,
     /// To the page before, or close the notch.
     Back,
     // on a reminder in the pill
