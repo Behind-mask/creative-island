@@ -88,6 +88,8 @@ const WAITS: Duration = Duration::from_millis(400);
 /// Windows that come back within this time of each other set out together: to make one ready holds up
 /// those that fly.
 const GATHERS: Duration = Duration::from_millis(40);
+/// ... and so long at most until it has painted itself.
+const PAINTED: Duration = Duration::from_millis(160);
 /// More pixels than this are too much to paint (three large screens).
 const LARGEST: i64 = 30_000_000;
 
@@ -348,6 +350,17 @@ struct Shot {
 }
 
 impl Shot {
+    /// Nearly all of it has one colour.
+    fn is_blank(&self) -> bool {
+        let Some(p) = self.picture() else { return true };
+        let (w, h, all) = (p.width() as usize, p.height() as usize, p.data());
+        let at = |x: usize, y: usize| { let i = (y * h / 24 * w + x * w / 40) * 4; [all[i], all[i + 1], all[i + 2]] };
+        let mut colours: Vec<[u8; 3]> = (1..24).flat_map(|y| (1..40).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect();
+        colours.sort_unstable();
+        let most = colours.chunk_by(|a, b| a == b).map(<[_]>::len).max().unwrap_or(0);
+        most * 100 >= colours.len() * 99
+    }
+
     fn picture(&self) -> Option<PixmapRef<'_>> {
         self.turned.as_ref().map(|t| t.as_ref()).or_else(|| self.canvas.picture())
     }
@@ -375,7 +388,13 @@ fn take(me: usize, inbox: Receiver<Ask>, stage: Pane, orders: Post<Order>) {
             match ask {
                 Ask::Take { id, seen, icon, edge, stands: over } => {
                     let live = Thumbnail::new(stage.0, handle(id));
-                    let shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, over.as_deref()));
+                    let mut shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, over.as_deref()));
+                    // (one that is back has perhaps not painted itself yet: nobody sees it, so there is time)
+                    let begun = Instant::now();
+                    while over.is_none() && begun.elapsed() < PAINTED && !away(id) && shot.as_ref().is_some_and(Shot::is_blank) {
+                        std::thread::sleep(Duration::from_millis(8));
+                        shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, None));
+                    }
                     match over {
                         Some(_) if shot.is_some() => stands = live,
                         _ => {
@@ -784,6 +803,9 @@ impl Worker {
                 if self.behind.is_empty() {
                     self.prepare();
                 }
+                // (one may have been back already when it was prepared, before we heard of it)
+                let not = &self.veils;
+                self.behind.retain(|b| !not.contains(&b.0));
                 self.veil.show(&self.before(), Some(all_screens()));
                 // (one may have been moved a moment ago)
                 let corner = self.screens;
