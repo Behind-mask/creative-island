@@ -718,6 +718,8 @@ fn late() -> (usize, usize, f64, String) {
 #[test]
 #[ignore]
 fn real_genie_with_many() {
+    // (first of all: otherwise the screen seems smaller than it is, and so are the windows)
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let d = TestDir::new("genie-many");
     let screen = all_screens();
     for n in [1, 2, 3, 5] {
@@ -756,7 +758,7 @@ fn real_genie_with_many() {
             println!("{n} windows, round {round}: {} fly, over after {took:.0?}: {text}\n    (away: {away})", told.iter().map(Vec::len).max().unwrap_or(0));
             assert!(shown() == 0 && all.iter().all(|o| !o.iconic()));
             // (to look at the screen holds up a picture)
-            assert!(round == 2 || late * 20 <= pictures && most < 60.0, "{n}: that is not smooth");
+            assert!(round == 2 || late <= if n == 1 { 1 } else { 2 } && pictures > 30 && most < 60.0, "{n}: that is not smooth");
         }
     }
 }

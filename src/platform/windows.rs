@@ -297,7 +297,14 @@ pub fn fullscreen_app(_own: Option<&Window>) -> bool {
 /// What this thread does is on the screen in a moment: it goes before what others do. Only for
 /// threads that have little to do.
 pub fn urgent() {
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+    use windows::Win32::System::Threading::{SetThreadInformation, ThreadPowerThrottling, THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE};
+    // (we never have a window in use: after a while Windows would run it slowly, to save power)
+    let fast = THREAD_POWER_THROTTLING_STATE { Version: THREAD_POWER_THROTTLING_CURRENT_VERSION, ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED, StateMask: 0 };
+    // SAFETY: `fast` is what is announced, and outlives the call.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        let _ = SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &fast as *const _ as *const _, size_of_val(&fast) as u32);
+    }
 }
 
 /// Wait until the screen shows its next picture. False: it did not wait (there is no screen now).
