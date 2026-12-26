@@ -153,6 +153,24 @@ pub fn stack(windows: &[&Window]) {
     }
 }
 
+fn on_top(h: HWND) -> bool {
+    unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+/// The lowest window of those that are always on top, hidden ones too.
+fn last_on_top() -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetTopWindow, GetWindow, GW_HWNDNEXT};
+    let mut last = None;
+    let mut h = unsafe { GetTopWindow(None) }.ok();
+    // (the limit is for windows coming and going meanwhile)
+    for _ in 0..5000 {
+        let Some(at) = h.filter(|h| !h.is_invalid()) else { break };
+        last = if on_top(at) { Some(at) } else { last };
+        h = unsafe { GetWindow(at, GW_HWNDNEXT) }.ok();
+    }
+    last
+}
+
 /// Put widgets back right above the desktop, when they are not there.
 pub fn keep_on_desktop(widgets: &[&Window]) {
     unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
@@ -183,16 +201,19 @@ pub fn keep_on_desktop(widgets: &[&Window]) {
     // below the lowest one that is above the desktop; below one that is always on top would do, but
     // could make them so, too
     let above = (0..desk).rev().find(|i| who[*i] == Who::Other).map(|i| all[i]);
-    let above = above.filter(|h| unsafe { GetWindowLongPtrW(*h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0);
+    let above = above.filter(|h| !on_top(*h));
     let put = |h, after| _ = unsafe { SetWindowPos(h, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
     for h in mine {
         match above {
             Some(w) => put(h, w),
             // After Win+D the desktop is the window in front, and HWND_TOP only brings a window of a
-            // program in the background right below that one. Always on top for a moment: then it is above.
+            // program in the background right below that one. So behind the last of those that are always on
+            // top: then it is above, and (unlike when it is one of them for a moment) before nothing else.
             None => {
-                put(h, HWND_TOPMOST);
-                put(h, HWND_NOTOPMOST);
+                put(h, last_on_top().unwrap_or(HWND_TOPMOST));
+                if on_top(h) {
+                    put(h, HWND_NOTOPMOST);
+                }
             }
         }
     }

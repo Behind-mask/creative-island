@@ -760,8 +760,41 @@ fn real_genie_with_many() {
             let (pictures, late, most, text) = late();
             println!("{n} windows, round {round}: {} fly, over after {took:.0?}: {text}\n    (away: {away})", told.iter().map(Vec::len).max().unwrap_or(0));
             assert!(shown() == 0 && all.iter().all(|o| !o.iconic()));
+            // (the one in front, however many there are)
+            assert!(told.iter().all(|t| t.len() <= 1) && told.iter().any(|t| t.len() == 1), "{n}: {told:?}");
             // (to look at the screen holds up a picture)
             assert!(std::env::var_os("ANYHOW").is_some() || round == 2 || late <= if n == 1 { 1 } else { 2 } && pictures > 30 && most < 60.0, "{n}: that is not smooth");
         }
     }
+}
+
+/// Windows sometimes makes a window that comes back one that is always on top. That is undone, unless it was
+/// one before.
+#[test]
+#[ignore = "shows windows"]
+fn real_genie_keeps_nobody_on_top() {
+    use windows::Win32::UI::WindowsAndMessaging::HWND_NOTOPMOST;
+    let (o, d) = (Other::kind("plain"), TestDir::new("genie-top"));
+    let f = Flown::new(d.0.join("genie.txt"));
+    f.g.set(o.layout());
+    let put = |top| _ = unsafe { SetWindowPos(handle(o.id), Some(top), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    let itself = |how| _ = unsafe { ShowWindowAsync(handle(o.id), how) };
+    for (before, late) in [(HWND_NOTOPMOST, 0), (HWND_NOTOPMOST, 250), (HWND_TOPMOST, 0)] {
+        put(before);
+        std::thread::sleep(Duration::from_millis(1000));
+        itself(SW_SHOWMINNOACTIVE);
+        f.over();
+        itself(SW_RESTORE);
+        std::thread::sleep(Duration::from_millis(late));
+        put(HWND_TOPMOST);
+        f.over();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!o.iconic() && is_on_top(o.id) == (before == HWND_TOPMOST), "{late}");
+    }
+    // (someone wants that now)
+    put(HWND_NOTOPMOST);
+    std::thread::sleep(Duration::from_millis(1000));
+    put(HWND_TOPMOST);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(is_on_top(o.id));
 }
