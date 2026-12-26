@@ -472,7 +472,7 @@ mod imp {
             if up {
                 flags |= KEYEVENTF_KEYUP;
             }
-            INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: *k, dwFlags: flags, ..Default::default() } } }
+            INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: *k, dwFlags: flags, dwExtraInfo: crate::platform::MARK, ..Default::default() } } }
         };
         let list: Vec<INPUT> = all.iter().map(|k| key(k, false)).chain(all.iter().rev().map(|k| key(k, true))).collect();
         unsafe { SendInput(&list, size_of::<INPUT>() as i32) };

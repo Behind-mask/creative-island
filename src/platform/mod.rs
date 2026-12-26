@@ -28,7 +28,7 @@ mod keys;
 #[cfg(windows)]
 pub mod maker_popup;
 #[cfg(windows)]
-pub use keys::{give_back, pill_tells, take_over, watch_keys, Keys, ALT, CTRL, SHIFT};
+pub use keys::{give_back, pill_tells, take_over, watch_keys, Keys, ALT, CTRL, MARK, SHIFT};
 
 /// Something of the laptop's maker is put out of sight now and then.
 #[cfg(windows)]

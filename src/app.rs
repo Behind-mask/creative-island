@@ -867,7 +867,10 @@ impl App {
                 MouseScrollDelta::LineDelta(_, y) => -y * 48.0,
                 MouseScrollDelta::PixelDelta(p) => -(p.y / scale) as f32,
             }),
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => {
+            // (Windows tells only that Print Screen was let go)
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
+                if event.state == ElementState::Pressed || cfg!(windows) && w.recording() && event.physical_key == winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::PrintScreen) =>
+            {
                 let key = if w.recording() { event.logical_key.clone() } else { latin_with(&event, self.mods) };
                 ask = w.key(&key, event.physical_key, event.text.as_deref(), self.mods, &shown, &mut self.clipboard, &mut self.text);
             }

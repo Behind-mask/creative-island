@@ -24,7 +24,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NUMLOCK, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
+    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG, PM_REMOVE, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
 };
 
 use super::maker_popup;
@@ -78,7 +78,7 @@ const WITH: u32 = 2;
 /// A key that means nothing, to anyone.
 const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// It is from us: others use the same key.
-const MARK: usize = 0x4943_5331;
+pub const MARK: usize = 0x4943_5331;
 /// Down and up so soon after each other (ms) it was no finger, but another program: that would be too
 /// quick for us, and Windows' own opens.
 const NO_FINGER: u32 = 12;
@@ -110,6 +110,8 @@ struct Chosen {
 static CHOSEN_ONES: [Chosen; 12] = [const { Chosen { ours: Ours::new(VIRTUAL_KEY(0), CHOSEN), with: AtomicU32::new(0), id: AtomicU32::new(0) } }; 12];
 /// Our Settings wait for a new shortcut: what is pressed with the Windows key is told there.
 static CATCH: AtomicBool = AtomicBool::new(false);
+/// Another computer's window was in front when the Windows key went down.
+static ELSEWHERE: AtomicBool = AtomicBool::new(false);
 
 /// A key that is ours together with the Windows key.
 struct Ours {
@@ -170,7 +172,11 @@ fn chosen(k: &KBDLLHOOKSTRUCT) -> bool {
     if (new || same) && NEW_ONE.takes(k, new, (k.vkCode | with << 16) as usize) {
         return true;
     }
-    CHOSEN_ONES.iter().filter(|c| c.ours.wanted.load(Ordering::Relaxed) && c.ours.key.load(Ordering::Relaxed) == k.vkCode)
+    // (one that Windows knows to be down already only repeats: it began as something else. And the one
+    // that is held goes first: it has the key until that is let go)
+    let win = win && !down(VIRTUAL_KEY(k.vkCode as u16));
+    let these = |held| CHOSEN_ONES.iter().filter(move |c| c.ours.wanted.load(Ordering::Relaxed) && c.ours.key.load(Ordering::Relaxed) == k.vkCode && c.ours.held.load(Ordering::Relaxed) == held);
+    these(true).chain(these(false))
         .any(|c| c.ours.takes(k, win && with == c.with.load(Ordering::Relaxed), c.id.load(Ordering::Relaxed) as usize))
 }
 
@@ -215,7 +221,11 @@ pub fn take_over(id: u32, key: &str, with: u32, tx: &Tx) -> bool {
     c.ours.wanted.store(true, Ordering::Relaxed);
     let _ = TX.set(Mutex::new(tx.clone()));
     run();
-    THREAD.load(Ordering::Relaxed) != 0
+    let there = THREAD.load(Ordering::Relaxed) != 0;
+    if !there {
+        c.ours.wanted.store(false, Ordering::Relaxed);
+    }
+    there
 }
 
 /// Windows has it again. Returns whether it was ours.
@@ -289,6 +299,8 @@ unsafe extern "system" fn asked(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         match what {
             // (what we send now can overtake this very key, and then Windows opens its Start menu all the
             // same. So this one is kept, and sent again behind the key that means nothing)
+            // (not for another computer: that one is to see the key itself)
+            Some(LIFT) if ELSEWHERE.load(Ordering::Relaxed) => {}
             Some(LIFT) if post(LIFT) => return LRESULT(1),
             Some(what) => _ = post(what),
             None => {}
@@ -362,7 +374,8 @@ fn no_start_menu() {
 
 /// The Windows key is let go, behind one that means nothing: in one go, so that nothing comes between.
 fn let_go(win: u16) {
-    let key = |vk, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, dwExtraInfo: MARK, ..Default::default() } } };
+    // (some look at the key's place only)
+    let key = |vk: VIRTUAL_KEY, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: if vk == NOTHING { 0 } else { vk.0 }, dwFlags: flags, dwExtraInfo: MARK, ..Default::default() } } };
     let all = [key(NOTHING, KEYBD_EVENT_FLAGS(0)), key(NOTHING, KEYEVENTF_KEYUP), key(VIRTUAL_KEY(win), KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)];
     // (it must not stay down)
     if unsafe { SendInput(&all, size_of::<INPUT>() as i32) } < 3 {
@@ -432,7 +445,10 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
                     no_start_menu();
                     tell(AppEvent::ControlCenter);
                 }
-                QUIET => no_start_menu(),
+                QUIET => {
+                    no_start_menu();
+                    ELSEWHERE.store(elsewhere(), Ordering::Relaxed);
+                }
                 LIFT => {
                     let_go(m.wParam.0 as u16);
                     if CATCH.load(Ordering::Relaxed) && ours_in_front() {
@@ -494,6 +510,10 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
         }
         maker_popup::give_back();
         let _ = UnhookWindowsHookEx(now);
+        // (one that we have kept is not to stay down)
+        while PeekMessageW(&mut m, None, LIFT, LIFT, PM_REMOVE).as_bool() {
+            let_go(m.wParam.0 as u16);
+        }
         [&WIN_A, &WIN_S, &NEW_ONE].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours)).for_each(|o| o.held.store(false, Ordering::Relaxed));
     }
 }
@@ -535,7 +555,7 @@ pub fn watch_keys(Keys { win_a, win_s, win, locks, catch }: Keys, tx: &Tx) {
 
 /// Keys are looked at only while somebody wants one.
 fn run() {
-    let wanted = [&WIN_A.wanted, &WIN_S.wanted, &WIN, &LOCKS].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours.wanted)).any(|w| w.load(Ordering::Relaxed));
+    let wanted = [&WIN_A.wanted, &WIN_S.wanted, &WIN, &LOCKS].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours.wanted)).chain([&NEW_ONE.held]).any(|w| w.load(Ordering::Relaxed));
     match (wanted, THREAD.load(Ordering::Relaxed)) {
         (true, 0) => {
             let (ready, is) = std::sync::mpsc::channel();

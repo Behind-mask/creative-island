@@ -392,6 +392,9 @@ impl SettingsWindow {
     fn chosen(&mut self, name: &'static str, keys: String, shown: &Shown) -> Option<Ask> {
         self.recording = None;
         let mut s = shown.settings.clone();
+        // (it cannot be for both)
+        s.control_win_a &= keys != "Super+A";
+        s.search_win_s &= keys != "Super+S";
         s.shortcuts.insert(name.into(), keys);
         self.key_fault = hotkeys::fault(&s.shortcuts, name).map(|why| (name, why));
         (self.key_fault.is_none() && s != *shown.settings).then(|| Ask::Save(Box::new(s)))
@@ -1347,6 +1350,10 @@ mod tests {
         start(&mut t, "search");
         let Some(Ask::Save(s)) = t.w.caught("Super+Q", &shown(&t.s)) else { panic!("not saved") };
         assert_eq!((s.shortcuts["search"].as_str(), t.w.recording()), ("Super+Q", false));
+        start(&mut t, "ask");
+        assert!(t.s.control_win_a);
+        let Some(Ask::Save(s)) = t.w.caught("Super+A", &shown(&t.s)) else { panic!("not saved") };
+        assert!(!s.control_win_a, "it is for this now");
         t.s.search_win = false;
         start(&mut t, "search");
         let Some(Ask::Save(s)) = t.w.caught("Super", &shown(&t.s)) else { panic!("not saved") };
