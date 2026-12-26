@@ -261,6 +261,10 @@ fn take(up: bool, win: bool, held: bool) -> Take {
 unsafe extern "system" fn asked(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: with a code of 0 or more Windows hands over one of these.
     let k = (code >= 0).then(|| unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) });
+    // (Win+D and Win+M put all windows away: the genie wants to know before that)
+    if k.is_some_and(|k| [0x44, 0x4D].contains(&k.vkCode) && !k.flags.contains(LLKHF_UP)) && [VK_LWIN, VK_RWIN].into_iter().any(|w| unsafe { GetAsyncKeyState(w.0 as i32) } < 0) {
+        super::genie::soon();
+    }
     if let Some(k) = k.filter(|_| LOCKS.load(Ordering::Relaxed)) {
         let (key, up) = (VIRTUAL_KEY(k.vkCode as u16), k.flags.contains(LLKHF_UP));
         if let Some(what) = lock_or_language(key, up, SEVERAL.load(Ordering::Relaxed)) {
