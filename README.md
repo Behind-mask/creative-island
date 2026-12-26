@@ -323,6 +323,9 @@ Esc closes it.
   choose them.
 - Files come from the index that Windows keeps, by name. (On Linux: the files used lately.)
 - Drag the magnifying glass to move the window; it opens there from then on.
+- **Any other shortcut**: click the one in **Settings › Search** and press it. On Windows also those it has for itself
+  (Win+Q, Win+S; only Win+L stays with Windows), the Windows key alone, or a single key nobody writes with (F9, Insert,
+  Pause). **Settings › Shortcuts** has the same for everything else.
 - The Windows key together with another one (Win+D, Win+R …) does what it always did. In a remote desktop or a virtual
   machine the key belongs to the other computer.
 

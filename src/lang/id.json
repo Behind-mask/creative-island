@@ -297,6 +297,7 @@
   "search.words.off": "matikan",
   "search.words.restart": "mulai ulang",
   "search.on_hint": "Satu kolom untuk program, jendela, setelan, file, dan jawaban",
+  "search.keys_hint": "Klik lalu tekan tombol yang Anda mau, juga dengan tombol Windows. Huruf dan angka perlu Ctrl, Alt, atau tombol Windows, karena dipakai untuk mengetik.",
   "search.opens": "Dibuka dengan",
   "search.finds": "Menemukan",
   "search.files": "File",

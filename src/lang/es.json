@@ -297,6 +297,7 @@
   "search.words.off": "apagar",
   "search.words.restart": "reiniciar",
   "search.on_hint": "Un solo campo para programas, ventanas, ajustes, archivos y respuestas",
+  "search.keys_hint": "Haz clic y pulsa lo que quieras, también con la tecla Windows. Las letras y los números necesitan Ctrl, Alt o la tecla Windows, porque escribes con ellos.",
   "search.opens": "Se abre con",
   "search.finds": "Encuentra",
   "search.files": "Archivos",

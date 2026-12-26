@@ -7,6 +7,9 @@
 //! these; no key is kept, and all others go on as they are. (In front of a program with more rights
 //! than we have we are not asked: there Windows' own opens.)
 //!
+//! A shortcut with the Windows key that somebody has chosen, and Windows does not give away (Win+Q), is
+//! taken the same way.
+//!
 //! Nothing of Windows is changed: when the app ends, however that is, the shortcut is as before.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -17,11 +20,11 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SNATIVEDISPLAYNAME};
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardLayoutList, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_CONTROL,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardLayoutList, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_CONTROL,
     VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NUMLOCK, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
+    CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG, PM_REMOVE, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
 };
 
 use super::maker_popup;
@@ -37,6 +40,10 @@ static SEVERAL: AtomicBool = AtomicBool::new(false);
 const OPEN: u32 = WM_APP;
 const SEARCH: u32 = WM_APP + 6;
 const QUIET: u32 = WM_APP + 7;
+/// The Windows key was alone, and is let go; a chosen shortcut; one that is to be chosen.
+const LIFT: u32 = WM_APP + 8;
+const CHOSEN: u32 = WM_APP + 9;
+const CAUGHT: u32 = WM_APP + 10;
 const LOCK_DOWN: u32 = WM_APP + 1;
 const LOCK_UP: u32 = WM_APP + 2;
 const LANGUAGE: u32 = WM_APP + 3;
@@ -71,7 +78,7 @@ const WITH: u32 = 2;
 /// A key that means nothing, to anyone.
 const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// It is from us: others use the same key.
-const MARK: usize = 0x4943_5331;
+pub const MARK: usize = 0x4943_5331;
 /// Down and up so soon after each other (ms) it was no finger, but another program: that would be too
 /// quick for us, and Windows' own opens.
 const NO_FINGER: u32 = 12;
@@ -83,16 +90,32 @@ fn win_after(is: u32, win: bool, up: bool, other: bool) -> (u32, Option<u32>) {
         // (Windows is told of another key at once: then its Start menu stays closed)
         (true, false, ALONE) if other => (WITH, None),
         (true, false, UP) => (if other { WITH } else { ALONE }, Some(QUIET)),
-        (true, true, ALONE) if !other => (UP, Some(SEARCH)),
+        (true, true, ALONE) if !other => (UP, Some(LIFT)),
         (true, true, _) => (UP, None),
         (false, false, ALONE) => (WITH, None),
         _ => (is, None),
     }
 }
 
+/// Ctrl, Alt and Shift, as bits.
+pub const CTRL: u32 = 1;
+pub const ALT: u32 = 2;
+pub const SHIFT: u32 = 4;
+/// Shortcuts with the Windows key that somebody has chosen, and what `AppEvent::Hotkey` calls them.
+struct Chosen {
+    ours: Ours,
+    with: AtomicU32,
+    id: AtomicU32,
+}
+static CHOSEN_ONES: [Chosen; 12] = [const { Chosen { ours: Ours::new(VIRTUAL_KEY(0), CHOSEN), with: AtomicU32::new(0), id: AtomicU32::new(0) } }; 12];
+/// Our Settings wait for a new shortcut: what is pressed with the Windows key is told there.
+static CATCH: AtomicBool = AtomicBool::new(false);
+/// Another computer's window was in front when the Windows key went down.
+static ELSEWHERE: AtomicBool = AtomicBool::new(false);
+
 /// A key that is ours together with the Windows key.
 struct Ours {
-    key: VIRTUAL_KEY,
+    key: AtomicU32,
     /// What the thread tells itself then.
     then: u32,
     wanted: AtomicBool,
@@ -103,8 +126,116 @@ struct Ours {
 
 impl Ours {
     const fn new(key: VIRTUAL_KEY, then: u32) -> Ours {
-        Ours { key, then, wanted: AtomicBool::new(false), held: AtomicBool::new(false), last: AtomicU32::new(0) }
+        Ours { key: AtomicU32::new(key.0 as u32), then, wanted: AtomicBool::new(false), held: AtomicBool::new(false), last: AtomicU32::new(0) }
     }
+}
+
+impl Ours {
+    /// Whether this key is kept from Windows. `win`: what belongs to it is held, and nothing else.
+    fn takes(&self, k: &KBDLLHOOKSTRUCT, win: bool, tells: usize) -> bool {
+        let up = k.flags.contains(LLKHF_UP);
+        let held = self.held.load(Ordering::Relaxed) && k.time.wrapping_sub(self.last.swap(k.time, Ordering::Relaxed)) < REPEATS;
+        self.held.store(held, Ordering::Relaxed);
+        let t = take(up, win, held);
+        if t == Take::No {
+            return false;
+        }
+        self.held.store(!up, Ordering::Relaxed);
+        self.last.store(k.time, Ordering::Relaxed);
+        if t == Take::Open {
+            // (Windows waits for our answer: the rest comes afterwards)
+            let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), self.then, WPARAM(tells), LPARAM(0)) };
+        }
+        true
+    }
+}
+
+/// The one that is being caught.
+static NEW_ONE: Ours = Ours::new(VIRTUAL_KEY(0), CAUGHT);
+
+/// Whether the key is part of a chosen shortcut, or of one that is to be chosen.
+fn chosen(k: &KBDLLHOOKSTRUCT) -> bool {
+    let catch = CATCH.load(Ordering::Relaxed);
+    if !catch && !CHOSEN_ONES.iter().any(|c| c.ours.wanted.load(Ordering::Relaxed) && c.ours.key.load(Ordering::Relaxed) == k.vkCode) && !NEW_ONE.held.load(Ordering::Relaxed) {
+        return false;
+    }
+    let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) } < 0;
+    let win = down(VK_LWIN) || down(VK_RWIN);
+    let with = [(VK_CONTROL, CTRL), (VK_MENU, ALT), (VK_SHIFT, SHIFT)].into_iter().filter(|(k, _)| down(*k)).fold(0, |n, (_, b)| n | b);
+    // (what is caught is let go again as the same one)
+    let same = NEW_ONE.key.load(Ordering::Relaxed) == k.vkCode;
+    let new = catch && win && !k.flags.contains(LLKHF_UP) && name_of(k.vkCode).is_some() && ours_in_front();
+    if new && !same {
+        NEW_ONE.held.store(false, Ordering::Relaxed);
+        NEW_ONE.key.store(k.vkCode, Ordering::Relaxed);
+    }
+    if (new || same) && NEW_ONE.takes(k, new, (k.vkCode | with << 16) as usize) {
+        return true;
+    }
+    // (one that Windows knows to be down already only repeats: it began as something else. And the one
+    // that is held goes first: it has the key until that is let go)
+    let win = win && !down(VIRTUAL_KEY(k.vkCode as u16));
+    let these = |held| CHOSEN_ONES.iter().filter(move |c| c.ours.wanted.load(Ordering::Relaxed) && c.ours.key.load(Ordering::Relaxed) == k.vkCode && c.ours.held.load(Ordering::Relaxed) == held);
+    these(true).chain(these(false))
+        .any(|c| c.ours.takes(k, win && with == c.with.load(Ordering::Relaxed), c.id.load(Ordering::Relaxed) as usize))
+}
+
+fn ours_in_front() -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    pid == std::process::id()
+}
+
+/// Windows' numbers for keys that go with the Windows key, and their names in the settings. Not L: with
+/// it Windows locks the computer, whatever anyone says.
+const NAMES: [(u32, &str); 27] = [
+    (0x20, "Space"), (0x09, "Tab"), (0x0D, "Enter"), (0x08, "Backspace"), (0x2D, "Insert"), (0x2E, "Delete"), (0x24, "Home"), (0x23, "End"), (0x21, "PageUp"),
+    (0x22, "PageDown"), (0x25, "ArrowLeft"), (0x26, "ArrowUp"), (0x27, "ArrowRight"), (0x28, "ArrowDown"), (0xBC, "Comma"), (0xBE, "Period"), (0xBD, "Minus"),
+    (0xBB, "Equal"), (0xBA, "Semicolon"), (0xBF, "Slash"), (0xC0, "Backquote"), (0xDB, "BracketLeft"), (0xDC, "Backslash"), (0xDD, "BracketRight"), (0xDE, "Quote"),
+    (0x13, "Pause"), (0x2C, "PrintScreen"),
+];
+
+fn name_of(vk: u32) -> Option<String> {
+    match vk {
+        0x4C => None,
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk).map(String::from),
+        0x70..=0x87 => Some(format!("F{}", vk - 0x6F)),
+        _ => NAMES.iter().find(|n| n.0 == vk).map(|n| n.1.into()),
+    }
+}
+
+/// `name`: as in the standard for keyboards ("KeyQ", "Digit1", "Space").
+fn number_of(name: &str) -> Option<u32> {
+    let name = name.strip_prefix("Key").or(name.strip_prefix("Digit")).unwrap_or(name);
+    (0x08..=0xDE).find(|vk| name_of(*vk).as_deref() == Some(name))
+}
+
+/// Take this shortcut with the Windows key, which Windows has for itself: `AppEvent::Hotkey` tells of it.
+/// Returns whether that is possible.
+pub fn take_over(id: u32, key: &str, with: u32, tx: &Tx) -> bool {
+    let Some((vk, c)) = number_of(key).zip(CHOSEN_ONES.iter().find(|c| !c.ours.wanted.load(Ordering::Relaxed))) else { return false };
+    c.ours.held.store(false, Ordering::Relaxed);
+    c.ours.key.store(vk, Ordering::Relaxed);
+    c.with.store(with, Ordering::Relaxed);
+    c.id.store(id, Ordering::Relaxed);
+    c.ours.wanted.store(true, Ordering::Relaxed);
+    let _ = TX.set(Mutex::new(tx.clone()));
+    run();
+    let there = THREAD.load(Ordering::Relaxed) != 0;
+    if !there {
+        c.ours.wanted.store(false, Ordering::Relaxed);
+    }
+    there
+}
+
+/// Windows has it again. Returns whether it was ours.
+pub fn give_back(id: u32) -> bool {
+    let c = CHOSEN_ONES.iter().find(|c| c.ours.wanted.load(Ordering::Relaxed) && c.id.load(Ordering::Relaxed) == id);
+    c.is_some_and(|c| {
+        c.ours.wanted.store(false, Ordering::Relaxed);
+        run();
+        true
+    })
 }
 
 /// What to do with a key.
@@ -164,29 +295,28 @@ unsafe extern "system" fn asked(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             | [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().fold(false, |o, b| o | { let s = unsafe { GetAsyncKeyState(b.0 as i32) }; s < 0 || is != UP && s & 1 != 0 });
         let (new, what) = win_after(is, win, up, other);
         WIN_IS.store(new, Ordering::Relaxed);
-        // (none of these keys is kept from Windows, so none can get stuck)
-        if let Some(what) = what {
-            let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), what, WPARAM(0), LPARAM(0)) };
+        let post = |what| unsafe { PostThreadMessageW(GetCurrentThreadId(), what, WPARAM(k.vkCode as usize), LPARAM(0)) }.is_ok();
+        match what {
+            // (what we send now can overtake this very key, and then Windows opens its Start menu all the
+            // same. So this one is kept, and sent again behind the key that means nothing)
+            // (not for another computer: that one is to see the key itself)
+            Some(LIFT) if ELSEWHERE.load(Ordering::Relaxed) => {}
+            Some(LIFT) if post(LIFT) => return LRESULT(1),
+            Some(what) => _ = post(what),
+            None => {}
         }
     }
-    let ours = k.filter(|k| !k.flags.contains(LLKHF_INJECTED)).and_then(|k| Some((k, [&WIN_A, &WIN_S].into_iter().find(|o| o.key.0 as u32 == k.vkCode && o.wanted.load(Ordering::Relaxed))?)));
+    if let Some(k) = k.filter(|k| k.dwExtraInfo != MARK) {
+        if chosen(k) {
+            return LRESULT(1);
+        }
+    }
+    let ours = k.filter(|k| !k.flags.contains(LLKHF_INJECTED)).and_then(|k| Some((k, [&WIN_A, &WIN_S].into_iter().find(|o| o.key.load(Ordering::Relaxed) == k.vkCode && o.wanted.load(Ordering::Relaxed))?)));
     if let Some((k, o)) = ours {
         let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) } < 0;
         let win = (down(VK_LWIN) || down(VK_RWIN)) && ![VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(down);
-        let up = k.flags.contains(LLKHF_UP);
-        let held = o.held.load(Ordering::Relaxed) && k.time.wrapping_sub(o.last.swap(k.time, Ordering::Relaxed)) < REPEATS;
-        o.held.store(held, Ordering::Relaxed);
-        match take(up, win, held) {
-            Take::No => {}
-            t => {
-                o.held.store(!up, Ordering::Relaxed);
-                o.last.store(k.time, Ordering::Relaxed);
-                if t == Take::Open {
-                    // (Windows waits for our answer: the rest comes afterwards)
-                    let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), o.then, WPARAM(0), LPARAM(0)) };
-                }
-                return LRESULT(1);
-            }
+        if o.takes(k, win, 0) {
+            return LRESULT(1);
         }
     }
     unsafe { CallNextHookEx(None, code, w, l) }
@@ -240,6 +370,17 @@ fn tell(e: AppEvent) {
 fn no_start_menu() {
     let key = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: NOTHING, dwFlags: flags, dwExtraInfo: MARK, ..Default::default() } } };
     unsafe { SendInput(&[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)], size_of::<INPUT>() as i32) };
+}
+
+/// The Windows key is let go, behind one that means nothing: in one go, so that nothing comes between.
+fn let_go(win: u16) {
+    // (some look at the key's place only)
+    let key = |vk: VIRTUAL_KEY, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: if vk == NOTHING { 0 } else { vk.0 }, dwFlags: flags, dwExtraInfo: MARK, ..Default::default() } } };
+    let all = [key(NOTHING, KEYBD_EVENT_FLAGS(0)), key(NOTHING, KEYEVENTF_KEYUP), key(VIRTUAL_KEY(win), KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY)];
+    // (it must not stay down)
+    if unsafe { SendInput(&all, size_of::<INPUT>() as i32) } < 3 {
+        unsafe { SendInput(&all[2..], size_of::<INPUT>() as i32) };
+    }
 }
 
 /// Whether the window in front shows another computer, which gets the Windows key itself.
@@ -304,9 +445,31 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
                     no_start_menu();
                     tell(AppEvent::ControlCenter);
                 }
-                QUIET => no_start_menu(),
-                // (there it is for the other computer)
-                SEARCH if elsewhere() => {}
+                QUIET => {
+                    no_start_menu();
+                    ELSEWHERE.store(elsewhere(), Ordering::Relaxed);
+                }
+                LIFT => {
+                    let_go(m.wParam.0 as u16);
+                    if CATCH.load(Ordering::Relaxed) && ours_in_front() {
+                        tell(AppEvent::Caught("Super".into()));
+                    } else if !elsewhere() {
+                        // (there it is for the other computer)
+                        tell(AppEvent::Command(crate::model::Command::Search));
+                    }
+                }
+                CHOSEN => {
+                    no_start_menu();
+                    tell(AppEvent::Hotkey(m.wParam.0 as u32));
+                }
+                CAUGHT => {
+                    no_start_menu();
+                    let (vk, with) = (m.wParam.0 as u32 & 0xFFFF, m.wParam.0 as u32 >> 16);
+                    if let Some(name) = name_of(vk) {
+                        let held: String = [(CTRL, "Ctrl+"), (ALT, "Alt+"), (SHIFT, "Shift+")].into_iter().filter(|(b, _)| with & b != 0).map(|(_, n)| n).collect();
+                        tell(AppEvent::Caught(format!("{held}Super+{name}")));
+                    }
+                }
                 SEARCH => {
                     // (also so that our window may come to the front: that is for whom the last key is from)
                     no_start_menu();
@@ -347,7 +510,11 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
         }
         maker_popup::give_back();
         let _ = UnhookWindowsHookEx(now);
-        [&WIN_A, &WIN_S].into_iter().for_each(|o| o.held.store(false, Ordering::Relaxed));
+        // (one that we have kept is not to stay down)
+        while PeekMessageW(&mut m, None, LIFT, LIFT, PM_REMOVE).as_bool() {
+            let_go(m.wParam.0 as u16);
+        }
+        [&WIN_A, &WIN_S, &NEW_ONE].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours)).for_each(|o| o.held.store(false, Ordering::Relaxed));
     }
 }
 
@@ -364,15 +531,18 @@ pub struct Keys {
     /// The Windows key alone.
     pub win: bool,
     pub locks: bool,
+    /// Our Settings wait for a shortcut: `AppEvent::Caught` tells which was pressed with the Windows key.
+    pub catch: bool,
 }
 
 /// From now on Win+A is ours (`AppEvent::ControlCenter`) and Win+S or the Windows key alone (`Command::Search`), or Windows' again; and `AppEvent::Keyboard`
 /// tells of Caps Lock, Num Lock and the language, or not.
-pub fn watch_keys(Keys { win_a, win_s, win, locks }: Keys, tx: &Tx) {
+pub fn watch_keys(Keys { win_a, win_s, win, locks, catch }: Keys, tx: &Tx) {
     let _ = TX.set(Mutex::new(tx.clone()));
     WIN_A.wanted.store(win_a, Ordering::Relaxed);
     WIN_S.wanted.store(win_s, Ordering::Relaxed);
-    WIN.store(win, Ordering::Relaxed);
+    WIN.store(win || catch, Ordering::Relaxed);
+    CATCH.store(catch, Ordering::Relaxed);
     SEVERAL.store(unsafe { GetKeyboardLayoutList(None) } > 1, Ordering::Relaxed);
     match (LOCKS.swap(locks, Ordering::Relaxed), locks, THREAD.load(Ordering::Relaxed)) {
         (true, false, _) => maker_popup::give_back(),
@@ -380,7 +550,13 @@ pub fn watch_keys(Keys { win_a, win_s, win, locks }: Keys, tx: &Tx) {
         (false, true, id) if id != 0 => _ = unsafe { PostThreadMessageW(id, SAMPLE, WPARAM(0), LPARAM(0)) },
         _ => {}
     }
-    match (win_a || win_s || win || locks, THREAD.load(Ordering::Relaxed)) {
+    run();
+}
+
+/// Keys are looked at only while somebody wants one.
+fn run() {
+    let wanted = [&WIN_A.wanted, &WIN_S.wanted, &WIN, &LOCKS].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours.wanted)).chain([&NEW_ONE.held]).any(|w| w.load(Ordering::Relaxed));
+    match (wanted, THREAD.load(Ordering::Relaxed)) {
         (true, 0) => {
             let (ready, is) = std::sync::mpsc::channel();
             if std::thread::Builder::new().name("keys".into()).spawn(move || listen(ready)).is_ok() {
@@ -411,18 +587,18 @@ fn the_windows_key_alone() {
         }
         (is, all)
     };
-    assert_eq!(go("Ww", false), (UP, vec![QUIET, SEARCH]));
-    assert_eq!(go("WWWw", false), (UP, vec![QUIET, SEARCH]), "it repeats while it is held");
+    assert_eq!(go("Ww", false), (UP, vec![QUIET, LIFT]));
+    assert_eq!(go("WWWw", false), (UP, vec![QUIET, LIFT]), "it repeats while it is held");
     // Win+D, let go in either order; and Win+D+D
     assert_eq!([go("Wduw", false).1, go("Wdwu", false).1, go("Wduduw", false).1], [vec![QUIET], vec![QUIET], vec![QUIET]]);
     assert_eq!(go("Ww", true).1, [QUIET], "Ctrl+Win, or a click meanwhile");
     // someone types, and then presses it twice
-    assert_eq!(go("duduWwWw", false).1, [QUIET, SEARCH, QUIET, SEARCH]);
+    assert_eq!(go("duduWwWw", false).1, [QUIET, LIFT, QUIET, LIFT]);
     // a click while it is held for long: seen when it repeats
     assert_eq!([win_after(ALONE, true, false, true), win_after(WITH, true, true, false)], [(WITH, None), (UP, None)]);
     assert!(shows_another("C:\\Windows\\System32\\mstsc.exe") && !shows_another("C:\\mstsc\\word.exe") && !shows_another(""));
     // a key that was held before and is let go meanwhile is no second one
-    assert_eq!(go("dWuw", false).1, [QUIET, SEARCH]);
+    assert_eq!(go("dWuw", false).1, [QUIET, LIFT]);
 }
 
 #[cfg(test)]
@@ -436,4 +612,15 @@ fn takes_only_what_is_ours() {
     assert_eq!([language(0x0409_0409), language(0x0809_0809)].map(|l| l.unwrap().contains('(')), [true, true], "with the country");
     assert_ne!(language(0x0409_0409), language(0x0809_0809));
     assert_eq!([take(true, true, false), take(true, false, false)], [Take::No, Take::No]);
+}
+
+#[cfg(test)]
+#[test]
+fn keys_have_names_and_numbers() {
+    use global_hotkey::hotkey::HotKey;
+    for vk in (0u32..256).filter(|vk| name_of(*vk).is_some()) {
+        let key: HotKey = format!("Super+{}", name_of(vk).unwrap()).parse().unwrap();
+        assert_eq!(number_of(&key.key.to_string()), Some(vk), "{key:?}");
+    }
+    assert_eq!([number_of("KeyL"), number_of("KeyQ"), number_of("CapsLock")], [None, Some(0x51), None]);
 }

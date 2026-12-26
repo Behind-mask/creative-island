@@ -28,7 +28,7 @@ mod keys;
 #[cfg(windows)]
 pub mod maker_popup;
 #[cfg(windows)]
-pub use keys::{pill_tells, watch_keys, Keys};
+pub use keys::{give_back, pill_tells, take_over, watch_keys, Keys, ALT, CTRL, MARK, SHIFT};
 
 /// Something of the laptop's maker is put out of sight now and then.
 #[cfg(windows)]
@@ -53,6 +53,7 @@ pub struct Keys {
     pub win_s: bool,
     pub win: bool,
     pub locks: bool,
+    pub catch: bool,
 }
 
 /// The system's own volume and brightness popup, which would show beside the pill's bar: only
