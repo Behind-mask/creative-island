@@ -72,7 +72,7 @@ outside has tested it.
   program tells Windows the same things, through the same library ([AccessKit](https://accesskit.dev/)), but nobody has
   listened to it yet. Please tell us how it goes.
 
-As long as no screen reader runs, none of this is gathered. Being ready for one takes about 1 MB of memory.
+As long as no screen reader runs, none of this is gathered. Being ready for one takes 2 to 3 MB of memory.
 
 ## Tell us
 
