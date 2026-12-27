@@ -9,6 +9,7 @@ use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::{near_day, t, tn};
 use crate::model::Event;
 use crate::settings_window::Section;
+use crate::ui::access::Is;
 use crate::ui::{Rect, Ui};
 
 const JOIN: f64 = 15.0 * 60.0; // Join shows this long before the start
@@ -108,7 +109,7 @@ fn grid(ui: &mut Ui<Action>, cx: &Cx, x: f32, y: f32, month: NaiveDate, chosen: 
         if inside && (cx.calendar.on(d).next().is_some() || cx.tasks.on(d).next().is_some()) {
             ui.p.circle(cx_, cy + r + 0.5, 1.7, th.accents.control, ui.a);
         }
-        ui.click(Rect::new(cx_ - COLUMN / 2.0, cy - high / 2.0, COLUMN, high), &days::key(d), Action::Day(d));
+        ui.click_is(Rect::new(cx_ - COLUMN / 2.0, cy - high / 2.0, COLUMN, high), &crate::i18n::date(&d), Is::Choice(d == chosen), Action::Day(d));
     }
 }
 

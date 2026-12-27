@@ -9,6 +9,7 @@ use crate::clipboard::{colour, Kind as Copied};
 use crate::draw::{Align, Icon};
 use crate::i18n::{t, tn};
 use crate::shelf::{size_text, Item, Kind};
+use crate::ui::access::Is;
 use crate::ui::{Rect, Ui};
 
 const TILES: usize = 5;
@@ -92,7 +93,7 @@ impl Shelf {
             if !item.missing {
                 ui.click(tile, &item.name, act(Do::Open(item.path.clone())));
             }
-            ui.round_button(Icon::Close, tile.x + tile.w - 13.0, tile.y + 13.0, 20.0, None, t("calendar.remove"), act(Do::Remove(item.path.clone())));
+            ui.of(&item.name, |ui| ui.round_button(Icon::Close, tile.x + tile.w - 13.0, tile.y + 13.0, 20.0, None, t("calendar.remove"), act(Do::Remove(item.path.clone()))));
         }
         self.turning(ui, r, items.len(), TILES);
     }
@@ -131,7 +132,8 @@ impl Shelf {
         for (i, item) in list.iter().skip(self.from).take(CLIPS).enumerate() {
             let b = Rect::new(r.x + 36.0 + (w + 8.0) * (i % 2) as f32, r.y + 8.0 + (h + 8.0) * (i / 2) as f32, w, h);
             clip(ui, item, b, 2);
-            ui.round_button(Icon::Close, b.x + b.w - 13.0, b.y + b.h / 2.0, 20.0, None, t("calendar.remove"), act(Do::Forget(item.id)));
+            let text = ui.hits.last().map(|h| h.label.clone()).unwrap_or_default();
+            ui.of(&text, |ui| ui.round_button(Icon::Close, b.x + b.w - 13.0, b.y + b.h / 2.0, 20.0, None, t("calendar.remove"), act(Do::Forget(item.id))));
         }
         self.turning(ui, r, list.len(), CLIPS);
     }
@@ -209,7 +211,7 @@ impl Page for Shelf {
                             ui.p.round_rect(b.x, b.y, b.w, b.h, 12.0, th.control, ui.a);
                         }
                         ui.label(t(name), x + kw / 2.0, cy, 8.5, true, if on { th.text } else { th.dim }, None, Align::Center);
-                        ui.click(b, t(name), act(Do::Only(k)));
+                        ui.click_is(b, t(name), Is::Choice(on), act(Do::Only(k)));
                         x += kw + 2.0;
                     }
                 }

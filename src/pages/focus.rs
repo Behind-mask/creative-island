@@ -7,6 +7,7 @@ use crate::draw::{mmss, Align, Icon, Rgb};
 use crate::focus::{phase_word, Tab};
 use crate::i18n::{duration, minutes, t, tf};
 use crate::timer::Phase;
+use crate::ui::access::Is;
 use crate::ui::{Axis, Rect, Ui};
 
 const BLOCKS: usize = 12; // of five minutes, or five seconds
@@ -106,7 +107,7 @@ impl Page for Focus {
             if on {
                 ui.p.round_rect(x, area.y + 31.0, w, 3.0, 1.5, accent, ui.a);
             }
-            ui.click(Rect::new(x - 8.0, area.y + 4.0, w + 16.0, 30.0), name, Action::FocusTab(tab_));
+            ui.click_is(Rect::new(x - 8.0, area.y + 4.0, w + 16.0, 30.0), name, Is::Tab(on), Action::FocusTab(tab_));
             x += w + 30.0;
         }
         let watch = &timer.stopwatch;
@@ -140,7 +141,9 @@ impl Page for Focus {
             let rgb = if i as f64 <= length / 5.0 { accent } else { th.dim };
             ui.label(&(i * 5).to_string(), x, area.y + 60.0, 9.0, true, rgb, None, Align::Center);
         }
-        ui.drag(r, Axis::Horizontal, t("timer.choose"), Action::FocusLength);
+        let at = (length / 60.0) as f32;
+        ui.drag(r, Axis::Horizontal, t("timer.minutes"), at, Action::FocusLength);
+        ui.is(Is::Slider { at, steps: BLOCKS as u32, most: 60.0 });
         let mx = area.x + 512.0;
         ui.label(&mmss(length * 60.0), mx, area.y + 88.0, 25.0, true, accent, None, Align::Center);
         ui.label(if tab == Tab::Timer { t("timer") } else { t("phase.focus") }, mx, area.y + 116.0, 9.5, false, th.dim, Some(160.0), Align::Center);

@@ -10,6 +10,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowId, WindowLevel};
 
 use crate::draw::{Painter, TextEngine};
+use crate::model::{AppEvent, Tx};
 use crate::platform;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,6 +39,8 @@ pub struct Took {
 }
 
 pub struct Surface {
+    /// For screen readers, and whether one listens. (It goes before the window does.)
+    access: Option<(accesskit_winit::Adapter, bool)>,
     pub window: Arc<Window>,
     kind: Kind,
     presenter: Option<platform::Presenter>,
@@ -95,16 +98,19 @@ impl Surface {
     }
 
     /// Sizes in points.
-    pub fn ordinary(el: &ActiveEventLoop, title: &str, size: (f64, f64), min: (f64, f64)) -> Result<Surface, String> {
+    pub fn ordinary(el: &ActiveEventLoop, title: &str, size: (f64, f64), min: (f64, f64), tx: &Tx) -> Result<Surface, String> {
         let icon = winit::window::Icon::from_rgba(crate::draw::tray_icon_rgba(64, (0.24, 0.6, 1.0)), 64, 64).ok();
         let attrs = Window::default_attributes()
             .with_title(title)
             .with_window_icon(icon)
             .with_inner_size(LogicalSize::new(size.0, size.1))
-            .with_min_inner_size(LogicalSize::new(min.0, min.1));
+            .with_min_inner_size(LogicalSize::new(min.0, min.1))
+            .with_visible(false);
         let window = el.create_window(platform::window_attributes(attrs, Kind::Ordinary)).map_err(|e| e.to_string())?;
         platform::prepare_window(&window, Kind::Ordinary);
         let mut s = Surface::on(window, Kind::Ordinary);
+        s.accessible(el, tx);
+        s.window.set_visible(true);
         s.shown = true;
         s.window.request_redraw();
         Ok(s)
@@ -117,6 +123,7 @@ impl Surface {
             eprintln!("creative-island: could not draw on the window");
         }
         Surface {
+            access: None,
             scale: window.scale_factor(),
             window,
             kind,
@@ -142,6 +149,37 @@ impl Surface {
 
     pub fn id(&self) -> WindowId {
         self.window.id()
+    }
+
+    // -- screen readers -----------------------------------------------------
+
+    /// Let screen readers know of it. Only before it shows for the first time.
+    pub fn accessible(&mut self, el: &ActiveEventLoop, tx: &Tx) {
+        self.access = Some((accesskit_winit::Adapter::with_event_loop_proxy::<AppEvent>(el, &self.window, tx.clone()), false));
+    }
+
+    /// Whether a screen reader wants to know what is on it. Until then nothing is gathered.
+    pub fn listened(&self) -> bool {
+        self.access.as_ref().is_some_and(|(_, on)| *on)
+    }
+
+    pub fn listen(&mut self, on: bool) {
+        if let Some((_, is)) = &mut self.access {
+            *is = on;
+        }
+    }
+
+    pub fn tell(&mut self, tree: impl FnOnce() -> accesskit::TreeUpdate) {
+        if let Some((a, true)) = &mut self.access {
+            a.update_if_active(tree);
+        }
+    }
+
+    /// Every event of the window, before we look at it.
+    pub fn heard(&mut self, ev: &winit::event::WindowEvent) {
+        if let Some((a, _)) = &mut self.access {
+            a.process_event(&self.window, ev);
+        }
     }
 
     /// Something else has changed its size: the next `place` asks for it again.

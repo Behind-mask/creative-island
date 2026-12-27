@@ -6,6 +6,7 @@ use super::{Action, Cx, Outcome, Page, PageId};
 use crate::draw::{Align, Icon};
 use crate::i18n::{t, tf};
 use crate::settings_window::Section;
+use crate::ui::access::Is;
 use crate::ui::theme::rgb;
 use crate::ui::{Rect, Ui};
 
@@ -65,6 +66,7 @@ impl Page for Water {
         ui.round_button(Icon::Sliders, x + bw + 28.0, cy, 36.0, None, t("settings.reminders"), Action::Settings(Section::Reminders));
         let bell = if w.remind { Some(accent) } else { None };
         ui.round_button(Icon::Bell, x + bw + 74.0, cy, 36.0, bell, t("option.water_reminders"), Action::WaterReminders(!w.remind));
+        ui.is(Is::Switch(w.remind));
     }
 
     fn act(&mut self, a: Action, _cx: &mut Cx) -> Option<Outcome> {

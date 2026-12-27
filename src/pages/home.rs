@@ -12,6 +12,7 @@ use crate::days;
 use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::{near_day, t, tf};
 use crate::model::MediaCmd;
+use crate::ui::access::Is;
 use crate::ui::{Rect, Ui};
 use crate::weather::{degrees, look};
 
@@ -196,7 +197,7 @@ fn to_do(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
     for (i, task) in list.into_iter().take(4).enumerate() {
         let cy = r.y + 44.0 + 30.0 * i as f32;
         tasks::tick_row(ui, task, r.x, cy, 9.5, r.w);
-        ui.click(Rect::new(r.x - 4.0, cy - 14.0, r.w + 8.0, 28.0), &task.text, Action::TaskDone(task.id, task.done.is_none()));
+        ui.click_is(Rect::new(r.x - 4.0, cy - 14.0, r.w + 8.0, 28.0), &task.text, Is::Check(task.done.is_some()), Action::TaskDone(task.id, task.done.is_none()));
     }
 }
 

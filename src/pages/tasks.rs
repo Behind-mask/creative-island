@@ -8,6 +8,7 @@ use crate::days;
 use crate::draw::{Align, Icon};
 use crate::i18n::{self, t};
 use crate::tasks::Task;
+use crate::ui::access::Is;
 use crate::ui::textfield::TextField;
 use crate::ui::{Rect, Ui};
 
@@ -84,6 +85,7 @@ fn form(ui: &mut Ui<Action>, cx: &Cx, area: Rect, f: &mut Form) {
     for (i, (which, name, at)) in [(Which::Start, "tasks.start", f.start), (Which::Due, "tasks.due", f.due)].into_iter().enumerate() {
         let cy = area.y + 66.0 + 36.0 * i as f32;
         ui.name(t(name), area.x + 10.0, cy, 10.0, th.text, 104.0);
+        ui.of = t(name).into();
         let set = |v: Option<f64>| Some(Action::Tasks(Do::When(which, v)));
         let x = area.x + 120.0;
         let Some(at) = at else {
@@ -102,6 +104,7 @@ fn form(ui: &mut Ui<Action>, cx: &Cx, area: Rect, f: &mut Form) {
         let five = |by: u32| h * 60 + (min / 5 * 5 + by) % 60;
         ui.stepper(x + 338.0, cy, 116.0, &format!("{min:02}"), (t("less"), on(0, five(55))), (t("more"), on(0, five(5))));
     }
+    ui.of.clear();
     let y = area.y + 134.0;
     let mut right = area.x + area.w - 6.0;
     let mut place = |ui: &mut Ui<Action>, label: &str| {
@@ -188,12 +191,14 @@ impl Page for Tasks {
             let mut end = right;
             if self.pen {
                 let c = Rect::new(right - 32.0, cy - 16.0, 32.0, 32.0);
-                ui.round_button(Icon::Close, c.x + 16.0, cy, 28.0, Some(th.accents.calendar), t("tasks.delete"), act(Do::Delete(task.id)));
-                ui.round_button(Icon::Pen, c.x - 20.0, cy, 28.0, None, t("tasks.edit"), act(Do::Edit(task.id)));
+                ui.of(&task.text, |ui| {
+                    ui.round_button(Icon::Close, c.x + 16.0, cy, 28.0, Some(th.accents.calendar), t("tasks.delete"), act(Do::Delete(task.id)));
+                    ui.round_button(Icon::Pen, c.x - 20.0, cy, 28.0, None, t("tasks.edit"), act(Do::Edit(task.id)));
+                });
                 end = c.x - 40.0;
             } else if !done {
                 let w = ui.p.text_width(t("page.focus"), 9.5, true) + 26.0;
-                ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), t("page.focus"), act(Do::Focus(task.id)));
+                ui.of(&task.text, |ui| ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), t("page.focus"), act(Do::Focus(task.id))));
                 end = right - w - 12.0;
             }
             if let (Some(at), false) = (task.due.or(task.start), done) {
@@ -203,7 +208,8 @@ impl Page for Tasks {
             }
             let row = Rect::new(r.x + 8.0, cy - h / 2.0 + 4.0, end - r.x - 8.0, h - 8.0);
             tick_row(ui, task, r.x + 16.0, cy, 10.5, end - r.x - 16.0);
-            ui.click(row, &task.text, act(if self.pen { Do::Edit(task.id) } else { Do::Tick(task.id, !done) }));
+            let is = if self.pen { Is::Button } else { Is::Check(done) };
+            ui.click_is(row, &task.text, is, act(if self.pen { Do::Edit(task.id) } else { Do::Tick(task.id, !done) }));
         }
     }
 

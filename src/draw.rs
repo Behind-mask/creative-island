@@ -192,6 +192,8 @@ pub struct TextEngine {
     family: Option<String>,
     /// Lines laid out lately: most of them stay the same from frame to frame.
     lines: HashMap<LineKey, Buffer>,
+    /// What is written from now on, for screen readers. None: nobody listens.
+    pub said: Option<Vec<crate::ui::access::Said>>,
     /// Texts that did not fit and got a "…".
     #[cfg(test)]
     pub cut: Vec<String>,
@@ -214,7 +216,7 @@ impl TextEngine {
                 f.families.iter().find(|(n, _)| n == w).map(|(n, _)| n.clone())
             })
         });
-        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), #[cfg(test)] cut: Vec::new() }
+        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), said: None, #[cfg(test)] cut: Vec::new() }
     }
 
     /// Let go of the letters and lines kept from earlier frames.
@@ -788,7 +790,14 @@ impl<'a> Painter<'a> {
             self.write(&mut line.1, x0.round() as i32, (y * sc).round() as i32, rgb, a);
         }
         self.text.keep(line);
+        self.say(s, x0, y * sc, w, pt(size) * sc * 1.25);
         w / sc
+    }
+
+    fn say(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32) {
+        if let Some(all) = &mut self.text.said {
+            all.push(crate::ui::access::Said { rect: crate::ui::Rect::new(x, y, w, h), text: text.into() });
+        }
     }
 
     /// Put laid-out text on the picture with its top-left at (ox, oy), in pixels.
@@ -1559,6 +1568,9 @@ impl Painter<'_> {
                 self.write(&mut line.1, (x * sc).round() as i32, (y * sc + step * i as f32).round() as i32, rgb, a);
                 self.text.keep(line);
             }
+        }
+        if a > 0.0 {
+            self.say(s, x * sc, y * sc, w * sc, step * lines.len() as f32);
         }
         step * lines.len() as f32 / sc
     }

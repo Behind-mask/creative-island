@@ -561,6 +561,11 @@ pub trait Page {
         false
     }
 
+    /// While the caret stays in the field, the keys are on this choice: what its controls belong to.
+    fn chooses(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Esc was pressed in the focused field.
     fn escaped(&mut self, _cx: &mut Cx) -> Option<Outcome> {
         None

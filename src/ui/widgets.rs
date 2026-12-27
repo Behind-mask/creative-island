@@ -1,5 +1,6 @@
 //! The controls themselves.
 
+use super::access::Is;
 use super::{Axis, Rect, Ui};
 use crate::draw::{Align, Icon, Rgb};
 
@@ -95,8 +96,11 @@ impl<A> Ui<'_, '_, A> {
     /// A value between a button for less and one for more, `w` wide in all. Each has its
     /// name and what it does (None: no further).
     pub fn stepper(&mut self, x: f32, cy: f32, w: f32, value: &str, less: (&str, Option<A>), more: (&str, Option<A>)) {
-        self.icon_button(Icon::ChevronLeft, x + 13.0, cy, 26.0, None, less.0, less.1);
-        self.icon_button(Icon::ChevronRight, x + w - 13.0, cy, 26.0, None, more.0, more.1);
+        let of = if self.of.is_empty() { value.to_string() } else { format!("{}, {value}", self.of) };
+        self.of(&of, |ui| {
+            ui.icon_button(Icon::ChevronLeft, x + 13.0, cy, 26.0, None, less.0, less.1);
+            ui.icon_button(Icon::ChevronRight, x + w - 13.0, cy, 26.0, None, more.0, more.1);
+        });
         let c = self.theme.text;
         self.label(value, x + w / 2.0, cy, 9.5, true, c, Some(w - 56.0), Align::Center);
     }
@@ -135,7 +139,7 @@ impl<A> Ui<'_, '_, A> {
         }
         self.p.circle(x, cy, H / 2.0 - 3.0, knob, a);
         if let Some(act) = act {
-            self.click(r, label, act);
+            self.click_is(r, label, Is::Switch(on), act);
         }
     }
 
@@ -217,7 +221,7 @@ impl<A> Ui<'_, '_, A> {
             let fg = if covered { self.theme.bg_bottom } else { self.theme.text };
             self.p.icon(i, cx - s / 2.0, cy - s / 2.0, s, fg, self.a);
         }
-        self.drag(r, axis, label, act);
+        self.drag(r, axis, label, value, act);
     }
 
     /// Several choices side by side, one of them chosen.
@@ -235,7 +239,7 @@ impl<A> Ui<'_, '_, A> {
             }
             let fg = if i == chosen || self.hovered(s) { text } else { dim };
             self.label(l, s.x + w / 2.0, s.y + s.h / 2.0, 9.0, i == chosen, fg, Some(w - 8.0), Align::Center);
-            self.click(s, l, act(i));
+            self.click_is(s, l, Is::Choice(i == chosen), act(i));
         }
     }
 
@@ -252,7 +256,7 @@ impl<A> Ui<'_, '_, A> {
             let r = Rect::new(x, cy - D / 2.0, w, D);
             let c = if i == current { self.theme.text } else { self.theme.faint };
             self.p.round_rect(r.x, r.y, r.w, r.h, D / 2.0, c, self.a);
-            self.click(r, name, act(i));
+            self.click_is(r, name, Is::Tab(i == current), act(i));
             x += w + GAP;
         }
         total
@@ -300,7 +304,7 @@ impl<A> Ui<'_, '_, A> {
         }
         if let Some(act) = act {
             self.p.circle(at, cy, 7.0, rgb, self.a);
-            self.drag(r, Axis::Horizontal, label, act);
+            self.drag(r, Axis::Horizontal, label, f, act);
         }
     }
 }

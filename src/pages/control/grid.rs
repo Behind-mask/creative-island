@@ -19,6 +19,7 @@ use crate::i18n::{t, tf};
 use crate::model::MediaCmd;
 use crate::pages::{Action, Cx, Outcome, PageId};
 use crate::sys::Panel;
+use crate::ui::access::Is;
 use crate::ui::{spring, Axis, Rect, Ui};
 
 pub const GAP: f32 = 8.0;
@@ -155,6 +156,16 @@ pub struct Face {
     pub tap: Option<Action>,
     /// What the rest of a wide tile opens.
     pub list: Option<(String, Action)>,
+}
+
+impl Face {
+    /// For those who can't see it lit up. ("Microphone muted" and "Notifications" say it themselves.)
+    fn is(&self) -> Is {
+        match &self.tap {
+            Some(Action::Control(Change::Switch(..) | Change::Wifi(_) | Change::Bluetooth(_) | Change::Airplane(_))) => Is::Switch(self.on),
+            _ => Is::Button,
+        }
+    }
 }
 
 /// None: this computer has no such thing, or nobody knows yet.
@@ -788,9 +799,9 @@ fn draw_plain(ui: &mut Ui<Action>, l: &Look, r: Rect, k: f32, f: &Face, t: f32, 
         // the sign switches it, the rest opens its list
         (Some((name, list)), Some(tap)) if split => {
             ui.click(g, name, list.clone());
-            ui.click(Rect { x: g.x, y: g.y, ..switch }, &f.name, tap.clone());
+            ui.click_is(Rect { x: g.x, y: g.y, ..switch }, &f.name, f.is(), tap.clone());
         }
-        (_, Some(tap)) => ui.click(g, &f.name, tap.clone()),
+        (_, Some(tap)) => ui.click_is(g, &f.name, f.is(), tap.clone()),
         _ => {}
     }
 }
@@ -851,7 +862,7 @@ fn draw_level(ui: &mut Ui<Action>, l: &Look, r: Rect, v: &super::Level, live: bo
         return;
     }
     let screen = v.screen;
-    ui.drag(g, if upright { Axis::Vertical } else { Axis::Horizontal }, &v.name, move |v| match screen {
+    ui.drag(g, if upright { Axis::Vertical } else { Axis::Horizontal }, &v.name, v.value, move |v| match screen {
         Some(id) => Action::Control(Change::Screen(id, v)),
         None => Action::Volume(v),
     });

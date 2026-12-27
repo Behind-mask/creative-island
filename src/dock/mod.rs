@@ -2856,7 +2856,7 @@ mod tests {
         let size = r.d.panel().map(|p| (p.w, p.h));
         assert_eq!(size, modules::of("module:water").unwrap().card_size());
         // something on it
-        let hit = |a| Hit { rect: Rect::new(20.0, 20.0, 40.0, 40.0), kind: crate::ui::HitKind::Click(a), label: "x".into() };
+        let hit = |a| Hit::new(Rect::new(20.0, 20.0, 40.0, 40.0), crate::ui::HitKind::Click(a), "x");
         r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::Drink)] });
         let on = |r: &mut Run| {
             for _ in 0..3 {
@@ -3035,7 +3035,7 @@ mod tests {
         r.d.set_pins(&["module:music".to_string()], &[]);
         r.ms(600);
         let m = modules::of("module:music").unwrap();
-        let hit = Hit { rect: Rect::new(150.0, 14.0, 28.0, 28.0), kind: crate::ui::HitKind::Click(Action::Drink), label: "x".into() };
+        let hit = Hit::new(Rect::new(150.0, 14.0, 28.0, 28.0), crate::ui::HitKind::Click(Action::Drink), "x");
         r.d.set_face(m, modules::Face { picture: Pixmap::new(250, 56).unwrap(), hits: vec![hit] });
         let left = r.d.icon_at_rest("module:music").unwrap().x + ICON / 2.0 - m.wide(true) / 2.0;
         let at = |x: f32| (left + x, r.d.high() - BELOW - HEIGHT / 2.0);
