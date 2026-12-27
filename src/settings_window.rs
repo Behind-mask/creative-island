@@ -22,7 +22,7 @@ use crate::ui::{hit_at, Hit, Rect, Ui};
 pub const SIZE: (f64, f64) = (780.0, 580.0);
 pub const MIN_SIZE: (f64, f64) = (640.0, 480.0);
 
-const SIDE: f32 = 190.0;
+const SIDE: f32 = 206.0;
 const EDGE: f32 = 24.0; // around the options
 const PAD: f32 = 14.0; // inside a row
 const GAP: f32 = 6.0;
@@ -612,7 +612,7 @@ impl SettingsWindow {
             };
             let ((name, icon), cy) = (s.look(), r.y + r.h / 2.0);
             ui.p.icon(icon, r.x + 11.0, cy - 8.0, 16.0, sign, 1.0);
-            name_in(&mut ui, t(name), r.x + 38.0, cy, 10.0, on, text, r.w - 46.0);
+            name_in(&mut ui, t(name), r.x + 37.0, cy, 10.0, on, text, r.w - 42.0);
             ui.click_is(r, t(name), Is::Tab(on), Act::Go(s));
         }
         (self.hits, self.fields) = (std::mem::take(&mut ui.hits), std::mem::take(&mut ui.fields));

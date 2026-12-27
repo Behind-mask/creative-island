@@ -68,7 +68,7 @@ const PAD: f32 = 10.0;
 /// From the open folder's lower edge to that of the window: an icon grows below it.
 const UNDER: f32 = 8.0 + ICON * GROWS + HEIGHT + BELOW;
 /// The menu of an icon: its width, and the height of a line.
-const MENU_W: f32 = 204.0;
+const MENU_W: f32 = 216.0;
 const LINE: f32 = 30.0;
 /// ... when it has names of documents; and so many of them at most, of each kind and in all.
 const MENU_WIDE: f32 = 236.0;
