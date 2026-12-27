@@ -309,6 +309,29 @@ impl Glide {
     }
 }
 
+/// The pins, and all that stood here.
+type Before = (Vec<String>, Vec<String>);
+
+/// So many places are remembered, those of programs that don't run included.
+const REMEMBERS: usize = 200;
+
+/// How all stand now, and in between those of the old order that are not here: each after the one
+/// it came after.
+fn merged(now: Vec<String>, old: &[String]) -> Vec<String> {
+    let mut all = now;
+    for (i, k) in old.iter().enumerate() {
+        if all.len() >= REMEMBERS {
+            break;
+        }
+        // (a group that is not here has other programs now, or none)
+        if !k.starts_with(GROUP) && !all.iter().any(|a| same(a, k)) {
+            let at = old[..i].iter().rev().find_map(|b| all.iter().position(|a| same(a, b))).map_or(0, |b| b + 1);
+            all.insert(at, k.clone());
+        }
+    }
+    all
+}
+
 /// One icon.
 struct Entry {
     program: Program,
@@ -353,7 +376,7 @@ impl Entry {
         self.program.key == BIN
     }
 
-    /// It has its place at the end, and is no program.
+    /// It is no program and is never pinned; it is at the end until it is moved.
     fn is_fixed(&self) -> bool {
         self.is_folder() || self.is_bin()
     }
@@ -415,6 +438,8 @@ pub struct Step {
 pub struct Dock {
     state: State,
     entries: Vec<Entry>,
+    /// How all stood when one was last moved, also those that are not here now. Empty: none ever was.
+    order: Vec<String>,
     /// Where the pointer is on the window (points).
     pointer: Option<(f32, f32)>,
     /// The program that is held down, and where along the Dock that was; and which button of a widget.
@@ -422,8 +447,8 @@ pub struct Dock {
     on_button: Option<usize>,
     /// The pointer is a finger.
     finger: bool,
-    /// It is being moved to another place; the pins as they were before.
-    dragged: Option<Vec<String>>,
+    /// It is being moved to another place; the pins and all keys as they were before.
+    dragged: Option<Before>,
     /// ... over this one, since when; and whether it was there long enough to join it.
     onto: Option<(String, Instant)>,
     joins: bool,
@@ -667,16 +692,67 @@ impl Dock {
                     Some(m) => (*m, e.starts) = (p.clone(), false),
                     None => (e.program, e.starts) = (p.clone(), false),
                 },
-                None => {
-                    // (the folder and the bin stay the last ones)
-                    let at = self.entries.iter().position(Entry::is_fixed).unwrap_or(self.entries.len());
-                    self.entries.insert(at, Entry::new(p.clone(), 0, false));
-                }
+                None => self.put(Entry::new(p.clone(), 0, false)),
             }
         }
         self.state = s;
         self.count();
         self.dirty = true;
+    }
+
+    /// One that is new goes where it stood before; otherwise to the end, but the folder and the bin
+    /// stay the last ones there.
+    fn put(&mut self, e: Entry) {
+        let at = |k: &str| self.entries.iter().position(|e| same(&e.program.key, k));
+        let was = self.order.iter().position(|k| same(k, &e.program.key));
+        let place = was.and_then(|i| {
+            let before = self.order[..i].iter().rev().find_map(|k| at(k)).map(|i| i + 1);
+            before.or_else(|| self.order[i + 1..].iter().find_map(|k| at(k)))
+        });
+        let place = place.unwrap_or_else(|| {
+            let last = |o: &Entry| if e.is_folder() { o.is_bin() } else { !e.is_bin() && o.is_fixed() };
+            self.entries.iter().rposition(|o| !last(o)).map_or(0, |i| i + 1)
+        });
+        self.entries.insert(place, e);
+    }
+
+    /// Those that are not pinned go to their places between the pinned ones.
+    fn put_all(&mut self, mut all: Vec<Entry>) {
+        all.sort_by_key(|e| self.order.iter().position(|k| same(k, &e.program.key)).unwrap_or(usize::MAX));
+        all.into_iter().for_each(|e| self.put(e));
+    }
+
+    /// How all stood when something was moved, here or on another screen.
+    pub fn set_order(&mut self, order: &[String]) {
+        // (not under someone's hand: it is asked again)
+        if self.order == order || self.dragged.is_some() {
+            return;
+        }
+        self.order = order.to_vec();
+        self.rearrange(|d| {
+            let (pinned, others) = std::mem::take(&mut d.entries).into_iter().partition(|e| e.pinned);
+            d.entries = pinned;
+            d.put_all(others);
+        });
+    }
+
+    /// See `Settings::dock_order`.
+    pub fn order(&self) -> &[String] {
+        &self.order
+    }
+
+    fn keys_now(&self) -> Vec<String> {
+        self.entries.iter().map(|e| e.program.key.clone()).collect()
+    }
+
+    /// Something was moved: remember how all stand now, if that is new.
+    fn moved(&mut self, before: Before) -> Option<Act> {
+        let now = self.keys_now();
+        if before == (self.pins(), now.clone()) {
+            return None;
+        }
+        self.order = merged(now, &self.order);
+        Some(Act::Pins)
     }
 
     /// Which entries have windows, and which of them is in use.
@@ -726,7 +802,7 @@ impl Dock {
         }
         // (groups that are no more, and programs that are in one now)
         old.retain(|e| !e.is_group() && !used.iter().any(|u| same(u, &e.program.key)));
-        self.entries.extend(old);
+        self.put_all(old);
         // (a program that was in a group comes back when it runs)
         self.resize(|d| d.take(d.state.clone()));
     }
@@ -744,17 +820,17 @@ impl Dock {
     fn take_place(&mut self, key: &str, of: &str) -> Option<()> {
         let place = |k: &str| self.entries.iter().position(|e| e.program.key == k);
         let (from, to) = (place(key)?, place(of)?);
-        self.rearrange(|all| {
-            let e = all.remove(from);
-            all.insert(to, e);
+        self.rearrange(|d| {
+            let e = d.entries.remove(from);
+            d.entries.insert(to, e);
         });
         Some(())
     }
 
     /// Change the icons' places: they glide there from where they are.
-    fn rearrange(&mut self, change: impl FnOnce(&mut Vec<Entry>)) {
+    fn rearrange(&mut self, change: impl FnOnce(&mut Dock)) {
         let before: Vec<(String, f32)> = self.entries.iter().zip(self.all().0).map(|(e, s)| (e.program.key.clone(), s.x)).collect();
-        change(&mut self.entries);
+        change(self);
         let after = self.all().0;
         for (e, s) in self.entries.iter_mut().zip(after) {
             if let Some((_, was)) = before.iter().find(|(k, _)| *k == e.program.key) {
@@ -769,7 +845,7 @@ impl Dock {
         let from = self.entries.iter().position(|e| e.program.key == key)?;
         self.entries.iter().position(|e| e.program.key == onto).filter(|to| *to != from)?;
         let one = self.entries[from].program.clone();
-        self.rearrange(|all| _ = all.remove(from));
+        self.rearrange(|d| _ = d.entries.remove(from));
         let to = self.entries.iter_mut().find(|e| e.program.key == onto)?;
         if to.is_group() {
             to.members.push(one);
@@ -822,7 +898,7 @@ impl Dock {
     pub fn set_folder(&mut self, on: bool) {
         match self.entries.iter_mut().find(|e| e.is_folder()) {
             Some(e) => e.going = !on,
-            None if on => self.entries.insert(self.entries.iter().position(Entry::is_bin).unwrap_or(self.entries.len()), Entry::new(Program { key: FOLDER.into(), name: t("dock.background").into(), icon: None }, 0, false)),
+            None if on => self.put(Entry::new(Program { key: FOLDER.into(), name: t("dock.background").into(), icon: None }, 0, false)),
             None => return,
         }
         if !on {
@@ -863,7 +939,7 @@ impl Dock {
     pub fn set_bin(&mut self, on: bool) {
         match self.entries.iter_mut().find(|e| e.is_bin()) {
             Some(e) => e.going = !on,
-            None if on => self.entries.push(Entry::new(Program { key: BIN.into(), name: t("dock.bin").into(), icon: None }, 0, false)),
+            None if on => self.put(Entry::new(Program { key: BIN.into(), name: t("dock.bin").into(), icon: None }, 0, false)),
             None => return,
         }
         self.dirty = true;
@@ -1269,7 +1345,7 @@ impl Dock {
         if self.panel_place()?.contains(x, y) {
             return None;
         }
-        let before = self.pins();
+        let before = (self.pins(), self.keys_now());
         self.take_out(&group, &key)?;
         self.set_panel(Panel::None);
         (self.pressed, self.dragged) = (Some((key, self.along)), Some(before));
@@ -1279,39 +1355,37 @@ impl Dock {
     /// Move the held icon to where the pointer is.
     fn drag(&mut self, now: Instant) {
         let Some((key, from)) = self.pressed.clone() else { return };
-        let Some(at) = self.entries.iter().position(|e| e.program.key == key && !e.is_fixed()) else { return };
+        let Some(at) = self.entries.iter().position(|e| e.program.key == key) else { return };
         if self.dragged.is_none() {
             // (a preview opens by itself: it makes way; what was opened with a click stays)
             if (self.along - from).abs() < DRAG || !matches!(self.panel, Panel::None | Panel::Preview(_)) {
                 return;
             }
             self.set_panel(Panel::None);
-            self.dragged = Some(self.pins());
+            self.dragged = Some((self.pins(), self.keys_now()));
         }
         // (what is under the pointer is what would be there at rest)
-        let last = self.entries.iter().filter(|e| !e.is_fixed()).count() - 1;
-        let (over, part) = match layout::under(&self.cells(), self.along) {
-            (i, _) if i > last => (last, 1.0),
-            u => u,
-        };
+        let (over, part) = layout::under(&self.cells(), self.along);
         // past the middle of another one it takes its place; over the middle it may join it
+        let fits = |e: &Entry| (e.is_program() || e.is_group()) && e.members.len() < COLUMNS * ROWS;
+        let can = over != at && self.entries[at].is_program() && fits(&self.entries[over]);
+        // (where it can't, half the way is enough, and a little less)
+        let beside = if can { BESIDE } else { 0.51 };
         let to = match over.cmp(&at) {
-            std::cmp::Ordering::Greater if part < 1.0 - BESIDE => over - 1,
-            std::cmp::Ordering::Less if part > BESIDE => over + 1,
+            std::cmp::Ordering::Greater if part < 1.0 - beside => over - 1,
+            std::cmp::Ordering::Less if part > beside => over + 1,
             _ => over,
         };
         let middle = over != to && (BESIDE..=1.0 - BESIDE).contains(&part);
-        let can = Entry::is_program;
-        let fits = |e: &Entry| (e.is_program() || e.is_group()) && e.members.len() < COLUMNS * ROWS;
-        let onto = (middle && can(&self.entries[at]) && fits(&self.entries[over])).then(|| self.entries[over].program.key.clone());
+        let onto = (middle && can).then(|| self.entries[over].program.key.clone());
         if self.onto.as_ref().map(|(k, _)| k) != onto.as_ref() {
             (self.onto, self.joins) = (onto.map(|k| (k, now)), false);
             self.dirty = true;
         }
         if to != at {
-            self.rearrange(|all| {
-                let e = all.remove(at);
-                all.insert(to, e);
+            self.rearrange(|d| {
+                let e = d.entries.remove(at);
+                d.entries.insert(to, e);
             });
         }
     }
@@ -1373,7 +1447,7 @@ impl Dock {
                 Some((onto, _)) => self.take_place(&was, &onto), // (only a moment over it)
                 None => None,
             };
-            return (before != self.pins()).then_some(Act::Pins);
+            return self.moved(before);
         }
         let (x, y) = self.pointer?;
         let same = self.key_at(x, y)? == was && self.button_at() == self.on_button;
@@ -2187,10 +2261,11 @@ mod tests {
         // pressed and let go on the same one
         r.d.press();
         assert_eq!(r.d.release(), window(Do::Minimise(1)));
+        // ... and on another one: it was moved there, not clicked
         r.d.press();
         let other = middle(&r, 0.0);
         r.d.set_pointer(Some(other), r.t);
-        assert_eq!([r.d.release(), r.d.release()], [None::<Act>, None]);
+        assert_eq!([r.d.release(), r.d.release()], [Some(Act::Pins), None]);
         r.d.set_pointer(Some((2.0, 2.0)), r.t);
         assert!(r.ms(400).wake.is_none() && r.d.all().0.iter().all(|s| s.size == ICON));
     }
@@ -3374,8 +3449,9 @@ mod tests {
         assert_eq!((carry(&mut r, 1.0, 0.0, 400), pins(&r)), (Some(Act::Pins), "group:y|x|a".into()));
         assert_eq!(keys(&r), ["group:y|x|a", "c", "b"]);
         assert_eq!(r.d.entries[0].windows, 1, "the window of one of them");
-        // a group does not join another icon
-        assert_eq!((carry(&mut r, 0.0, 1.0, 400), pins(&r)), (None, "group:y|x|a".into()));
+        // a group does not join another icon: it takes its place, and goes back
+        assert_eq!((carry(&mut r, 0.0, 1.0, 400), keys(&r)), (Some(Act::Pins), vec!["c", "group:y|x|a", "b"]));
+        assert_eq!((carry(&mut r, 1.0, 0.0, 400), keys(&r)), (Some(Act::Pins), vec!["group:y|x|a", "c", "b"]));
         // it opens and closes with a click; what is inside starts or comes to the front
         let p = middle(&r, 0.0);
         let inside = |r: &mut Run, i: usize| {
@@ -3420,10 +3496,10 @@ mod tests {
         assert_eq!(choose(&mut new, 0, Item::Apart), Some(Act::Pins));
         new.ms(600);
         assert_eq!((keys(&new), pins(&new)), (vec!["y", "a", "x", "c", "b"], "y a x".into()));
-        // another screen's Dock hears of it: what ran in a group is still there
+        // another screen's Dock hears of it: what ran in a group is still there, where it was before that
         r.d.set_pins(&["x".to_string()], &known);
         r.ms(1000);
-        assert_eq!(keys(&r), ["x", "c", "b", "a"]);
+        assert_eq!(keys(&r), ["a", "x", "c", "b"]);
     }
 
     #[test]
@@ -3578,8 +3654,10 @@ mod tests {
         assert_eq!(all, [None, to("c"), to("b"), to("a"), None, Some(Target::Bin)]);
         r.d.files_at(None, r.t);
         assert_eq!(r.d.target(), None);
-        // the bin opens with a click, and is not moved or pinned
-        assert_eq!((carry(&mut r, 5.0, 1.0, 400), keys(&r).last().copied()), (None, Some(BIN)));
+        // the bin can be moved like the others, but joins none of them
+        assert_eq!((carry(&mut r, 5.0, 1.0, 400), at(&r, BIN), r.d.entries.len()), (Some(Act::Pins), 1, 6));
+        assert_eq!((carry(&mut r, 1.0, 5.0, 400), at(&r, BIN)), (Some(Act::Pins), 5));
+        // it opens with a click, and is not pinned
         let p = middle(&r, 5.0);
         r.d.set_pointer(Some(p), r.t);
         r.ms(300);
@@ -3752,7 +3830,7 @@ mod tests {
             r.d.set_pointer(Some((x + 2.0 * (ICON + GAP) * i as f32 / 20.0, r.d.high() - BELOW - HEIGHT / 2.0)), r.t);
             r.ms(20);
         }
-        assert_eq!((r.d.release(), r.d.panel.clone(), keys(&r)), (None, Panel::None, vec!["b", "a", "c"]));
+        assert_eq!((r.d.release(), r.d.panel.clone(), keys(&r)), (Some(Act::Pins), Panel::None, vec!["b", "a", "c"]));
         // the pointer rests on the part of a grown icon that is above the Dock: its windows stay
         let mut r = Run::new(three());
         r.d.set_previews(true, 1280.0);
@@ -3802,16 +3880,79 @@ mod tests {
         };
         assert_eq!(step(&mut r, 0, 1), Some(Act::Pins));
         assert_eq!((keys(&r), r.d.pins()), (vec!["b", "a", "c", FOLDER], vec!["b".to_string(), "a".to_string()]));
-        // one that is not pinned: nothing to remember; and nothing goes behind the folder
-        assert_eq!(step(&mut r, 2, 0), None);
-        assert_eq!(keys(&r), ["c", "b", "a", FOLDER]);
-        step(&mut r, 0, 3);
+        // one that is not pinned, too; and the folder
+        assert_eq!(step(&mut r, 2, 0), Some(Act::Pins));
+        assert_eq!((keys(&r), r.d.order()), (vec!["c", "b", "a", FOLDER], &["c", "b", "a", FOLDER].map(String::from)[..]));
+        assert_eq!(step(&mut r, 0, 3), Some(Act::Pins));
+        assert_eq!(keys(&r), ["b", "a", FOLDER, "c"]);
+        assert_eq!(step(&mut r, 3, 2), Some(Act::Pins));
         assert_eq!(keys(&r), ["b", "a", "c", FOLDER]);
+        // there and back again: nothing new
+        let (x, y) = r.point(1);
+        r.d.press();
+        for to in [54.0, 0.0] {
+            r.d.set_pointer(Some((x + to, y)), r.t);
+            r.ms(20);
+        }
+        assert_eq!((r.d.release(), keys(&r)), (None, vec!["b", "a", "c", FOLDER]));
         // a little shaking is still a click
         let (x, y) = r.point(0);
         r.d.press();
         r.d.set_pointer(Some((x + 4.0, y)), r.t);
         assert_eq!(r.d.release(), window(Do::Show(2)));
+    }
+
+    /// Where something was put it is found again: after its program ended, after a restart, and on
+    /// another screen.
+    #[test]
+    fn icons_stay_where_they_were_put() {
+        let known = ["a", "b"].map(program);
+        let pins = ["a", "b"].map(String::from);
+        let new = |order: &[String]| {
+            let mut r = Run::new(three());
+            r.d.set_bin(true);
+            r.d.set_order(order);
+            r.d.set_pins(&pins, &known);
+            r.ms(600);
+            r
+        };
+        let mut r = new(&[]);
+        assert_eq!(keys(&r), ["a", "b", "c", BIN]);
+        carry(&mut r, 2.0, 1.0, 100);
+        assert_eq!(carry(&mut r, 3.0, 0.0, 100), Some(Act::Pins));
+        assert_eq!((keys(&r), r.d.pins()), (vec![BIN, "a", "c", "b"], pins.to_vec()));
+        let order = r.d.order().to_vec();
+        assert_eq!(keys(&new(&order)), [BIN, "a", "c", "b"]);
+        // a Dock that is there already hears of it
+        let mut other = new(&[]);
+        other.d.set_order(&order);
+        other.ms(600);
+        assert_eq!(keys(&other), [BIN, "a", "c", "b"]);
+        // its program ends, something else is moved, and it comes back; one that was never here is the last
+        r.d.set(State::default());
+        r.ms(600);
+        assert_eq!(keys(&r), [BIN, "a", "b"]);
+        assert_eq!(carry(&mut r, 0.0, 2.0, 100), Some(Act::Pins));
+        assert_eq!((keys(&r), r.d.order()), (vec!["a", "b", BIN], &["a", "c", "b", BIN].map(String::from)[..]));
+        r.d.set(state(vec![win(1, "z", false), win(2, "c", false)], None));
+        r.ms(600);
+        assert_eq!(keys(&r), ["a", "c", "b", "z", BIN]);
+        // the bin may be put away for a while
+        carry(&mut r, 4.0, 1.0, 100);
+        r.d.set_bin(false);
+        r.ms(2500);
+        r.d.set_bin(true);
+        r.ms(600);
+        assert_eq!(keys(&r), ["a", BIN, "c", "b", "z"]);
+    }
+
+    #[test]
+    fn what_is_not_here_keeps_its_place() {
+        let all = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert_eq!(merged(all("b a"), &[]), all("b a"));
+        assert_eq!(merged(all("c a"), &all("x a group:p|q y z c")), all("x c a y z"));
+        let many: Vec<String> = (0..500).map(|i| i.to_string()).collect();
+        assert_eq!(merged(all("a"), &many).len(), REMEMBERS);
     }
 
     #[test]

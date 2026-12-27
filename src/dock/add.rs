@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
 use super::layout::under;
-use super::{modules, same, Act, Dock, Entry, Glide, Panel, BELOW, DRAG, HEIGHT, UNDER};
+use super::{modules, same, Act, Dock, Entry, Glide, Panel, BELOW, BIN, DRAG, FOLDER, HEIGHT, UNDER};
 use crate::draw::{Align, Icon, Painter};
 use crate::i18n::t;
 use crate::shell::Program;
@@ -498,7 +498,7 @@ impl Dock {
             }
         };
         let grip = ((from.0 - corner.0).clamp(0.0, size.0), (from.1 - corner.1).clamp(0.0, size.1));
-        self.add.carried = Some(Carried { program, kind, over: Over::Gallery, picture, size, grip, before: self.pins(), order: self.entries.iter().map(|e| e.program.key.clone()).collect() });
+        self.add.carried = Some(Carried { program, kind, over: Over::Gallery, picture, size, grip, before: self.pins(), order: self.keys_now() });
         (self.pressed, self.pointer, self.add.from, self.dirty) = (None, None, None, true);
         Some(())
     }
@@ -532,16 +532,15 @@ impl Dock {
                     e.program.key.clone()
                 }
                 None => {
-                    let last = self.entries.iter().position(Entry::is_fixed).unwrap_or(self.entries.len());
                     let (i, part) = under(&self.cells(), self.along);
                     let key = p.key.clone();
                     let mut new = Entry::new(p, 0, false);
                     new.pinned = true;
-                    self.entries.insert((i + (part > 0.5) as usize).min(last), new);
+                    self.entries.insert((i + (part > 0.5) as usize).min(self.entries.len()), new);
                     key
                 }
             };
-            (self.pressed, self.dragged) = (Some((key, self.along)), Some(c.before));
+            (self.pressed, self.dragged) = (Some((key, self.along)), Some((c.before, c.order)));
             self.set_over(Over::Dock);
         }
         self.dirty = true;
@@ -563,9 +562,10 @@ impl Dock {
                 e.going = !e.pinned && !e.is_fixed() && e.windows == 0;
             }
             (self.pressed, self.onto, self.joins, self.dirty) = (None, None, false, true);
-            // (what is new meanwhile comes after the others, but the bin stays at the end)
-            let place = |e: &Entry| (e.is_fixed(), c.order.iter().position(|k| *k == e.program.key).unwrap_or(usize::MAX));
-            self.rearrange(|all| all.sort_by_key(place));
+            // (what is new meanwhile comes after the others, but a bin at the end stays there)
+            let last = c.order.iter().rposition(|k| k != FOLDER && k != BIN).map_or(0, |i| i + 1);
+            let place = |e: &Entry| c.order.iter().position(|k| *k == e.program.key).map_or((last, false), |i| (i, true));
+            self.rearrange(|d| d.entries.sort_by_key(place));
         }
         self.pointer = None;
     }
