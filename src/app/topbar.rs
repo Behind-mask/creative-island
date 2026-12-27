@@ -42,7 +42,8 @@ pub(super) struct Bar {
     looked: Option<Instant>,
     /// The notch was put above it: with these two on the screen.
     above: Option<(bool, bool)>,
-    dark: Option<bool>,
+    /// The theme it was drawn in.
+    look: Option<(theme::Style, bool)>,
     dirty: bool,
 }
 
@@ -84,7 +85,7 @@ impl App {
                         self.surfaces.insert(id, s);
                         self.topbar = Some(Bar {
                             id, _watch: Watch::start(self.tx.clone()), reserved: None, screen: None, state: State::default(), net: Net::default(), facts: Facts::default(),
-                            hits: Vec::new(), pointer: None, pressed: None, menu: None, toggle: false, looked: None, above: None, dark: None, dirty: true,
+                            hits: Vec::new(), pointer: None, pressed: None, menu: None, toggle: false, looked: None, above: None, look: None, dirty: true,
                         });
                     }
                     Err(e) => {
@@ -115,10 +116,11 @@ impl App {
             b.looked = Some(now);
             self.look_at_bar(el, b, now);
         }
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
-        let dark = Some(theme.bg_top.1 < 0.5);
-        if b.dark != dark {
-            (b.dark, b.dirty) = (dark, true);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+        let look = Some(theme.key());
+        if b.look != look {
+            (b.look, b.dirty) = (look, true);
+            b.menu.iter_mut().for_each(|m| m.menu.dirty = true);
         }
         if std::mem::take(&mut b.toggle) {
             if b.menu.is_some() { self.close_bar_menu(b) } else { self.open_bar_menu(el, b, now) }
@@ -209,7 +211,7 @@ impl App {
 
     fn paint_bar(&mut self, b: &mut Bar) {
         b.dirty = false;
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let middle = NOTCH * self.size() as f32;
         let Some(s) = self.surfaces.get_mut(&b.id) else { return };
         let took = s.paint(true, &mut self.text, |p, _, (w, h)| {
@@ -287,7 +289,7 @@ impl App {
     }
 
     fn paint_bar_menu(&mut self, m: &mut Open) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         if let Some(s) = self.surfaces.get_mut(&m.id) {
             s.paint(true, &mut self.text, |p, _, _| m.menu.draw(p, &theme));
         }

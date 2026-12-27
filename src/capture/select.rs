@@ -5,9 +5,11 @@ use tiny_skia::Pixmap;
 use winit::keyboard::{Key, NamedKey};
 
 use super::{Area, Shot};
-use crate::draw::{Align, Painter, BLACK, WHITE};
+use crate::draw::{Align, Painter, Rgb, BLACK, WHITE};
 use crate::i18n::t;
-use crate::ui::{hit_at, theme::Theme, Hit, Rect, Ui};
+use crate::glass;
+use crate::ui::theme::{self, Style, Theme};
+use crate::ui::{hit_at, Hit, Rect, Ui};
 
 /// The pointer has to go this far for an area, else it is a click.
 const DRAG: i32 = 6;
@@ -39,6 +41,40 @@ pub struct Select {
     drawn: Option<(Option<Area>, bool)>,
     /// It was moved to a button.
     over: Option<usize>,
+    /// What is behind the bar, blurred, when that is of glass: where, and for which theme.
+    frost: Option<(Area, (Style, bool), Pixmap)>,
+}
+
+/// A part of a picture behind glass of this theme.
+pub fn frosted(from: &Pixmap, part: Area, th: &Theme) -> Option<Pixmap> {
+    const S: i32 = glass::SMALLER as i32;
+    let (w, h) = (from.width() as i32, from.height() as i32);
+    if part.w <= 0 || part.h <= 0 {
+        return None;
+    }
+    let mut small = Pixmap::new((part.w as u32).div_ceil(glass::SMALLER), (part.h as u32).div_ceil(glass::SMALLER))?;
+    let wide = small.width() as i32;
+    for (i, c) in (0..).zip(small.data_mut().chunks_exact_mut(4)) {
+        let mut sum = [0u32; 3];
+        for n in 0..S * S {
+            let (x, y) = ((part.x + i % wide * S + n % S).clamp(0, w - 1), (part.y + i / wide * S + n / S).clamp(0, h - 1));
+            let at = (y * w + x) as usize * 4;
+            sum.iter_mut().zip(&from.data()[at..at + 3]).for_each(|(s, v)| *s += *v as u32);
+        }
+        c.copy_from_slice(&[(sum[0] / (S * S) as u32) as u8, (sum[1] / (S * S) as u32) as u8, (sum[2] / (S * S) as u32) as u8, 255]);
+    }
+    glass::blur(&mut small, 4);
+    let (over, share) = glass::tint(th);
+    let part = crate::shell::Area { x: part.x, y: part.y, w: part.w, h: part.h };
+    glass::pane(&glass::Behind { part, picture: std::sync::Arc::new(small) }, over, share)
+}
+
+/// The line round what would be taken, on a picture that is dark there; and what its size stands on.
+fn marks(th: &Theme) -> (Rgb, (Rgb, f32)) {
+    match th.blocks {
+        Some(b) => (b.control.fill, (b.control.fill, 1.0)),
+        None => (Theme::of(th.style, true).accents.control, (BLACK, if th.style == Style::Glass { 0.62 } else { 0.92 })),
+    }
 }
 
 impl Select {
@@ -49,7 +85,7 @@ impl Select {
                 *v = (*v as u32 * 115 / 256) as u8;
             }
         }
-        Select { shot, dim, scale, pointer, from: None, dragging: false, hits: Vec::new(), drawn: None, over: None }
+        Select { shot, dim, scale, pointer, from: None, dragging: false, hits: Vec::new(), drawn: None, over: None, frost: None }
     }
 
     /// The whole picture, when it is no longer needed here.
@@ -133,9 +169,9 @@ impl Select {
             copy(p.pm.data_mut(), &self.shot.image, a);
             let (s, line) = (self.scale, 2.0 / self.scale);
             let (x, y, w, h) = (a.x as f32 / s, a.y as f32 / s, a.w as f32 / s, a.h as f32 / s);
-            let blue = theme.accents.control;
+            let (line_rgb, (back, solid)) = marks(theme);
             for (x, y, w, h) in [(x, y, w, line), (x, y + h - line, w, line), (x, y, line, h), (x + w - line, y, line, h)] {
-                p.round_rect(x, y, w, h, 0.0, blue, 1.0);
+                p.round_rect(x, y, w, h, 0.0, line_rgb, 1.0);
             }
             if self.dragging {
                 let words = format!("{} × {}", a.w, a.h);
@@ -143,7 +179,7 @@ impl Select {
                 // above it, or inside where there is no room
                 let ty = if y > 34.0 { y - 30.0 } else { y + 8.0 };
                 let tx = x.min(all.w as f32 / s - wide - 4.0).max(0.0);
-                p.round_rect(tx, ty, wide, 24.0, 12.0, BLACK, 0.8);
+                p.round_rect(tx, ty, wide, 24.0, 12.0, back, solid);
                 p.text(&words, tx + wide / 2.0, ty + 4.0, 9.5, true, WHITE, 1.0, None, Align::Center);
             }
         }
@@ -164,16 +200,33 @@ impl Select {
         let w = 22.0 + hw + 20.0 + nw + 8.0 + aw + 9.0;
         let (sw, sh) = (self.shot.image.width() as f32 / self.scale, self.shot.image.height() as f32 / self.scale);
         let r = Rect::new((sw - w) / 2.0, sh - BAR_H - 72.0, w, BAR_H);
-        for (i, a) in [(8.0, 0.08), (4.0, 0.12)] {
+        for (i, a) in [(5.0, 0.05), (2.5, 0.08)] {
             p.round_rect(r.x - i, r.y - i / 2.0, r.w + 2.0 * i, r.h + 1.5 * i, r.h / 2.0 + i, BLACK, a);
         }
-        p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, theme.bg_bottom, 1.0);
+        if theme.style == Style::Glass {
+            let px = |v: f32| (v * self.scale).round() as i32;
+            let part = Area { x: px(r.x), y: px(r.y), w: px(r.w), h: px(r.h) };
+            if self.frost.as_ref().is_none_or(|f| f.0 != part || f.1 != theme.key()) {
+                self.frost = frosted(&self.shot.image, part, theme).map(|f| (part, theme.key(), f));
+            }
+        } else {
+            self.frost = None;
+        }
+        match &self.frost {
+            Some((_, _, f)) => p.picture(f, r.x, r.y, r.w, r.h, r.h / 2.0, 1.0),
+            None => p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, theme.bg_bottom, 1.0),
+        }
+        if theme.style == Style::Glass {
+            theme::rim(p, theme, (r.x, r.y, r.w, r.h), r.h / 2.0);
+        } else {
+            p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, r.h / 2.0 - 0.4, 0.8, theme.edge, theme.edge_alpha);
+        }
         let at = (self.pointer.0 as f32 / self.scale, self.pointer.1 as f32 / self.scale);
         let mut ui = Ui::new(p, theme, 1.0, Some(at));
         let cy = r.y + r.h / 2.0;
         ui.label(hint, r.x + 22.0, cy, 10.0, false, theme.text, None, Align::Left);
         ui.filled_button(Rect::new(r.x + r.w - 9.0 - aw, cy - 16.0, aw, 32.0), all, theme.accents.control, Some(Act::All));
-        ui.button(Rect::new(r.x + r.w - 17.0 - aw - nw, cy - 16.0, nw, 32.0), no, Act::Cancel);
+        ui.tint_button(Rect::new(r.x + r.w - 17.0 - aw - nw, cy - 16.0, nw, 32.0), no, theme.text, Act::Cancel);
         self.hits = std::mem::take(&mut ui.hits);
     }
 }
@@ -203,7 +256,24 @@ mod tests {
     }
 
     fn draw(s: &mut Select, pm: &mut Pixmap, full: bool) -> (f32, f32, f32, f32) {
-        s.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut TextEngine::new()), &Theme::dark(), full)
+        draw_in(s, pm, &Theme::dark(), full)
+    }
+
+    fn draw_in(s: &mut Select, pm: &mut Pixmap, th: &Theme, full: bool) -> (f32, f32, f32, f32) {
+        s.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut TextEngine::new()), th, full)
+    }
+
+    /// Its size can be read in every look, whatever is on the screen.
+    #[test]
+    fn the_size_can_be_read() {
+        for (name, th) in theme::all() {
+            let (line, (back, a)) = marks(&th);
+            // (a white screen, as dark as it is there; the area itself may be white, too: then it is above it)
+            let paper = 115.0 / 256.0 * (1.0 - a);
+            let on = (back.0 * a + paper, back.1 * a + paper, back.2 * a + paper);
+            assert!(crate::search::view::contrast(WHITE, on) >= 4.5, "{name}");
+            assert!(crate::search::view::contrast(line, (0.1, 0.1, 0.1)) >= 3.0, "{name}");
+        }
     }
 
     #[test]
@@ -273,16 +343,20 @@ mod tests {
     #[ignore]
     fn select_gallery() {
         let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
-        for name in ["window", "area"] {
-            let mut s = select();
-            let mut pm = Pixmap::new(1600, 1000).unwrap();
-            s.moved((600, 300));
-            if name == "area" {
-                s.press();
-                s.moved((1200, 640));
+        for (look, th) in theme::all() {
+            for name in ["window", "area"] {
+                let mut s = select();
+                s.shot.image = crate::settings_window::paper(&mut TextEngine::new(), 1600, 1000, true);
+                s = Select::new(s.shot, 2.0, (0, 0));
+                let mut pm = Pixmap::new(1600, 1000).unwrap();
+                s.moved((600, 300));
+                if name == "area" {
+                    s.press();
+                    s.moved((1200, 640));
+                }
+                draw_in(&mut s, &mut pm, &th, true);
+                pm.save_png(dir.join(format!("select-{name}-{look}.png"))).unwrap();
             }
-            draw(&mut s, &mut pm, true);
-            image::save_buffer(dir.join(format!("select-{name}.png")), pm.data(), 1600, 1000, image::ColorType::Rgba8).unwrap();
         }
     }
 }

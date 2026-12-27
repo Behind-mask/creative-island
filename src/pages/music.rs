@@ -51,6 +51,8 @@ struct Shown {
     words: Option<(Option<usize>, usize)>,
     /// The step the wave is at.
     wave: i64,
+    /// The step the tape on the reels is at.
+    wound: u32,
 }
 
 impl Shown {
@@ -63,7 +65,8 @@ impl Shown {
             }
             _ => None,
         };
-        Shown { row, words, wave: (m.position_now(cx.now) * WAVES).floor() as i64 }
+        let wound = if m.length > 0.0 { cassette::wound((pos / m.length) as f32).0 } else { 0 };
+        Shown { row, words, wave: (m.position_now(cx.now) * WAVES).floor() as i64, wound }
     }
 }
 
@@ -313,8 +316,7 @@ impl Page for Music {
             _ if cx.vinyl => self.draw_disc(ui, m, at.record),
             Some(img) => ui.p.image(img, area.x, top, COVER, 18.0, ui.a),
             None => {
-                let c = ui.theme.control;
-                ui.p.round_rect(area.x, top, COVER, COVER, 18.0, c, ui.a);
+                ui.face(Rect::new(area.x, top, COVER, COVER), 18.0, false, 1.0);
                 ui.p.icon(Icon::Note, area.x + COVER / 2.0 - 28.0, top + COVER / 2.0 - 28.0, 56.0, dim, ui.a);
             }
         }
@@ -324,7 +326,8 @@ impl Page for Music {
         let (mid, cy) = ((l + r) / 2.0, top + 112.0);
         let play = if m.playing { (Icon::Pause, t("music.pause")) } else { (Icon::Play, t("music.play")) };
         ui.icon_button(Icon::Previous, mid - 58.0, cy, 36.0, None, t("music.previous"), m.can_prev.then_some(Action::Media(MediaCmd::Previous)));
-        ui.icon_button(play.0, mid, cy, 44.0, None, play.1, Some(Action::Media(MediaCmd::PlayPause)));
+        let main = ui.block(accent).map(|b| b.fill);
+        ui.icon_button(play.0, mid, cy, 44.0, main, play.1, Some(Action::Media(MediaCmd::PlayPause)));
         ui.icon_button(Icon::Next, mid + 58.0, cy, 36.0, None, t("music.next"), m.can_next.then_some(Action::Media(MediaCmd::Next)));
         if let Some(v) = cx.volume {
             volume(ui, v, r, cy);
@@ -407,8 +410,10 @@ impl Page for Music {
             let more = |r: Rect, by: f32| Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by);
             let row = Rect::new(p.left.x - 2.0, p.left.y + 52.0, p.left.w + 4.0, 34.0);
             let next = cx.media.as_ref().map(|m| Shown::of(cx, m, self.place(cx, m)));
-            let (times, words) = next.map_or((true, true), |n| (n.row != self.shown.row, n.words != self.shown.words));
-            return [Some(more(cassette::hubs(p.tape), 1.0)), times.then_some(row), p.words.filter(|_| words)].into_iter().flatten().collect();
+            let (times, words, wound) = next.map_or((true, true, true), |n| (n.row != self.shown.row, n.words != self.shown.words, n.wound != self.shown.wound));
+            // (the reels are higher than their hubs)
+            let reels = if wound { cassette::window(p.tape) } else { more(cassette::hubs(p.tape), 1.0) };
+            return [Some(reels), times.then_some(row), p.words.filter(|_| words)].into_iter().flatten().collect();
         }
         // the row with the times and the wave, and the record
         let at = places(cx, area);
@@ -445,7 +450,7 @@ fn volume(ui: &mut Ui<Action>, (level, muted): (f32, bool), r: f32, cy: f32) {
     let name = if muted { t("music.unmute") } else { t("music.mute") };
     ui.icon_button(Icon::speaker(level as f64 * 100.0, muted), r - 92.0, cy, 28.0, None, name, Some(Action::Mute(!muted)));
     let shown = if muted { 0.0 } else { level };
-    ui.slider(Rect::new(r - 72.0, cy - 4.0, 72.0, 8.0), Axis::Horizontal, shown, None, text, t("music.volume"), Action::Volume);
+    ui.slider(Rect::new(r - 72.0, cy - 3.0, 72.0, 6.0), Axis::Horizontal, shown, None, text, t("music.volume"), Action::Volume);
 }
 
 fn capitalize(s: &str) -> String {

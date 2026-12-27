@@ -17,14 +17,7 @@ const SOURCE: &str = "https://open-meteo.com/";
 const OLD: f64 = 3600.0; // then it says from when it is
 const SUN: Rgb = rgb(0xFFC60A);
 const ARC: f32 = 137.0; // degrees to each side of the top
-
-/// From cool to warm, 0 to 1.
-fn warmth(v: f32) -> Rgb {
-    let (a, b, c) = (rgb(0x6AD6B0), rgb(0xA8D94A), SUN);
-    let (from, to, k) = if v < 0.5 { (a, b, v * 2.0) } else { (b, c, v * 2.0 - 1.0) };
-    let mix = |x: f32, y: f32| x + (y - x) * k.clamp(0.0, 1.0);
-    (mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
-}
+const LINE: f32 = 4.0;
 
 /// The picture for a weather code in its colours.
 pub fn sky(ui: &mut Ui<Action>, code: u8, light: bool, x: f32, y: f32, size: f32) {
@@ -52,24 +45,18 @@ impl Weather {
     }
 }
 
+/// The day from its low to its high, bright up to what it is now.
 fn arc(ui: &mut Ui<Action>, f: &Forecast, x: f32, y: f32, today: chrono::NaiveDate) {
     let th = *ui.theme;
     let r = 60.0;
-    let steps = 40;
-    let step = 2.0 * ARC / steps as f32;
-    for i in 0..steps {
-        ui.p.arc(x, y, r, i as f32 * step - ARC, step, 8.0, warmth((i as f32 + 0.5) / steps as f32), ui.a);
-    }
+    ui.p.arc(x, y, r, -ARC, 2.0 * ARC, LINE, th.faint, ui.a);
     let Some((_, d)) = f.from(today).next() else { return };
     let part = ((f.now - d.low) / (d.high - d.low).max(1.0)).clamp(0.0, 1.0) as f32;
-    let at = ((part * 2.0 - 1.0) * ARC).to_radians();
-    let (kx, ky) = (x + r * at.sin(), y - r * at.cos());
-    ui.p.circle(kx, ky, 8.5, th.bg_top, ui.a);
-    ui.p.circle(kx, ky, 6.0, (1.0, 1.0, 1.0), ui.a);
+    ui.p.arc(x, y, r, -ARC, (2.0 * ARC * part).max(1.0), LINE, th.accents.control, ui.a);
     let words = look(f.code, f.light).1;
     sky(ui, f.code, f.light, x - 12.0, y - 41.0, 24.0);
-    ui.label(&degrees(f.now), x + 3.0, y + 3.0, 21.0, true, th.text, None, Align::Center);
-    ui.small(words, x, y + 26.0, 9.0, th.dim, 88.0);
+    ui.label(&degrees(f.now), x + 3.0, y + 3.0, 25.0, false, th.text, None, Align::Center);
+    ui.small(words, x, y + 27.0, 9.0, th.dim, 88.0);
     ui.label(&degrees(d.low), x - 34.0, y + 58.0, 9.0, false, th.dim, None, Align::Center);
     ui.label(&degrees(d.high), x + 36.0, y + 58.0, 9.0, false, th.dim, None, Align::Center);
 }
@@ -104,16 +91,29 @@ impl Page for Weather {
         let ew = if extra.is_empty() { 0.0 } else { ui.p.text_width(&extra, 9.0, false) + 14.0 };
         let nw = ui.p.text_width(&city.name, 9.5, true).min(all - 20.0 - ew);
         let left = x - (nw + ew + 18.0) / 2.0;
-        let r = Rect::new(left - 8.0, cy - 13.0, nw + ew + 34.0, 26.0);
-        if ui.hovered(r) {
-            ui.p.round_rect(r.x, r.y, r.w, r.h, 13.0, th.control, ui.a);
+        let blue = th.accents.control;
+        let plain = ui.block(blue).is_none();
+        ui.main(Rect::new(area.x, area.y - 6.0, 228.0, area.h + 6.0), blue, |ui| {
+            let th = *ui.theme;
+            let r = Rect::new(left - 8.0, cy - 13.0, nw + ew + 34.0, 26.0);
+            if ui.hovered(r) {
+                ui.face(r, 13.0, false, 1.0);
+            }
+            ui.p.icon(Icon::Location, left, cy - 7.0, 14.0, th.accents.control, ui.a);
+            ui.label(&city.name, left + 18.0, cy, 9.5, true, th.text, Some(nw + 1.0), Align::Left);
+            ui.label(&extra, left + 18.0 + nw + 8.0, cy, 9.0, false, th.dim, None, Align::Left);
+            ui.click(r, t("place.change"), Action::Place(place::Do::Open));
+            match f {
+                Some(f) => arc(ui, f, x, area.y + 76.0, today),
+                None => {
+                    ui.p.arc(x, area.y + 76.0, 60.0, -ARC, 2.0 * ARC, LINE, th.faint, ui.a);
+                    ui.label("–", x, area.y + 76.0, 25.0, false, th.dim, None, Align::Center);
+                }
+            }
+        });
+        if plain {
+            ui.p.round_rect(area.x + 230.0, area.y + 4.0, 1.0, area.h - 8.0, 0.0, th.faint, ui.a);
         }
-        ui.p.icon(Icon::Location, left, cy - 7.0, 14.0, th.accents.control, ui.a);
-        ui.label(&city.name, left + 18.0, cy, 9.5, true, th.text, Some(nw + 1.0), Align::Left);
-        ui.label(&extra, left + 18.0 + nw + 8.0, cy, 9.0, false, th.dim, None, Align::Left);
-        ui.click(r, t("place.change"), Action::Place(place::Do::Open));
-
-        ui.p.round_rect(area.x + 230.0, area.y + 4.0, 1.0, area.h - 8.0, 0.0, th.faint, ui.a);
         let x0 = area.x + 250.0;
         let Some(f) = f else {
             let w = area.x + area.w - x0;
@@ -124,11 +124,8 @@ impl Page for Weather {
                 let bw = ui.p.text_width(label, 9.5, true) + 28.0;
                 ui.button(Rect::new(x0, area.y + 110.0, bw, 30.0), label, Action::Place(place::Do::Again));
             }
-            ui.p.arc(x, area.y + 76.0, 60.0, -ARC, 2.0 * ARC, 8.0, th.faint, ui.a);
-            ui.label("–", x, area.y + 76.0, 21.0, true, th.dim, None, Align::Center);
             return;
         };
-        arc(ui, f, x, area.y + 76.0, today);
         let source = tf("weather.source", &[("name", "Open-Meteo.com")]);
         let (right, cy) = (area.x + area.w - 8.0, area.y + area.h - 7.0);
         let w = ui.p.text_width(&source, 8.0, false);
@@ -149,14 +146,9 @@ impl Page for Weather {
             sky(ui, d.code, true, area.x + 326.0, cy - 9.0, 18.0);
             ui.label(&degrees(d.low), bar - 10.0, cy, 9.5, false, th.dim, None, Align::Right);
             ui.label(&degrees(d.high), area.x + area.w - 8.0, cy, 9.5, true, th.text, None, Align::Right);
-            ui.p.round_rect(bar, cy - 3.0, wide, 6.0, 3.0, th.faint, 0.7 * ui.a);
+            ui.p.round_rect(bar, cy - 1.5, wide, 3.0, 1.5, th.faint, 0.7 * ui.a);
             let (a, b) = (place(d.low), place(d.high));
-            let n = 24;
-            let step = ((b - a) * wide - 6.0).max(0.0) / n as f32;
-            for k in 0..n {
-                let from = bar + a * wide + 3.0 + step * k as f32;
-                ui.p.polyline(&[(from, cy), (from + step.max(0.1), cy)], 6.0, warmth(a + (b - a) * k as f32 / n as f32), ui.a);
-            }
+            ui.p.round_rect(bar + a * wide, cy - 1.5, ((b - a) * wide).max(3.0), 3.0, 1.5, blue, ui.a);
         }
     }
 

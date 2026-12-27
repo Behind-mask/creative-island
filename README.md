@@ -203,14 +203,16 @@ one in use.
   the titles and icons.)
 - **Right-click** a program to keep it in the Dock, or to take it out again. A pinned program stays
   when you close it, and a click starts it. The same menu closes all its windows.
-- **Drag** an icon to give it another place.
+- **Drag** an icon to give it another place: a pinned program, one that only runs now, a widget, the Recycle Bin.
+  It is still there after a restart, and a program that you close comes back to its place.
 - When the window in use reaches the Dock's place, the Dock steps aside. Rest the pointer at the bottom
   edge of the screen to have it back.
 - **Groups**: hold an icon over another one for a moment and let go. A click shows what is in the group; pull
   a program off it to take it out, or choose **Take apart** in the group's menu.
-- The menu of an icon also has the program's **recent files and tasks**, as the task bar shows them.
+- The menu of an icon also has the program's **recent files and tasks**, as the task bar shows them. On Linux,
+  VS Code and the editors made from it show their recent folders, those on other computers (SSH) too.
 - **Drop files** on an icon to open them with that program. With **Recycle Bin** turned on in the settings, the bin
-  is at the end of the Dock: drop files on it, or click it to see what is in it.
+  is at the end of the Dock until you drag it elsewhere: drop files on it, or click it to see what is in it.
 - **Right-click › Add widgets…** opens the gallery. It shows each widget as it will look. Drag one onto the Dock, or
   out onto the desktop: your windows fade while you hold it, so that you see where it lands. Or point at one and
   choose the Dock or the desktop. **Programs** has all that are on this computer, to click or to drag into the Dock.
@@ -225,7 +227,8 @@ one in use.
   another picture for the desktop.
 - The Dock is a plate of **glass** with your wallpaper behind it. While Windows saves power, or its transparency
   effects are off, it is a plain colour.
-- **Icons**: the programs' own, all in the same shape, or your own pictures from a folder.
+- **Icons**: the programs' own, all in the same shape, or your own pictures (.png, .jpg, .webp, .svg) from a
+  folder. On Linux a program without a picture of its own gets the one from your icon theme.
 - **App animation** (Windows, off unless you turn it on): windows fly into their icon when they are put away, and
   back out of it, as a **card** that grows out of the icon or as a **genie** that pours into it. Also when a swipe
   on the touchpad, Win+D or Alt+Tab brings them back. A Dock that is out of sight comes up for that. Another click
@@ -370,8 +373,8 @@ and the Dock's tools.
 ### Standby
 
 **Standby** in the tray menu (or `--standby`, or a shortcut of your own) fills the screen with the time, the weather,
-the next prayer and the music. Any key, click or movement ends it. When there are lyrics (see above), they show in one
-of three styles, chosen in the Settings under **Stage and Standby**: word by word, as a poster, or as lines. Standby
+the next prayer and the music. It is always dark, in the theme you chose. Any key, click or movement ends it. When there are lyrics (see above), they show in one
+of three styles, chosen in the Settings under **Stage and Standby**: word by word, as a poster (in another colour for each line in the Colour theme), or as lines. Standby
 does not keep the screen awake and has nothing to do with the screen lock.
 
 ### Teleprompter
@@ -395,6 +398,10 @@ turn it off, when you quit, and also after a crash: a second, sleeping `creative
 **Settings…** opens a window with everything the app can be told: language, theme, how the pill
 opens and what it does when nothing is going on, the order of the pages, shortcuts, timers and
 calendars. Changes apply at once.
+
+Under **Appearance** you choose one of three themes for the whole app, each dark or light: **Glass** (your wallpaper
+shines through, nearly no colour), **Matte** (plain and solid, one touch of colour) and **Colour** (what matters stands
+on a block of colour).
 
 The app speaks English, Indonesian, Malay, Arabic, Russian, Spanish and Portuguese, and follows
 your system's language unless you choose one. Arabic is written from right to left; the layout
@@ -432,6 +439,7 @@ The window keeps the settings in a small text file, which you can also edit by h
     "glance_every": 600, "glance_for": 3
   },
   "glances": true,
+  "style": "matte",
   "theme": "dark",
   "top_gap": 0.0,
   "notch_size": 100,
@@ -477,7 +485,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "ask_models": {},
   "clipboard_history": false,
   "currency": "auto",
-  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "", "search": "Alt+Space" }
+  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "", "search": "Alt+Space", "dock": "", "widgets": "" }
 }
 ```
 
@@ -493,7 +501,7 @@ for a pair of eyes, and later for a slim pill that peeks out now and then; `idle
 in seconds. Over a full-screen program the pill is hidden, and with `glances` it shows the time,
 the battery or a running timer for a moment every ten minutes (not with `hidden`).
 
-`theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
+`style` is the theme of the whole app: `glass`, `matte` or `colour`; anything else is taken as `matte`. `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
 a turning record), `cover` or `cassette`. `lyrics` shows the song's words.
 
 `ask_provider` is `gemini`, `openai`, `claude` or `openrouter`. `ask_models` chooses other models than the
@@ -511,7 +519,8 @@ Num Lock and another keyboard language (Windows); with `open_last_page` it opens
 page you used last.
 
 `shortcuts` work in any program: `toggle_pin` keeps the notch open until you press it again,
-`open_notch` opens and closes it, `ask` opens Ask. Leave one empty (`""`) to turn it off. They need Ctrl, Alt or
+`open_notch` opens and closes it, `ask` opens Ask, `dock` and `widgets` give the Dock or the widgets the
+keyboard and take it back (see [ACCESSIBILITY.md](ACCESSIBILITY.md)). Leave one empty (`""`) to turn it off. They need Ctrl, Alt or
 Super, or an F key.
 
 `battery_low` is the percentage for the low-battery warning, which comes
@@ -579,6 +588,7 @@ src/media/        per system: what's playing
 src/volume.rs     per system: pactl / Windows endpoint volume
 src/pages/        the pages of the opened notch, one file each
 src/ui/           the controls they are made of
+                    access     what screen readers are told, and the order of Tab
 src/focus.rs, water.rs, tasks.rs, note.rs, weather.rs, place.rs, prayer.rs
                   what the pages know (no drawing)
 src/finance.rs, shelf.rs, clipboard.rs, lyrics.rs

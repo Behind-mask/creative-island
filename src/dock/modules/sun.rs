@@ -8,7 +8,7 @@ use crate::i18n::t;
 use crate::pages::{Action, Cx};
 use crate::prayer::clock;
 use crate::ui::{Rect, Ui};
-use crate::widgets::{nothing, Size, Widget};
+use crate::widgets::{look, nothing, Size, Widget};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sun {
@@ -56,7 +56,7 @@ pub fn part(s: Sun, time: f64) -> Option<f32> {
 /// Its way over the horizon in a half circle around (x, y), and where it is now.
 pub fn way(ui: &mut Ui<Action>, (x, y, r): (f32, f32, f32), width: f32, part: Option<f32>) {
     let (th, gold) = (*ui.theme, ui.theme.accents.focus);
-    ui.p.arc(x, y, r, -90.0, 180.0, width, th.faint, ui.a);
+    ui.p.arc(x, y, r, -90.0, 180.0, width, th.text, 0.14 * ui.a);
     if let Some(v) = part {
         ui.p.arc(x, y, r, -90.0, 180.0 * v, width, gold, ui.a);
         let angle = std::f32::consts::PI * (1.0 - v);
@@ -69,45 +69,53 @@ pub struct Card;
 
 impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
-        let th = *ui.theme;
         let (Some(city), Some(sun)) = (cx.places.home(), here(cx)) else { return nothing(ui, r, Icon::Sun, t("home.no_city")) };
-        let mid = r.x + r.w / 2.0;
-        if size == Size::Medium {
-            // (the way at the left, and beside it when)
-            way(ui, (r.x + 90.0, r.y + 104.0, 66.0), 6.0, part(sun, cx.time));
-            ui.p.round_rect(r.x + 16.0, r.y + 114.0, 148.0, 2.0, 1.0, th.dim, 0.6 * ui.a);
-            let (x, w) = (r.x + 184.0, r.w - 184.0 - 18.0);
-            let name = ui.readable(&city.name, 10.5, true, w);
-            ui.label(&city.name, x, r.y + 28.0, name, true, th.dim, Some(w), Align::Left);
-            match sun {
-                Sun::Always(up) => _ = ui.p.text_block(t(if up { "sun.never_sets" } else { "sun.never_rises" }), x, r.y + 56.0, w, 4, 10.0, false, th.text, ui.a),
-                Sun::Rises { up, down } => {
-                    for (y, name, at) in [(r.y + 58.0, "sun.rise", up), (r.y + 104.0, "sun.set", down)] {
-                        ui.name(t(name), x, y, 9.0, th.dim, w);
-                        ui.label(&clock(city.minute(at)), x, y + 20.0, 15.0, true, th.text, Some(w), Align::Left);
-                    }
+        let gold = ui.theme.accents.focus;
+        let on = look::Part::new(ui, look::square(r), |b| b.focus, gold);
+        let words = |up: bool| t(if up { "sun.rise" } else { "sun.set" });
+        // (after sunset it is about tomorrow)
+        let tomorrow = of(city.lat, city.lon, crate::days::plus(city.day(cx.time), 1));
+        let next = match (sun, tomorrow) {
+            (Sun::Rises { up, .. }, _) if cx.time < up => Some((true, up)),
+            (Sun::Rises { down, .. }, _) if cx.time < down => Some((false, down)),
+            (Sun::Rises { .. }, Sun::Rises { up, .. }) => Some((true, up)),
+            _ => None,
+        };
+        on.label(ui, next.map_or(&city.name, |n| words(n.0)), 26.0);
+        ui.p.icon(Icon::Sun, on.r.x + on.r.w - look::PAD - 18.0, r.y + look::LINE - 9.0, 18.0, if on.block { on.text } else { look::SUN }, ui.a);
+        let w = on.r.w - 2.0 * look::PAD;
+        match (sun, next) {
+            (Sun::Rises { up, down }, Some((rises, at))) => {
+                let other = format!("{} {}", words(!rises), clock(city.minute(if rises { down } else { up })));
+                let up = on.words(ui, "", &other);
+                on.number(ui, &clock(city.minute(at)), look::LARGE, look::OVER_WORDS + up);
+            }
+            (sun, _) => {
+                let lines = ui.p.wrapped(t(if sun == Sun::Always(true) { "sun.never_sets" } else { "sun.never_rises" }), w, 4, 10.5);
+                for (i, line) in lines.iter().rev().enumerate() {
+                    ui.label(line, on.r.x + look::PAD, r.y + r.h - look::LAST - 18.0 * i as f32, 10.5, false, on.text, Some(w), Align::Left);
                 }
             }
-            return;
         }
-        ui.small(&city.name, mid, r.y + 22.0, 10.5, th.text, r.w - 30.0);
-        way(ui, (mid, r.y + 98.0, 52.0), 4.0, part(sun, cx.time));
-        match sun {
-            Sun::Always(up) => {
-                ui.p.text_block(t(if up { "sun.never_sets" } else { "sun.never_rises" }), r.x + 14.0, r.y + 112.0, r.w - 28.0, 2, 9.0, false, th.dim, ui.a);
-            }
-            Sun::Rises { up, down } => {
-                for (x, name, at) in [(r.x + 42.0, "sun.rise", up), (r.x + r.w - 42.0, "sun.set", down)] {
-                    ui.small(t(name), x, r.y + 118.0, 8.5, th.dim, 72.0);
-                    ui.label(&clock(city.minute(at)), x, r.y + 137.0, 12.0, true, th.text, None, Align::Center);
-                }
+        if size == Size::Medium {
+            // (its way over the horizon)
+            let at = look::beside(r);
+            let on = look::Part::plain(ui, at, gold);
+            let (x, y, round) = (at.x + at.w / 2.0, r.y + 104.0, 60.0);
+            way(ui, (x, y, round), 3.0, part(sun, cx.time));
+            ui.p.round_rect(at.x + look::PAD, y + 6.0, at.w - 2.0 * look::PAD, 1.0, 0.5, on.text, 0.20 * ui.a);
+            if let Sun::Rises { up, down } = sun {
+                ui.label(&clock(city.minute(up)), at.x + look::PAD, r.y + r.h - look::LAST - 5.0, 9.5, false, on.dim, None, Align::Left);
+                ui.label(&clock(city.minute(down)), at.x + at.w - look::PAD, r.y + r.h - look::LAST - 5.0, 9.5, false, on.dim, None, Align::Right);
             }
         }
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {
         let steps = here(cx).map(|s| (s, part(s, cx.time).map(|v| (v * 200.0) as i32)));
-        format!("{:?} {steps:?}", cx.places.home().map(|c| &c.name))
+        // (which of them comes next, also where no part of the day has gone)
+        let next = here(cx).map(|s| matches!(s, Sun::Rises { up, .. } if cx.time < up));
+        format!("{:?} {steps:?} {next:?}", cx.places.home().map(|c| &c.name))
     }
 }
 

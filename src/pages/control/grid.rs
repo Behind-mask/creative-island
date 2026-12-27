@@ -19,7 +19,9 @@ use crate::i18n::{t, tf};
 use crate::model::MediaCmd;
 use crate::pages::{Action, Cx, Outcome, PageId};
 use crate::sys::Panel;
-use crate::ui::{spring, Axis, Rect, Ui};
+use crate::ui::access::Is;
+use crate::ui::theme::{Style, Theme};
+use crate::ui::{away, blend, spring, Axis, Rect, Ui};
 
 pub const GAP: f32 = 8.0;
 /// The height of a row.
@@ -157,6 +159,16 @@ pub struct Face {
     pub list: Option<(String, Action)>,
 }
 
+impl Face {
+    /// For those who can't see it lit up. ("Microphone muted" and "Notifications" say it themselves.)
+    fn is(&self) -> Is {
+        match &self.tap {
+            Some(Action::Control(Change::Switch(..) | Change::Wifi(_) | Change::Bluetooth(_) | Change::Airplane(_))) => Is::Switch(self.on),
+            _ => Is::Button,
+        }
+    }
+}
+
 /// None: this computer has no such thing, or nobody knows yet.
 pub fn face(cx: &Cx, tile: Tile) -> Option<Face> {
     let c = &cx.control.state;
@@ -266,8 +278,8 @@ fn shown(cx: &Cx) -> Vec<Placed> {
 }
 
 /// A colour of its own for each, once it is switched on.
-fn accent(ui: &Ui<Action>, tile: Tile) -> Rgb {
-    let a = &ui.theme.accents;
+fn accent(th: &Theme, tile: Tile) -> Rgb {
+    let a = &th.accents;
     match tile {
         Tile::Screen(_) | Tile::Airplane | Tile::Night | Tile::Power => a.focus,
         Tile::Cellular | Tile::Saver | Tile::Hotspot => a.tasks,
@@ -277,14 +289,17 @@ fn accent(ui: &Ui<Action>, tile: Tile) -> Rgb {
     }
 }
 
-fn blend(a: Rgb, b: Rgb, k: f32) -> Rgb {
-    (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k)
-}
+const BRIGHT: Theme = Theme::light();
 
-/// On a bright tile a sign may have its colour; on a coloured one it would not be seen.
-fn lit(ui: &Ui<Action>, tile: Tile) -> Rgb {
-    let l = ui.theme.level;
-    if l.0 + l.1 + l.2 > 1.8 { accent(ui, tile) } else { ui.theme.on_level }
+/// The colours of what is on: its plate, what is written on it, and its sign.
+fn lit(ui: &Ui<Action>, tile: Tile, slider: bool) -> (Rgb, Rgb, Rgb) {
+    let th = ui.theme;
+    match ui.block(accent(th, tile)) {
+        Some(b) if !slider => (b.fill, b.text, b.text),
+        // on a bright one the sign has its colour, deep enough to be seen there
+        _ if th.style != Style::Glass && th.level.1 > 0.6 => (th.level, th.on_level, accent(&BRIGHT, tile)),
+        _ => (th.level, th.on_level, th.on_level),
+    }
 }
 
 /// Something that is held.
@@ -488,7 +503,7 @@ impl Grid {
         }
         let mut moves = false;
         if self.edit {
-            self.draw_cells(ui, area);
+            self.draw_cells(ui, area, &places);
         }
         let (leaf, more) = self.leaf_of(cx, area);
         if self.edit {
@@ -580,18 +595,19 @@ impl Grid {
                     continue;
                 }
             }
-            let c = ui.theme.control;
-            ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, c, 0.45 * ui.a);
+            ui.face(*r, ROUND, false, 0.45);
         }
     }
 
     /// Where tiles can go.
-    fn draw_cells(&self, ui: &mut Ui<Action>, area: Rect) {
-        let c = ui.theme.control;
+    fn draw_cells(&self, ui: &mut Ui<Action>, area: Rect, places: &[(Placed, Rect)]) {
         for y in 0..ROWS as u8 {
             for x in 0..COLUMNS as u8 {
                 let r = rect_of(area, (x, y), (1, 1));
-                ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, c, 0.26 * ui.a);
+                // (through a tile of glass they would be seen)
+                if ui.theme.style != Style::Glass || !places.iter().any(|(_, p)| p.contains(r.x + r.w / 2.0, r.y + r.h / 2.0)) {
+                    ui.face(r, ROUND, false, 0.26);
+                }
             }
         }
     }
@@ -659,6 +675,10 @@ impl Grid {
             for (by, a) in [(7.0, 0.07), (4.0, 0.1), (2.0, 0.12)] {
                 ui.p.round_rect(r.x - by, r.y - by + 4.0, r.w + 2.0 * by, r.h + 2.0 * by, ROUND + by, (0.0, 0.0, 0.0), a * ui.a);
             }
+        }
+        if held && ui.theme.style == Style::Glass {
+            // (nor what is under the one that is carried)
+            ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, ui.theme.bg_bottom, ui.a);
         }
         let live = !self.edit && !gone;
         match l.tile {
@@ -743,11 +763,17 @@ fn draw_plain(ui: &mut Ui<Action>, l: &Look, r: Rect, k: f32, f: &Face, t: f32, 
     let split = f.list.is_some() && l.size.0 > 1;
     let g = l.goal;
     let over = live && ui.hovered(r);
-    let off = if over { th.control_hover } else { th.control };
-    let back = blend(off, th.level, on);
-    ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, back, ui.a * if over && on > 0.5 { 0.9 } else { 1.0 });
-    let (fg, dim) = (blend(th.text, th.on_level, on), blend(th.dim, th.on_level, on * 0.75));
-    let colour = blend(th.text, lit(ui, l.tile), on);
+    let (back, written, sign_on) = lit(ui, l.tile, false);
+    if on < 1.0 {
+        ui.face(r, ROUND, over, 1.0);
+    }
+    if on > 0.0 {
+        let back = if over { away(back, written, 0.1) } else { back };
+        ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, back, ui.a * on);
+    }
+    let quiet = ui.block(accent(&th, l.tile)).map_or(blend(written, back, 0.1), |b| b.dim);
+    let (fg, dim) = (blend(th.text, written, on), blend(th.dim, quiet, on));
+    let colour = blend(th.text, sign_on, on);
     let faint = if split && live && ui.hovered(switch) { 0.8 } else { 1.0 };
     signs::draw(ui.p, l.tile, sign.x, sign.y, s, colour, ui.a * faint, Now { on, t, v: l.level.at });
     let was = ui.a;
@@ -788,9 +814,9 @@ fn draw_plain(ui: &mut Ui<Action>, l: &Look, r: Rect, k: f32, f: &Face, t: f32, 
         // the sign switches it, the rest opens its list
         (Some((name, list)), Some(tap)) if split => {
             ui.click(g, name, list.clone());
-            ui.click(Rect { x: g.x, y: g.y, ..switch }, &f.name, tap.clone());
+            ui.click_is(Rect { x: g.x, y: g.y, ..switch }, &f.name, f.is(), tap.clone());
         }
-        (_, Some(tap)) => ui.click(g, &f.name, tap.clone()),
+        (_, Some(tap)) => ui.click_is(g, &f.name, f.is(), tap.clone()),
         _ => {}
     }
 }
@@ -836,11 +862,11 @@ fn draw_level(ui: &mut Ui<Action>, l: &Look, r: Rect, v: &super::Level, live: bo
         }
         ui.a = was;
     };
-    let back = if live && ui.hovered(r) { th.control_hover } else { th.control };
-    ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, back, ui.a);
+    let over = live && ui.hovered(r);
+    ui.face(r, ROUND, over, 1.0);
     paint(ui, th.text, th.text);
     if at > 0.0 {
-        let (a, colour) = (ui.a, lit(ui, l.tile));
+        let (a, colour) = (ui.a, lit(ui, l.tile, true).2);
         let f = |p: &mut crate::draw::Painter| {
             p.round_rect(r.x, r.y, r.w, r.h, ROUND, th.level, a);
             paint(&mut Ui::new(p, &th, a, None), th.on_level, colour);
@@ -851,7 +877,7 @@ fn draw_level(ui: &mut Ui<Action>, l: &Look, r: Rect, v: &super::Level, live: bo
         return;
     }
     let screen = v.screen;
-    ui.drag(g, if upright { Axis::Vertical } else { Axis::Horizontal }, &v.name, move |v| match screen {
+    ui.drag(g, if upright { Axis::Vertical } else { Axis::Horizontal }, &v.name, v.value, move |v| match screen {
         Some(id) => Action::Control(Change::Screen(id, v)),
         None => Action::Volume(v),
     });
@@ -867,7 +893,8 @@ fn draw_level(ui: &mut Ui<Action>, l: &Look, r: Rect, v: &super::Level, live: bo
 /// What is playing, with its buttons.
 fn draw_media(ui: &mut Ui<Action>, cx: &Cx, l: &Look, r: Rect, t: f32, live: bool) {
     let th = *ui.theme;
-    ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, if live && ui.hovered(r) { th.control_hover } else { th.control }, ui.a);
+    let over = live && ui.hovered(r);
+    ui.face(r, ROUND, over, 1.0);
     if live {
         ui.click(l.goal, crate::i18n::t("page.music"), Action::GoTo(PageId::Music));
     }

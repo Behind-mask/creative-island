@@ -6,24 +6,29 @@ use std::time::{Duration, Instant};
 
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
-use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
+use tiny_skia::Pixmap;
+
+use crate::draw::{Align, Icon, Painter, Rgb, TextEngine, WHITE};
 use crate::hotkeys;
 use crate::i18n::{self, duration, minutes, t, tf, tn, Lang};
 use crate::pages::{arrange, PageId};
 use crate::settings::Settings;
+use crate::ui::access::{self, Field, Is, Said, Scene, What, Wish};
 use crate::ui::textfield::{Clip, TextField, Typed};
-use crate::ui::theme::Theme;
+use crate::ui::theme::{self, Block, Style, Theme};
 use crate::ui::{hit_at, Hit, Rect, Ui};
 
 /// Points.
 pub const SIZE: (f64, f64) = (780.0, 580.0);
 pub const MIN_SIZE: (f64, f64) = (640.0, 480.0);
 
-const SIDE: f32 = 190.0;
+const SIDE: f32 = 206.0;
 const EDGE: f32 = 24.0; // around the options
 const PAD: f32 = 14.0; // inside a row
 const GAP: f32 = 6.0;
 const PAGE_ROW: f32 = 42.0;
+/// The corners of a row.
+const ROUND: f32 = 12.0;
 const WEBSITE: &str = env!("CARGO_PKG_REPOSITORY");
 /// What people may want to read before they trust the app, and the file each is in.
 const LEGAL: [(&str, &str); 4] = [
@@ -186,6 +191,7 @@ pub struct SettingsWindow {
     pointer: Option<(f32, f32)>,
     pressed: Option<Rect>,
     hits: Vec<Hit<Act>>,
+    fields: Vec<Field>,
     /// The control the keyboard is on, where it was drawn.
     at: Option<Rect>,
     link: TextField,
@@ -195,6 +201,8 @@ pub struct SettingsWindow {
     key_fault: Option<hotkeys::Fault>,
     dragged: Option<Dragged>,
     list_top: f32,
+    /// How each theme looks, and for what that was drawn.
+    previews: Option<(PreviewKey, [Pixmap; 3])>,
     pub dirty: bool,
     /// Not drawn yet.
     pub fresh: bool,
@@ -210,6 +218,7 @@ impl SettingsWindow {
             pointer: None,
             pressed: None,
             hits: Vec::new(),
+            fields: Vec::new(),
             at: None,
             link: TextField::new("", false),
             link_at: None,
@@ -218,6 +227,7 @@ impl SettingsWindow {
             key_fault: None,
             dragged: None,
             list_top: 0.0,
+            previews: None,
             dirty: true,
             fresh: true,
         }
@@ -352,13 +362,28 @@ impl SettingsWindow {
 
     /// Everything the keyboard can go to, in reading order: the options, then the sections.
     fn stops(&self) -> Vec<Rect> {
-        let mut all: Vec<Rect> = self.hits.iter().map(|h| h.rect).collect();
-        if let Some(r) = self.link_at {
-            // (the sections are drawn last)
-            let i = all.iter().position(|a| a.x < SIDE || a.y > r.y || a.y == r.y && a.x > r.x).unwrap_or(all.len());
-            all.insert(i, r);
+        access::stops(&self.hits, &self.fields, 0).into_iter().map(|s| s.rect).collect()
+    }
+
+    /// The window for a screen reader; `said` are the texts on it.
+    pub fn tree(&self, said: &[Said], scale: f32) -> accesskit::TreeUpdate {
+        let at = access::stops(&self.hits, &self.fields, 0).into_iter().find(|s| Some(s.rect) == self.at).map(|s| s.id);
+        access::tree(&Scene {
+            window: t("settings.title"), title: t(self.section.look().0), news: false, hits: &self.hits, fields: &self.fields, head: 0, said, scale,
+            size: (self.size.0 * scale, self.size.1 * scale), at,
+        })
+    }
+
+    /// A screen reader asks for something.
+    pub fn wish(&mut self, id: u64, wish: Wish, shown: &Shown, e: &mut TextEngine) -> Option<Ask> {
+        let stop = access::stops(&self.hits, &self.fields, 0).into_iter().find(|s| s.id == id)?;
+        self.go(stop.rect);
+        match (wish, stop.what) {
+            (Wish::Press, What::Hit(_)) => return self.use_it(shown),
+            (Wish::Write(text), What::Field(_)) => self.link.set_text(&text, e),
+            _ => {}
         }
-        all
+        None
     }
 
     /// The keyboard goes to the next control, or the one before.
@@ -372,6 +397,11 @@ impl SettingsWindow {
             None if back => n.saturating_sub(1),
             None => 0,
         }).copied() else { return };
+        self.go(r);
+    }
+
+    /// The keyboard goes to this control, and it comes into view.
+    fn go(&mut self, r: Rect) {
         self.at = Some(r);
         self.link.focus(self.link_at == Some(r));
         if r.x >= SIDE {
@@ -521,7 +551,7 @@ impl SettingsWindow {
         rows.title(t(self.section.look().0));
         match self.section {
             Section::General => general(&mut rows, shown),
-            Section::Appearance => appearance(&mut rows, shown),
+            Section::Appearance => appearance(&mut rows, shown, &mut self.previews),
             Section::Dock => dock(&mut rows, shown),
             Section::Widgets => widgets(&mut rows, shown),
             Section::Pages => self.pages(&mut rows, shown),
@@ -562,20 +592,29 @@ impl SettingsWindow {
         }
 
         ui.p.round_rect(0.0, 0.0, SIDE, size.1, 0.0, th.bg_top, 1.0);
+        ui.p.round_rect(SIDE - 1.0, 0.0, 1.0, size.1, 0.0, th.text, 0.08);
+        (ui.of, ui.about) = (t("settings.title").into(), String::new());
         // (closer together where the window is low)
         let line = ((size.1 - 2.0 * (EDGE - 8.0)) / Section::ALL.len() as f32).clamp(28.0, 38.0);
         for (i, s) in Section::ALL.into_iter().enumerate() {
-            let r = Rect::new(10.0, EDGE - 8.0 + line * i as f32, SIDE - 20.0, line - 4.0);
+            let r = Rect::new(10.0, EDGE - 8.0 + line * i as f32, SIDE - 21.0, line - 4.0);
             let on = s == self.section;
             if on || ui.pointer.is_some_and(|(x, y)| r.contains(x, y)) {
-                ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control, if on { 1.0 } else { 0.5 });
+                match block(&th).filter(|_| on) {
+                    Some(b) => ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, b.fill, 1.0),
+                    None => ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control, if on { 1.0 } else { 0.5 }),
+                }
             }
+            let (text, sign) = match block(&th).filter(|_| on) {
+                Some(b) => (b.text, b.text),
+                None => (th.text, if on { th.accents.control } else { th.dim }),
+            };
             let ((name, icon), cy) = (s.look(), r.y + r.h / 2.0);
-            ui.p.icon(icon, r.x + 11.0, cy - 8.0, 16.0, if on { th.accents.control } else { th.dim }, 1.0);
-            name_in(&mut ui, t(name), r.x + 38.0, cy, 10.0, on, r.w - 46.0);
-            ui.click(r, t(name), Act::Go(s));
+            ui.p.icon(icon, r.x + 11.0, cy - 8.0, 16.0, sign, 1.0);
+            name_in(&mut ui, t(name), r.x + 37.0, cy, 10.0, on, text, r.w - 42.0);
+            ui.click_is(r, t(name), Is::Tab(on), Act::Go(s));
         }
-        self.hits = std::mem::take(&mut ui.hits);
+        (self.hits, self.fields) = (std::mem::take(&mut ui.hits), std::mem::take(&mut ui.fields));
         if let Some(r) = self.at {
             // what was used may be gone now, as "less" is at the least: then the nearest one
             let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -620,14 +659,14 @@ impl SettingsWindow {
             let r = Rect::new(rows.x, y, rows.w, PAGE_ROW);
             let th = *rows.ui.theme;
             let lifted = held.is_some_and(|(h, _)| h == p);
-            rows.ui.p.round_rect(r.x, r.y, r.w, r.h, 10.0, if lifted { th.control_hover } else { th.control }, if lifted { 1.0 } else { 0.55 });
+            card(rows.ui.p, &th, r, if lifted { Tone::Chosen } else { Tone::Still });
             let cy = y + PAGE_ROW / 2.0;
             for i in 0..6 {
                 let (dx, dy) = ((i % 2) as f32 * 5.0, (i / 2) as f32 * 5.0);
                 rows.ui.p.circle(r.x + 15.0 + dx, cy - 5.0 + dy, 1.4, th.dim, 1.0);
             }
             rows.ui.label(p.title(), r.x + 34.0, cy, 10.0, true, if shows { th.text } else { th.dim }, Some(r.w - 100.0), Align::Left);
-            rows.ui.click(r, p.title(), Act::Grab(p));
+            rows.ui.click(r, &tf("pages.move", &[("name", p.title())]), Act::Grab(p));
             let only = shows && on.len() == 1;
             rows.ui.switch(r.x + r.w - PAD, cy, shows, p.title(), (!only).then_some(Act::HidePage(p, shows)));
         }
@@ -722,6 +761,7 @@ impl SettingsWindow {
         }
         let add = t("calendar.add");
         let w = rows.ui.p.text_width(add, 9.5, true) + 28.0;
+        rows.clear();
         self.link.placeholder = t("calendar.link").into();
         let field = Rect::new(rows.x, rows.y + 4.0, rows.w - w - 8.0, 34.0);
         self.link.draw(rows.ui, field, now);
@@ -758,6 +798,186 @@ fn save(shown: &Shown, f: impl FnOnce(&mut Settings)) -> Option<Ask> {
     (s != *shown.settings).then(|| Ask::Save(Box::new(s)))
 }
 
+/// How a row looks: as it is, under the pointer, or as the one that was chosen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tone {
+    Still,
+    Over,
+    Chosen,
+}
+
+/// What a row is filled with, and how strongly.
+fn fill(th: &Theme, how: Tone) -> (Rgb, f32) {
+    if th.style != Style::Glass {
+        return match how {
+            Tone::Still => (th.control, 0.55),
+            Tone::Over => (th.control_hover, 0.55),
+            Tone::Chosen => (th.control_hover, 1.0),
+        };
+    }
+    match (how, th.is_dark()) {
+        (Tone::Still, true) => (WHITE, 0.045),
+        (Tone::Over, true) => (WHITE, 0.08),
+        (Tone::Chosen, true) => (WHITE, 0.13),
+        (Tone::Still, false) => (WHITE, 0.70),
+        (Tone::Over, false) => (WHITE, 1.0),
+        (Tone::Chosen, false) => (th.control, 1.0),
+    }
+}
+
+/// The surface of one row; of glass it has a hairline.
+fn card(p: &mut Painter, th: &Theme, r: Rect, how: Tone) {
+    let (rgb, a) = fill(th, how);
+    p.round_rect(r.x, r.y, r.w, r.h, ROUND, rgb, a);
+    if th.style == Style::Glass {
+        p.frame(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, ROUND - 0.5, 1.0, th.edge, 0.08);
+    }
+}
+
+/// What is chosen stands on this, in the colour theme.
+fn block(th: &Theme) -> Option<Block> {
+    th.blocks.map(|b| b.control)
+}
+
+const STYLES: [(&str, Style, Act); 3] = [
+    ("style.glass", Style::Glass, Act::Change(|s| s.style = "glass".into())),
+    ("style.matte", Style::Matte, Act::Change(|s| s.style = "matte".into())),
+    ("style.colour", Style::Colour, Act::Change(|s| s.style = "colour".into())),
+];
+/// Between two of the pictures, and below each for its name.
+const APART: f32 = 14.0;
+const NAME: f32 = 30.0;
+
+/// Size in pixels, dark, and what is written there.
+type PreviewKey = ((u32, u32), bool, String);
+
+/// The three themes, each as a small picture of itself.
+fn themes(rows: &mut Rows, shown: &Shown, kept: &mut Option<(PreviewKey, [Pixmap; 3])>) {
+    let th = *rows.ui.theme;
+    rows.heading(t("style"));
+    rows.ui.of = t("style").into();
+    let (w, s) = ((rows.w - 2.0 * APART) / 3.0, rows.ui.p.scale);
+    let h = (w * 0.64).round();
+    let (high, top) = (h + NAME, rows.y + 2.0);
+    let key = (((w * s).round() as u32, (h * s).round() as u32), th.is_dark(), t("home.battery").to_string());
+    if kept.as_ref().is_none_or(|k| k.0 != key) {
+        // (what is written there is part of a picture: nobody is to be told of it)
+        let said = rows.ui.p.text.said.take();
+        *kept = Some((key, STYLES.map(|(_, style, _)| preview(rows.ui.p.text, &Theme::of(style, th.is_dark()), (w, h), s))));
+        rows.ui.p.text.said = said;
+    }
+    let now = Style::of(&shown.settings.style);
+    for (i, (name, style, act)) in STYLES.into_iter().enumerate() {
+        // (on whole pixels, or it would be blurred)
+        let whole = |v: f32| (v * s).round() / s;
+        let r = Rect::new(whole(rows.x + (w + APART) * i as f32), whole(top), w, h);
+        let (all, on) = (Rect { h: high, ..r }, style == now);
+        if let Some((_, k)) = kept.as_ref() {
+            rows.ui.p.picture(&k[i], r.x, r.y, k[i].width() as f32 / s, k[i].height() as f32 / s, 14.0, 1.0);
+        }
+        if on {
+            rows.ui.p.frame(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0, 17.0, 2.0, th.accents.control, 1.0);
+        } else {
+            let a = if rows.ui.hovered(all) { 0.34 } else { 0.10 };
+            rows.ui.p.frame(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, 13.5, 1.0, th.text, a);
+        }
+        let (label, cy) = (t(name), r.y + r.h + 19.0);
+        let size = rows.ui.fitting(label, 9.5, true, w - 26.0);
+        let wide = rows.ui.p.text_width(label, size, on);
+        let x = r.x + (w - wide - if on { 20.0 } else { 0.0 }) / 2.0;
+        if on {
+            rows.ui.p.circle(x + 7.0, cy, 7.0, th.accents.control, 1.0);
+            rows.ui.p.icon(Icon::Check, x + 2.5, cy - 4.5, 9.0, th.on_accent, 1.0);
+        }
+        rows.ui.label(label, x + if on { 20.0 } else { 0.0 }, cy, size, on, if on || rows.ui.hovered(all) { th.text } else { th.dim }, Some(w - 20.0), Align::Left);
+        rows.ui.click_is(all, label, Is::Choice(on), act);
+    }
+    rows.y = top + high + 8.0;
+    rows.note(t("style.hint"));
+    rows.y += 4.0;
+}
+
+/// A wallpaper of our own: hills in the haze, in the evening or by day.
+pub fn paper(text: &mut TextEngine, w: u32, h: u32, dark: bool) -> Pixmap {
+    let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("larger than nothing");
+    let c = |hex| theme::rgb(hex);
+    let (sky, sun, hills) = if dark {
+        ([c(0x3E4F6E), c(0xC98F86)], c(0xF6D2B0), [c(0x7C6E8C), c(0x4A5878), c(0x25364F)])
+    } else {
+        ([c(0x9CC3E0), c(0xF7DCCB)], c(0xFFF6E4), [c(0xB9B4CC), c(0x86A5B4), c(0x4F8079)])
+    };
+    let mut p = Painter::new(pm.as_mut(), 1.0, text);
+    let (w, h) = (w as f32, h as f32);
+    p.gradient_rect(0.0, 0.0, w, h, 0.0, sky[0], sky[1], 1.0);
+    p.circle(w * 0.74, h * 0.34, h * 0.13, sun, 1.0);
+    for (i, rgb) in hills.into_iter().enumerate() {
+        let (base, rise, turns, from) = [(0.62, 0.15, 1.3, 0.5), (0.74, 0.11, 1.0, 2.9), (0.90, 0.09, 0.8, 5.0)][i];
+        let mut line: Vec<(f32, f32)> = (0..=48).map(|n| {
+            let u = n as f32 / 48.0;
+            let a = from + u * turns * std::f32::consts::TAU;
+            (w * u, h * (base - rise * (a.sin() * 0.7 + (a * 1.9).sin() * 0.3)))
+        }).collect();
+        line.extend([(w, h), (0.0, h)]);
+        p.polygon(&line, rgb, 1.0);
+    }
+    pm
+}
+
+/// A theme as it is on a widget, `w` by `h` points at this scale, on a wallpaper.
+fn preview(text: &mut TextEngine, th: &Theme, (w, h): (f32, f32), scale: f32) -> Pixmap {
+    let px = |v: f32| (v * scale).round();
+    // (by day also in the dark look: glass has something to show there)
+    let mut all = paper(text, px(w) as u32, px(h) as u32, false);
+    let Some(mut pm) = Pixmap::new(all.width(), all.height()) else { return all };
+    // on whole pixels
+    let edge = px(h * 0.15) / scale;
+    let r = Rect::new(edge, edge, w - 2.0 * edge, h - 2.0 * edge);
+    let part = crate::capture::Area { x: px(r.x) as i32, y: px(r.y) as i32, w: px(r.w) as i32, h: px(r.h) as i32 };
+    let behind = crate::capture::select::frosted(&all, part, th).filter(|_| th.style == Style::Glass);
+    let mut p = Painter::new(pm.as_mut(), scale, text);
+    let round = r.h * 0.22;
+    theme::plate(&mut p, th, (r.x, r.y, r.w, r.h), round, behind.as_ref().map(|b| (b, (part.x, part.y))));
+    let mut ui = Ui::<Act>::new(&mut p, th, 1.0, None);
+    let (pad, left) = (r.h * 0.17, r.w * 0.5);
+    let (mut c, mut dim) = (th.text, th.dim);
+    if let Some(b) = th.blocks {
+        // the block has the plate's own corners
+        ui.p.round_rect(r.x, r.y, left, r.h, round, b.tasks.fill, 1.0);
+        (c, dim) = (b.tasks.text, b.tasks.dim);
+    }
+    let name = t("home.battery");
+    let small = ui.fitting(name, r.h * 0.095, false, left - pad * 1.5);
+    ui.label(name, r.x + pad, r.y + pad + r.h * 0.05, small, false, dim, None, Align::Left);
+    crate::standby::thin(ui.p, "82", r.x + pad - 1.0, r.y + r.h - pad - r.h * 0.15, r.h * 0.35, c, 1.0, left, Align::Left);
+    // at the right what is typical: a ring, ticks, or a list beside its block
+    let (from, to, mid) = (r.x + left + pad * 0.6, r.x + r.w - pad, r.y + r.h / 2.0);
+    match th.style {
+        Style::Glass => {
+            let (cx, radius) = (to - r.h * 0.26, r.h * 0.26);
+            ui.p.arc(cx, mid, radius, 0.0, 360.0, 2.6, th.text, 0.16);
+            ui.p.arc(cx, mid, radius, 0.0, 360.0 * 0.82, 2.6, th.text, 1.0);
+        }
+        Style::Matte => {
+            const N: usize = 14;
+            let (step, high) = ((to - from) / N as f32, r.h * 0.2);
+            for i in 0..N {
+                let (rgb, a) = if i < 11 { (th.good, 1.0) } else { (th.faint, 0.8) };
+                ui.p.round_rect(from + step * i as f32 + step * 0.25, r.y + r.h - pad - high, step * 0.5, high, step * 0.2, rgb, a);
+            }
+        }
+        Style::Colour => {
+            let list = [th.accents.calendar, th.accents.control, th.accents.focus];
+            for (i, rgb) in list.into_iter().enumerate() {
+                let (cy, high) = (mid + r.h * 0.24 * (i as f32 - 1.0), r.h * 0.14);
+                ui.p.round_rect(from, cy - high / 2.0, 2.0, high, 1.0, rgb, 1.0);
+                ui.p.round_rect(from + 6.0, cy - 1.5, (to - from - 6.0) * [0.9, 0.62, 0.78][i], 3.0, 1.5, th.text, 0.32);
+            }
+        }
+    }
+    all.draw_pixmap(0, 0, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    all
+}
+
 /// Options one below the other.
 struct Rows<'r, 'a, 'b> {
     ui: &'r mut Ui<'a, 'b, Act>,
@@ -767,13 +987,23 @@ struct Rows<'r, 'a, 'b> {
 }
 
 impl Rows<'_, '_, '_> {
+    /// What comes now does not belong to the last option.
+    fn clear(&mut self) {
+        self.ui.of.clear();
+        self.ui.about.clear();
+    }
+
     fn title(&mut self, text: &str) {
+        self.clear();
         let c = self.ui.theme.text;
-        self.ui.label(text, self.x, self.y + 10.0, 15.0, true, c, Some(self.w), Align::Left);
-        self.y += 36.0;
+        // (large and thin, as the numbers of the themes are)
+        let size = self.ui.fitting(text, 20.0, false, self.w * 0.9);
+        self.ui.label(text, self.x, self.y + 12.0, size, false, c, Some(self.w), Align::Left);
+        self.y += 44.0;
     }
 
     fn heading(&mut self, text: &str) {
+        self.clear();
         let c = self.ui.theme.dim;
         self.ui.label(text, self.x + 2.0, self.y + 18.0, 9.5, true, c, Some(self.w), Align::Left);
         self.y += 32.0;
@@ -781,6 +1011,7 @@ impl Rows<'_, '_, '_> {
 
     /// Some lines of plain text.
     fn note(&mut self, text: &str) {
+        self.clear();
         let c = self.ui.theme.dim;
         self.y += self.ui.p.text_block(text, self.x + 2.0, self.y, self.w - 4.0, 6, 9.0, false, c, 1.0) + 10.0;
     }
@@ -789,12 +1020,13 @@ impl Rows<'_, '_, '_> {
     /// Returns its right end and its middle.
     fn row(&mut self, title: &str, hint: Option<&str>, hint_rgb: Option<Rgb>, control: f32) -> (f32, f32) {
         let th = *self.ui.theme;
+        (self.ui.of, self.ui.about) = (title.into(), hint.unwrap_or_default().into());
         let (x, w) = (self.x + PAD, self.w - 2.0 * PAD - control - 12.0);
         let p = &mut self.ui.p;
         let high = p.text_block(title, x, 0.0, w, 3, 10.0, true, th.text, 0.0);
         let more = hint.map_or(0.0, |h| p.text_block(h, x, 0.0, w, 4, 9.0, false, th.dim, 0.0) + 2.0);
         let h = (high + more + 18.0).max(44.0);
-        p.round_rect(self.x, self.y, self.w, h, 10.0, th.control, 0.55);
+        card(p, &th, Rect::new(self.x, self.y, self.w, h), Tone::Still);
         let y = self.y + (h - high - more) / 2.0;
         p.text_block(title, x, y, w, 3, 10.0, true, th.text, 1.0);
         if let Some(s) = hint {
@@ -827,8 +1059,9 @@ impl Rows<'_, '_, '_> {
             Rect::new(right - w, cy - 15.0, w, 30.0)
         } else {
             let th = *self.ui.theme;
+            (self.ui.of, self.ui.about) = (t(title).into(), String::new());
             let (x, y) = (self.x, self.y);
-            self.ui.p.round_rect(x, y, self.w, 78.0, 10.0, th.control, 0.55);
+            card(self.ui.p, &th, Rect::new(x, y, self.w, 78.0), Tone::Still);
             self.ui.label(t(title), x + PAD, y + 20.0, 10.0, true, th.text, Some(self.w - 2.0 * PAD), Align::Left);
             self.y += 78.0 + GAP;
             Rect::new(x + PAD, y + 38.0, w.min(self.w - 2.0 * PAD), 30.0)
@@ -842,6 +1075,7 @@ impl Rows<'_, '_, '_> {
         let (right, cy) = self.row(t(title), None, None, VALUE + 56.0);
         let less = steps.iter().rev().find(|s| **s < value - 0.01).map(|s| act(*s));
         let more = steps.iter().find(|s| **s > value + 0.01).map(|s| act(*s));
+        self.ui.of = format!("{}, {text}", t(title));
         self.ui.icon_button(Icon::ChevronLeft, right - VALUE - 43.0, cy, 26.0, None, t("less"), less);
         self.ui.icon_button(Icon::ChevronRight, right - 13.0, cy, 26.0, None, t("more"), more);
         let c = self.ui.theme.text;
@@ -861,14 +1095,16 @@ impl Rows<'_, '_, '_> {
 
 /// A name in a place of fixed width: a little smaller where the system's font is a wide one.
 /// It is measured in bold, so that choosing it does not change its size.
-fn name_in(ui: &mut Ui<Act>, name: &str, x: f32, cy: f32, size: f32, bold: bool, w: f32) {
+#[allow(clippy::too_many_arguments)]
+fn name_in(ui: &mut Ui<Act>, name: &str, x: f32, cy: f32, size: f32, bold: bool, rgb: Rgb, w: f32) {
     let fits = size * (w - 1.0) / ui.p.text_width(name, size, true).max(1.0);
-    ui.label(name, x, cy, fits.clamp(8.0, size), bold, ui.theme.text, Some(w), Align::Left);
+    ui.label(name, x, cy, fits.clamp(8.0, size), bold, rgb, Some(w), Align::Left);
 }
 
 fn general(rows: &mut Rows, shown: &Shown) {
     let s = shown.settings;
     rows.heading(t("language"));
+    rows.ui.of = t("language").into();
     let chosen = Lang::from_tag(&s.language);
     let system = format!("{} · {}", t("language.system"), i18n::system().name());
     let all = std::iter::once((None, system.as_str(), "system")).chain(Lang::ALL.map(|l| (Some(l), l.name(), l.code())));
@@ -880,16 +1116,23 @@ fn general(rows: &mut Rows, shown: &Shown) {
         let (th, cy) = (*rows.ui.theme, r.y + r.h / 2.0);
         let on = lang == chosen;
         let over = rows.ui.pointer.is_some_and(|(x, y)| r.contains(x, y));
-        rows.ui.p.round_rect(r.x, r.y, r.w, r.h, 10.0, if on || over { th.control_hover } else { th.control }, if on { 1.0 } else { 0.55 });
+        card(rows.ui.p, &th, r, if on { Tone::Chosen } else if over { Tone::Over } else { Tone::Still });
+        let (text, sign) = match block(&th).filter(|_| on) {
+            Some(b) => {
+                rows.ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, b.fill, 1.0);
+                (b.text, b.text)
+            }
+            None => (th.text, th.accents.control),
+        };
         match lang {
             Some(l) => flag(rows.ui.p, l, r.x + 12.0, cy - 8.0),
-            None => rows.ui.p.icon(Icon::Translate, r.x + 16.0, cy - 8.0, 16.0, th.dim, 1.0),
+            None => rows.ui.p.icon(Icon::Translate, r.x + 16.0, cy - 8.0, 16.0, if on { text } else { th.dim }, 1.0),
         }
-        name_in(rows.ui, name, r.x + 46.0, cy, 9.5, on, r.w - 76.0);
+        name_in(rows.ui, name, r.x + 46.0, cy, 9.5, on, text, r.w - 76.0);
         if on {
-            rows.ui.p.icon(Icon::Check, r.x + r.w - 26.0, cy - 7.0, 14.0, th.accents.control, 1.0);
+            rows.ui.p.icon(Icon::Check, r.x + r.w - 26.0, cy - 7.0, 14.0, sign, 1.0);
         }
-        rows.ui.click(r, name, Act::Language(code));
+        rows.ui.click_is(r, name, Is::Choice(on), Act::Language(code));
     }
     rows.y += (36.0 + GAP) * 5.0 + 8.0;
     rows.switch("option.autostart", None, shown.autostart, Act::Ask(Ask::Autostart(!shown.autostart)));
@@ -897,13 +1140,14 @@ fn general(rows: &mut Rows, shown: &Shown) {
     rows.switch("option.glances", Some("option.glances_hint"), s.glances, Act::Flip(|s| &mut s.glances));
 }
 
-fn appearance(rows: &mut Rows, shown: &Shown) {
+fn appearance(rows: &mut Rows, shown: &Shown, previews: &mut Option<(PreviewKey, [Pixmap; 3])>) {
     let s = shown.settings;
     let theme = match s.theme.as_str() {
         "light" => 1,
         "system" => 2,
         _ => 0,
     };
+    themes(rows, shown, previews);
     rows.choice("theme", &[
         ("theme.dark", Act::Change(|s| s.theme = "dark".into())),
         ("theme.light", Act::Change(|s| s.theme = "light".into())),
@@ -1294,7 +1538,7 @@ mod tests {
         Shown {
             sounding: false,
             settings: s,
-            theme: Theme::dark(),
+            theme: theme::choose(&s.style, &s.theme, None),
             pages: vec![PageId::Music, PageId::Focus, PageId::Calendar],
             autostart: false,
             pinned: false,
@@ -1376,7 +1620,7 @@ mod tests {
             }
         }
         // by dragging: see below, and the search window; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
-        changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "control_tiles", "search_at", "search_words"].map(String::from));
+        changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "dock_order", "control_tiles", "search_at", "search_words"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
             changed.extend(["dock_background", "dock_genie", "dock_look", "control_win_a", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
@@ -1482,6 +1726,75 @@ mod tests {
             assert_eq!(ask.is_some(), i < 2, "{i}");
         }
         assert_eq!(t.s.hidden_pages, ["focus", "calendar"]);
+    }
+
+    /// What a screen reader is told, and the tree itself.
+    fn told(t: &mut T) -> (Vec<String>, accesskit::TreeUpdate) {
+        t.e.said = Some(Vec::new());
+        t.draw();
+        let said = t.e.said.take().unwrap();
+        let tree = t.w.tree(&said, 1.0);
+        (access::read(&tree), tree)
+    }
+
+    #[test]
+    fn screen_readers_get_names_roles_and_states() {
+        let mut t = T::new();
+        t.s.calendars = vec!["https://a.b/c.ics".into()];
+        for section in Section::ALL {
+            t.go(section);
+            let (all, tree) = told(&mut t);
+            assert_eq!(all[..2], ["Window creative-island settings".to_string(), format!("Heading {}", super::t(section.look().0))], "{section:?}");
+            // every control once, by a name that no other has
+            let mut names: Vec<&String> = all.iter().filter(|l| !l.starts_with("Label") && !l.starts_with("Radio") && !l.starts_with("TextRun")).collect();
+            let n = names.len();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), n, "{section:?}: {all:#?}");
+            assert!(tree.nodes.iter().all(|(_, n)| n.role() == accesskit::Role::TextRun || n.label().or(n.value()).is_some_and(|l| !l.is_empty())), "{section:?}: {all:#?}");
+            let tabs = all.iter().filter(|l| l.starts_with("Tab ")).count();
+            assert_eq!((tabs, all.iter().filter(|l| l.starts_with("Tab ") && l.ends_with("[on]")).count()), (Section::ALL.len(), 1));
+        }
+        let has = |all: &[String], line: &str| assert!(all.iter().any(|l| l == line), "{line}: {all:#?}");
+        t.go(Section::Appearance);
+        let all = told(&mut t).0;
+        for line in ["RadioGroup Theme", "RadioButton Dark [on]", "RadioButton Light [off]", "Switch Keep the notch open [off]", "Button Size of the notch, 100%: More"] {
+            has(&all, line);
+        }
+        t.go(Section::Calendar);
+        has(&told(&mut t).0, &format!("TextInput {}", super::t("calendar.link")));
+        t.go(Section::Pages);
+        has(&told(&mut t).0, "Button Move Music: Alt+Up, Alt+Down");
+    }
+
+    #[test]
+    fn screen_readers_can_press_and_go() {
+        let mut t = T::new();
+        t.size = (MIN_SIZE.0 as f32, MIN_SIZE.1 as f32);
+        t.go(Section::Music);
+        let id = |t: &mut T, name: &str| told(t).1.nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap_or_else(|| panic!("{name}")).0;
+        let name = super::t("option.show_battery");
+        let battery = id(&mut t, name);
+        let wish = |t: &mut T, id: accesskit::NodeId, w: Wish| t.w.wish(id.0, w, &shown(&t.s), &mut t.e);
+        assert_eq!(wish(&mut t, battery, Wish::Go), None);
+        let (all, tree) = told(&mut t);
+        assert_eq!(tree.focus, battery);
+        assert!(all.contains(&format!("Switch {name} [on]")));
+        assert!(t.w.at.is_some_and(|r| r.y + r.h <= t.size.1), "it has come into view");
+        let Some(Ask::Save(s)) = wish(&mut t, battery, Wish::Press) else { panic!() };
+        t.s = *s;
+        let (all, tree) = told(&mut t);
+        assert!(!t.s.show_battery && all.contains(&format!("Switch {name} [off]")));
+        assert_eq!(tree.focus, battery, "still the same one");
+        // a link is typed
+        t.go(Section::Calendar);
+        let link = id(&mut t, super::t("calendar.link"));
+        wish(&mut t, link, Wish::Write("https://a.b/c.ics".into()));
+        let (all, tree) = told(&mut t);
+        assert_eq!((tree.focus, t.w.link.text().as_str()), (link, "https://a.b/c.ics"));
+        assert!(all.contains(&"TextRun https://a.b/c.ics".into()));
+        // something that is not there any more
+        assert_eq!(wish(&mut t, battery, Wish::Press), None);
     }
 
     #[test]
@@ -1620,6 +1933,74 @@ mod tests {
         assert_eq!(t.w.scroll, 0.0);
     }
 
+    /// Each picture chooses its theme, with the pointer and with the keys, and that is what is saved.
+    #[test]
+    fn the_theme_is_chosen_by_its_picture() {
+        let mut t = T::new();
+        t.go(Section::Appearance);
+        let cards: Vec<Rect> = t.w.hits.iter().filter(|h| h.of == super::t("style")).map(|h| h.rect).collect();
+        assert_eq!(cards.len(), 3);
+        for i in [0, 2, 1] {
+            t.press(cards[i].x + 20.0, cards[i].y + 30.0);
+            let Some(Ask::Save(s)) = t.release() else { panic!("not saved") };
+            assert_eq!(s.style, ["glass", "matte", "colour"][i]);
+            assert_eq!(Style::of(&s.style), STYLES[i].1);
+            let on: Vec<bool> = t.w.hits.iter().filter(|h| h.of == super::t("style")).map(|h| h.is == Is::Choice(true)).collect();
+            assert_eq!(on.iter().position(|o| *o), Some(i));
+        }
+        assert_eq!(t.s, Settings::default(), "nothing else has changed");
+        // the first thing the keyboard comes to
+        let none = ModifiersState::empty();
+        for k in [NamedKey::Tab, NamedKey::Enter] {
+            if let Some(Ask::Save(s)) = t.w.key(&Key::Named(k), PhysicalKey::Code(KeyCode::Tab), None, none, &shown(&t.s), &mut NoClip, &mut t.e) {
+                t.s = *s;
+            }
+            t.draw();
+        }
+        assert_eq!(t.s.style, "glass");
+        let all = told(&mut t).0;
+        for line in ["RadioGroup Theme", "RadioButton Glass [on]", "RadioButton Matte [off]", "RadioButton Colour [off]"] {
+            assert!(all.iter().any(|l| l == line), "{line}: {all:#?}");
+        }
+        assert!(!all.iter().any(|l| l.contains("82")), "what is written in the pictures is not read out");
+    }
+
+    /// The pictures are made once, and anew for dark or light.
+    #[test]
+    fn previews_are_kept() {
+        let mut t = T::new();
+        t.go(Section::Appearance);
+        let first = t.w.previews.as_ref().unwrap().1[0].data().as_ptr();
+        t.draw();
+        assert_eq!(t.w.previews.as_ref().unwrap().1[0].data().as_ptr(), first);
+        t.s.theme = "light".into();
+        t.draw();
+        assert!(!t.w.previews.as_ref().unwrap().0.1);
+        let all = &t.w.previews.as_ref().unwrap().1;
+        assert!(all[0] != all[1] && all[1] != all[2]);
+    }
+
+    /// Words on rows, on what is chosen and at the left can be read in every look.
+    #[test]
+    fn rows_can_be_read_in_every_look() {
+        use crate::search::view::contrast;
+        let over = |a: Rgb, k: f32, b: Rgb| (a.0 * k + b.0 * (1.0 - k), a.1 * k + b.1 * (1.0 - k), a.2 * k + b.2 * (1.0 - k));
+        for (name, th) in theme::all() {
+            for how in [Tone::Still, Tone::Over, Tone::Chosen] {
+                let (rgb, a) = fill(&th, how);
+                let on = over(rgb, a, th.bg_bottom);
+                let all = if how == Tone::Still { vec![th.text, th.dim, th.accents.calendar] } else { vec![th.text] };
+                for c in all {
+                    assert!(contrast(c, on) >= 4.5, "{name} {how:?}: {}", contrast(c, on));
+                }
+            }
+            assert!(contrast(th.text, th.control) >= 4.5 && contrast(th.dim, th.bg_top) >= 4.5, "{name} at the left");
+            if let Some(b) = block(&th) {
+                assert!(contrast(b.text, b.fill) >= 4.5, "{name} on a block");
+            }
+        }
+    }
+
     /// Pictures of every section in every language, to look at:
     /// CREATIVE_ISLAND_PICTURES=folder cargo test -- --ignored pictures_of_settings
     #[test]
@@ -1635,6 +2016,19 @@ mod tests {
             for section in Section::ALL {
                 t.go(section);
                 t.draw().save_png(dir.join(format!("{}-{section:?}.png", l.code()))).unwrap();
+            }
+        }
+        // and each look, twice as large
+        t.s.language = "en".into();
+        i18n::choose("en");
+        for (look, _) in theme::all() {
+            let (style, tone) = look.split_once('-').unwrap();
+            (t.s.style, t.s.theme) = (style.into(), tone.into());
+            for section in [Section::Appearance, Section::General, Section::Pages, Section::Calendar] {
+                t.go(section);
+                let mut pm = Pixmap::new(1560, 1440).unwrap();
+                t.w.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut t.e), t.size, &shown(&t.s), Instant::now());
+                pm.save_png(dir.join(format!("look-{look}-{section:?}.png"))).unwrap();
             }
         }
     }

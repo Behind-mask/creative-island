@@ -19,6 +19,8 @@ const DEEP: usize = 2;
 const NAMES: usize = 20_000;
 /// No icon is larger: bytes, and pixels each way.
 const LARGEST: (u64, u32) = (16 << 20, 2048);
+/// ... and one made of lines, in bytes.
+const LARGEST_SVG: u64 = 2 << 20;
 
 /// The pictures of a folder. It is read once; they are only opened when someone asks for them.
 #[derive(Default)]
@@ -88,7 +90,7 @@ fn pictures(folder: &Path) -> Vec<PathBuf> {
 }
 
 fn is_picture(file: &Path) -> bool {
-    file.extension().is_some_and(|e| ["png", "jpg", "jpeg", "webp"].iter().any(|k| e.eq_ignore_ascii_case(k)))
+    file.extension().is_some_and(|e| ["png", "jpg", "jpeg", "webp", "svg"].iter().any(|k| e.eq_ignore_ascii_case(k)))
 }
 
 /// Without capitals, spaces, dashes and the like.
@@ -154,9 +156,26 @@ fn names(name: &str, key: &str) -> Vec<String> {
     each
 }
 
+/// A picture made of lines (.svg), in the middle of a square. Words in it are left out, and so are
+/// other files that it names.
+fn from_lines(data: &[u8]) -> Option<Pixmap> {
+    use resvg::usvg::{ImageHrefResolver, Options, Tree};
+    let nothing_else = ImageHrefResolver { resolve_string: Box::new(|_, _| None), ..Default::default() };
+    let tree = Tree::from_data(data, &Options { image_href_resolver: nothing_else, ..Default::default() }).ok()?;
+    let (w, h, side) = (tree.size().width(), tree.size().height(), SIDE as f32);
+    let k = side / w.max(h);
+    let mut pm = Pixmap::new(SIDE, SIDE)?;
+    resvg::render(&tree, Transform::from_scale(k, k).post_translate((side - w * k) / 2.0, (side - h * k) / 2.0), &mut pm.as_mut());
+    Some(pm)
+}
+
 /// A picture as an icon: square, whatever it was, and not larger than needed.
 pub fn open(file: &Path) -> Option<Pixmap> {
-    if std::fs::metadata(file).ok()?.len() > LARGEST.0 {
+    let long = std::fs::metadata(file).ok()?.len();
+    if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+        return (long <= LARGEST_SVG).then(|| std::fs::read(file).ok()).flatten().and_then(|d| from_lines(&d));
+    }
+    if long > LARGEST.0 {
         return None;
     }
     let mut r = image::ImageReader::open(file).ok()?.with_guessed_format().ok()?;
@@ -431,6 +450,29 @@ mod tests {
         // grey ones get no colour
         let [r, g, b, _] = at(plate(&drawn(&[circle(60.0, [0, 0, 0, 255])]), false).large(), 64, 8);
         assert!(r == g && g == b && r > 200);
+    }
+
+    #[test]
+    fn made_of_lines() {
+        let svg = |size: &str, inside: &str| from_lines(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" {size}>{inside}</svg>"#).as_bytes());
+        // (however small it says it is, it has all pixels; one that is not square is in the middle)
+        let p = svg(r#"width="16" height="8""#, r##"<rect width="16" height="8" fill="#dc2828"/>"##).unwrap();
+        assert_eq!((p.width(), p.height()), (SIDE, SIDE));
+        assert_eq!([at(&p, 1, 34), at(&p, 126, 93), at(&p, 64, 64)], [RED; 3]);
+        assert_eq!([at(&p, 64, 30)[3], at(&p, 64, 98)[3]], [0, 0]);
+        let p = svg(r#"viewBox="0 0 1000 1000""#, r##"<defs><linearGradient id="a"><stop stop-color="#dc2828"/><stop offset="1" stop-color="#dc2828"/></linearGradient></defs><circle cx="500" cy="500" r="500" fill="url(#a)"/>"##).unwrap();
+        assert_eq!((at(&p, 64, 64), at(&p, 0, 0)[3]), (RED, 0));
+        // it opens no other files
+        let other = std::env::temp_dir().join(format!("creative-island-other-{}.png", std::process::id()));
+        let mut red = Pixmap::new(8, 8).unwrap();
+        red.fill(Color::from_rgba8(220, 40, 40, 255));
+        red.save_png(&other).unwrap();
+        let p = svg(r#"width="8" height="8""#, &format!(r#"<image width="8" height="8" xlink:href="{}"/>"#, other.display())).unwrap();
+        assert!(p.data().iter().all(|b| *b == 0));
+        std::fs::remove_file(&other).unwrap();
+        for bad in ["", "<svg", "<html/>", "\0\u{1}", r#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>"#] {
+            assert!(from_lines(bad.as_bytes()).is_none(), "{bad}");
+        }
     }
 
     #[test]

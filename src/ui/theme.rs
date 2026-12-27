@@ -1,6 +1,9 @@
-//! Colours of the opened notch, dark and light, and each page's accent.
+//! The app's three themes (glass, matte, colour), each dark and light: colours, how solid a surface
+//! is, and each page's accent.
 
-use crate::draw::Rgb;
+use tiny_skia::Pixmap;
+
+use crate::draw::{Painter, Rgb};
 
 pub const fn rgb(hex: u32) -> Rgb {
     ((hex >> 16 & 255) as f32 / 255.0, (hex >> 8 & 255) as f32 / 255.0, (hex & 255) as f32 / 255.0)
@@ -21,8 +24,84 @@ pub struct Accents {
     pub control: Rgb,
 }
 
+/// How everything looks. Each of them is there dark and light.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    /// See-through, blurred: it takes on the colours of what is behind it. Nearly no colour of its own.
+    Glass,
+    /// Solid, one surface, one small touch of colour.
+    #[default]
+    Matte,
+    /// Solid, and what something is about stands on a block of its page's colour (`Theme::blocks`).
+    Colour,
+}
+
+impl Style {
+    #[cfg(test)]
+    pub const ALL: [Style; 3] = [Style::Glass, Style::Matte, Style::Colour];
+
+    /// As it is in the settings; anything else is the usual one.
+    pub fn of(setting: &str) -> Style {
+        match setting {
+            "glass" => Style::Glass,
+            "colour" => Style::Colour,
+            _ => Style::Matte,
+        }
+    }
+}
+
+/// A surface in full colour, and what is written on it.
+#[derive(Clone, Copy, Debug)]
+pub struct Block {
+    pub fill: Rgb,
+    pub text: Rgb,
+    /// Less important: a unit, a hint.
+    pub dim: Rgb,
+}
+
+/// One for each page, under the names of `Accents`.
+#[derive(Clone, Copy, Debug)]
+pub struct Blocks {
+    pub music: Block,
+    pub focus: Block,
+    pub water: Block,
+    pub prayer: Block,
+    pub tasks: Block,
+    pub calendar: Block,
+    pub shelf: Block,
+    pub income: Block,
+    pub expense: Block,
+    pub control: Block,
+}
+
+const fn white_on(hex: u32) -> Block {
+    Block { fill: rgb(hex), text: rgb(0xFFFFFF), dim: rgb(0xF2F4F8) }
+}
+
+const fn black_on(hex: u32) -> Block {
+    Block { fill: rgb(hex), text: rgb(0x17130A), dim: rgb(0x3A2E14) }
+}
+
+const BLOCKS: Blocks = Blocks {
+    music: white_on(0xBE2F74),
+    focus: black_on(0xFFA31A),
+    water: white_on(0x1A68C6),
+    prayer: white_on(0x0F6E8C),
+    tasks: white_on(0x157F47),
+    calendar: white_on(0xD0342C),
+    shelf: white_on(0x6A48DB),
+    income: white_on(0x0B7560),
+    expense: white_on(0xBC4A0C),
+    control: white_on(0x2563D9),
+};
+
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
+    pub style: Style,
+    /// Of a glass surface: the share of its own colour over the blurred picture behind it. 1: solid.
+    pub share: f32,
+    /// Only in the colour theme.
+    pub blocks: Option<Blocks>,
     pub bg_top: Rgb,
     pub bg_bottom: Rgb,
     /// The thin line around the notch, and how strong it is.
@@ -50,19 +129,23 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// The usual one, dark.
     pub const fn dark() -> Theme {
         Theme {
-            bg_top: rgb(0x0B0C10),
-            bg_bottom: rgb(0x1B1D23),
+            style: Style::Matte,
+            share: 1.0,
+            blocks: None,
+            bg_top: rgb(0x111214),
+            bg_bottom: rgb(0x111214),
             edge: rgb(0xFFFFFF),
-            edge_alpha: 0.12,
+            edge_alpha: 0.07,
             text: rgb(0xFFFFFF),
             dim: rgb(0xA0A1A8),
-            faint: rgb(0x44464E),
-            control: rgb(0x33353C),
-            control_hover: rgb(0x454851),
+            faint: rgb(0x3C3E45),
+            control: rgb(0x26282C),
+            control_hover: rgb(0x34363C),
             level: rgb(0xF2F3F7),
-            on_level: rgb(0x0B0C10),
+            on_level: rgb(0x111214),
             on_accent: rgb(0x0B0C10),
             accents: Accents {
                 music: rgb(0xF29BC0),
@@ -85,17 +168,21 @@ impl Theme {
         }
     }
 
+    /// The usual one, light.
     pub const fn light() -> Theme {
         Theme {
+            style: Style::Matte,
+            share: 1.0,
+            blocks: None,
             bg_top: rgb(0xFFFFFF),
-            bg_bottom: rgb(0xEEF0F4),
+            bg_bottom: rgb(0xFFFFFF),
             edge: rgb(0x000000),
-            edge_alpha: 0.18,
+            edge_alpha: 0.10,
             text: rgb(0x14151A),
             dim: rgb(0x5B5D66),
             faint: rgb(0xC9CCD4),
-            control: rgb(0xDDE0E7),
-            control_hover: rgb(0xCDD1DA),
+            control: rgb(0xE7E9EE),
+            control_hover: rgb(0xD8DBE2),
             level: rgb(0x0A5FCC),
             on_level: rgb(0xFFFFFF),
             on_accent: rgb(0xFFFFFF),
@@ -119,15 +206,103 @@ impl Theme {
             info: rgb(0x0A5FCC),
         }
     }
+
+    pub const fn of(style: Style, dark: bool) -> Theme {
+        let usual = if dark { Theme::dark() } else { Theme::light() };
+        match (style, dark) {
+            (Style::Matte, _) => usual,
+            (Style::Glass, true) => Theme {
+                style,
+                share: 0.74,
+                bg_top: rgb(0x0A0B0E),
+                bg_bottom: rgb(0x171A20),
+                edge_alpha: 0.16,
+                dim: rgb(0xC3C6CE),
+                faint: rgb(0x4A4D56),
+                control: rgb(0x2E3138),
+                control_hover: rgb(0x3E424B),
+                // (nearly white, each with a breath of its colour; only what warns is strong)
+                accents: Accents {
+                    music: rgb(0xFBE3EE),
+                    focus: rgb(0xFFE7C2),
+                    water: rgb(0xD9ECFF),
+                    prayer: rgb(0xDCEFFF),
+                    tasks: rgb(0xD5F5E3),
+                    calendar: rgb(0xFF8D86),
+                    shelf: rgb(0xE6DFFF),
+                    income: rgb(0xD2F5EC),
+                    expense: rgb(0xFFDCC9),
+                    control: rgb(0xDCE9FF),
+                },
+                ..usual
+            },
+            (Style::Glass, false) => Theme {
+                style,
+                share: 0.74,
+                bg_top: rgb(0xFFFFFF),
+                bg_bottom: rgb(0xF1F3F7),
+                edge_alpha: 0.12,
+                dim: rgb(0x3F424B),
+                level: rgb(0x1E2026),
+                accents: Accents {
+                    music: rgb(0x5A2A41),
+                    focus: rgb(0x543715),
+                    water: rgb(0x1F3F63),
+                    prayer: rgb(0x1F4460),
+                    tasks: rgb(0x1C4A33),
+                    calendar: rgb(0xB3261C),
+                    shelf: rgb(0x3A3066),
+                    income: rgb(0x174A40),
+                    expense: rgb(0x5E3218),
+                    control: rgb(0x22314F),
+                },
+                ..usual
+            },
+            (Style::Colour, true) => Theme { style, blocks: Some(BLOCKS), bg_top: rgb(0x17181B), bg_bottom: rgb(0x17181B), control: rgb(0x292B30), control_hover: rgb(0x373A41), faint: rgb(0x40434A), ..usual },
+            (Style::Colour, false) => Theme { style, blocks: Some(BLOCKS), bg_top: rgb(0xF6F6F4), bg_bottom: rgb(0xF6F6F4), control: rgb(0xE4E5E3), control_hover: rgb(0xD6D8D6), faint: rgb(0xC6C8C8), dim: rgb(0x55575E), ..usual },
+        }
+    }
+
+    pub fn is_dark(&self) -> bool {
+        self.bg_top.1 < 0.5
+    }
+
+    /// What is kept in one theme's colours is made anew when this is another.
+    pub fn key(&self) -> (Style, bool) {
+        (self.style, self.is_dark())
+    }
+}
+
+/// Each theme dark and light, with a name for pictures and messages: "glass-dark".
+#[cfg(test)]
+pub fn all() -> Vec<(&'static str, Theme)> {
+    [("glass-dark", Style::Glass, true), ("glass-light", Style::Glass, false), ("matte-dark", Style::Matte, true), ("matte-light", Style::Matte, false), ("colour-dark", Style::Colour, true), ("colour-light", Style::Colour, false)]
+        .map(|(name, style, dark)| (name, Theme::of(style, dark))).to_vec()
+}
+
+/// The plate of a panel, card or menu, where nothing has been drawn yet: every surface that floats
+/// is made by this. `behind`: the blurred picture behind it (`glass::pane`), and the pixel of the
+/// window where its corner is; only glass lets it through.
+pub fn plate(p: &mut Painter, th: &Theme, (x, y, w, h): (f32, f32, f32, f32), round: f32, behind: Option<(&Pixmap, (i32, i32))>) {
+    match behind.filter(|_| th.style == Style::Glass) {
+        Some(b) => p.plate_with(x, y, w, h, round, b, (th.edge, 0.0)),
+        // (glass with nothing blurred behind it must still be readable)
+        None => p.plate(x, y, w, h, round, (th.bg_top, th.bg_bottom), if th.style == Style::Glass { 0.95 } else { 1.0 }, (th.edge, if th.style == Style::Glass { 0.0 } else { th.edge_alpha })),
+    }
+    if th.style == Style::Glass {
+        rim(p, th, (x, y, w, h), round);
+    }
+}
+
+/// The hairline of light round glass.
+pub fn rim(p: &mut Painter, th: &Theme, (x, y, w, h): (f32, f32, f32, f32), round: f32) {
+    p.rim(x, y, w, h, round, (1.0, 1.0, 1.0), if th.is_dark() { 0.30 } else { 0.90 });
 }
 
 /// The theme for the setting; `system_dark`: how the desktop is, if it says so.
-pub fn choose(setting: &str, system_dark: Option<bool>) -> Theme {
-    match setting {
-        "light" => Theme::light(),
-        "system" if system_dark == Some(false) => Theme::light(),
-        _ => Theme::dark(),
-    }
+pub fn choose(style: &str, setting: &str, system_dark: Option<bool>) -> Theme {
+    let light = setting == "light" || setting == "system" && system_dark == Some(false);
+    Theme::of(Style::of(style), !light)
 }
 
 #[cfg(test)]
@@ -146,15 +321,27 @@ mod tests {
 
     #[test]
     fn follows_the_setting() {
-        let light = |s, sys| choose(s, sys).pill == Theme::light().pill;
+        let light = |s, sys| Style::ALL.iter().all(|k| !choose(["glass", "matte", "colour"][*k as usize], s, sys).is_dark());
         assert!(light("light", None) && light("light", Some(true)) && light("system", Some(false)));
+        assert_eq!((choose("glass", "dark", None).key(), choose("", "", None).key()), ((Style::Glass, true), (Style::Matte, true)));
         assert!(!light("dark", Some(false)) && !light("system", Some(true)) && !light("system", None) && !light("", Some(false)));
     }
 
     #[test]
     fn readable_in_both_themes() {
-        for (name, t) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for (style, dark) in Style::ALL.into_iter().flat_map(|s| [(s, true), (s, false)]) {
+            let (t, name) = (Theme::of(style, dark), format!("{style:?}, dark {dark}:"));
             let c = t.accents;
+            if let Some(b) = t.blocks {
+                for (i, b) in [b.music, b.focus, b.water, b.prayer, b.tasks, b.calendar, b.shelf, b.income, b.expense, b.control].into_iter().enumerate() {
+                    assert!(contrast(b.text, b.fill) >= 4.5 && contrast(b.dim, b.fill) >= 4.5, "{name} block {i}: {} {}", contrast(b.text, b.fill), contrast(b.dim, b.fill));
+                }
+            }
+            // on glass over the worst wallpaper: white behind the dark one, black behind the light one
+            let (over, share) = crate::glass::tint(&t);
+            let paper = if dark { 1.0 } else { 0.0 };
+            let behind = (over.0 * share + paper * (1.0 - share), over.1 * share + paper * (1.0 - share), over.2 * share + paper * (1.0 - share));
+            assert!(contrast(t.text, behind) >= 4.5 && contrast(t.dim, behind) >= 4.5, "{name} on glass: {} {}", contrast(t.text, behind), contrast(t.dim, behind));
             let accents = [c.music, c.focus, c.water, c.prayer, c.tasks, c.calendar, c.shelf, c.income, c.expense, c.control];
             for bg in [t.bg_top, t.bg_bottom] {
                 assert!(contrast(t.text, bg) >= 4.5, "{name} text");

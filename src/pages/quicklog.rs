@@ -10,6 +10,7 @@ use crate::days;
 use crate::draw::{Align, Icon};
 use crate::finance::{read_line, Account, Category, Draft, Entry};
 use crate::i18n::{near_day, t};
+use crate::ui::access::Is;
 use crate::ui::textfield::TextField;
 use crate::ui::{Rect, Ui};
 
@@ -86,12 +87,19 @@ impl Log {
         self.fresh = true; // (back to typing)
     }
 
-    /// Tab goes from one choice to the next, the arrows change it.
+    /// The choice Tab has gone to.
+    pub fn chooses(&self) -> Option<&'static str> {
+        [None, Some("finance.type"), Some("finance.category"), Some("finance.account"), Some("finance.date")][self.at].map(t)
+    }
+
+    /// Tab goes from one choice to the next, the arrows change it. At either end it goes on to
+    /// the buttons.
     pub fn key(&mut self, key: &Key, m: ModifiersState, cx: &Cx) -> bool {
         let by: isize = match key {
             Key::Named(NamedKey::Tab) => {
-                self.at = (self.at + if m.shift_key() { STOPS - 1 } else { 1 }) % STOPS;
-                return true;
+                let to = if m.shift_key() { self.at.checked_sub(1) } else { Some(self.at + 1).filter(|to| *to < STOPS) };
+                self.at = to.unwrap_or(0);
+                return to.is_some();
             }
             Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp) if self.at > 0 => -1,
             Key::Named(NamedKey::ArrowRight | NamedKey::ArrowDown) if self.at > 0 => 1,
@@ -163,13 +171,14 @@ impl Log {
         let sw = names.iter().map(|n| ui.p.text_width(n, 9.0, true)).fold(60.0, f32::max) * 2.0 + 56.0;
         let r = Rect::new(x, y, sw, 32.0);
         mark(ui, self.at == 1, r);
-        ui.segmented(r, &names, d.income as usize, |i| act(Do::Income(i == 1)));
+        ui.tone = Some(c);
+        ui.of(t("finance.type"), |ui| ui.segmented(r, &names, d.income as usize, |i| act(Do::Income(i == 1))));
         let (text, rgb, size) = match d.amount {
-            Some(a) => (cx.finance.currency.show(a), c, 19.0),
+            Some(a) => (cx.finance.currency.show(a), c, 21.0),
             None if self.missing => (t("finance.no_amount").into(), th.alarm, 11.0),
-            None => (cx.finance.currency.show(0), th.dim, 19.0),
+            None => (cx.finance.currency.show(0), th.dim, 21.0),
         };
-        ui.label(&text, x + w, y + 16.0, size, true, rgb, Some(w - sw - 20.0), Align::Right);
+        ui.label(&text, x + w, y + 16.0, size, size < 18.0, rgb, Some(w - sw - 20.0), Align::Right);
 
         // what was logged before
         let mut left = x;
@@ -179,17 +188,23 @@ impl Log {
                 break;
             }
             let r = Rect::new(left, y + 46.0, pw, 28.0);
-            ui.p.round_rect(r.x, r.y, r.w, r.h, 14.0, if ui.hovered(r) { th.control_hover } else { th.control }, 0.6 * ui.a);
+            let over = ui.hovered(r);
+            ui.face(r, 14.0, over, 0.6);
             ui.label(&line, r.x + 12.0, r.y + 14.0, 9.0, false, th.text, Some(pw - 22.0), Align::Left);
             ui.click(r, &line, act(Do::Preset(line.clone())));
             left += pw + 8.0;
         }
 
         let choice = |ui: &mut Ui<Action>, r: Rect, name: &str, on: bool, a: Do| {
-            let back = if on { c } else if ui.hovered(r) { th.control_hover } else { th.control };
-            ui.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, back, ui.a);
-            ui.small(name, r.x + r.w / 2.0, r.y + r.h / 2.0, 9.0, if on { th.on_accent } else { th.text }, r.w - 14.0);
-            ui.click(r, name, act(a));
+            let rgb = if on {
+                ui.filled(r, r.h / 2.0, c)
+            } else {
+                let over = ui.hovered(r);
+                ui.face(r, r.h / 2.0, over, 1.0);
+                th.text
+            };
+            ui.small(name, r.x + r.w / 2.0, r.y + r.h / 2.0, 9.0, rgb, r.w - 14.0);
+            ui.click_is(r, name, Is::Choice(on), act(a));
         };
         // the categories, in two rows
         let y = y + 90.0;
@@ -199,6 +214,7 @@ impl Log {
         let cw = (w - 8.0 * (n - 1) as f32) / n as f32;
         let rows = all.len().div_ceil(n) as f32;
         mark(ui, self.at == 2, Rect::new(x, y + 22.0, w, 36.0 * rows - 6.0));
+        ui.of = t("finance.category").into();
         for (i, cat) in all.iter().enumerate() {
             let r = Rect::new(x + (cw + 8.0) * (i % n) as f32, y + 22.0 + 36.0 * (i / n) as f32, cw, 30.0);
             choice(ui, r, cat.title(), *cat == d.category, Do::Category(*cat));
@@ -210,16 +226,18 @@ impl Log {
         ui.label(t("finance.account"), x, y + 8.0, 9.0, true, th.dim, Some(half), Align::Left);
         let aw = (half - 24.0) / 4.0;
         mark(ui, self.at == 3, Rect::new(x, y + 22.0, half, 30.0));
+        ui.of = t("finance.account").into();
         for (i, a) in Account::ALL.into_iter().enumerate() {
             choice(ui, Rect::new(x + (aw + 8.0) * i as f32, y + 22.0, aw, 30.0), a.title(), a == self.account, Do::Account(a));
         }
+        ui.of.clear();
         let (dx, dw) = (x + half + 28.0, w - half - 28.0);
         ui.label(t("finance.date"), dx, y + 8.0, 9.0, true, th.dim, Some(dw), Align::Left);
         mark(ui, self.at == 4, Rect::new(dx, y + 22.0, dw, 30.0));
         let (day, today) = (self.day(cx, &d), days::date(cx.time));
         let more = (day < today).then_some(act(Do::Day(1)));
         let shown = if day == days::plus(today, -1) { t("yesterday").into() } else { near_day(day, today) };
-        ui.stepper(dx, y + 37.0, dw, &shown, (t("less"), Some(act(Do::Day(-1)))), (t("more"), more));
+        ui.of(t("finance.date"), |ui| ui.stepper(dx, y + 37.0, dw, &shown, (t("less"), Some(act(Do::Day(-1)))), (t("more"), more)));
 
         // save or not
         let cy = area.y + area.h - 22.0;

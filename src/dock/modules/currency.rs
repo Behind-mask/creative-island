@@ -13,8 +13,8 @@ use crate::draw::{Align, Icon};
 use crate::finance::Currency;
 use crate::i18n::{self, t, tf};
 use crate::pages::{Action, Cx};
-use crate::ui::{Rect, Ui};
-use crate::widgets::{Size, Widget};
+use crate::ui::{Is, Rect, Ui};
+use crate::widgets::{look, Size, Widget};
 
 const URL: &str = "https://api.frankfurter.dev/v1/latest";
 /// They are asked for again after so long (seconds); and when that did not work, after so long.
@@ -22,7 +22,7 @@ const OLD: f64 = 6.0 * 3600.0;
 const RETRY: f64 = 300.0;
 /// So many digits can be typed.
 const DIGITS: usize = 12;
-const PAD: f32 = 18.0;
+const PAD: f32 = look::PAD;
 
 /// What one euro is worth.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -238,10 +238,12 @@ impl Widget for Card {
             if choosing == Some(from) {
                 ui.p.frame(chip.x - 2.0, chip.y - 2.0, chip.w + 4.0, chip.h + 4.0, 12.0, 2.0, accent, ui.a);
             }
+            ui.about = amount.clone();
             ui.button(chip, code, act_of(Do::Choose(from)));
+            ui.about.clear();
             let room = w - 118.0;
-            let size = ui.fitting(&amount, 21.0, true, room).max(8.0);
-            ui.label(&amount, x + w, cy, size, true, if from { th.text } else { accent }, Some(room), Align::Right);
+            let on = look::Part::plain(ui, r, accent);
+            look::figure(ui, &amount, x + w, cy + 11.0, 27.0, room, (if from { on.text } else { on.mark }, on.dim), Align::Right);
         }
         ui.icon_button(Icon::Exchange, x + 92.0, y + 40.0, 30.0, None, t("currency.swap"), Some(act_of(Do::Swap)));
         let one = c.rates.convert(1.0, &c.from, c.to()).map(|v| format!("1 {} = {} {}", c.from, show(v, digits(c.to(), v).max(if v < 100.0 { 4 } else { 2 })), c.to()));
@@ -265,7 +267,8 @@ impl Widget for Card {
             let rows = codes.len().div_ceil(6).max(5);
             for (i, code) in codes.into_iter().enumerate() {
                 let (at, act) = (place(i % 6, i / 6, 6, rows), act_of(Do::Take(code.into())));
-                if code == chosen { ui.tint_button(at, code, accent, act) } else { ui.button(at, code, act) }
+                if code == chosen { ui.filled_button(at, code, accent, Some(act)) } else { ui.button(at, code, act) }
+                ui.is(Is::Choice(code == chosen));
             }
             return;
         }

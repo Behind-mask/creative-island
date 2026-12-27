@@ -9,7 +9,7 @@ use cosmic_text::{
     SwashCache, Weight, Wrap,
 };
 use tiny_skia::{
-    FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
+    BlendMode, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
     PathBuilder, Pattern, Pixmap, PixmapMut, Point, Rect, SpreadMode, Stroke, Transform,
 };
 
@@ -192,13 +192,19 @@ pub struct TextEngine {
     family: Option<String>,
     /// Lines laid out lately: most of them stay the same from frame to frame.
     lines: HashMap<LineKey, Buffer>,
+    /// What is not bold is thin from now on (`Painter::thin`).
+    thin: bool,
+    /// Whether the font has thin letters of its own. None: nobody has looked yet.
+    has_thin: Option<bool>,
+    /// What is written from now on, for screen readers. None: nobody listens.
+    pub said: Option<Vec<crate::ui::access::Said>>,
     /// Texts that did not fit and got a "…".
     #[cfg(test)]
     pub cut: Vec<String>,
 }
 
-/// Text, size in pixels, bold, width: numbers by their bits.
-type LineKey = (String, u32, bool, Option<u32>);
+/// Text, size in pixels, weight, width: numbers by their bits.
+type LineKey = (String, u32, u16, Option<u32>);
 const LINES_KEPT: usize = 256;
 
 impl TextEngine {
@@ -214,7 +220,7 @@ impl TextEngine {
                 f.families.iter().find(|(n, _)| n == w).map(|(n, _)| n.clone())
             })
         });
-        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), #[cfg(test)] cut: Vec::new() }
+        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), thin: false, has_thin: None, said: None, #[cfg(test)] cut: Vec::new() }
     }
 
     /// Let go of the letters and lines kept from earlier frames.
@@ -232,9 +238,30 @@ impl TextEngine {
         (&mut self.fonts, Attrs::new().family(fam))
     }
 
+    fn weight(&mut self, bold: bool) -> Weight {
+        match bold {
+            true => Weight::SEMIBOLD,
+            false if self.thin && self.has_thin() => Weight::LIGHT,
+            false => Weight::NORMAL,
+        }
+    }
+
+    /// Without thin letters in the font, those of any other one would be taken.
+    fn has_thin(&mut self) -> bool {
+        if self.has_thin.is_none() {
+            let family = self.family.clone().unwrap_or_default();
+            let mut buf = Buffer::new(&mut self.fonts, Metrics::new(16.0, 20.0));
+            buf.set_text("0123456789:.,-+%°", &Attrs::new().family(Family::Name(&family)).weight(Weight::LIGHT), Shaping::Advanced, None);
+            buf.shape_until_scroll(&mut self.fonts, false);
+            let own = |id| self.fonts.db().face(id).is_some_and(|f| f.families.iter().any(|(n, _)| *n == family));
+            self.has_thin = Some(buf.layout_runs().flat_map(|r| r.glyphs).all(|g| own(g.font_id)));
+        }
+        self.has_thin == Some(true)
+    }
+
     /// A line of text, laid out. Give it back with `keep`.
     fn buffer(&mut self, s: &str, px: f32, bold: bool, max_w: Option<f32>) -> (LineKey, Buffer) {
-        let key = (s.to_string(), px.to_bits(), bold, max_w.map(f32::to_bits));
+        let key = (s.to_string(), px.to_bits(), self.weight(bold).0, max_w.map(f32::to_bits));
         let buf = self.lines.remove(&key).unwrap_or_else(|| self.layout(s, px, bold, max_w, false));
         (key, buf)
     }
@@ -255,6 +282,7 @@ impl TextEngine {
                 self.cut.push(s.into());
             }
         }
+        let weight = self.weight(bold);
         let mut buf = Buffer::new(&mut self.fonts, Metrics::new(px, (px * 1.25).ceil()));
         buf.set_wrap(if wrap { Wrap::WordOrGlyph } else { Wrap::None });
         if max_w.is_some() && !wrap {
@@ -265,7 +293,7 @@ impl TextEngine {
             Some(f) => Family::Name(f.as_str()),
             None => Family::SansSerif,
         };
-        let attrs = Attrs::new().family(fam).weight(if bold { Weight::SEMIBOLD } else { Weight::NORMAL });
+        let attrs = Attrs::new().family(fam).weight(weight);
         let s = &*marked(s);
         // at the left also when it reads from right to left: the caller says where it goes
         buf.set_text(s, &attrs, Shaping::Advanced, Some(cosmic_text::Align::Left));
@@ -669,6 +697,9 @@ impl<'a> Painter<'a> {
             number(over(fill, a * inside, over(edge, edge_a * inside * (1.0 - deep), below)))
         };
         let (left, right) = (((x0 - soft).floor() as i32).max(0), ((x0 + w + soft).ceil() as i32).min(pw));
+        if left >= right {
+            return; // (all of it is beside the picture: the window has not got its size yet)
+        }
         // (between these a row has one colour)
         let (from, to) = (((x0 + r + 1.0).ceil() as i32).clamp(left, right), ((x0 + w - r - 1.0).floor() as i32).clamp(left, right));
         let to = to.max(from);
@@ -788,7 +819,30 @@ impl<'a> Painter<'a> {
             self.write(&mut line.1, x0.round() as i32, (y * sc).round() as i32, rgb, a);
         }
         self.text.keep(line);
+        self.say(s, x0, y * sc, w, pt(size) * sc * 1.25);
         w / sc
+    }
+
+    /// Black or white, as it is seen on what has been drawn at this place; `or`: where there is nothing.
+    pub fn against(&self, x: f32, y: f32, or: Rgb) -> Rgb {
+        let px = |v: f32, o: i32| u32::try_from((v * self.scale) as i32 - o).ok();
+        let at = px(x, self.origin.0).zip(px(y, self.origin.1)).and_then(|(x, y)| self.pm.as_ref().pixel(x, y));
+        let Some(c) = at.filter(|c| c.alpha() > 127).map(|c| c.demultiply()) else { return or };
+        let light = |v: u8| (v as f32 / 255.0).powf(2.2);
+        // (from there on black is seen better)
+        if 0.2126 * light(c.red()) + 0.7152 * light(c.green()) + 0.0722 * light(c.blue()) > 0.18 { BLACK } else { WHITE }
+    }
+
+    /// Something is to be seen here that is not written as text: in words, for screen readers.
+    pub fn tell(&mut self, text: &str, (x, y, w, h): (f32, f32, f32, f32)) {
+        let sc = self.scale;
+        self.say(text, x * sc, y * sc, w * sc, h * sc);
+    }
+
+    fn say(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32) {
+        if let Some(all) = &mut self.text.said {
+            all.push(crate::ui::access::Said { rect: crate::ui::Rect::new(x, y, w, h), text: text.into() });
+        }
     }
 
     /// Put laid-out text on the picture with its top-left at (ox, oy), in pixels.
@@ -860,6 +914,15 @@ impl<'a> Painter<'a> {
                 }
             }
         });
+    }
+
+    /// Large numbers: what is written and measured in `f` and is not bold is thin, where the font
+    /// has such letters.
+    pub fn thin<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let was = std::mem::replace(&mut self.text.thin, true);
+        let r = f(self);
+        self.text.thin = was;
+        r
     }
 
     pub fn text_width(&mut self, s: &str, size: f32, bold: bool) -> f32 {
@@ -1430,6 +1493,42 @@ impl Painter<'_> {
         self.stroke(rounded(x, y, w, h, r), width, rgb, a);
     }
 
+    /// The same for a line of about a pixel round something large: only the pixels along the edge are
+    /// looked at, so it takes a fraction of the time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hairline(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, rgb: Rgb, a: f32) {
+        if !self.clips.is_empty() {
+            return self.frame(x, y, w, h, r, width, rgb, a);
+        }
+        let s = self.scale;
+        let (x0, y0) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32);
+        let (w, h, half) = (w * s, h * s, width * s / 2.0);
+        let r = (r * s).min(w / 2.0).min(h / 2.0).max(0.0);
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let reach = half + 1.0;
+        let (left, right) = (((x0 - reach).floor() as i32).clamp(0, pw), ((x0 + w + reach).ceil() as i32).clamp(0, pw));
+        let data = self.pm.data_mut();
+        for py in ((y0 - reach).floor() as i32).max(0)..((y0 + h + reach).ceil() as i32).min(ph) {
+            let qy = (py as f32 + 0.5 - y0 - h / 2.0).abs() - h / 2.0 + r;
+            // (in the rows between the corners only their ends; above and below them all of it)
+            let deep = if qy <= 0.0 { reach } else { r + reach };
+            let middle = qy - r > -reach;
+            let (from, to) = if middle { (right, right) } else { (((x0 + deep).ceil() as i32).clamp(left, right), ((x0 + w - deep).floor() as i32).clamp(left, right)) };
+            let row = &mut data[(py * pw) as usize * 4..((py + 1) * pw) as usize * 4];
+            for px in (left..from).chain(to.max(from)..right) {
+                let qx = (px as f32 + 0.5 - x0 - w / 2.0).abs() - w / 2.0 + r;
+                let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                let k = (half + 0.5 - d.abs()).clamp(0.0, 1.0).min(2.0 * half) * a;
+                if k <= 0.0 {
+                    continue;
+                }
+                for (p, c) in row[px as usize * 4..px as usize * 4 + 4].iter_mut().zip([rgb.0, rgb.1, rgb.2, 1.0]) {
+                    *p = (*p as f32 * (1.0 - k) + c * k * 255.0 + 0.5) as u8;
+                }
+            }
+        }
+    }
+
     /// Water in a round glass, filled up to `level` (0 to 1); `phase` (0 to 1) moves the wave.
     #[allow(clippy::too_many_arguments)]
     pub fn wave(&mut self, cx: f32, cy: f32, r: f32, level: f32, phase: f32, rgb: Rgb, a: f32) {
@@ -1470,6 +1569,30 @@ impl Painter<'_> {
                 self.pm.fill_path(&path, &p, FillRule::Winding, t, self.clips.last());
             }
             None => self.fill(Some(path), top, a), // no height: nothing to blend over
+        }
+    }
+
+    /// A hairline of light along the inside of a plate's edge, a little brighter towards the upper
+    /// left, as on the edge of a glass.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rim(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, rgb: Rgb, a: f32) {
+        let half = 0.4;
+        let Some(path) = rounded(x + half, y + half, w - 2.0 * half, h - 2.0 * half, r - half) else { return };
+        let stop = |at: f32, k: f32| GradientStop::new(at, tiny_skia::Color::from_rgba(rgb.0, rgb.1, rgb.2, (a * k).clamp(0.0, 1.0)).expect("in range"));
+        let shader = LinearGradient::new(Point::from_xy(x, y), Point::from_xy(x + w * 0.4, y + h), vec![stop(0.0, 1.0), stop(0.5, 0.45), stop(1.0, 0.6)], SpreadMode::Pad, Transform::identity());
+        if let Some(shader) = shader {
+            let t = self.ts();
+            self.pm.stroke_path(&path, &Paint { shader, anti_alias: true, ..Paint::default() }, &Stroke { width: 2.0 * half, ..Stroke::default() }, t, self.clips.last());
+        }
+    }
+
+    /// A part of a plate that is there already, in another colour. It keeps the plate's own soft edge:
+    /// nothing of the plate is seen round it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn patch(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, rgb: Rgb, a: f32) {
+        if let Some(path) = rounded(x, y, w, h, r) {
+            let t = self.ts();
+            self.pm.fill_path(&path, &Paint { blend_mode: BlendMode::SourceAtop, ..paint(rgb, a) }, FillRule::Winding, t, self.clips.last());
         }
     }
 
@@ -1559,6 +1682,9 @@ impl Painter<'_> {
                 self.write(&mut line.1, (x * sc).round() as i32, (y * sc + step * i as f32).round() as i32, rgb, a);
                 self.text.keep(line);
             }
+        }
+        if a > 0.0 {
+            self.say(s, x * sc, y * sc, w * sc, step * lines.len() as f32);
         }
         step * lines.len() as f32 / sc
     }
@@ -1668,7 +1794,87 @@ pub fn tray_icon_rgba(size: u32, rgb: Rgb) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_line_is_seen_on_what_is_behind_it() {
+        let (mut text, mut pm) = (TextEngine::new(), Pixmap::new(20, 20).unwrap());
+        let mut p = Painter::new(pm.as_mut(), 1.0, &mut text);
+        let or = (0.5, 0.5, 0.5);
+        assert_eq!((p.against(5.0, 5.0, or), p.against(-3.0, 5.0, or)), (or, or), "nothing is there");
+        for (back, line) in [(WHITE, BLACK), (BLACK, WHITE), ((0.10, 0.41, 0.78), WHITE), ((1.0, 0.64, 0.10), BLACK)] {
+            p.round_rect(0.0, 0.0, 20.0, 20.0, 0.0, back, 1.0);
+            assert_eq!(p.against(5.0, 5.0, or), line, "{back:?}");
+        }
+    }
+
+    /// A window that has just opened may still be tiny, and the Dock's plate is beside it then.
+    #[test]
+    fn a_plate_beside_the_picture() {
+        let (mut text, mut pm) = (TextEngine::new(), Pixmap::new(20, 20).unwrap());
+        let white = (1.0, 1.0, 1.0);
+        for x in [40.0, -100.0] {
+            Painter::new(pm.as_mut(), 1.0, &mut text).plate(x, 0.0, 50.0, 20.0, 5.0, (white, white), 1.0, (white, 0.1));
+        }
+        assert!(pm.data().iter().all(|v| *v == 0));
+    }
+
     /// The plate of glass has the shape of the other one, and the picture where it belongs.
+    /// Thin numbers are of the same font as all others, or they are not thin.
+    /// The quick thin line looks as the usual one, on small and large things, at any scale.
+    #[test]
+    fn a_hairline_is_a_frame() {
+        let mut text = TextEngine::new();
+        for scale in [1.0f32, 1.5, 2.0] {
+            for (x, y, w, h, r) in [(5.4, 6.4, 60.0, 40.0, 14.0), (10.0, 10.0, 30.0, 30.0, 15.0), (3.2, 20.7, 90.0, 24.0, 12.0)] {
+                let mut shot = |quick: bool| {
+                    let mut pm = Pixmap::new(200, 140).unwrap();
+                    pm.fill(tiny_skia::Color::from_rgba8(20, 22, 26, 255));
+                    let mut p = Painter::new(pm.as_mut(), scale, &mut text);
+                    if quick { p.hairline(x, y, w, h, r, 0.8, (1.0, 1.0, 1.0), 0.5) } else { p.frame(x, y, w, h, r, 0.8, (1.0, 1.0, 1.0), 0.5) }
+                    pm
+                };
+                let (a, b) = (shot(true), shot(false));
+                let far = a.data().iter().zip(b.data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                let sum = |p: &Pixmap| p.pixels().iter().map(|p| p.red() as f32 - 20.0).sum::<f32>();
+                assert!(far <= 60 && (sum(&a) / sum(&b) - 1.0).abs() < 0.12, "{scale} {w}: {far}, {} {}", sum(&a), sum(&b));
+            }
+        }
+    }
+
+    #[test]
+    fn thin_numbers() {
+        let mut text = TextEngine::new();
+        let mut pm = Pixmap::new(200, 60).unwrap();
+        let ink = |text: &mut TextEngine, pm: &mut Pixmap, thin: bool| {
+            pm.fill(tiny_skia::Color::BLACK);
+            let mut p = Painter::new(pm.as_mut(), 1.0, text);
+            let write = |p: &mut Painter| p.text("12:34", 5.0, 0.0, 34.0, false, WHITE, 1.0, None, Align::Left);
+            let w = if thin { p.thin(write) } else { write(&mut p) };
+            (w, pm.pixels().iter().map(|p| p.red() as u64).sum::<u64>())
+        };
+        let usual = ink(&mut text, &mut pm, false);
+        let thin = ink(&mut text, &mut pm, true);
+        assert!(thin.1 > usual.1 / 3 && if text.has_thin() { thin.1 < usual.1 } else { thin == usual }, "{thin:?} {usual:?}");
+        assert_eq!(ink(&mut text, &mut pm, false), usual, "only in there");
+    }
+
+    /// A block on a plate has the plate's edge: just as solid, and all in its own colour.
+    #[test]
+    fn a_patch_keeps_the_edge() {
+        let paint = |patch: bool| {
+            let (mut pm, mut text) = (Pixmap::new(60, 60).unwrap(), TextEngine::new());
+            let mut p = Painter::new(pm.as_mut(), 1.0, &mut text);
+            p.plate(5.0, 5.0, 50.0, 50.0, 20.0, (BLACK, BLACK), 1.0, (WHITE, 0.0));
+            if patch {
+                p.patch(4.0, 4.0, 52.0, 52.0, 21.0, WHITE, 1.0);
+            }
+            pm
+        };
+        let (plain, pm) = (paint(false), paint(true));
+        for (a, b) in plain.pixels().iter().zip(pm.pixels()) {
+            assert!(a.alpha().abs_diff(b.alpha()) <= 1 && (a.alpha() < 80 || b.red() >= b.alpha() - 2), "{a:?} {b:?}");
+        }
+    }
+
     #[test]
     fn a_plate_with_a_picture() {
         let mut text = TextEngine::new();

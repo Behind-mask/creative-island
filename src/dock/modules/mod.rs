@@ -22,15 +22,16 @@ use super::layout::ICON;
 use crate::control::sound;
 use crate::days;
 use crate::draw::{Icon, Painter, TextEngine};
-use crate::i18n::t;
+use crate::i18n::{t, tn};
 use crate::model::MediaInfo;
-use crate::pages::{control::Step, weather::sky, Action, Cx, PageId};
+use crate::pages::{clock_time, control::Step, weather::sky, Action, Cx, PageId};
 use crate::prayer;
 use crate::shell::Program;
-use crate::ui::theme::Theme;
-use crate::ui::{Hit, Rect, Ui};
+use crate::ui::theme::{Style, Theme};
+use crate::ui::access::Said;
+use crate::ui::{Hit, Is, Rect, Ui};
 use crate::weather::degrees;
-use crate::widgets::{self, look, Size, Widget};
+use crate::widgets::{self, Size, Widget};
 
 /// What the key of a module's pin begins with; no program has it.
 const MARK: &str = "module:";
@@ -217,11 +218,18 @@ fn timer(cx: &Cx) -> Option<(f32, i32)> {
 pub struct Face {
     pub picture: Pixmap,
     pub hits: Vec<Hit<Action>>,
+    /// In words, for screen readers: what is written on it (pixels), what else it shows, and what kind
+    /// of control it is.
+    pub said: Vec<Said>,
+    pub about: String,
+    pub is: Is,
 }
 
 /// `scale`: how many pixels are in a point of the Dock. `pointer`: where that is on it.
 pub fn picture(m: &Module, cx: &Cx, th: &Theme, text: &mut TextEngine, scale: f32, lies: bool, pointer: Option<(f32, f32)>) -> Option<Face> {
     let wide = m.wide(lies);
+    text.said = Some(Vec::new());
+    let th = &tile::dressed(m, cx, th);
     let mut picture = Pixmap::new((wide * scale).round().max(1.0) as u32, (tile::HIGH * scale).round().max(1.0) as u32)?;
     let hits = if lies && tile::is_wide(m.key) {
         let mut p = Painter::new(picture.as_mut(), scale, text);
@@ -235,15 +243,35 @@ pub fn picture(m: &Module, cx: &Cx, th: &Theme, text: &mut TextEngine, scale: f3
         face(m, &mut Ui::new(&mut p, th, 1.0, None), cx);
         Vec::new()
     };
-    Some(Face { picture, hits })
+    // (a microphone is on when it is not muted)
+    let is = if m.key == "mic" { cx.control.sound.state.mic.map_or(Is::Button, |muted| Is::Switch(!muted)) } else { Is::Button };
+    Some(Face { picture, hits, said: text.said.take().unwrap_or_default(), about: about(m, cx), is })
+}
+
+/// What its face shows without words.
+fn about(m: &Module, cx: &Cx) -> String {
+    match m.key {
+        "clock" => clock_time(cx.time),
+        "music" => cx.media.as_ref().map_or(t("music.none").into(), |m| [m.title.as_str(), m.artist.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")),
+        "battery" => cx.battery.map_or(String::new(), widgets::look::charged),
+        "system" => [("CPU", cx.load.processor), ("RAM", cx.load.memory)].into_iter().filter(|(_, v)| v.is_some()).map(|(n, v)| format!("{n} {}", widgets::look::percent(v))).collect::<Vec<_>>().join(", "),
+        "water" => cx.water.litres(cx.water.today(cx.time)),
+        "pomodoro" => match timer(cx) {
+            Some((_, min)) if cx.timer.paused() => format!("{}, {}", tn("minutes", min.max(0) as u64), t("timer.paused")),
+            Some((_, min)) => tn("minutes", min.max(0) as u64),
+            None => String::new(),
+        },
+        _ => String::new(),
+    }
 }
 
 /// On a square of `ICON` points.
 fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
     const MID: f32 = ICON / 2.0;
     const RING: f32 = 17.0;
-    let (th, a) = (*ui.theme, ui.theme.accents);
-    look::tile(ui, Rect::new(0.0, 0.0, ICON, ICON), tile::ROUND * ICON / tile::HIGH);
+    let (th, a, matte) = (*ui.theme, ui.theme.accents, ui.theme.style == Style::Matte);
+    let round = tile::ROUND * ICON / tile::HIGH;
+    tile::back(ui.p, &th, Rect::new(0.0, 0.0, ICON, ICON), round);
     let sign = |ui: &mut Ui<Action>, icon, c| ui.p.icon(icon, MID - 11.0, MID - 11.0, 22.0, c, 1.0);
     // a sign above, and a few letters below it
     let two = |ui: &mut Ui<Action>, icon, c, s: &str| {
@@ -254,9 +282,9 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
         "clock" => clock(ui, cx.time, MID),
         "music" => match &cx.media {
             Some(MediaInfo { art: Some(art), playing, .. }) => {
-                ui.p.image(art, 0.0, 0.0, ICON, tile::ROUND * ICON / tile::HIGH, 1.0);
+                ui.p.image(art, 0.0, 0.0, ICON, round, 1.0);
                 if !playing {
-                    ui.p.round_rect(0.0, 0.0, ICON, ICON, tile::ROUND * ICON / tile::HIGH, (0.0, 0.0, 0.0), 0.45);
+                    ui.p.round_rect(0.0, 0.0, ICON, ICON, round, (0.0, 0.0, 0.0), 0.45);
                     sign(ui, Icon::Pause, (1.0, 1.0, 1.0));
                 }
             }
@@ -270,12 +298,18 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
             None => sign(ui, Icon::Cloud, th.dim),
         },
         "battery" => match cx.battery {
-            Some(b) => look::charge(ui, (MID, MID, RING), b),
+            Some(b) => charge(ui, (MID, RING), b),
             None => sign(ui, Icon::Battery(false), th.dim),
         },
         "system" => {
-            ui.ring(MID, MID, RING, 4.0, cx.load.processor.unwrap_or(0.0), a.control);
-            ui.ring(MID, MID, RING - 6.5, 4.0, cx.load.memory.unwrap_or(0.0), a.focus);
+            let all = [cx.load.processor, cx.load.memory].map(|v| v.unwrap_or(0.0));
+            if matte {
+                tile::meter(ui, Rect::new(8.5, 12.5, ICON - 17.0, 8.0), all[0], a.control);
+                tile::meter(ui, Rect::new(8.5, 25.5, ICON - 17.0, 8.0), all[1], th.text);
+            } else {
+                ui.ring(MID, MID, RING - 1.0, 4.2, all[0], a.control);
+                ui.ring(MID, MID, RING - 6.5, 4.2, all[1], th.text);
+            }
         }
         "prayer" => match next_prayer(cx) {
             Some((name, at)) => {
@@ -287,7 +321,7 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
         },
         "agenda" => {
             let d = days::date(cx.time);
-            ui.small(t(&format!("weekday.{}", d.weekday().num_days_from_monday())), MID, 11.0, 7.5, a.calendar, ICON - 6.0);
+            ui.small(t(&format!("weekday.{}", d.weekday().num_days_from_monday())), MID, 11.0, 7.5, tile::red(&th), ICON - 6.0);
             ui.small(&d.day().to_string(), MID, 28.0, 16.0, th.text, ICON - 6.0);
         }
         "tasks" => {
@@ -303,7 +337,7 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
         },
         "pomodoro" => match timer(cx) {
             Some((v, min)) => {
-                ui.ring(MID, MID, RING, 3.5, v, a.focus);
+                ui.ring(MID, MID, RING - 1.0, 4.2, v, a.focus);
                 if cx.timer.paused() {
                     ui.p.icon(Icon::Pause, MID - 7.0, MID - 7.0, 14.0, th.text, 1.0);
                 } else {
@@ -314,8 +348,13 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
         },
         "water" => {
             let v = cx.water.part(cx.time);
-            ui.ring(MID, MID, RING, 3.5, v, a.water);
-            ui.p.icon(Icon::Drop, MID - 8.0, MID - 8.0, 16.0, a.water, 1.0);
+            if matte {
+                ui.p.icon(Icon::Drop, MID - 8.0, 8.0, 16.0, a.water, 1.0);
+                tile::meter(ui, Rect::new(8.5, 30.0, ICON - 17.0, 7.0), v, a.water);
+            } else {
+                ui.ring(MID, MID, RING - 1.0, 4.2, v, a.water);
+                ui.p.icon(Icon::Drop, MID - 8.0, MID - 8.0, 16.0, a.water, 1.0);
+            }
         }
         "picker" => {
             if let Some(c) = cx.tools.saved().colours.first() {
@@ -330,22 +369,22 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
         }
         "currency" => {
             let (from, to) = currency::face(cx);
-            ui.small(&from, MID, 11.0, 9.5, th.dim, ICON - 6.0);
-            ui.p.icon(Icon::Exchange, MID - 6.0, MID - 6.0, 12.0, a.tasks, 1.0);
-            ui.small(&to, MID, 33.0, 9.5, th.text, ICON - 6.0);
+            ui.small(&from, MID, 9.5, 8.5, th.dim, ICON - 6.0);
+            ui.p.icon(Icon::Exchange, MID - 6.0, MID - 6.0, 12.0, a.income, 1.0);
+            ui.small(&to, MID, 36.0, 8.5, th.text, ICON - 6.0);
         }
         "memo" => match cx.tools.memo.since {
             Some(s) => {
                 ui.p.circle(MID, 15.0, 7.0, a.calendar, 1.0);
                 ui.small(&crate::draw::mmss((cx.time - s).max(0.0).floor()), MID, 33.0, 9.5, th.text, ICON - 5.0);
             }
-            None => sign(ui, Icon::Tape, a.calendar),
+            None => sign(ui, Icon::Tape, tile::red(&th)),
         },
         "repeat" => {
             let s = &cx.tools.saved().repeat;
             match (s.left(cx.time), s.part(cx.time)) {
                 (Some(left), Some(v)) => {
-                    ui.ring(MID, MID, RING, 3.5, v, a.focus);
+                    ui.ring(MID, MID, RING - 1.0, 4.2, v, a.focus);
                     ui.small(&((left / 60.0).ceil() as i32).to_string(), MID, MID, 11.0, th.text, 24.0);
                 }
                 _ => sign(ui, Icon::Again, a.focus),
@@ -367,10 +406,40 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
     }
 }
 
+/// A battery: how much is in it, and a small bolt while it is charging.
+fn charge(ui: &mut Ui<Action>, (mid, ring): (f32, f32), b: (f32, bool)) {
+    let th = *ui.theme;
+    let c = if tile::low(b) { th.accents.calendar } else { th.accents.tasks };
+    let mut y = mid;
+    match th.style {
+        Style::Matte => {
+            y = 16.0;
+            tile::meter(ui, Rect::new(8.5, 29.0, ICON - 17.0, 8.0), b.0, c);
+        }
+        Style::Glass => ui.ring(mid, mid, ring - 1.0, 4.2, b.0, c),
+        // (the block itself is as full as the battery: what is not is darker)
+        Style::Colour => {
+            let round = tile::ROUND * ICON / tile::HIGH;
+            let empty = ICON * (1.0 - b.0.clamp(0.0, 1.0));
+            ui.p.push_clip(0.0, 0.0, ICON, ICON, round);
+            ui.p.round_rect(0.0, 0.0, ICON, empty, 0.0, (0.0, 0.0, 0.0), 0.34);
+            ui.p.pop_clip();
+        }
+    }
+    let s = hundred(b.0).to_string();
+    let size = if th.style == Style::Glass { 11.5 } else { 15.0 };
+    let (w, bolt) = (ui.p.text_width(&s, size, false), if b.1 { size * 0.5 } else { 0.0 });
+    let x = mid - (w + bolt) / 2.0;
+    ui.label(&s, x, y, size, false, th.text, None, crate::draw::Align::Left);
+    if b.1 {
+        let (x, k) = (x + w + size * 0.08, size * 0.05);
+        ui.p.polygon(&[(6.0, -8.0), (0.0, 1.5), (3.6, 1.5), (2.4, 8.0), (8.4, -2.0), (4.8, -2.0)].map(|(px, py)| (x + px * k, y + py * k)), c, 1.0);
+    }
+}
+
 /// With hands, as it is here.
 fn clock(ui: &mut Ui<Action>, time: f64, mid: f32) {
     let (th, a) = (*ui.theme, ui.theme.accents);
-    ui.p.circle(mid, mid, 19.0, th.text, 0.1);
     for i in 0..12 {
         let (sin, cos) = (i as f32 * 30.0).to_radians().sin_cos();
         ui.p.circle(mid + 16.0 * sin, mid - 16.0 * cos, if i % 3 == 0 { 1.1 } else { 0.6 }, th.dim, 1.0);
@@ -392,6 +461,8 @@ pub mod tests {
 
     use super::*;
     use crate::i18n::{self, Lang};
+    use crate::ui::theme;
+    use crate::widgets::menu::contrast;
     use crate::widgets::tests::busy;
 
     const TIME: f64 = 1_798_230_600.0;
@@ -443,14 +514,18 @@ pub mod tests {
                 for m in ALL {
                     for lies in [true, false] {
                         text.cut.retain(|c| !["Stand-up", "Finish the", "Sunset", "Note 1", "Band", "Buy milk", "Reply"].iter().any(|t| c.starts_with(t)));
-                        let one = picture(m, &cx, &Theme::dark(), &mut text, 1.3, lies, None).unwrap();
-                        text.cut.retain(|c| !["Stand-up", "Finish the", "Sunset", "Note 1", "Band", "Buy milk", "Reply"].iter().any(|t| c.starts_with(t)));
-                        if !text.cut.is_empty() {
-                            wrong.push(format!("{} {}: {:?}", l.code(), m.key, std::mem::take(&mut text.cut)));
+                        let mut before: Vec<Pixmap> = Vec::new();
+                        for (name, th) in theme::all() {
+                            let one = picture(m, &cx, &th, &mut text, 1.3, lies, None).unwrap();
+                            text.cut.retain(|c| !["Stand-up", "Finish the", "Sunset", "Note 1", "Band", "Buy milk", "Reply"].iter().any(|t| c.starts_with(t)));
+                            if !text.cut.is_empty() {
+                                wrong.push(format!("{} {} {name}: {:?}", l.code(), m.key, std::mem::take(&mut text.cut)));
+                            }
+                            // (a block, and a cover, are the same in the dark and in the light)
+                            assert!(th.blocks.is_some() || !lies && m.key == "music" || !before.contains(&one.picture), "{}: {name} is as another theme", m.key);
+                            assert!(one.hits.iter().all(|h| h.rect.x >= 0.0 && h.rect.y >= 0.0 && h.rect.x + h.rect.w <= m.wide(lies) && h.rect.y + h.rect.h <= tile::HIGH), "{}", m.key);
+                            before.push(one.picture);
                         }
-                        let other = picture(m, &cx, &Theme::light(), &mut text, 1.3, lies, None).unwrap();
-                        assert!(one.picture != other.picture, "{}: the same in both themes", m.key);
-                        assert!(one.hits.iter().all(|h| h.rect.x >= 0.0 && h.rect.y >= 0.0 && h.rect.x + h.rect.w <= m.wide(lies) && h.rect.y + h.rect.h <= tile::HIGH), "{}", m.key);
                     }
                 }
             }
@@ -516,6 +591,39 @@ pub mod tests {
         let mut cx = busy(now, TIME);
         fill(&mut cx);
         cx
+    }
+
+    /// On every tile, in each theme; on glass over a white and a black wallpaper.
+    #[test]
+    fn every_tile_can_be_read() {
+        let now = Instant::now();
+        let mut busy = tools_in_use(now);
+        busy.tools.memo.since = Some(TIME - 4.0);
+        busy.control.sound.state.mic = Some(true);
+        busy.tools.act(now, TIME, &tools::Do::Repeat(repeat::Do::Start));
+        let mut low = Cx::new(now, TIME);
+        low.battery = Some((0.1, false));
+        for (name, th) in theme::all() {
+            for (cx, m) in [&busy, &low].into_iter().flat_map(|cx| ALL.iter().map(move |m| (cx, m))) {
+                let on = tile::dressed(m, cx, &th);
+                let under = if th.style == Style::Glass {
+                    let ((over, share), (c, a)) = (crate::glass::tint(&th), tile::surface(&th));
+                    let paper = |v: f32| tile::mix(tile::mix((v, v, v), over, share), c, a);
+                    vec![paper(0.0), paper(1.0), tile::mix(th.bg_top, c, a), tile::mix(th.bg_bottom, c, a)]
+                } else {
+                    vec![on.bg_top]
+                };
+                let a = on.accents;
+                for under in under {
+                    for (what, c) in [("text", on.text), ("dim", on.dim), ("calendar", a.calendar), ("prayer", a.prayer), ("tasks", a.tasks), ("water", a.water), ("focus", a.focus), ("control", a.control), ("income", a.income), ("shelf", a.shelf), ("music", a.music)] {
+                        // (red is only a sign on glass, no letters: for what warns)
+                        let least = if th.style == Style::Glass && what == "calendar" { 3.0 } else { 4.5 };
+                        assert!(contrast(c, under) >= least, "{name} {}: {what} {}", m.key, contrast(c, under));
+                    }
+                    assert!(contrast(on.text, on.control) >= 4.5 && contrast(on.text, on.control_hover) >= 4.5, "{name} {}: a key", m.key);
+                }
+            }
+        }
     }
 
     #[test]

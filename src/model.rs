@@ -25,6 +25,8 @@ pub struct MediaInfo {
     pub can_seek: bool,
     /// The cover, square, premultiplied.
     pub art: Option<Arc<Pixmap>>,
+    /// The same, as large as it came, up to `COVER`: for where it is the whole picture.
+    pub cover: Option<Arc<Pixmap>>,
 }
 
 impl MediaInfo {
@@ -263,6 +265,14 @@ pub enum AppEvent {
     Heard(Result<String, String>),
     /// Something is new in the exchange with a phone.
     Transfer,
+    /// From a screen reader.
+    Access(accesskit_winit::Event),
+}
+
+impl From<accesskit_winit::Event> for AppEvent {
+    fn from(e: accesskit_winit::Event) -> AppEvent {
+        AppEvent::Access(e)
+    }
 }
 
 /// Sends to the window's event loop from any thread.
@@ -277,8 +287,22 @@ pub fn seek_target(to: f64, length: f64) -> f64 {
 }
 
 /// Decode a cover picture (PNG, JPEG, WebP) into a small square pixmap.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn decode_art(bytes: &[u8]) -> Option<Arc<Pixmap>> {
     decode_picture(bytes, 128, 128).map(Arc::new)
+}
+
+/// The longest side of a large cover (pixels).
+const COVER: u32 = 640;
+
+/// A cover, small and large.
+pub type Covers = (Arc<Pixmap>, Arc<Pixmap>);
+
+pub fn decode_covers(bytes: &[u8]) -> Option<Covers> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    // (made larger here it would only take more room)
+    let side = img.width().min(img.height()).clamp(1, COVER);
+    Some((Arc::new(picture_of(&img, 128, 128)?), Arc::new(picture_of(&img, side, side)?)))
 }
 
 /// The middle of a picture, as large as it fits, in `tw` by `th` pixels.

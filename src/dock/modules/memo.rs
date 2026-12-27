@@ -12,11 +12,10 @@ use crate::i18n::t;
 use crate::model::Tx;
 use crate::pages::{clock_time, Action, Cx};
 use crate::ui::{Rect, Ui};
-use crate::widgets::{Size, Widget};
+use crate::widgets::{look, Size, Widget};
 
 /// Samples in a second, two bytes each, one channel.
 const RATE: u32 = 44_100;
-const PAD: f32 = 18.0;
 /// So many are listed.
 const SHOWN: usize = 3;
 
@@ -328,34 +327,41 @@ pub struct Card {
 impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
         let (th, red, m) = (*ui.theme, ui.theme.accents.calendar, &cx.tools.memo);
-        let (mx, my) = (r.x + PAD + 40.0, r.y + 62.0);
-        ui.ring(mx, my, 35.0, 4.0, if m.since.is_some() { 1.0 } else { 0.0 }, red);
+        let on = look::Part::new(ui, look::square(r), |b| b.calendar, red);
+        let (mx, my) = (r.x + r.h / 2.0, r.y + 66.0);
         let (icon, label, act) = if m.since.is_some() { (Icon::Stop, t("stopwatch.stop"), Do::Stop) } else { (Icon::Mic, t("memo.record"), Do::Record) };
-        ui.round_button(icon, mx, my, 56.0, Some(red), label, act_of(act));
-        let below = m.since.map_or(label.to_string(), |s| mmss((cx.time - s).max(0.0).floor()));
-        ui.small(&below, mx, r.y + 122.0, 11.0, if m.since.is_some() { red } else { th.text }, 92.0);
-        let (x, w) = (r.x + 116.0, r.w - 116.0 - PAD);
+        let key = Rect::new(mx - 34.0, my - 34.0, 68.0, 68.0);
+        ui.p.circle(mx, my, 34.0, on.text, ui.a * if ui.hovered(key) { 0.18 } else { 0.10 });
+        ui.p.icon(icon, mx - 13.0, my - 13.0, 26.0, if on.block { on.text } else { red }, ui.a);
+        ui.click(key, label, act_of(act));
+        match m.since {
+            Some(s) => _ = look::figure(ui, &mmss((cx.time - s).max(0.0).floor()), mx, r.y + r.h - 20.0, 22.0, 110.0, (on.text, on.dim), Align::Center),
+            None => _ = ui.small(label, mx, r.y + r.h - 28.0, 10.0, on.text, 120.0),
+        }
+        let (x, w) = (r.x + r.h + look::PAD, r.w - r.h - 2.0 * look::PAD);
         if m.all.is_empty() {
-            for (i, line) in ui.p.wrapped(t("memo.none"), w, 3, 10.0).iter().enumerate() {
-                ui.label(line, x + w / 2.0, r.y + 46.0 + 17.0 * i as f32, 10.0, false, th.dim, Some(w), Align::Center);
+            for (i, line) in ui.p.wrapped(t("memo.none"), w, 4, 9.5).iter().enumerate() {
+                ui.label(line, x, r.y + look::LINE + 17.0 * i as f32, 9.5, false, th.dim, Some(w), Align::Left);
             }
         }
         for (i, memo) in m.all.iter().enumerate() {
-            let line = Rect::new(x, r.y + 14.0 + 29.0 * i as f32, w, 27.0);
+            let line = Rect::new(x - 7.0, r.y + 12.0 + 31.0 * i as f32, w + 14.0, 28.0);
             let day = crate::days::local(memo.made).map(|d| crate::i18n::near_day(d.date_naive(), crate::days::date(cx.time))).unwrap_or_default();
-            let name = format!("{day}, {}", clock_time(memo.made));
             if ui.hovered(line) {
                 ui.p.round_rect(line.x, line.y, line.w, line.h, 8.0, th.control_hover, ui.a);
             }
-            ui.p.icon(Icon::Play, x + 8.0, line.y + 8.5, 10.0, red, ui.a);
+            ui.p.icon(Icon::Play, x, line.y + 9.0, 10.0, red, ui.a);
             let long = mmss(memo.seconds.round());
-            let room = w - 34.0 - ui.p.text_width(&long, 9.5, false) - 14.0;
-            let size = ui.readable(&name, 10.0, false, room);
-            ui.label(&name, x + 26.0, line.y + 13.5, size, false, th.text, Some(room), Align::Left);
-            ui.label(&long, x + w - 8.0, line.y + 13.5, 9.5, false, th.dim, None, Align::Right);
-            ui.click(line, &name, act_of(Do::Play(memo.path.clone())));
+            let room = w - 18.0 - ui.p.text_width(&long, 8.5, false) - 6.0;
+            let full = format!("{day}, {}", clock_time(memo.made));
+            // (where the day has no room, it is still said)
+            let name = if ui.p.text_width(&full, 7.5, false) > room { clock_time(memo.made) } else { full.clone() };
+            let size = ui.fitting(&name, 9.5, false, room);
+            ui.label(&name, x + 18.0, line.y + 14.0, size, false, th.text, Some(room), Align::Left);
+            ui.label(&long, x + w, line.y + 14.0, 8.5, false, th.dim, None, Align::Right);
+            ui.click(line, &full, act_of(Do::Play(memo.path.clone())));
         }
-        ui.button(Rect::new(x, r.y + r.h - PAD - 28.0, w, 28.0), t("capture.folder"), act_of(Do::Folder));
+        look::Part::plain(ui, r, red).button(ui, Rect::new(x, r.y + r.h - look::PAD - 30.0, w, 30.0), t("capture.folder"), act_of(Do::Folder));
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

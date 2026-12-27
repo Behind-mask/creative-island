@@ -27,6 +27,25 @@ impl Stop {
     }
 }
 
+/// Where a window's best picture begins among its pictures, and how large it is: the smallest that is
+/// large enough, or else the largest. They stand one after the other, each after its width and height;
+/// `part` reads so many numbers from there. (Only the sizes are read here: all of them together may be
+/// many megabytes.)
+fn best_picture(part: &dyn Fn(u32, u32) -> Option<Vec<u32>>) -> Option<(u32, u32, u32)> {
+    let (mut at, mut found) = (0u32, Vec::new());
+    while let Some([w, h]) = part(at, 2).as_deref().filter(|_| found.len() < 32) {
+        let (w, h) = (*w, *h);
+        if w == 0 || h == 0 || w > 1024 || h > 1024 {
+            break;
+        }
+        found.push((at + 2, w, h));
+        at += 2 + w * h;
+    }
+    // (the last one may be cut off)
+    found.retain(|(from, w, h)| part(from + w * h - 1, 1).is_some());
+    found.iter().filter(|(_, w, _)| *w >= ICON).min_by_key(|(_, w, _)| *w).or_else(|| found.iter().max_by_key(|(_, w, _)| *w)).copied()
+}
+
 struct X {
     conn: RustConnection,
     root: Window,
@@ -78,21 +97,15 @@ impl X {
         })
     }
 
-    /// The largest of a window's pictures that is not larger than needed, or the smallest.
+    /// The best of a window's pictures.
     fn icon(&self, w: Window) -> Option<Pixmap> {
-        let all = self.numbers(w, "_NET_WM_ICON", 1 << 20);
-        let (mut rest, mut found): (&[u32], Vec<(u32, u32, &[u32])>) = (&all, Vec::new());
-        while let [w, h, more @ ..] = rest {
-            let n = (*w as usize).saturating_mul(*h as usize);
-            if n == 0 || *w > 1024 || *h > 1024 || n > more.len() {
-                break;
-            }
-            found.push((*w, *h, &more[..n]));
-            rest = &more[n..];
-        }
-        let (w, h, data) = found.iter().filter(|(w, ..)| *w >= ICON).min_by_key(|(w, ..)| *w).or_else(|| found.iter().max_by_key(|(w, ..)| *w))?;
-        let mut pm = Pixmap::new(*w, *h)?;
-        for (to, c) in pm.pixels_mut().iter_mut().zip(*data) {
+        let part = |from: u32, many: u32| -> Option<Vec<u32>> {
+            let r = self.conn.get_property(false, w, self.names["_NET_WM_ICON"], AtomEnum::ANY, from, many).ok()?.reply().ok()?;
+            Some(r.value32()?.collect()).filter(|v: &Vec<u32>| v.len() == many as usize)
+        };
+        let (from, w, h) = best_picture(&part)?;
+        let mut pm = Pixmap::new(w, h)?;
+        for (to, c) in pm.pixels_mut().iter_mut().zip(part(from, w * h)?) {
             let [a, r, g, b] = c.to_be_bytes();
             *to = ColorU8::from_rgba(r, g, b, a).premultiply();
         }
@@ -121,7 +134,7 @@ impl X {
             // (ours is on the screen anyway)
             let Some(class) = self.class(w).filter(|c| !c.eq_ignore_ascii_case("creative-island")) else { continue };
             if !known.programs.contains_key(&class) {
-                known.programs.insert(class.clone(), Program { key: class.clone(), name: name(&class), icon: self.icon(w).and_then(Art::new).map(Arc::new) });
+                known.programs.insert(class.clone(), Program { key: class.clone(), name: name(&class), icon: self.icon(w).and_then(Art::new).map(Arc::new).or_else(|| icon(&class)) });
             }
             // (to hear when it is moved or put away)
             if !known.heard.contains(&w) {
@@ -339,5 +352,33 @@ pub fn act(d: Do) {
         Do::Show(id) => x.ask(id as Window, "_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0]),
         Do::Minimise(id) => x.ask(id as Window, "WM_CHANGE_STATE", [3, 0, 0, 0, 0]),
         Do::Close(id) => x.ask(id as Window, "_NET_CLOSE_WINDOW", [0, 2, 0, 0, 0]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window's pictures: only what is asked for is read, and the end may be missing.
+    #[test]
+    fn a_windows_best_picture() {
+        let best = |sizes: &[u32], cut: usize| {
+            let mut all: Vec<u32> = sizes.iter().flat_map(|s| [vec![*s, *s], vec![7; (s * s) as usize]].concat()).collect();
+            all.truncate(all.len() - cut);
+            let read = std::cell::Cell::new(0);
+            let found = best_picture(&|from, many| {
+                read.set(read.get() + many);
+                all.get(from as usize..(from + many) as usize).map(<[u32]>::to_vec)
+            });
+            assert!(read.get() < 100, "only the sizes: {}", read.get());
+            found
+        };
+        let after = |n: u32| 2 + n * n + 2;
+        // (as VS Code has them: the first is as large as all that was read before)
+        assert_eq!(best(&[1024, ICON, 16], 0), Some((after(1024), ICON, ICON)));
+        assert_eq!(best(&[1024], 0), Some((2, 1024, 1024)));
+        assert_eq!(best(&[16, 32], 0), Some((after(16), 32, 32)), "none is large enough");
+        assert_eq!(best(&[32, 1024], 5), Some((2, 32, 32)), "the last one is cut off");
+        assert_eq!((best(&[], 0), best(&[0], 0), best(&[48], 1)), (None, None, None));
     }
 }

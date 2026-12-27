@@ -84,8 +84,8 @@ fn label(r: Rect) -> Rect {
     Rect::new(r.x + 16.0, r.y + 12.0, r.w - 32.0, 90.0)
 }
 
-/// The window with the reels.
-fn window(r: Rect) -> Rect {
+/// The window with the reels: they grow and shrink in steps (see `wound`).
+pub fn window(r: Rect) -> Rect {
     let l = label(r);
     Rect::new(l.x + 18.0, l.y + 36.0, l.w - 36.0, 46.0)
 }
@@ -209,7 +209,7 @@ impl Cassette {
         ui.label(&mmss(pos), r.x, y, 8.5, false, th.dim, None, Align::Left);
         ui.label(&format!("-{}", mmss(length - pos)), r.x + r.w - 2.5, y, 8.5, false, th.dim, None, Align::Right);
         if can_seek {
-            ui.drag(r, Axis::Horizontal, t("music.progress"), Action::Seek);
+            ui.drag(r, Axis::Horizontal, t("music.progress"), part / BLOCKS as f32, Action::Seek);
         }
     }
 

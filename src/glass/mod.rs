@@ -102,6 +102,15 @@ impl News {
     }
 }
 
+/// The same can be seen on both: whoever looked first has it already.
+pub fn same(a: &Option<Behind>, b: &Option<Behind>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.part == b.part && (Arc::ptr_eq(&a.picture, &b.picture) || alike(&a.picture, &b.picture)),
+        _ => false,
+    }
+}
+
 impl Behind {
     /// Only what is behind `a`, and a little around it: the small picture has no corner just there.
     pub fn cut(&self, a: Area) -> Option<Behind> {
@@ -124,7 +133,7 @@ impl Behind {
 /// The colour that a theme lays over what is behind, and its share.
 pub fn tint(t: &crate::ui::theme::Theme) -> ((f32, f32, f32), f32) {
     let (a, b) = (t.bg_top, t.bg_bottom);
-    (((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, (a.2 + b.2) / 2.0), if a.1 < 0.5 { 0.52 } else { 0.58 })
+    (((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, (a.2 + b.2) / 2.0), t.share)
 }
 
 /// The picture in its full size with a colour over it, `share` of it (0 to 1), ready to be laid
@@ -202,7 +211,7 @@ fn shrink(data: &[u8], (w, h): (u32, u32), stride: usize, blue_first: bool) -> O
 
 /// Three box blurs each way, close to a real one. At the edges the picture goes on as in a
 /// mirror: so they get no darker, and no light is lost.
-fn blur(pm: &mut Pixmap, radius: usize) {
+pub fn blur(pm: &mut Pixmap, radius: usize) {
     let (w, h) = (pm.width() as usize, pm.height() as usize);
     // (in 256ths: rounding six times would show as steps)
     let mut all: Vec<[u32; 3]> = pm.data().chunks_exact(4).map(|c| [c[0], c[1], c[2]].map(|v| (v as u32) << 8)).collect();

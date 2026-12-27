@@ -5,15 +5,14 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use super::tools::{self, Tools};
-use crate::draw::{mmss, Align, Icon};
+use crate::draw::{mmss, Align};
 use crate::i18n::{duration, t, tf};
 use crate::pages::{Action, Cx};
 use crate::ui::{Rect, Ui};
-use crate::widgets::{Size, Widget};
+use crate::widgets::{look, Size, Widget};
 
 /// The lengths to choose from (minutes).
 const STEPS: [u32; 14] = [1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 90, 120, 180];
-const PAD: f32 = 18.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -94,21 +93,19 @@ pub struct Card;
 impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
         let (th, c, s) = (*ui.theme, ui.theme.accents.focus, &cx.tools.saved().repeat);
-        let (mx, my, big) = (r.x + PAD + 52.0, r.y + r.h / 2.0, 48.0);
-        ui.ring(mx, my, big, 7.0, s.part(cx.time).unwrap_or(0.0), c);
-        match s.left(cx.time) {
-            Some(left) => _ = ui.small(&mmss(left.ceil()), mx, my, 15.0, th.text, 2.0 * big - 20.0),
-            None => ui.p.icon(Icon::Again, mx - 13.0, my - 13.0, 26.0, c, ui.a),
-        }
-        let (x, w) = (r.x + PAD + 122.0, r.w - 2.0 * PAD - 122.0);
-        ui.label(t("tool.repeat"), x + w / 2.0, r.y + PAD + 10.0, 10.5, true, th.text, Some(w), Align::Center);
-        let other = |on: bool| if on { STEPS.iter().find(|m| **m > s.minutes) } else { STEPS.iter().rfind(|m| **m < s.minutes) }.map(|m| act_of(Do::Every(*m)));
-        ui.stepper(x, r.y + PAD + 40.0, w, &duration(s.length()), (t("repeat.less"), other(false)), (t("repeat.more"), other(true)));
+        let (left, title) = (s.left(cx.time), t("tool.repeat"));
+        // (how long it is until it runs)
+        let time = mmss(left.map_or(s.length(), f64::ceil));
+        let part = s.part(cx.time).unwrap_or(if th.blocks.is_some() { 1.0 } else { 0.0 });
+        look::gauge(ui, look::square(r), |b| b.focus, c, (title, 0.0), &time, part);
+        let (x, w) = (r.x + r.h + look::PAD, r.w - r.h - 2.0 * look::PAD);
         let line = if s.next.is_some() { tf("repeat.round", &[("n", &(s.rounds + 1).to_string())]) } else { String::new() };
-        ui.label(&line, x + w / 2.0, r.y + PAD + 68.0, 9.5, false, th.dim, Some(w), Align::Center);
-        let at = Rect::new(x, r.y + r.h - PAD - 32.0, w, 32.0);
+        ui.label(&line, x + w / 2.0, r.y + look::LINE, 9.5, false, th.dim, Some(w), Align::Center);
+        let other = |on: bool| if on { STEPS.iter().find(|m| **m > s.minutes) } else { STEPS.iter().rfind(|m| **m < s.minutes) }.map(|m| act_of(Do::Every(*m)));
+        ui.stepper(x, r.y + 67.0, w, &duration(s.length()), (t("repeat.less"), other(false)), (t("repeat.more"), other(true)));
+        let at = Rect::new(x, r.y + r.h - look::PAD - 32.0, w, 32.0);
         if s.next.is_some() {
-            ui.tint_button(at, t("stopwatch.stop"), th.accents.calendar, act_of(Do::Stop));
+            look::Part::plain(ui, r, c).button(ui, at, t("stopwatch.stop"), act_of(Do::Stop));
         } else {
             ui.filled_button(at, t("timer.start"), c, Some(act_of(Do::Start)));
         }

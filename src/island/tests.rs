@@ -1,3 +1,5 @@
+use accesskit::Role;
+
 use super::*;
 use crate::focus::Tab;
 use crate::pages::home::SIZE as HOME;
@@ -8,12 +10,14 @@ pub(super) struct Run {
     pub(super) i: Island,
     pub(super) t: Instant,
     pub(super) text: TextEngine,
+    /// What a screen reader has been told last.
+    pub(super) told: Vec<String>,
 }
 
 impl Run {
     pub(super) fn new(i: Island) -> Run {
         let t = i.last;
-        let mut r = Run { i, t, text: TextEngine::new() };
+        let mut r = Run { i, t, text: TextEngine::new(), told: Vec::new() };
         r.i.epoch = Some((t, 1_790_000_010.0));
         r.ms(500);
         r
@@ -50,7 +54,16 @@ impl Run {
         static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
         let s = *SCALE.get_or_init(|| std::env::var("NOTCH_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0));
         let mut pm = Pixmap::new((self.i.win.0 * s) as u32, (self.i.win.1 * s) as u32).unwrap();
+        // (whatever a test shows, a screen reader is to make sense of it, too)
+        self.i.listened = true;
         self.i.draw(&mut Painter::new(pm.as_mut(), s, &mut self.text), true);
+        if let Some(t) = self.i.tree(s) {
+            self.told = access::read(&t);
+            for (_, n) in &t.nodes {
+                let named = n.label().or(n.value()).is_some_and(|l| !l.trim().is_empty());
+                assert!(named || matches!(n.role(), Role::TabList | Role::RadioGroup | Role::TextRun), "{:?} without a name: {:?}", n.role(), self.told);
+            }
+        }
         pm
     }
 
@@ -118,7 +131,7 @@ pub(super) fn events(r: &mut Run, t: f64) {
 pub(super) fn media(playing: bool) -> MediaInfo {
     MediaInfo {
         title: "Sunset".into(), artist: "Band".into(), app: "x".into(), playing, length: 220.0, position: 70.0,
-        position_at: Instant::now(), can_next: true, can_prev: false, can_seek: true, art: None,
+        position_at: Instant::now(), can_next: true, can_prev: false, can_seek: true, art: None, cover: None,
     }
 }
 
@@ -965,7 +978,7 @@ fn the_control_center_opens_and_closes_with_its_key() {
 }
 
 /// The Control Center is open, with both radios on.
-fn control_open(r: &mut Run) {
+pub(super) fn control_open(r: &mut Run) {
     let mut s = crate::control::tests::state();
     s.radios.bluetooth = Some(true);
     r.i.control(s);
@@ -975,7 +988,7 @@ fn control_open(r: &mut Run) {
     r.ms(500);
 }
 
-fn sound(r: &mut Run) {
+pub(super) fn sound(r: &mut Run) {
     r.i.sound(crate::control::sound::News(crate::control::sound::tests::state(), None));
     r.ms(50);
 }
@@ -1293,8 +1306,10 @@ fn the_picture_of_a_page_makes_way_for_it() {
 #[test]
 #[ignore]
 fn opening_times() {
-    for page in [PageId::Home, PageId::Music, PageId::Control, PageId::Calendar] {
+    let pages = [PageId::Home, PageId::Music, PageId::Control, PageId::Calendar];
+    for ((name, theme), page) in crate::ui::theme::all().into_iter().step_by(2).flat_map(|t| pages.map(|p| (t, p))) {
         let mut r = Run::new(Island::new());
+        r.i.set_theme(theme);
         r.i.cx.battery = Some((0.84, false));
         r.i.set_media(Some(media(true)));
         r.i.control(crate::control::tests::state());
@@ -1318,7 +1333,7 @@ fn opening_times() {
             }
             all.push(format!("{:.1}{}{}", t.elapsed().as_secs_f64() * 1000.0, if changed { "c" } else { "" }, if r.i.still.is_some() { "" } else { "-" }));
         }
-        println!("{page:?}: {}", all.join(" "));
+        println!("{name} {page:?}: {}", all.join(" "));
     }
 }
 
@@ -1408,7 +1423,7 @@ fn one_line_in_the_middle() {
 #[ignore]
 fn note_gallery() {
     let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
-    let mut all = Pixmap::new(960, 8 * 170).unwrap();
+    let mut all = Pixmap::new(960, 24 * 170).unwrap();
     all.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
     let mut art = Pixmap::new(64, 64).unwrap();
     art.fill(tiny_skia::Color::from_rgba8(30, 160, 110, 255));
@@ -1419,10 +1434,10 @@ fn note_gallery() {
         crate::notify::Note { art: art.clone(), ..note("A very long title that has no room beside the name of its program at all", "Short") },
         crate::notify::Note { art, open: None, ..note("Mail", "New notification") },
     ];
-    for (i, light) in [false, true].into_iter().enumerate() {
+    for (i, (_, theme)) in crate::ui::theme::all().into_iter().enumerate() {
         for (j, n) in notes.iter().enumerate() {
             let mut r = Run::new(Island::new());
-            r.i.set_theme(if light { crate::ui::theme::Theme::light() } else { crate::ui::theme::Theme::dark() });
+            r.i.set_theme(theme);
             r.i.top = 0.0;
             r.ms(300);
             r.i.notify(n.clone(), &mut r.text);
@@ -1964,7 +1979,7 @@ fn any_length_pause_and_pomodoro() {
     r.open();
     r.i.go(PageId::Focus);
     r.ms(400);
-    assert_eq!(drag(&mut r, "Tap or drag the ruler to set the minutes", 0.31), None);
+    assert_eq!(drag(&mut r, "Length in minutes", 0.31), None);
     r.ms(50);
     r.press("Start");
     assert_eq!(r.i.cx.timer.length, 1200.0);
@@ -1982,7 +1997,7 @@ fn any_length_pause_and_pomodoro() {
     r.press("Pomodoro");
     r.ms(100);
     // its length is a setting: said once, when let go
-    assert_eq!(drag(&mut r, "Tap or drag the ruler to set the minutes", 0.99), Some(Outcome::PomodoroFocus(60.0)));
+    assert_eq!(drag(&mut r, "Length in minutes", 0.99), Some(Outcome::PomodoroFocus(60.0)));
     r.i.set_plan(plan);
     r.ms(100);
     r.press("Start");
@@ -2219,18 +2234,23 @@ fn takes_the_keyboard_only_for_a_field() {
     assert!(!r.i.wants_keyboard());
 }
 
-/// The pages as pictures: UI_GALLERY=/some/folder cargo test gallery -- --ignored
+/// The pages as pictures, in all themes: UI_GALLERY=/some/folder cargo test gallery -- --ignored
 #[test]
 #[ignore]
 fn page_gallery() {
     let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    std::thread::scope(|s| crate::ui::theme::all().into_iter().for_each(|(name, th)| _ = s.spawn({ let dir = &dir; move || pages_in(dir, name, th) })));
+}
+
+fn pages_in(dir: &std::path::Path, theme: &str, th: Theme) {
     let mut r = Run::new(Island::new());
+    r.i.set_theme(th);
     let save = |r: &mut Run, name: &str| {
         let (w, h) = r.i.win;
         let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
         pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
         r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
-        image::save_buffer(dir.join(format!("page-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+        image::save_buffer(dir.join(format!("page-{theme}-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
     };
     r.open();
     for p in r.i.shown.clone() {
@@ -2282,7 +2302,7 @@ fn page_gallery() {
     save(&mut r, "calendar-day");
     r.press("Next month");
     r.ms(50);
-    r.press(&crate::days::key(crate::days::date(t + 20.0 * 86400.0)));
+    r.press(&crate::i18n::date(&crate::days::date(t + 20.0 * 86400.0)));
     r.ms(50);
     save(&mut r, "calendar-other");
     r.i.go(PageId::Weather);
@@ -2340,15 +2360,6 @@ fn page_gallery() {
     r.press("Daily");
     r.ms(50);
     r.i.go(PageId::Music);
-    r.i.set_theme(crate::ui::theme::Theme::light());
-    r.ms(500);
-    save(&mut r, "music-light");
-    for p in r.i.shown.clone() {
-        r.i.go(p);
-        r.ms(500);
-        save(&mut r, &format!("{}-light", p.key()));
-    }
-    r.i.set_theme(crate::ui::theme::Theme::dark());
     r.i.cx.vinyl = false;
     r.ms(500);
     save(&mut r, "music-cover");
@@ -2441,7 +2452,7 @@ fn a_bar_leads_to_the_meeting() {
     assert!(filled(&mut r, good) >= last, "full, and green");
 }
 
-/// The states of the Control Center, in both themes and in languages that need care:
+/// The states of the Control Center, in all themes and in languages that need care:
 /// UI_GALLERY=/some/folder cargo test control_gallery -- --ignored
 #[test]
 #[ignore]
@@ -2449,7 +2460,8 @@ fn control_gallery() {
     use crate::control::{bluetooth, fault::Fault, wifi};
     use crate::i18n;
     let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
-    for (lang, light) in [("en", false), ("en", true), ("ar", false), ("ru", true)] {
+    let all = crate::ui::theme::all();
+    for (lang, (theme, th)) in all.iter().map(|t| ("en", *t)).chain([("ar", all[0]), ("ru", all[3]), ("de", all[4])]) {
         i18n::choose(lang);
         let save = |r: &mut Run, name: &str| {
             let (w, h) = r.i.win;
@@ -2460,12 +2472,11 @@ fn control_gallery() {
             let (x, y, w, h, _) = r.i.pill_rect();
             let part = tiny_skia::IntRect::from_xywh((x * 2.0) as i32 - 20, y as i32, w as u32 * 2 + 40, h as u32 * 2 + 20).unwrap();
             let pm = pm.clone_rect(part).unwrap();
-            let theme = if light { "light" } else { "dark" };
             image::save_buffer(dir.join(format!("control-{lang}-{theme}-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
         };
         let show = |name: &str| i18n::tf("control.list", &[("name", i18n::t(name))]);
         let mut r = Run::new(Island::new());
-        r.i.set_theme(if light { crate::ui::theme::Theme::light() } else { crate::ui::theme::Theme::dark() });
+        r.i.set_theme(th);
         r.i.cx.battery = Some((0.84, false));
         control_open(&mut r);
         r.i.cx.control.state.devices = vec!["Studio Buds".into()];
@@ -2611,6 +2622,45 @@ fn control_gallery() {
 fn every_language_fits() {
     // (each beside the others: one after the other they take minutes)
     std::thread::scope(|s| crate::i18n::Lang::ALL.iter().for_each(|l| _ = s.spawn(|| language_fits(*l))));
+}
+
+/// The colour theme has its texts elsewhere, on narrower blocks.
+#[test]
+fn every_language_fits_on_the_blocks() {
+    use crate::i18n;
+    let fits = |l: i18n::Lang| {
+        i18n::choose(l.code());
+        let mut r = Run::new(Island::new());
+        r.i.set_theme(Theme::of(Style::Colour, true));
+        let t = r.i.cx.time;
+        r.i.set_media(Some(media(true)));
+        events(&mut r, t);
+        cities(&mut r);
+        r.i.control(crate::control::tests::state());
+        r.open();
+        let look = |r: &mut Run, page: PageId| {
+            r.i.go(page);
+            r.i.touch();
+            r.ms(400);
+            let screens: Vec<String> = r.i.cx.control.state.screens.iter().map(|s| s.name.clone()).collect();
+            r.text.cut.retain(|s| !screens.contains(s));
+            assert!(r.text.cut.is_empty(), "{} {page:?}: {:?}", l.code(), r.text.cut);
+        };
+        for work in [false, true] {
+            r.i.cx.work = work;
+            for p in r.i.shown.clone() {
+                look(&mut r, p);
+            }
+        }
+        r.i.cx.timer.start_pomodoro(r.t, "");
+        for _ in 0..8 {
+            look(&mut r, PageId::Focus);
+            r.i.cx.timer.pause(r.t);
+            look(&mut r, PageId::Focus);
+            r.i.cx.timer.skip(r.t);
+        }
+    };
+    std::thread::scope(|s| i18n::Lang::ALL.iter().for_each(|l| _ = s.spawn(|| fits(*l))));
 }
 
 fn language_fits(l: crate::i18n::Lang) {
@@ -2809,6 +2859,8 @@ fn every_list_fits(r: &mut Run, lang: &str) {
         r.i.cx.control.state.screens = (0..n).map(|i| crate::control::Screen { id: i, ..two[(i as usize).min(1)].clone() }).collect();
         r.i.touch();
         r.ms(50);
+        // (the name of one that was there a moment ago is not ours to shorten either)
+        r.text.cut.retain(|s| two.iter().all(|x| x.name != *s));
         fits(r, &format!("{n} screens"));
     }
     r.i.cx.control.state.screens = two;
@@ -3173,14 +3225,14 @@ fn a_light_pill_shows_on_white() {
     }
 }
 
-/// Pictures of the pill at rest, dark and light: UI_GALLERY=<folder> cargo test idle_gallery -- --ignored
+/// Pictures of the pill at rest, in all themes: UI_GALLERY=<folder> cargo test idle_gallery -- --ignored
 #[test]
 #[ignore]
 fn idle_gallery() {
     let dir = std::env::var("UI_GALLERY").expect("UI_GALLERY: where to put the pictures");
-    let mut all = Pixmap::new(1920, 760).unwrap();
+    let mut all = Pixmap::new(6 * 960, 760).unwrap();
     all.fill(tiny_skia::Color::WHITE);
-    for (col, theme) in [Theme::dark(), Theme::light()].into_iter().enumerate() {
+    for (col, (_, theme)) in crate::ui::theme::all().into_iter().enumerate() {
         for row in 0..12 {
             let mut r = Run::new(Island::new());
             r.i.set_theme(theme);
@@ -3247,6 +3299,74 @@ fn hangs_from_the_edge_without_a_gap() {
             for px in [x + 1.0, x + w - 2.0] {
                 assert!(pm.pixel(px as u32, 0).unwrap().alpha().abs_diff(corner) < 40, "gap {top}: the upper corner");
                 assert!(pm.pixel(px as u32, (y + h) as u32 - 1).unwrap().alpha() < 90, "gap {top}: round below");
+            }
+        }
+    }
+}
+
+/// Another theme while the page is open, moving or still growing: nothing of the old one stays.
+#[test]
+fn another_theme_at_once() {
+    let all = crate::ui::theme::all();
+    for page in [PageId::Control, PageId::Music, PageId::Water, PageId::Home] {
+        for wait in [60, 900] {
+            let look = |themes: &[Theme]| {
+                let mut r = Run::new(Island::new());
+                r.i.set_media(Some(media(false)));
+                control_open(&mut r);
+                r.i.go(page);
+                r.i.cx.cassette = page == PageId::Music;
+                r.i.touch();
+                r.i.set_theme(themes[0]);
+                // (one picture all the time: what is painted is what has changed)
+                let mut pm = Pixmap::new(1, 1).unwrap();
+                for t in themes {
+                    r.i.set_theme(*t);
+                    for _ in 0..wait / 16 {
+                        r.t += Duration::from_millis(16);
+                        let step = r.i.step(r.t);
+                        let (w, h) = r.i.window_size();
+                        if (pm.width(), pm.height()) != (w as u32, h as u32) {
+                            pm = Pixmap::new(w as u32, h as u32).unwrap();
+                            r.i.win = (w, h);
+                            r.i.touch();
+                        }
+                        if step.redraw {
+                            r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), false);
+                        }
+                    }
+                }
+                pm
+            };
+            for i in 0..all.len() {
+                // (as it is when it was never another)
+                let (other, same) = (look(&[all[(i + 1) % all.len()].1, all[i].1]), look(&[all[i].1, all[i].1]));
+                let off = other.data().iter().zip(same.data()).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+                assert_eq!(off, 0, "{page:?} {} after {wait} ms", all[i].0);
+            }
+        }
+    }
+}
+
+/// Every text is readable on the panel, from its top to its bottom.
+#[test]
+fn the_panel_is_readable() {
+    let lum = |c: Rgb| [c.0, c.1, c.2].map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }).into_iter().zip([0.2126, 0.7152, 0.0722]).map(|(v, k)| v * k).sum::<f32>();
+    for (name, th) in crate::ui::theme::all() {
+        let mut r = Run::new(Island::new());
+        r.i.set_theme(th);
+        let (look, c) = (r.i.look(1.0, Some((1.0, 0.5, 0.2))), th.accents);
+        assert!(th.style == Style::Glass || (look.top, look.bottom) == (th.bg_top, th.bg_top), "{name}: one colour");
+        for c in [BLUE, crate::draw::ORANGE, crate::draw::GREEN, th.accents.calendar] {
+            let (back, on) = message_colours(&th, c);
+            let k = (lum(back).max(lum(on)) + 0.05) / (lum(back).min(lum(on)) + 0.05);
+            assert!(k >= 4.5, "{name}: a message in {c:?}: {k}");
+        }
+        for bg in [look.top, look.bottom] {
+            for a in [th.text, th.dim, c.music, c.focus, c.water, c.prayer, c.tasks, c.calendar, c.shelf, c.income, c.expense, c.control] {
+                let (a, b) = (lum(a), lum(bg));
+                let k = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(k >= 4.5, "{name}: {k}");
             }
         }
     }
@@ -3460,7 +3580,7 @@ fn a_task_for_a_day_of_the_calendar() {
     r.press("Next month");
     r.ms(50);
     assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-10-01"));
-    r.press("2026-10-14");
+    r.press(&crate::i18n::date(&crate::days::from_key("2026-10-14").unwrap()));
     r.ms(50);
     r.press("Task");
     r.ms(400);

@@ -9,6 +9,7 @@ use crate::clipboard::{colour, Kind as Copied};
 use crate::draw::{Align, Icon};
 use crate::i18n::{t, tn};
 use crate::shelf::{size_text, Item, Kind};
+use crate::ui::access::Is;
 use crate::ui::{Rect, Ui};
 
 const TILES: usize = 5;
@@ -63,11 +64,17 @@ impl Shelf {
         let (th, c) = (*ui.theme, ui.theme.accents.shelf);
         let act = |d: Do| Action::Shelf(d);
         let (mid, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        ui.p.round_rect(r.x, r.y, r.w, r.h, 24.0, if cx.dropping { c } else { th.control }, ui.a * if cx.dropping { 0.3 } else { 0.55 });
+        if cx.dropping {
+            let (back, much) = ui.block(c).map_or((c, 0.24), |b| (b.fill, 1.0));
+            ui.p.round_rect(r.x, r.y, r.w, r.h, 22.0, back, much * ui.a);
+        } else {
+            ui.card(r, 22.0);
+        }
+        let (c, words) = ui.block(c).filter(|_| cx.dropping).map_or((c, th.text), |b| (b.text, b.text));
         let items = &cx.shelf.items;
         if cx.dropping || items.is_empty() {
             ui.p.icon(Icon::Folder, mid - 14.0, cy - 40.0, 28.0, c, ui.a);
-            ui.label(t(if cx.dropping { "shelf.drop" } else { "shelf.none" }), mid, cy + 6.0, 12.0, true, th.text, Some(r.w - 40.0), Align::Center);
+            ui.label(t(if cx.dropping { "shelf.drop" } else { "shelf.none" }), mid, cy + 6.0, 12.0, true, words, Some(r.w - 40.0), Align::Center);
             if !cx.dropping {
                 ui.label(t("shelf.none_hint"), mid, cy + 28.0, 9.5, false, th.dim, Some(r.w - 40.0), Align::Center);
             }
@@ -80,7 +87,7 @@ impl Shelf {
             let tile = Rect::new(r.x + 36.0 + w * i as f32 + 3.0, r.y + 6.0, w - 6.0, r.h - 12.0);
             let (over, mid) = (ui.hovered(tile), tile.x + tile.w / 2.0);
             if over {
-                ui.p.round_rect(tile.x, tile.y, tile.w, tile.h, 16.0, th.control_hover, 0.6 * ui.a);
+                ui.face(tile, 16.0, true, 0.6);
             }
             let was = ui.a;
             ui.a *= if item.missing { 0.45 } else { 1.0 };
@@ -92,7 +99,7 @@ impl Shelf {
             if !item.missing {
                 ui.click(tile, &item.name, act(Do::Open(item.path.clone())));
             }
-            ui.round_button(Icon::Close, tile.x + tile.w - 13.0, tile.y + 13.0, 20.0, None, t("calendar.remove"), act(Do::Remove(item.path.clone())));
+            ui.of(&item.name, |ui| ui.round_button(Icon::Close, tile.x + tile.w - 13.0, tile.y + 13.0, 20.0, None, t("calendar.remove"), act(Do::Remove(item.path.clone()))));
         }
         self.turning(ui, r, items.len(), TILES);
     }
@@ -111,7 +118,7 @@ impl Shelf {
         let (th, c) = (*ui.theme, ui.theme.accents.shelf);
         let act = |d: Do| Action::Shelf(d);
         let (mid, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        ui.p.round_rect(r.x, r.y, r.w, r.h, 24.0, th.control, 0.55 * ui.a);
+        ui.card(r, 22.0);
         if !cx.clips.on {
             ui.label(t("clip.off"), mid, r.y + 22.0, 11.5, true, th.text, Some(r.w - 40.0), Align::Center);
             ui.p.text_block(t("clip.off_hint"), r.x + 40.0, r.y + 36.0, r.w - 80.0, 2, 9.0, false, th.dim, ui.a);
@@ -131,7 +138,8 @@ impl Shelf {
         for (i, item) in list.iter().skip(self.from).take(CLIPS).enumerate() {
             let b = Rect::new(r.x + 36.0 + (w + 8.0) * (i % 2) as f32, r.y + 8.0 + (h + 8.0) * (i / 2) as f32, w, h);
             clip(ui, item, b, 2);
-            ui.round_button(Icon::Close, b.x + b.w - 13.0, b.y + b.h / 2.0, 20.0, None, t("calendar.remove"), act(Do::Forget(item.id)));
+            let text = ui.hits.last().map(|h| h.label.clone()).unwrap_or_default();
+            ui.of(&text, |ui| ui.round_button(Icon::Close, b.x + b.w - 13.0, b.y + b.h / 2.0, 20.0, None, t("calendar.remove"), act(Do::Forget(item.id))));
         }
         self.turning(ui, r, list.len(), CLIPS);
     }
@@ -140,7 +148,8 @@ impl Shelf {
 /// Something that was copied; a click copies it again.
 pub fn clip(ui: &mut Ui<Action>, item: &crate::clipboard::Copied, r: Rect, lines: usize) {
     let th = *ui.theme;
-    ui.p.round_rect(r.x, r.y, r.w, r.h, 12.0, if ui.hovered(r) { th.control_hover } else { th.control }, 0.9 * ui.a);
+    let over = ui.hovered(r);
+    ui.face(r, 12.0, over, 0.9);
     let cy = r.y + r.h / 2.0;
     // (a long text is not laid out for one line of it)
     let text: String = item.text.split_whitespace().take(40).collect::<Vec<_>>().join(" ").chars().take(160).collect();
@@ -181,6 +190,7 @@ impl Page for Shelf {
         let clips = self.clips && !cx.dropping;
         let names = [t("shelf.files"), t("shelf.clipboard")];
         let w = names.iter().map(|n| ui.p.text_width(n, 9.0, true)).fold(50.0, f32::max) + 26.0;
+        ui.tone = Some(th.accents.shelf);
         ui.segmented(Rect::new(area.x, area.y, 2.0 * w, 28.0), &names, clips as usize, |i| act(Do::Side(i == 1)));
         let (cy, mut right) = (area.y + 14.0, area.x + area.w);
         let button = |ui: &mut Ui<Action>, right: &mut f32, name: &str, a: Do| {
@@ -206,10 +216,10 @@ impl Page for Shelf {
                         let b = Rect::new(x, cy - 12.0, kw, 24.0);
                         let on = self.only == k;
                         if on || ui.hovered(b) {
-                            ui.p.round_rect(b.x, b.y, b.w, b.h, 12.0, th.control, ui.a);
+                            ui.face(b, 12.0, false, 1.0);
                         }
                         ui.label(t(name), x + kw / 2.0, cy, 8.5, true, if on { th.text } else { th.dim }, None, Align::Center);
-                        ui.click(b, t(name), act(Do::Only(k)));
+                        ui.click_is(b, t(name), Is::Choice(on), act(Do::Only(k)));
                         x += kw + 2.0;
                     }
                 }
