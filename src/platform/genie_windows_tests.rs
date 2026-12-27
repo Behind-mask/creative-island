@@ -115,6 +115,35 @@ fn a_press_on_the_button_counts_once_and_only_there() {
     assert!(place(w(1), (5, 5)) != place(w(2), (5, 5)) && place(w(1), (-5, 5)) != place(w(1), (5, 5)));
 }
 
+/// What lies see-through over the whole screen (while it is recorded, for example) would be a solid sheet as a
+/// live picture. (Nothing is shown here: the windows stay hidden.)
+#[test]
+fn what_is_see_through_is_not_on_the_veil() {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE};
+    let make = |how: WINDOW_EX_STYLE| unsafe { CreateWindowExW(how, w!("Static"), None, WS_POPUP, 0, 0, 1900, 1100, None, None, None, None) }.unwrap();
+    let all = Area { x: 0, y: 0, w: 1900, h: 1100 };
+    let ghost = |h: HWND, at: Area| {
+        let is = is_ghost(h, at);
+        unsafe { DestroyWindow(h) }.unwrap();
+        is
+    };
+    let alpha = |h: HWND, a: u8| {
+        unsafe { SetLayeredWindowAttributes(h, COLORREF(0), a, LWA_ALPHA) }.unwrap();
+        h
+    };
+    assert!(!ghost(make(WS_EX_TOPMOST), all), "one of a program");
+    assert!(ghost(make(WS_EX_LAYERED | WS_EX_TOPMOST), all), "it was never given anything to show");
+    assert!(ghost(make(WS_EX_LAYERED | WS_EX_TRANSPARENT), all));
+    assert!(!ghost(make(WS_EX_LAYERED | WS_EX_TOPMOST), Area { w: 300, h: 400, ..all }), "a menu that paints itself");
+    assert!(!ghost(make(WS_EX_LAYERED), all), "a program that paints itself");
+    assert!(ghost(alpha(make(WS_EX_LAYERED), 0), all) && !ghost(alpha(make(WS_EX_LAYERED), 200), all));
+    let h = make(WS_EX_TOPMOST);
+    // (older systems don't know this)
+    if unsafe { SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) }.is_ok() {
+        assert!(ghost(h, all));
+    }
+}
+
 #[test]
 fn nothing_is_calm_without_a_note() {
     let d = TestDir::new("genie-no-note");

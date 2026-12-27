@@ -70,7 +70,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WM_APP, WM_INPUT, WM_QUIT, WM_TIMER,
     WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetLayeredWindowAttributes, GetWindowDisplayAffinity, LAYERED_WINDOW_ATTRIBUTES_FLAGS, WINDOW_EX_STYLE, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::genie::{frame, reach, turned, Beat, Edge, Flies, Layout, Look, Next, Painted, Tell, Trip, Way};
@@ -110,6 +110,10 @@ const HOLDS: Duration = Duration::from_millis(550);
 const PASSES: Duration = Duration::from_millis(150);
 /// Windows puts away one after the other when all are to go: so long after the last one no more come.
 const GOES: Duration = Duration::from_millis(65);
+/// When all go Windows brings the desktop to the front, before the widgets: so long that may take, and so long
+/// the widgets need until they are back.
+const DESKTOP: Duration = Duration::from_millis(350);
+const WIDGETS: Duration = Duration::from_millis(45);
 /// So long after a window has come Windows may still put it elsewhere.
 const SETTLES: Duration = Duration::from_millis(700);
 /// More pixels than this are too much to paint (three large screens).
@@ -856,6 +860,10 @@ struct Worker {
     hovers: Option<Hover>,
     /// It is held for one window only: its own button was pressed.
     one_goes: bool,
+    /// All went and one of them flies: the veil stays behind it until the widgets are back on the desktop.
+    bares: Option<Instant>,
+    /// The desktop came to the front.
+    desktop: Option<Instant>,
     veils: Vec<u64>,
     /// The window in front.
     front: u64,
@@ -961,6 +969,8 @@ impl Worker {
             touchpad,
             hovers: None,
             one_goes: false,
+            bares: None,
+            desktop: None,
             veils: Vec::new(),
             front: unsafe { GetForegroundWindow() }.0 as u64,
             all_go: false,
@@ -1146,7 +1156,14 @@ impl Worker {
         // (something else has come to the front: that is to be seen. But while they all go or come one after
         // the other is in front for a moment, and the veil is not to go for that)
         for (id, _) in all.iter().filter(|n| n.1 == News::Front && (self.switches.is_none() || !is_called(handle(n.0), &SWITCHER))) {
-            let theirs = self.calm.has(*id) || is_called(handle(*id), &["Progman", "WorkerW"]);
+            let desktop = is_called(handle(*id), &["Progman", "WorkerW"]);
+            if desktop {
+                self.desktop = Some(Instant::now());
+                (self.tell)(self.told.clone()); // (the widgets are put back then)
+            } else {
+                self.bares = None;
+            }
+            let theirs = self.calm.has(*id) || desktop;
             self.holds = self.holds.filter(|_| theirs).map(|t| t.min(Instant::now().checked_sub(HOLDS - PASSES).unwrap_or(t)));
         }
         self.cover();
@@ -1296,6 +1313,7 @@ impl Worker {
             self.used = id;
         }
         self.holds = Some(Instant::now());
+        self.desktop = None;
         // (its picture at once: that takes a while)
         if goes {
             self.expect(Flight { id, way: Way::In, gone: false });
@@ -1320,7 +1338,9 @@ impl Worker {
         // (once they fly the screen itself is as the veil: what comes to the front then is to be seen)
         let leave = !self.leaving.is_empty() || self.waiting.iter().any(|w| goes(&w.0)) || self.gathered.iter().any(|g| goes(&g.0));
         self.holds = self.holds.filter(|t| t.elapsed() < HOLDS && !leave);
-        match (self.up, leave || self.holds.is_some() || !self.veils.is_empty()) {
+        let back = self.desktop.is_some_and(|t| t.elapsed() >= WIDGETS);
+        self.bares = self.bares.filter(|t| t.elapsed() < DESKTOP && !back);
+        match (self.up, leave || self.holds.is_some() || !self.veils.is_empty() || self.bares.is_some()) {
             (false, true) => {
                 self.up = true;
                 #[cfg(test)]
@@ -1989,8 +2009,9 @@ impl Worker {
         if all.is_empty() && self.leaving.is_empty() {
             return;
         }
-        // (some need longer than the others, and it would be to be seen if one was still there)
-        let some_stay = || self.left.elapsed() < GOES * 2 && self.layout.spots.iter().any(|s| self.calm.has(s.id) && !away(s.id));
+        // (some need longer than the others, and it would be to be seen if one was still there. Those on
+        // another desktop of Windows stay)
+        let some_stay = || self.left.elapsed() < GOES * 2 && self.seen.iter().any(|(id, _)| self.calm.has(*id) && self.layout.spots.iter().any(|s| s.id == *id) && !away(*id));
         // (Windows says it late sometimes: the one in front may have gone already)
         let unheard = || self.left.elapsed() < GOES * 2 && self.in_front().is_some_and(|id| !all.iter().any(|f| f.id == id));
         let more_go = !self.leaving.is_empty() && if self.all_go { some_stay() || unheard() } else { self.left.elapsed() < GOES };
@@ -2022,6 +2043,10 @@ impl Worker {
         // (what flies is before the veil now, and nobody sees the others go)
         for id in std::mem::take(&mut self.leaving) {
             self.behind.retain(|b| b.0 != id);
+        }
+        if self.all_go && self.up && all.iter().any(|f| f.trip.way == Way::In) {
+            self.bares = Some(Instant::now());
+            unsafe { SetTimer(None, 0, DESKTOP.as_millis() as u32 + 5, None) };
         }
         self.beat = Beat::new(self.every);
         self.go_all(all, self.every);
@@ -2413,6 +2438,26 @@ fn is_on_top(id: u64) -> bool {
     unsafe { GetWindowLongW(handle(id), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
+/// Something see-through that a live picture shows as a solid sheet: what lies over the screen while that is
+/// recorded, for example. (A grey one for a window that was never given anything to show, its whole content for
+/// one that is made invisible, a black one for one that is not to be recorded.)
+fn is_ghost(h: HWND, at: Area) -> bool {
+    let has = |what: WINDOW_EX_STYLE| unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 } & what.0 != 0;
+    let (mut hidden, mut alpha, mut how) = (0, 255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    let over = has(WS_EX_TOPMOST);
+    if over && unsafe { GetWindowDisplayAffinity(h, &mut hidden) }.is_ok() && hidden != 0 {
+        return true;
+    }
+    if !has(WS_EX_LAYERED) {
+        return false;
+    }
+    if unsafe { GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut how)) }.is_ok() {
+        return how.contains(LWA_ALPHA) && alpha == 0;
+    }
+    // (or it paints itself, dot by dot: small ones do, like a menu with a shadow)
+    has(WS_EX_TRANSPARENT) || over && at.w >= 1000 && at.h >= 600
+}
+
 /// All that is to be seen besides `not`, and is not before the veil anyway: the lowest first.
 fn behind(not: &[u64], over: &[u64]) -> Vec<(HWND, Area)> {
     let mut all = Vec::new();
@@ -2431,7 +2476,7 @@ fn behind(not: &[u64], over: &[u64]) -> Vec<(HWND, Area)> {
         let ours = called == "creative-island genie" || SWITCHER.contains(&called.as_str());
         if !away(id) && cloaked == 0 && !ours && !not.contains(&id) && !over.contains(&id) {
             // (some have a tiny one for themselves, with nothing on it)
-            all.extend(visible(at).filter(|a| (a.w > 32 || a.h > 32) && !is_parked(*a)).map(|a| (at, a)));
+            all.extend(visible(at).filter(|a| (a.w > 32 || a.h > 32) && !is_parked(*a) && !is_ghost(at, *a)).map(|a| (at, a)));
         }
         h = unsafe { GetWindow(at, GW_HWNDNEXT) }.ok();
     }
