@@ -38,6 +38,8 @@ mod remind;
 mod water;
 mod hotkeys;
 mod i18n;
+#[cfg(unix)]
+mod icon_theme;
 mod icons;
 mod idle;
 mod ipc;

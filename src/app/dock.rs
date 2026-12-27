@@ -515,6 +515,7 @@ impl App {
             d.dock.set_bin(d.bin);
         }
         d.dock.set_full(self.island.fullscreen);
+        d.dock.set_order(&s.dock_order);
         if d.pins.as_ref() != Some(&s.dock_pins) {
             (d.pins, d.ready) = (Some(s.dock_pins.clone()), false);
             shell::ask_programs(programs(&s.dock_pins), self.tx.clone());
@@ -999,7 +1000,7 @@ impl App {
 
     pub(super) fn jumps_are(&mut self, key: &str, all: Vec<Jump>) {
         for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
-            one.dock.set_jumps(key, all.clone());
+            one.dock.set_jumps(key, all.clone(), &mut self.text);
         }
     }
 
@@ -1056,7 +1057,7 @@ impl App {
             Act::Settings => self.show_section = Some(crate::settings_window::Section::Dock),
             Act::Pins => {
                 let Some(d) = self.dock.as_mut().and_then(|d| d.all.get_mut(at)) else { return };
-                let mut pins = d.dock.pins();
+                let (mut pins, order) = (d.dock.pins(), d.dock.order().to_vec());
                 if d.ready {
                     d.pins = Some(pins.clone()); // (the others look them up)
                 } else {
@@ -1069,7 +1070,7 @@ impl App {
                         shell::ask_programs(programs(&pins), self.tx.clone());
                     }
                 }
-                self.change_settings(Settings { dock_pins: pins, ..self.settings.clone() });
+                self.change_settings(Settings { dock_pins: pins, dock_order: order, ..self.settings.clone() });
             }
             Act::Jumps(key) => crate::jumps::ask(key, self.tx.clone()),
             Act::Jump(j) => crate::jumps::run(&j),

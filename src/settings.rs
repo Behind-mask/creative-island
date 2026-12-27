@@ -106,6 +106,9 @@ pub struct Settings {
     pub dock_previews: bool,
     /// The programs that are always in it, in their order. The Dock's menu changes them.
     pub dock_pins: Vec<String>,
+    /// How everything in it stood when something was last moved: these, programs that are not pinned,
+    /// the Recycle Bin and the folder. Empty: nothing was ever moved.
+    pub dock_order: Vec<String>,
     /// ... with a folder of those that run without a window (Windows).
     pub dock_background: bool,
     /// Show the widgets on the desktop. (Which there are, and where, is in the data folder.)
@@ -261,6 +264,7 @@ impl Default for Settings {
             dock_screens: "all".into(),
             dock_previews: true,
             dock_pins: Vec::new(),
+            dock_order: Vec::new(),
             dock_background: false,
             widgets: false,
             widgets_glass: true,
