@@ -484,7 +484,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "ask_models": {},
   "clipboard_history": false,
   "currency": "auto",
-  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "", "search": "Alt+Space" }
+  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "", "search": "Alt+Space", "dock": "", "widgets": "" }
 }
 ```
 
@@ -519,7 +519,8 @@ Num Lock and another keyboard language (Windows); with `open_last_page` it opens
 page you used last.
 
 `shortcuts` work in any program: `toggle_pin` keeps the notch open until you press it again,
-`open_notch` opens and closes it, `ask` opens Ask. Leave one empty (`""`) to turn it off. They need Ctrl, Alt or
+`open_notch` opens and closes it, `ask` opens Ask, `dock` and `widgets` give the Dock or the widgets the
+keyboard and take it back (see [ACCESSIBILITY.md](ACCESSIBILITY.md)). Leave one empty (`""`) to turn it off. They need Ctrl, Alt or
 Super, or an F key.
 
 `battery_low` is the percentage for the low-battery warning, which comes

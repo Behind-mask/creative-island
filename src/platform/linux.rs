@@ -193,6 +193,20 @@ pub fn as_panel(window: &Window) {
     }
 }
 
+/// A widget comes above all windows while the keyboard is there, or goes back below them.
+pub fn lift(window: &Window, on: bool) {
+    use x11rb::protocol::xproto::{ClientMessageEvent, EventMask};
+    let (Some(c), Some(id)) = (self::x(), xid(window)) else { return };
+    let (Some(state), Some(above), Some(below)) = (atom("_NET_WM_STATE"), atom("_NET_WM_STATE_ABOVE"), atom("_NET_WM_STATE_BELOW")) else { return };
+    let (gone, new) = if on { (below, above) } else { (above, below) };
+    // (0: no longer, 1: from now on; and 2: a pager or the like asks for it)
+    for (how, what) in [(0, gone), (1, new)] {
+        let ev = ClientMessageEvent::new(32, id, state, [how, what, 0, 2, 0]);
+        let _ = c.conn.send_event(false, c.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev);
+    }
+    let _ = c.conn.flush();
+}
+
 /// Above the others that are always on top.
 pub fn raise(window: &Window) {
     let (Some(c), Some(id)) = (self::x(), xid(window)) else { return };
@@ -298,6 +312,8 @@ pub fn keep_on_desktop(_: &[&Window]) {}
 
 /// Who had the keyboard before us.
 static BEFORE: Mutex<Option<XWindow>> = Mutex::new(None);
+/// The window of ours that took it last. From one of ours to another, who had it before stays the same.
+static TAKEN: Mutex<Option<XWindow>> = Mutex::new(None);
 
 fn focused() -> Option<XWindow> {
     Some(x()?.conn.get_input_focus().ok()?.reply().ok()?.focus)
@@ -313,8 +329,11 @@ fn give_focus(to: XWindow) {
 
 pub fn take_keyboard(window: &Window) {
     let Some(id) = xid(window) else { return };
-    if let (Some(now), Ok(mut before)) = (focused().filter(|f| *f != id), BEFORE.lock()) {
-        *before = Some(now);
+    if let (Some(now), Ok(mut before), Ok(mut taken)) = (focused().filter(|f| *f != id), BEFORE.lock(), TAKEN.lock()) {
+        if before.is_none() || *taken != Some(now) {
+            *before = Some(now);
+        }
+        *taken = Some(id);
     }
     give_focus(id);
 }
@@ -324,6 +343,10 @@ pub fn has_keyboard(window: &Window) -> bool {
 }
 
 pub fn release_keyboard(window: &Window) {
+    // (another one of ours may have it by now, and gives it back then)
+    if TAKEN.lock().is_ok_and(|t| t.is_some() && *t != xid(window)) {
+        return;
+    }
     let before = BEFORE.lock().ok().and_then(|mut b| b.take());
     if let Some(to) = before.filter(|_| has_keyboard(window)) {
         give_focus(to);

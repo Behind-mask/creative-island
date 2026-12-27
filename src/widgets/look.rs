@@ -3,7 +3,7 @@
 //! busy something is, a battery's ring.
 
 use crate::draw::{Align, Icon, Rgb};
-use crate::i18n::tf;
+use crate::i18n::{t, tf};
 use crate::pages::Action;
 use crate::ui::theme::{rgb, Block, Blocks, Style, Theme};
 use crate::ui::{Rect, Ui};
@@ -55,7 +55,9 @@ pub fn figure(ui: &mut Ui<Action>, s: &str, x: f32, base: f32, size: f32, w: f32
         let size = ui.fitting(unit, size * 0.6, false, w);
         return ui.label(unit, x, base - size * 0.4, size, false, rgb, Some(w), align);
     }
-    ui.p.thin(|p| {
+    // (screen readers get it in one piece)
+    let said = ui.p.text.said.take();
+    let (left, wide) = ui.p.thin(|p| {
         let measure = |p: &mut crate::draw::Painter, size: f32| {
             let small = size * 0.45;
             let gap = if unit.is_empty() { 0.0 } else { size * 0.08 };
@@ -75,8 +77,11 @@ pub fn figure(ui: &mut Ui<Action>, s: &str, x: f32, base: f32, size: f32, w: f32
         let mut write = |s: &str, x: f32, size: f32, rgb: Rgb| _ = p.text(s, x, base - size * 0.54 - crate::ui::widgets::line_height(size) / 2.0, size, false, rgb, ui.a, None, Align::Left);
         write(number, at, size, rgb);
         write(unit, unit_at, size * 0.45, dim);
-        a + b + c
-    })
+        (left, a + b + c)
+    });
+    ui.p.text.said = said;
+    ui.p.tell(s, (left, base - size, wide, size));
+    wide
 }
 
 /// A part of a widget, and the colours for what is on it: the plate itself, or a block of colour.
@@ -248,6 +253,12 @@ pub fn charge_colour(ui: &Ui<Action>, b: (f32, bool)) -> Rgb {
 
 pub fn charge_of(th: &Theme, (level, charging): (f32, bool)) -> Rgb {
     if level <= 0.2 && !charging { th.accents.calendar } else { rgb(if th.bg_top.1 < 0.5 { 0x47DC63 } else { 0x177A45 }) }
+}
+
+/// A battery in words.
+pub fn charged((level, charging): (f32, bool)) -> String {
+    let level = percent(Some(level));
+    if charging { format!("{level}, {}", t("battery.charging")) } else { level }
 }
 
 /// Small bars on the corner of a cover, while there is something to be heard.

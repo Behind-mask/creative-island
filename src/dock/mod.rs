@@ -2,6 +2,7 @@
 //! happens, and has no clock or window of its own.
 
 pub mod add;
+mod by_keyboard;
 pub mod layout;
 pub mod modules;
 
@@ -17,6 +18,7 @@ use crate::i18n::t;
 use crate::jumps::{Jump, Kind};
 use crate::pages::Action;
 use crate::shell::{Area, Art, Do, Program, State};
+use crate::ui::access::{Keys, Said};
 use crate::ui::{hit_at, spring, theme::{self, Style, Theme}, Hit, Rect};
 use crate::widgets::menu::{apart, mark};
 use layout::{spots, Cell, Edge, Spot, EDGE, GAP, GROWS, ICON};
@@ -195,6 +197,8 @@ enum Panel {
 pub struct Drawn {
     pub picture: Pixmap,
     pub hits: Vec<Hit<Action>>,
+    /// What is written on it (pixels), for screen readers.
+    pub said: Vec<Said>,
 }
 
 /// Room for the card's soft edges.
@@ -496,6 +500,9 @@ pub struct Dock {
     background: Option<Vec<Program>>,
     /// Where something was drawn the last time.
     drawn: Option<Rect>,
+    /// The keyboard, and the icon from which was opened what it is in.
+    keys: Keys,
+    opened: Option<String>,
 }
 
 impl Dock {
@@ -609,7 +616,8 @@ impl Dock {
 
     /// Show the windows of the icon the pointer rests on. Returns when to look again.
     fn look_after_previews(&mut self, now: Instant) -> Option<Instant> {
-        if self.files {
+        // (someone who uses the keyboard opens and closes it that way)
+        if self.files || self.keys.on {
             self.rests = None;
             return None;
         }
@@ -1375,9 +1383,14 @@ impl Dock {
     /// The other button: the menu of what is there.
     pub fn menu(&mut self) -> Option<Act> {
         let (x, y) = self.pointer.filter(|(x, y)| self.part_at(*x, *y).is_none())?;
-        let e = self.icon_at(x, y).map(|i| &self.entries[i]).filter(|e| !e.is_fixed());
-        let (key, asks) = (e.map(|e| e.program.key.clone()), e.is_some_and(Entry::is_program));
         self.menu_at = self.along;
+        self.menu_of(self.icon_at(x, y).filter(|i| !self.entries[*i].is_fixed()))
+    }
+
+    /// Open or close the menu of this icon, or of the Dock itself.
+    fn menu_of(&mut self, i: Option<usize>) -> Option<Act> {
+        let e = i.map(|i| &self.entries[i]);
+        let (key, asks) = (e.map(|e| e.program.key.clone()), e.is_some_and(Entry::is_program));
         let new = Panel::Menu(key);
         self.set_panel(if self.panel == new { Panel::None } else { new });
         match &self.panel {
@@ -1395,38 +1408,52 @@ impl Dock {
 
     fn click(&mut self, x: f32, y: f32) -> Option<Act> {
         if let Some(i) = self.part_at(x, y) {
-            if matches!(self.panel, Panel::Preview(_)) {
-                let id = self.cards.get(i)?.id;
-                if self.on_cross(i, x, y) {
-                    return Some(Act::Close(vec![Do::Close(id)])); // (the others stay in sight)
-                }
-                self.set_panel(Panel::None);
-                return Some(Act::Window(self.turned(id).unwrap_or(Do::Show(id))));
-            }
-            if self.panel == Panel::Add {
-                return self.add_click(i);
-            }
-            if let Panel::Card(_) = self.panel {
-                let (r, (x, y)) = (self.panel()?, self.hand((x, y)));
-                let a = self.drawn_card.as_ref()?.hits.get(i)?.action(x - r.x + ROUND_CARD, y - r.y + ROUND_CARD);
-                if matches!(a, Action::GoTo(_)) {
-                    self.set_panel(Panel::None); // (the notch opens)
-                }
-                return Some(Act::Do(a));
-            }
-            return self.choose(i);
+            let r = self.panel()?;
+            let on_card = self.hand((x, y));
+            return self.use_part(i, self.on_cross(i, x, y), Some((on_card.0 - r.x + ROUND_CARD, on_card.1 - r.y + ROUND_CARD)));
         }
         let key = self.icon_at(x, y).map(|i| self.entries[i].program.key.clone())?;
+        if let Some(i) = self.button_at() {
+            let (_, (x, y)) = self.on_tile()?;
+            return Some(Act::Do(self.faces.get(&key)?.hits.get(i)?.action(x, y)));
+        }
+        self.use_icon(key)
+    }
+
+    /// A part of what is open above the Dock is pressed: `cross`: the one that closes a window;
+    /// `at`: where on a card, or None: in the middle.
+    fn use_part(&mut self, i: usize, cross: bool, at: Option<(f32, f32)>) -> Option<Act> {
+        if matches!(self.panel, Panel::Preview(_)) {
+            let id = self.cards.get(i)?.id;
+            if cross {
+                return Some(Act::Close(vec![Do::Close(id)])); // (the others stay in sight)
+            }
+            self.set_panel(Panel::None);
+            return Some(Act::Window(self.turned(id).unwrap_or(Do::Show(id))));
+        }
+        if self.panel == Panel::Add {
+            return self.add_click(i);
+        }
+        if let Panel::Card(_) = self.panel {
+            let h = self.drawn_card.as_ref()?.hits.get(i)?;
+            let (x, y) = at.unwrap_or((h.rect.x + h.rect.w / 2.0, h.rect.y + h.rect.h / 2.0));
+            let a = h.action(x, y);
+            if matches!(a, Action::GoTo(_)) {
+                self.set_panel(Panel::None); // (the notch opens)
+            }
+            return Some(Act::Do(a));
+        }
+        self.choose(i)
+    }
+
+    /// An icon is pressed, or a widget beside its own buttons.
+    fn use_icon(&mut self, key: String) -> Option<Act> {
         if key == BIN {
             self.set_panel(Panel::None);
             return Some(Act::Bin);
         }
         if modules::is_module(&key) {
             let m = modules::of(&key)?;
-            if let Some(i) = self.button_at() {
-                let (_, (x, y)) = self.on_tile()?;
-                return Some(Act::Do(self.faces.get(&key)?.hits.get(i)?.action(x, y)));
-            }
             let new = Panel::Card(key);
             let opens = m.card_size().is_some() && self.panel != new;
             self.set_panel(if opens { new } else { Panel::None });
@@ -1543,7 +1570,7 @@ impl Dock {
         }
         // (a little longer than the Dock itself: one looks for something in it)
         let lingers = if matches!(self.panel, Panel::Preview(_)) { LINGERS } else { 3 * STAYS };
-        if self.panel != Panel::None && self.carried().is_none() && self.pointer.is_none() && self.left.is_none_or(|l| now >= l + lingers) {
+        if self.panel != Panel::None && !self.keys.on && self.carried().is_none() && self.pointer.is_none() && self.left.is_none_or(|l| now >= l + lingers) {
             self.set_panel(Panel::None);
         }
         let look = self.look_after_previews(now);
@@ -1559,7 +1586,7 @@ impl Dock {
         }
         let joins = joins.filter(|t| now < *t);
         let flies = self.catch(now);
-        let shown = !self.full && !self.entries.is_empty() && (self.carried().is_some() || !self.covered || self.called || self.panel != Panel::None || self.pointer.is_some() || flies.is_some());
+        let shown = !self.full && !self.entries.is_empty() && (self.keys.on || self.carried().is_some() || !self.covered || self.called || self.panel != Panel::None || self.pointer.is_some() || flies.is_some());
         let grown = match () {
             _ if !shown || self.above => 0.0,
             // (a card flies to where an icon is now)
@@ -1636,6 +1663,7 @@ impl Dock {
             self.width = need;
             self.dirty = true;
         }
+        self.settle_keys();
         let next = self.next();
         if self.aims.map(|(d, _)| d) != next {
             self.aims = next.map(|d| (d, now));
@@ -1645,7 +1673,7 @@ impl Dock {
         let visible = self.away.at < 1.0;
         let redraw = (moving || std::mem::take(&mut self.dirty)) && visible;
         let stays = if self.panel != Panel::None { Some(lingers) } else { self.called.then_some(STAYS) };
-        let ends = stays.filter(|_| self.pointer.is_none()).and_then(|s| Some(self.left? + s));
+        let ends = stays.filter(|_| self.pointer.is_none() && !self.keys.on).and_then(|s| Some(self.left? + s));
         Step { redraw, visible, wake: if moving { Some(now + FRAME) } else { [ends, look, joins, aims, flies].into_iter().flatten().min() } }
     }
 
@@ -1878,7 +1906,12 @@ impl Dock {
                 _ => self.draw_menu(p, th, r),
             }, 1.0 / z));
         } else if let Some(i) = self.pointer.filter(|_| self.dragged.is_none()).and_then(|(x, y)| self.icon_at(x, y)) {
-            also(scaled(self.draw_name(p, th, i, &icons[i], foot), 1.0 / z));
+            also(scaled(self.draw_name(p, th, i, &icons[i], foot, self.grown.at.clamp(0.0, 1.0)), 1.0 / z));
+        } else if let Some(i) = self.icon_in_use() {
+            also(scaled(self.draw_name(p, th, i, &icons[i], foot, 1.0), 1.0 / z));
+        }
+        if let Some(r) = self.draw_keys(p, th) {
+            also(scaled(r, 1.0 / z));
         }
         p.scale *= z;
         Some(at)
@@ -2023,9 +2056,8 @@ impl Dock {
         Rect::new(m.x - 5.0, m.y - 5.0, m.w + 10.0, m.h + 10.0)
     }
 
-    fn draw_name(&self, p: &mut Painter, th: &Theme, i: usize, s: &Spot, foot: f32) -> Rect {
+    fn draw_name(&self, p: &mut Painter, th: &Theme, i: usize, s: &Spot, foot: f32, seen: f32) -> Rect {
         let (name, z) = (&self.entries[i].program.name, self.zoom);
-        let seen = self.grown.at.clamp(0.0, 1.0);
         let (w, h) = ((p.text_width(name, 9.5, true) + 22.0).min(NAME_W - 10.0), NAME - 2.0);
         let (along, up) = if self.edge.stands() { (h / z, w / z) } else { (w / z, h / z) };
         let x = (s.x - along / 2.0).clamp(0.0, (self.size().0 - along).max(0.0));
@@ -2084,13 +2116,13 @@ mod tests {
     use crate::shell::tests::{state, win};
     use tiny_skia::Pixmap;
 
-    struct Run {
-        d: Dock,
-        t: Instant,
+    pub(super) struct Run {
+        pub d: Dock,
+        pub t: Instant,
     }
 
     impl Run {
-        fn new(s: State) -> Run {
+        pub fn new(s: State) -> Run {
             let mut d = Dock::new();
             d.set(s);
             let mut r = Run { d, t: Instant::now() };
@@ -2099,7 +2131,7 @@ mod tests {
         }
 
         /// Returns the last step.
-        fn ms(&mut self, ms: u64) -> Step {
+        pub fn ms(&mut self, ms: u64) -> Step {
             let mut last = self.d.step(self.t);
             for _ in 0..ms / 10 {
                 self.t += Duration::from_millis(10);
@@ -2108,7 +2140,7 @@ mod tests {
             last
         }
 
-        fn point(&mut self, i: usize) -> (f32, f32) {
+        pub fn point(&mut self, i: usize) -> (f32, f32) {
             let cells = self.d.cells();
             let before: f32 = cells[..i].iter().map(|c| c.full() + GAP).sum();
             let at = (self.d.resting().x + EDGE + cells[i].full() / 2.0 + before, self.d.high() - BELOW - HEIGHT / 2.0);
@@ -2122,7 +2154,7 @@ mod tests {
         Some(Act::Window(d))
     }
 
-    fn three() -> State {
+    pub(super) fn three() -> State {
         state(vec![win(1, "a", false), win(2, "b", false), win(3, "c", true), win(4, "c", false)], Some(1))
     }
 
@@ -2874,7 +2906,7 @@ mod tests {
         assert_eq!(size, modules::of("module:water").unwrap().card_size());
         // something on it
         let hit = |a| Hit::new(Rect::new(20.0, 20.0, 40.0, 40.0), crate::ui::HitKind::Click(a), "x");
-        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::Drink)] });
+        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::Drink)], said: Vec::new() });
         let on = |r: &mut Run| {
             for _ in 0..3 {
                 let c = r.d.panel().unwrap();
@@ -2890,7 +2922,7 @@ mod tests {
         assert_eq!(click(&mut r, (c.x + c.w - 5.0, c.y + 5.0)), None);
         assert!(r.d.open_card().is_some(), "it stays");
         // its page: the notch opens, and this makes way
-        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::GoTo(crate::pages::PageId::Water))] });
+        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::GoTo(crate::pages::PageId::Water))], said: Vec::new() });
         let p = on(&mut r);
         assert!(matches!(click(&mut r, p), Some(Act::Do(Action::GoTo(_)))));
         assert!(r.d.open_card().is_none());
@@ -3053,7 +3085,7 @@ mod tests {
         r.ms(600);
         let m = modules::of("module:music").unwrap();
         let hit = Hit::new(Rect::new(150.0, 14.0, 28.0, 28.0), crate::ui::HitKind::Click(Action::Drink), "x");
-        r.d.set_face(m, modules::Face { picture: Pixmap::new(250, 56).unwrap(), hits: vec![hit] });
+        r.d.set_face(m, modules::Face { picture: Pixmap::new(250, 56).unwrap(), hits: vec![hit], said: Vec::new(), about: String::new(), is: crate::ui::Is::Button });
         let left = r.d.icon_at_rest("module:music").unwrap().x + ICON / 2.0 - m.wide(true) / 2.0;
         let at = |x: f32| (left + x, r.d.high() - BELOW - HEIGHT / 2.0);
         let (on, beside) = (at(164.0), at(40.0));

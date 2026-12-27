@@ -12,7 +12,7 @@ use super::{modules, same, Act, Dock, Entry, Glide, Panel, BELOW, DRAG, HEIGHT, 
 use crate::draw::{Align, Icon, Painter};
 use crate::i18n::t;
 use crate::shell::Program;
-use crate::ui::{theme::{self, Theme}, Rect};
+use crate::ui::{theme::{self, Theme}, Is, Rect};
 use crate::widgets::menu::mark;
 use crate::widgets::{self, Kind};
 
@@ -107,14 +107,14 @@ impl Offer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Way {
+pub(super) enum Way {
     Dock,
     Desktop,
 }
 
 /// What can be clicked.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Part {
+pub(super) enum Part {
     Tab(usize),
     /// A widget or program by its place in the list, or one of a widget's buttons.
     One(usize),
@@ -303,8 +303,14 @@ impl Dock {
         Some(Part::One(i))
     }
 
-    fn over(&self) -> Option<Part> {
-        let (x, y) = self.pointer.filter(|_| self.panel == Panel::Add && self.add.carried.is_none())?;
+    pub(super) fn over(&self) -> Option<Part> {
+        if self.panel != Panel::Add {
+            return None;
+        }
+        if let Some(n) = self.part_in_use().filter(|_| self.add.carried.is_none()) {
+            return Some(Dock::part_of(n));
+        }
+        let (x, y) = self.pointer.filter(|_| self.add.carried.is_none())?;
         let (x, y) = self.hand((x, y));
         self.part(self.panel()?, x, y)
     }
@@ -319,7 +325,50 @@ impl Dock {
         })
     }
 
-    fn part_of(n: usize) -> Part {
+    /// What can be pressed, for the keyboard and screen readers: its number, place, what it belongs
+    /// to, name and kind.
+    pub(super) fn add_controls(&self, r: Rect) -> Vec<(usize, Rect, String, String, Is)> {
+        let mut all: Vec<_> = TABS.iter().enumerate().map(|(i, (tab, name))| (i, Dock::tab_at(r, i), String::new(), t(name).to_string(), Is::Tab(*tab == self.add.tab))).collect();
+        let pinned = |key: &str| self.entries.iter().any(|e| e.pinned && e.has(key));
+        let cells = self.frames(r);
+        match self.add.tab {
+            Tab::Widgets => for (i, (o, c)) in Offer::all().zip(cells).enumerate() {
+                for (n, way) in [(11, Way::Dock), (12, Way::Desktop)] {
+                    let Some(b) = Dock::button_of(c, &o, way) else { continue };
+                    let name = match way {
+                        Way::Dock if o.module.is_some_and(|m| pinned(&m.pin())) => "dock.unpin",
+                        Way::Dock => "add.to_dock",
+                        Way::Desktop => "add.to_desktop",
+                    };
+                    all.push((n + 3 * i, b, o.name().into(), t(name).into(), Is::Button));
+                }
+            },
+            // (one that is ticked is in the Dock)
+            Tab::Apps => all.extend(self.add.apps.iter().flatten().zip(cells).enumerate().map(|(i, (p, c))| (10 + 3 * i, c, t("add.to_dock").to_string(), p.name.clone(), Is::Check(pinned(&p.key))))),
+        }
+        all
+    }
+
+    /// Why there is nothing in it.
+    pub(super) fn nothing_to_add(&self) -> &'static str {
+        if self.add.tab == Tab::Apps && self.add.apps.as_ref().is_some_and(Vec::is_empty) { t("dock.no_apps") } else { "" }
+    }
+
+    /// The part of the panel that scrolls.
+    pub(super) fn gallery_view(&self) -> Option<Rect> {
+        let r = self.panel().filter(|_| self.panel == Panel::Add)?;
+        Some(Rect::new(r.x + 1.0, r.y + HEAD, r.w - 2.0, self.view()))
+    }
+
+    /// Scroll so that all of this part is to be seen.
+    pub(super) fn scroll_to(&mut self, part: usize) {
+        let (Part::One(i) | Part::Button(i, _)) = Dock::part_of(part) else { return };
+        let Some(c) = self.panel().and_then(|r| Some(Rect { y: self.frames(r).get(i)?.y - r.y - HEAD + self.add.at.at, ..self.frames(r)[i] })) else { return };
+        self.add.to = self.add.to.clamp((c.y + c.h - self.view()).max(0.0).min(c.y), (c.y - TOP).max(0.0));
+        self.dirty = true;
+    }
+
+    pub(super) fn part_of(n: usize) -> Part {
         match n.checked_sub(10) {
             None => Part::Tab(n),
             Some(i) => match i % 3 {

@@ -33,6 +33,10 @@ impl Widget for Battery {
         let (of, number) = (move |k: &Blocks| if low { k.calendar } else { k.tasks }, percent(Some(b.0)));
         if size == Size::Small {
             _ = look::gauge(ui, r, of, c, (t("home.battery"), 0.0), &number, b.0);
+            // (here only its colour shows that)
+            if b.1 {
+                ui.p.tell(t("battery.charging"), (r.x, r.y, r.w, r.h));
+            }
             return;
         }
         let mut on = look::Part::plain(ui, r, c);

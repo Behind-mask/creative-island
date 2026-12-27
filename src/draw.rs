@@ -697,6 +697,9 @@ impl<'a> Painter<'a> {
             number(over(fill, a * inside, over(edge, edge_a * inside * (1.0 - deep), below)))
         };
         let (left, right) = (((x0 - soft).floor() as i32).max(0), ((x0 + w + soft).ceil() as i32).min(pw));
+        if left >= right {
+            return; // (all of it is beside the picture: the window has not got its size yet)
+        }
         // (between these a row has one colour)
         let (from, to) = (((x0 + r + 1.0).ceil() as i32).clamp(left, right), ((x0 + w - r - 1.0).floor() as i32).clamp(left, right));
         let to = to.max(from);
@@ -818,6 +821,22 @@ impl<'a> Painter<'a> {
         self.text.keep(line);
         self.say(s, x0, y * sc, w, pt(size) * sc * 1.25);
         w / sc
+    }
+
+    /// Black or white, as it is seen on what has been drawn at this place; `or`: where there is nothing.
+    pub fn against(&self, x: f32, y: f32, or: Rgb) -> Rgb {
+        let px = |v: f32, o: i32| u32::try_from((v * self.scale) as i32 - o).ok();
+        let at = px(x, self.origin.0).zip(px(y, self.origin.1)).and_then(|(x, y)| self.pm.as_ref().pixel(x, y));
+        let Some(c) = at.filter(|c| c.alpha() > 127).map(|c| c.demultiply()) else { return or };
+        let light = |v: u8| (v as f32 / 255.0).powf(2.2);
+        // (from there on black is seen better)
+        if 0.2126 * light(c.red()) + 0.7152 * light(c.green()) + 0.0722 * light(c.blue()) > 0.18 { BLACK } else { WHITE }
+    }
+
+    /// Something is to be seen here that is not written as text: in words, for screen readers.
+    pub fn tell(&mut self, text: &str, (x, y, w, h): (f32, f32, f32, f32)) {
+        let sc = self.scale;
+        self.say(text, x * sc, y * sc, w * sc, h * sc);
     }
 
     fn say(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32) {
@@ -1774,6 +1793,29 @@ pub fn tray_icon_rgba(size: u32, rgb: Rgb) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_seen_on_what_is_behind_it() {
+        let (mut text, mut pm) = (TextEngine::new(), Pixmap::new(20, 20).unwrap());
+        let mut p = Painter::new(pm.as_mut(), 1.0, &mut text);
+        let or = (0.5, 0.5, 0.5);
+        assert_eq!((p.against(5.0, 5.0, or), p.against(-3.0, 5.0, or)), (or, or), "nothing is there");
+        for (back, line) in [(WHITE, BLACK), (BLACK, WHITE), ((0.10, 0.41, 0.78), WHITE), ((1.0, 0.64, 0.10), BLACK)] {
+            p.round_rect(0.0, 0.0, 20.0, 20.0, 0.0, back, 1.0);
+            assert_eq!(p.against(5.0, 5.0, or), line, "{back:?}");
+        }
+    }
+
+    /// A window that has just opened may still be tiny, and the Dock's plate is beside it then.
+    #[test]
+    fn a_plate_beside_the_picture() {
+        let (mut text, mut pm) = (TextEngine::new(), Pixmap::new(20, 20).unwrap());
+        let white = (1.0, 1.0, 1.0);
+        for x in [40.0, -100.0] {
+            Painter::new(pm.as_mut(), 1.0, &mut text).plate(x, 0.0, 50.0, 20.0, 5.0, (white, white), 1.0, (white, 0.1));
+        }
+        assert!(pm.data().iter().all(|v| *v == 0));
+    }
 
     /// The plate of glass has the shape of the other one, and the picture where it belongs.
     /// Thin numbers are of the same font as all others, or they are not thin.

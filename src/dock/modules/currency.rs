@@ -13,7 +13,7 @@ use crate::draw::{Align, Icon};
 use crate::finance::Currency;
 use crate::i18n::{self, t, tf};
 use crate::pages::{Action, Cx};
-use crate::ui::{Rect, Ui};
+use crate::ui::{Is, Rect, Ui};
 use crate::widgets::{look, Size, Widget};
 
 const URL: &str = "https://api.frankfurter.dev/v1/latest";
@@ -238,7 +238,9 @@ impl Widget for Card {
             if choosing == Some(from) {
                 ui.p.frame(chip.x - 2.0, chip.y - 2.0, chip.w + 4.0, chip.h + 4.0, 12.0, 2.0, accent, ui.a);
             }
+            ui.about = amount.clone();
             ui.button(chip, code, act_of(Do::Choose(from)));
+            ui.about.clear();
             let room = w - 118.0;
             let on = look::Part::plain(ui, r, accent);
             look::figure(ui, &amount, x + w, cy + 11.0, 27.0, room, (if from { on.text } else { on.mark }, on.dim), Align::Right);
@@ -266,6 +268,7 @@ impl Widget for Card {
             for (i, code) in codes.into_iter().enumerate() {
                 let (at, act) = (place(i % 6, i / 6, 6, rows), act_of(Do::Take(code.into())));
                 if code == chosen { ui.filled_button(at, code, accent, Some(act)) } else { ui.button(at, code, act) }
+                ui.is(Is::Choice(code == chosen));
             }
             return;
         }

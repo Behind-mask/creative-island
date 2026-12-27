@@ -193,6 +193,18 @@ pub fn draw(p: &mut Painter, th: &Theme, cx: &Cx, w: &mut dyn Widget, r: Rect, s
     hits
 }
 
+/// The line around what the keyboard is on: a control, or all of the widget.
+pub fn draw_keys(p: &mut Painter, th: &Theme, plate: Rect, at: Option<Rect>) {
+    match at.filter(|r| *r != plate) {
+        Some(r) => crate::ui::access::frame(p, r, th.text),
+        // (there is little room around it)
+        None => {
+            let c = p.against(plate.x + 4.0, plate.y + plate.h / 2.0, th.text);
+            p.frame(plate.x + 1.0, plate.y + 1.0, plate.w - 2.0, plate.h - 2.0, ROUND - 1.0, 2.5, c, 1.0);
+        }
+    }
+}
+
 /// Along the plate's right lower corner, light or dark as it is seen on what is there. (`arc` counts
 /// from the top.)
 fn handle(p: &mut Painter, r: Rect, held: bool) {
@@ -512,6 +524,45 @@ pub mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Everything on them has a name, and what they show is there in words; Tab gets to all of it.
+    #[test]
+    fn screen_readers_and_the_keyboard_get_to_all_of_it() {
+        use crate::ui::access::{self, Keys, Scene, Turn};
+        use winit::keyboard::{Key, ModifiersState, NamedKey};
+        let (now, time, mut text) = (Instant::now(), 1_798_230_600.0, crate::draw::TextEngine::new());
+        for (busy_one, cx) in [(true, busy(now, time)), (false, quiet(now, time))] {
+            for k in KINDS {
+                for size in k.sizes {
+                    let r = Rect::new(5.0, 5.0, size.points().0 as f32, size.points().1 as f32);
+                    let mut pm = Pixmap::new(r.w as u32 + 10, r.h as u32 + 10).unwrap();
+                    text.said = Some(Vec::new());
+                    let hits = draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &Theme::dark(), &cx, (k.make)().as_mut(), r, *size, None, true, None);
+                    let said = text.said.take().unwrap();
+                    let what = format!("{} {size:?} {busy_one}", k.key);
+                    assert!(hits.iter().all(|h| !h.label.trim().is_empty()), "{what}: {:?}", hits.iter().map(|h| &h.label).collect::<Vec<_>>());
+                    let all = access::read(&access::tree(&Scene { window: k.key, title: "", news: false, hits: &hits, fields: &[], head: 0, said: &said, scale: 1.0, size: (r.w, r.h), at: None }));
+                    assert!(all.len() > 1, "{what} says nothing");
+                    match k.key {
+                        "battery" if busy_one => assert!(all.iter().any(|s| s.contains("64")), "{what}: {all:?}"),
+                        "tasks" if busy_one && *size != Size::Small => assert!(all.iter().any(|s| s.starts_with("CheckBox")), "{what}: {all:?}"),
+                        _ => {}
+                    }
+                    let (stops, mut keys, mut n) = (access::stops(&hits, &[], 0), Keys { on: true, at: None }, 1);
+                    keys.enter(&hits, &stops, false);
+                    if keys.at.is_none() {
+                        assert!(hits.iter().all(|h| h.is == crate::ui::Is::Thing), "{what}");
+                        continue;
+                    }
+                    while keys.turn(&hits, &stops, &Key::Named(NamedKey::Tab), ModifiersState::empty()) != Some(Turn::Past(false)) {
+                        n += 1;
+                        assert!(n <= stops.len(), "{what}: Tab goes in circles");
+                    }
+                    assert_eq!(n, hits.iter().filter(|h| h.is != crate::ui::Is::Thing).count(), "{what}: {all:?}");
+                }
+            }
+        }
     }
 
     /// Each kind in each size, and the menu: UI_GALLERY=/some/folder cargo test widget_gallery -- --ignored
