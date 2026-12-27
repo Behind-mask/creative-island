@@ -35,6 +35,7 @@ mod pick;
 mod place;
 mod prayer;
 mod remind;
+mod rhythm;
 mod water;
 mod hotkeys;
 mod i18n;

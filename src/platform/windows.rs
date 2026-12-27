@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tiny_skia::Pixmap;
 use windows::core::{w, BOOL, HSTRING};
@@ -13,14 +14,20 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
     HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
-use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadInformation, SetThreadPriority, ThreadPowerThrottling, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+    THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL,
+};
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetClassNameW, IsIconic, IsWindowVisible, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST,
     GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, UpdateLayeredWindowIndirect, GWL_EXSTYLE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
+    SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     SetWindowPos, ShowWindow, GWL_STYLE, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
@@ -30,6 +37,8 @@ use winit::platform::windows::WindowAttributesExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
 
+use super::Haste;
+use crate::rhythm::Rhythm;
 use crate::surface::Kind;
 
 pub fn event_loop_options<T>(_b: &mut EventLoopBuilder<T>) {}
@@ -345,7 +354,6 @@ pub fn fullscreen_app(_own: Option<&Window>) -> bool {
 /// What this thread does is on the screen in a moment: it goes before what others do. Only for
 /// threads that have little to do.
 pub fn urgent() {
-    use windows::Win32::System::Threading::{SetThreadInformation, ThreadPowerThrottling, THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE};
     // (we never have a window in use: after a while Windows would run it slowly, to save power)
     let fast = THREAD_POWER_THROTTLING_STATE { Version: THREAD_POWER_THROTTLING_CURRENT_VERSION, ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED, StateMask: 0 };
     // SAFETY: `fast` is what is announced, and outlives the call.
@@ -355,10 +363,62 @@ pub fn urgent() {
     }
 }
 
+/// The same for the thread with the windows, but only while something moves: with others at work a
+/// picture of ours would wait for them, and be late.
+pub fn hurry(much: Haste) {
+    if much == Haste::Full {
+        return urgent();
+    }
+    let priority = if much == Haste::Some { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_NORMAL };
+    let as_usual = THREAD_POWER_THROTTLING_STATE { Version: THREAD_POWER_THROTTLING_CURRENT_VERSION, ControlMask: 0, StateMask: 0 };
+    // SAFETY: `as_usual` is what is announced, and outlives the call.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), priority);
+        let _ = SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &as_usual as *const _ as *const _, size_of_val(&as_usual) as u32);
+    }
+}
+
 /// Wait until the screen shows its next picture. False: it did not wait (there is no screen now).
 pub fn next_frame() -> bool {
-    let t = std::time::Instant::now();
+    let t = Instant::now();
     unsafe { DwmFlush() }.is_ok() && t.elapsed().as_micros() > 200
+}
+
+/// When the screen shows its pictures. None: there is no screen now.
+pub fn rhythm() -> Option<Rhythm> {
+    let mut i = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+    let (mut count, mut a_second) = (0i64, 0i64);
+    // SAFETY: all of them outlive the calls.
+    unsafe {
+        DwmGetCompositionTimingInfo(HWND::default(), &mut i).ok()?;
+        QueryPerformanceFrequency(&mut a_second).ok()?;
+        QueryPerformanceCounter(&mut count).ok()?;
+    }
+    let now = Instant::now();
+    let long = |ticks: u64| Duration::from_secs_f64(ticks as f64 / a_second.max(1) as f64);
+    // (they are not one after the other in memory, so by value)
+    let (shown, every) = (i.qpcVBlank as i64, long(i.qpcRefreshPeriod));
+    if !(1..=100).contains(&every.as_millis()) {
+        return None;
+    }
+    let far = long(shown.abs_diff(count));
+    let at = if shown > count { now + far } else { now.checked_sub(far)? };
+    Some(Rhythm { at, every })
+}
+
+/// Whether Windows' "Animation effects" are on.
+pub fn animates() -> bool {
+    let mut on = BOOL(1);
+    // SAFETY: Windows writes a BOOL there.
+    let _ = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    on.as_bool()
+}
+
+/// The battery saver is on.
+pub fn saves_power() -> bool {
+    let mut p = SYSTEM_POWER_STATUS::default();
+    // SAFETY: it outlives the call.
+    unsafe { GetSystemPowerStatus(&mut p) }.is_ok() && p.SystemStatusFlag == 1
 }
 
 pub struct Presenter {
@@ -414,7 +474,8 @@ impl Presenter {
     /// `at`: where the window is to be from now on; it also gets the picture's size.
     pub fn present(&mut self, pm: &Pixmap, damage: &[(u32, u32, u32, u32)], at: Option<(i32, i32)>) {
         let (w, h) = (pm.width(), pm.height());
-        // (Windows takes one)
+        // (Windows takes one; only the parts themselves are handed on)
+        let mut parts = damage;
         let Some(mut damage) = damage.iter().copied().reduce(|a, b| {
             let (x, y) = (a.0.min(b.0), a.1.min(b.1));
             (x, y, (a.0 + a.2).max(b.0 + b.2) - x, (a.1 + a.3).max(b.1 + b.3) - y)
@@ -428,8 +489,15 @@ impl Presenter {
         if self.kind != Kind::Ordinary && set_ex_style(&self.window, self.kind, None) {
             damage = (0, 0, w, h); // winit has rewritten the style
         }
-        let (x0, y0) = (damage.0.min(w) as usize, damage.1.min(h) as usize);
-        let (x1, y1) = (damage.0.saturating_add(damage.2).min(w) as usize, damage.1.saturating_add(damage.3).min(h) as usize);
+        let whole = [damage];
+        if damage == (0, 0, w, h) {
+            parts = &whole;
+        }
+        let edges = |d: (u32, u32, u32, u32)| {
+            let end = |from: u32, long: u32, most: u32| from.saturating_add(long).min(most) as usize;
+            (d.0.min(w) as usize, d.1.min(h) as usize, end(d.0, d.2, w), end(d.1, d.3, h))
+        };
+        let (x0, y0, x1, y1) = edges(damage);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -437,12 +505,14 @@ impl Presenter {
         let n = (w * h * 4) as usize;
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, n) };
         // premultiplied BGRA for the DIB
-        for row in y0..y1 {
-            let part = (row * w as usize + x0) * 4..(row * w as usize + x1) * 4;
-            for (d, s) in dst[part.clone()].chunks_exact_mut(4).zip(pm.data()[part].chunks_exact(4)) {
-                // (as one number, so that the compiler can do many at once)
-                let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
-                d.copy_from_slice(&(v & 0xFF00_FF00 | v >> 16 & 0xFF | (v & 0xFF) << 16).to_le_bytes());
+        for (x0, y0, x1, y1) in parts.iter().map(|d| edges(*d)).filter(|(x0, _, x1, _)| x0 < x1) {
+            for row in y0..y1 {
+                let part = (row * w as usize + x0) * 4..(row * w as usize + x1) * 4;
+                for (d, s) in dst[part.clone()].chunks_exact_mut(4).zip(pm.data()[part].chunks_exact(4)) {
+                    // (as one number, so that the compiler can do many at once)
+                    let v = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+                    d.copy_from_slice(&(v & 0xFF00_FF00 | v >> 16 & 0xFF | (v & 0xFF) << 16).to_le_bytes());
+                }
             }
         }
         if self.kind == Kind::Ordinary {
@@ -460,13 +530,13 @@ impl Presenter {
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         unsafe {
-            let screen = GetDC(None);
             let at = at.map(|(x, y)| POINT { x, y });
             let (size, from) = (SIZE { cx: w as i32, cy: h as i32 }, POINT { x: 0, y: 0 });
+            // (without the size nothing would be shown, though Windows says it was; and the screen, which
+            // may be handed over, too, is only for those with few colours: asking for it takes a third of the time)
             let dirty = RECT { left: x0 as i32, top: y0 as i32, right: x1 as i32, bottom: y1 as i32 };
             let _ = UpdateLayeredWindowIndirect(hwnd, &UPDATELAYEREDWINDOWINFO {
                 cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
-                hdcDst: screen,
                 pptDst: at.as_ref().map_or(std::ptr::null(), |p| p as *const POINT),
                 psize: &size,
                 hdcSrc: self.dc,
@@ -476,7 +546,6 @@ impl Presenter {
                 prcDirty: &dirty,
                 ..Default::default()
             });
-            ReleaseDC(None, screen);
         }
     }
 }
