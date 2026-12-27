@@ -81,7 +81,7 @@ impl Ask {
     fn plan(ui: &mut Ui<Action>, cx: &Cx, p: &Plan, r: Rect) {
         let th = *ui.theme;
         let c = if p.event { th.accents.calendar } else { th.accents.tasks };
-        ui.p.round_rect(r.x, r.y, r.w, r.h, 14.0, th.control, 0.55 * ui.a);
+        ui.card(r, 14.0);
         let cy = r.y + r.h / 2.0;
         ui.p.icon(if p.event { Icon::Calendar } else { Icon::Check }, r.x + 14.0, cy - 10.0, 20.0, c, ui.a);
         let label = if cx.talk.planned { t("ask.saved") } else { t("tasks.save") };
@@ -145,7 +145,8 @@ fn chip(ui: &mut Ui<Action>, x: f32, cy: f32, icon: Option<Icon>, label: &str, r
     let w = ui.p.text_width(label, 9.0, true) + 24.0 + extra;
     let r = Rect::new(x, cy - 14.0, w, 28.0);
     let th = *ui.theme;
-    ui.p.round_rect(r.x, r.y, r.w, r.h, 14.0, if ui.hovered(r) { th.control_hover } else { th.control }, ui.a);
+    let over = ui.hovered(r);
+    ui.face(r, 14.0, over, 1.0);
     if let Some(i) = icon {
         ui.p.icon(i, x + 11.0, cy - 6.5, 13.0, rgb, ui.a);
     }

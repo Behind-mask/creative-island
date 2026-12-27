@@ -7,17 +7,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tiny_skia::Pixmap;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::rank::Used;
 use super::peek::Peek;
 use super::{answers, find, more, short, with_files, Act, Item, Known, Sign};
 use crate::control::power::End;
-use crate::draw::{Align, Icon, Painter, TextEngine};
+use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::i18n::{t, tf};
 use crate::shell::Art;
 use crate::ui::textfield::{Clip, TextField, Typed};
-use crate::ui::theme::Theme;
+use crate::ui::theme::{self, Block, Style, Theme};
 use crate::ui::{hit_at, spring, Hit, Rect, Ui};
 
 /// Its window (points): the plate grows and shrinks in it.
@@ -143,7 +144,42 @@ pub struct View {
     pointer: Option<(f32, f32)>,
     pressed: Option<(Act, Instant)>,
     hits: Vec<Hit<usize>>,
+    /// What is behind the window, blurred, and the pixel where that begins; only glass wants it.
+    pub glass: Option<(Arc<Pixmap>, (i32, i32))>,
     pub dirty: bool,
+}
+
+/// What the chosen line stands on (how strongly), and what is written there.
+fn mark_of(th: &Theme) -> (Rgb, f32, Block) {
+    if let Some(b) = th.blocks {
+        return (b.control.fill, 1.0, b.control);
+    }
+    if th.style != Style::Glass {
+        return (th.control, 1.0, Block { fill: th.control, text: th.text, dim: th.dim });
+    }
+    // (less important words are stronger there: what is behind may be bright, too)
+    let mix = |a: f32, b: f32| a * 0.7 + b * 0.3;
+    let dim = (mix(th.text.0, th.dim.0), mix(th.text.1, th.dim.1), mix(th.text.2, th.dim.2));
+    (th.text, 0.09, Block { fill: th.text, text: th.text, dim })
+}
+
+/// The theme for the field: words that are marked in it are to be read on glass as well.
+fn field_theme(th: &Theme) -> Theme {
+    let mut f = *th;
+    if th.style == Style::Glass {
+        f.accents.control = if th.is_dark() { theme::rgb(0x94979D) } else { theme::rgb(0x5A5E68) };
+    }
+    f
+}
+
+/// WCAG contrast of two colours, 1 to 21.
+#[cfg(test)]
+pub fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let lum = |c: Rgb| {
+        let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c.0) + 0.7152 * f(c.1) + 0.0722 * f(c.2) + 0.05
+    };
+    lum(a).max(lum(b)) / lum(a).min(lum(b))
 }
 
 impl View {
@@ -152,7 +188,7 @@ impl View {
         field.focus(true);
         let mut v = View {
             field, known, icons, asked: Vec::new(), typed: String::new(), items: Vec::new(), at: 0, more: None, peek: None, wants_peek: false, naming: None, all: false, first: 0, scroll: Moves::default(), turned: 0.0, listed: None, by_key: false, before: None, chose: false, number: NUMBER.fetch_add(1, Ordering::Relaxed), files: Vec::new(), inside: Vec::new(), wants_files: false,
-            high: Moves::default(), mark: Moves::default(), stepped: None, pointer: None, pressed: None, hits: Vec::new(), dirty: true,
+            high: Moves::default(), mark: Moves::default(), stepped: None, pointer: None, pressed: None, hits: Vec::new(), glass: None, dirty: true,
         };
         v.look(now);
         (v.high.0, v.mark.0) = (v.height(), v.line(0));
@@ -659,15 +695,15 @@ impl View {
         self.dirty = false;
         let m = self.plate();
         p.clear((0.0, 0.0, SIZE.0, SIZE.1));
-        p.plate(m.x, m.y, m.w, m.h, 26.0, (th.bg_top, th.bg_bottom), 0.98, (th.edge, th.edge_alpha.max(0.16)));
+        theme::plate(p, th, (m.x, m.y, m.w, m.h), 26.0, self.glass.as_ref().map(|g| (&*g.0, g.1)));
         let mut ui = Ui::new(p, th, 1.0, self.pointer);
         ui.p.icon(Icon::Search, m.x + 22.0, m.y + 22.0, 22.0, th.dim, 1.0);
         let chosen = self.items.get(self.at).filter(|_| !self.typed.trim().is_empty()).cloned();
         let field = Rect::new(m.x + 58.0, m.y + 12.0, m.w - 58.0 - if chosen.is_some() { 66.0 } else { 22.0 }, HEAD - 24.0);
-        self.field.draw(&mut ui, field, now);
+        self.field.draw(&mut Ui::<usize>::new(ui.p, &field_theme(th), 1.0, None), field, now);
         if let Some(i) = &chosen {
             self.draw_rest(&mut ui, i, field);
-            self.draw_sign(&mut ui, i, Rect::new(m.x + m.w - 52.0, m.y + (HEAD - 32.0) / 2.0, 32.0, 32.0));
+            self.draw_sign(&mut ui, i, Rect::new(m.x + m.w - 52.0, m.y + (HEAD - 32.0) / 2.0, 32.0, 32.0), th.text);
         }
         ui.hits.clear();
         if m.h > HEAD + 2.0 {
@@ -690,23 +726,36 @@ impl View {
                     None if self.all => (Icon::Computer, t("search.programs").into()),
                     None => (Icon::Again, t("search.often").into()),
                 };
-                ui.p.icon(icon, m.x + 20.0, m.y + HEAD + 9.0, 11.0, th.dim, 1.0);
-                ui.label(&s, m.x + 37.0, m.y + HEAD + 14.5, 8.5, true, th.dim, Some(m.w - 60.0), Align::Left);
+                // (what limits the list stands on a block)
+                let c = match th.blocks.filter(|_| self.scrolls()) {
+                    Some(b) => {
+                        let w = ui.p.text_width(&s, 8.5, true) + 31.0;
+                        ui.p.round_rect(m.x + 14.0, m.y + HEAD + 3.5, w, 22.0, 11.0, b.control.fill, 1.0);
+                        b.control.text
+                    }
+                    None => th.dim,
+                };
+                ui.p.icon(icon, m.x + 21.0, m.y + HEAD + 9.0, 11.0, c, 1.0);
+                ui.label(&s, m.x + 37.0, m.y + HEAD + 14.5, 8.5, true, c, Some(m.w - 60.0), Align::Left);
             }
+            let (mark, off_now) = (mark_of(th), self.off());
+            // (a line has the mark's colours once most of the mark is there)
+            let on = |i: usize| (self.line(i) - if self.scrolls() { off_now } else { 0.0 } - self.mark.0).abs() < LINE / 2.0;
             // (the lines go away below what stands above them)
             let (top, off) = (m.y + self.head(), self.off());
             let end = if self.scrolls() { (top + ROWS as f32 * LINE).min(m.y + m.h) } else { m.y + m.h };
             ui.p.push_clip(m.x, top, m.w, (end - top).max(0.0), 0.0);
             if self.lines() > 0 && self.peek.is_none() {
-                ui.p.round_rect(m.x + PAD, m.y + self.mark.0 + 1.0, m.w - 2.0 * PAD, LINE - 2.0, 13.0, th.text, 0.09);
+                ui.p.round_rect(m.x + PAD, m.y + self.mark.0 + 1.0, m.w - 2.0 * PAD, LINE - 2.0, 13.0, mark.0, mark.1);
             }
             match &self.more {
                 _ if self.peek.is_some() => self.draw_peek(&mut ui, Rect::new(m.x + PAD, m.y + self.head(), m.w - 2.0 * PAD, PEEK)),
                 Some(o) => {
                     for (i, (name, icon, _)) in o.all.iter().enumerate() {
                         let r = Rect::new(m.x + PAD, m.y + self.line(i), m.w - 2.0 * PAD, LINE);
-                        ui.p.icon(*icon, r.x + 14.0, r.y + LINE / 2.0 - 9.0, 18.0, th.text, 0.9);
-                        ui.name(name, r.x + 48.0, r.y + LINE / 2.0, 10.5, th.text, r.w - 62.0);
+                        let c = if i == o.at && on(i) { mark.2.text } else { th.text };
+                        ui.p.icon(*icon, r.x + 14.0, r.y + LINE / 2.0 - 9.0, 18.0, c, 0.9);
+                        ui.name(name, r.x + 48.0, r.y + LINE / 2.0, 10.5, c, r.w - 62.0);
                         ui.click(r, name, i);
                     }
                 }
@@ -720,7 +769,7 @@ impl View {
                         if i > 0 && matches!(one.act, Act::Web(_)) {
                             ui.p.round_rect(r.x + 12.0, r.y - 0.5, r.w - 24.0, 1.0, 0.0, th.text, 0.07);
                         }
-                        self.draw_item(&mut ui, one, r, i == self.at);
+                        self.draw_item(&mut ui, one, r, i == self.at, if i == self.at && on(i) { (mark.2.text, mark.2.dim) } else { (th.text, th.dim) });
                         let y = r.y.max(top);
                         ui.click(Rect::new(r.x, y, r.w, (r.y + LINE).min(end) - y), &one.title, i);
                     }
@@ -793,35 +842,35 @@ impl View {
 
     // (put into `draw` as one, the compiler of 2026 runs out of memory over it: LLVM, with thin LTO)
     #[inline(never)]
-    fn draw_sign(&self, ui: &mut Ui<usize>, i: &Item, r: Rect) {
+    fn draw_sign(&self, ui: &mut Ui<usize>, i: &Item, r: Rect, text: Rgb) {
         let (th, mx, my) = (*ui.theme, r.x + r.w / 2.0, r.y + r.h / 2.0);
         let plain = |ui: &mut Ui<usize>, icon, c, a: f32| ui.p.icon(icon, mx - r.w * 0.32, my - r.w * 0.32, r.w * 0.64, c, a);
         match &i.sign {
             Sign::Of(k) => match self.icons.get(k) {
                 Some(Some(a)) => ui.p.sticker(a.at(r.w * ui.p.scale), r.x, r.y, r.w, 1.0),
-                Some(None) => plain(ui, if matches!(i.act, Act::File(_)) { Icon::Clipboard } else { Icon::Computer }, th.dim, 1.0),
-                None => ui.p.round_rect(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0, r.w * 0.24, th.text, 0.06),
+                Some(None) => plain(ui, if matches!(i.act, Act::File(_)) { Icon::Clipboard } else { Icon::Computer }, text, 0.7),
+                None => ui.p.round_rect(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0, r.w * 0.24, text, 0.08),
             },
-            Sign::Icon(s) => plain(ui, *s, if matches!(i.act, Act::Copy(_)) { th.accents.tasks } else { th.text }, if matches!(i.act, Act::Web(_) | Act::Ask(_)) { 0.55 } else { 0.85 }),
+            Sign::Icon(s) => plain(ui, *s, if matches!(i.act, Act::Copy(_)) && text == th.text { th.accents.tasks } else { text }, if matches!(i.act, Act::Web(_) | Act::Ask(_)) { 0.55 } else { 0.85 }),
         }
     }
 
     #[inline(never)]
-    fn draw_item(&self, ui: &mut Ui<usize>, i: &Item, r: Rect, chosen: bool) {
-        let (th, cy) = (*ui.theme, r.y + LINE / 2.0);
-        self.draw_sign(ui, i, Rect::new(r.x + 10.0, cy - 14.0, 28.0, 28.0));
+    fn draw_item(&self, ui: &mut Ui<usize>, i: &Item, r: Rect, chosen: bool, (text, dim): (Rgb, Rgb)) {
+        let cy = r.y + LINE / 2.0;
+        self.draw_sign(ui, i, Rect::new(r.x + 10.0, cy - 14.0, 28.0, 28.0), text);
         // at the right: for the chosen one what Enter does, for the others where it is from
         let mut right = r.x + r.w - 14.0;
         if chosen {
             let all = more(i, &self.known);
             if self.by_key && matches!(i.act, Act::File(_)) {
-                right = draw_key(ui, t("search.space"), t("search.preview"), right, cy);
+                right = draw_key(ui, t("search.space"), t("search.preview"), right, cy, (text, dim));
             }
             if all.len() > 1 && self.naming.is_none() {
-                right = draw_key(ui, "Tab", t("search.more"), right, cy);
+                right = draw_key(ui, "Tab", t("search.more"), right, cy, (text, dim));
             }
             if let Some(first) = all.first().filter(|_| !matches!(i.act, Act::Sure(_))) {
-                right = draw_key(ui, "Enter", first.0, right, cy);
+                right = draw_key(ui, "Enter", first.0, right, cy, (text, dim));
             }
         } else {
             let from = match &i.act {
@@ -833,17 +882,17 @@ impl View {
             };
             let room = r.w * 0.3;
             let size = ui.readable(&from, 8.5, false, room);
-            right -= ui.label(&from, right, cy, size, false, th.dim, Some(room), Align::Right) + 14.0;
+            right -= ui.label(&from, right, cy, size, false, dim, Some(room), Align::Right) + 14.0;
         }
         let (x, w) = (r.x + 50.0, right - r.x - 50.0);
         // (where the chosen one lies, in full)
         let two = !i.about.is_empty() && (chosen || i.kind == answers::label());
         let y = if two { cy - 8.0 } else { cy };
         let size = ui.readable(&i.title, 11.0, chosen, w);
-        ui.label(&i.title, x, y, size, chosen, th.text, Some(w), Align::Left);
+        ui.label(&i.title, x, y, size, chosen, text, Some(w), Align::Left);
         if two {
             let size = ui.readable(&i.about, 8.0, false, w);
-            ui.label(&i.about, x, cy + 10.0, size, false, th.dim, Some(w), Align::Left);
+            ui.label(&i.about, x, cy + 10.0, size, false, dim, Some(w), Align::Left);
         }
     }
 
@@ -883,13 +932,12 @@ impl View {
 }
 
 /// What a key does, and the key, up to `right`. Returns where there is room again.
-fn draw_key(ui: &mut Ui<usize>, key: &str, what: &str, right: f32, cy: f32) -> f32 {
-    let th = *ui.theme;
+fn draw_key(ui: &mut Ui<usize>, key: &str, what: &str, right: f32, cy: f32, (text, dim): (Rgb, Rgb)) -> f32 {
     let w = ui.p.text_width(key, 7.0, true) + 11.0;
     let x = right - w;
-    ui.p.frame(x, cy - 8.5, w, 17.0, 5.0, 1.0, th.text, 0.28);
-    ui.label(key, x + w / 2.0, cy, 7.0, true, th.dim, None, Align::Center);
-    x - 6.0 - ui.label(what, x - 6.0, cy, 8.5, false, th.dim, None, Align::Right) - 14.0
+    ui.p.frame(x, cy - 8.5, w, 17.0, 5.0, 1.0, text, 0.28);
+    ui.label(key, x + w / 2.0, cy, 7.0, true, dim, None, Align::Center);
+    x - 6.0 - ui.label(what, x - 6.0, cy, 8.5, false, dim, None, Align::Right) - 14.0
 }
 
 #[cfg(test)]
@@ -1410,6 +1458,57 @@ pub mod tests {
         assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(Act::Uninstall(f), k)) if *f == found() && k.is_empty()));
     }
 
+    /// Words can be read on the plate, on the chosen line and where they are marked, in every look; on
+    /// glass over a white wallpaper (a black one in the light look).
+    #[test]
+    fn can_be_read_on_the_mark() {
+        let over = |a: Rgb, k: f32, b: Rgb| (a.0 * k + b.0 * (1.0 - k), a.1 * k + b.1 * (1.0 - k), a.2 * k + b.2 * (1.0 - k));
+        for (name, th) in theme::all() {
+            let paper = if th.is_dark() { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
+            let plate = if th.style == Style::Glass { over(crate::glass::tint(&th).0, th.share, paper) } else { th.bg_bottom };
+            let (rgb, a, b) = mark_of(&th);
+            let row = over(rgb, a, plate);
+            for (what, c, on) in [("title", b.text, row), ("less", b.dim, row), ("plain", th.text, plate), ("dim", th.dim, plate)] {
+                assert!(contrast(c, on) >= 4.5, "{name} {what}: {}", contrast(c, on));
+            }
+            let marked = over(field_theme(&th).accents.control, 130.0 / 255.0, plate);
+            assert!(contrast(th.text, marked) >= 4.5, "{name} marked: {}", contrast(th.text, marked));
+            // (it blinks, and over any other wallpaper it is well above 3)
+            assert!(contrast(field_theme(&th).accents.control, plate) >= 2.5, "{name} caret");
+        }
+    }
+
+    /// Pictures in every look, on glass with a wallpaper behind it:
+    /// UI_GALLERY=/some/folder cargo test search_gallery -- --ignored
+    #[test]
+    #[ignore]
+    fn search_gallery() {
+        let Some(dir) = std::env::var_os("UI_GALLERY").map(PathBuf::from) else { return };
+        for (name, th) in theme::all() {
+            for (n, s) in ["", "s", "7*12", "all programs"].into_iter().enumerate() {
+                let mut r = Run::new();
+                r.used.note("do:lock", TIME);
+                r.used.note("file:C:\\Apps\\paint.exe", TIME);
+                r.v.known.apps.extend((0..30).map(|i| Program { key: format!("file:{i}"), name: format!("Program {i:02}"), icon: None }));
+                r.typed(if s.is_empty() { "x" } else { s });
+                r.typed(s);
+                if n == 3 {
+                    r.press(NamedKey::Enter, PLAIN);
+                }
+                r.press(NamedKey::ArrowDown, PLAIN);
+                r.v.step(Instant::now(), true);
+                let (w, h) = (SIZE.0 as u32 * 2, SIZE.1 as u32 * 2);
+                let mut all = crate::settings_window::paper(&mut r.e, w, h, th.is_dark());
+                let part = crate::capture::Area { x: 0, y: 0, w: w as i32, h: h as i32 };
+                r.v.glass = crate::capture::select::frosted(&all, part, &th).filter(|_| th.style == Style::Glass).map(|g| (Arc::new(g), (0, 0)));
+                let mut pm = Pixmap::new(w, h).unwrap();
+                r.v.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.e), &th, Instant::now());
+                all.draw_pixmap(0, 0, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                all.save_png(dir.join(format!("search-{name}-{n}.png"))).unwrap();
+            }
+        }
+    }
+
     /// Our own words can be read in each language; and pictures of it: UI_GALLERY=/some/folder
     #[test]
     fn nothing_is_cut_off() {
@@ -1428,7 +1527,7 @@ pub mod tests {
                     let k = if dir.is_some() { 2.0 } else { 1.0 };
                     let mut pm = tiny_skia::Pixmap::new((SIZE.0 * k) as u32, (SIZE.1 * k) as u32).unwrap();
                     r.e.cut.clear();
-                    r.v.draw(&mut Painter::new(pm.as_mut(), k, &mut r.e), &if n % 2 == 0 { Theme::dark() } else { Theme::light() }, Instant::now());
+                    r.v.draw(&mut Painter::new(pm.as_mut(), k, &mut r.e), &theme::all()[(n + 3 * deep as usize) % 6].1, Instant::now());
                     assert!(r.e.cut.is_empty(), "{} {s:?} {deep}: {:?}", l.code(), r.e.cut);
                     if let Some(d) = dir.as_ref().filter(|_| l == Lang::En) {
                         pm.save_png(d.join(format!("search-{n}-{deep}.png"))).unwrap();

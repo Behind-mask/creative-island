@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tiny_skia::Pixmap;
 
-use super::{link, look, Size, Widget, RIM, ROUND};
+use super::{link, look, Size, Widget, ROUND};
 use crate::draw::{mmss, Align, Icon, Rgb};
 use crate::i18n::t;
 use crate::model::{MediaCmd, MediaInfo};
@@ -40,10 +40,7 @@ fn ramp(v: f32, from: f32, to: f32) -> f32 {
 fn backdrop(cover: Option<&Pixmap>, size: Size, w: u32, h: u32) -> Option<Pixmap> {
     let mut to = Pixmap::new(w, h)?;
     let Some(cover) = cover else {
-        for (i, c) in to.data_mut().chunks_exact_mut(4).enumerate() {
-            let k = (i as u32 / w) as f32 / h as f32;
-            c.copy_from_slice(&[(58.0 - 34.0 * k) as u8, (60.0 - 35.0 * k) as u8, (70.0 - 40.0 * k) as u8, 255]);
-        }
+        to.fill(tiny_skia::Color::from_rgba8(40, 41, 46, 255));
         return Some(to);
     };
     // (what is see-through in it is as on black)
@@ -59,7 +56,7 @@ fn backdrop(cover: Option<&Pixmap>, size: Size, w: u32, h: u32) -> Option<Pixmap
         let (x, y) = (i as u32 % w, i as u32 / w);
         let (u, v) = (x as f32 / h as f32, y as f32 / h as f32);
         let (blurred, dark) = match size {
-            Size::Small => (ramp(v, 0.28, 0.46), SHADE * ramp(v, 0.22, 0.44)),
+            Size::Small => (ramp(v, 0.30, 0.48), SHADE * ramp(v, 0.24, 0.46)),
             Size::Large => (ramp(v, 0.54, 0.74), SHADE * ramp(v, 0.48, 0.72)),
             _ => (ramp(u, 0.66, 1.0), SHADE * ramp(u, 0.60, 1.0)),
         };
@@ -112,7 +109,7 @@ fn keys(ui: &mut Ui<Action>, m: &MediaInfo, mid: f32, cy: f32, apart: f32, d: f3
 fn bar(ui: &mut Ui<Action>, m: &MediaInfo, cx: &Cx, x: f32, y: f32, w: f32) {
     if m.length > 0.0 {
         ui.p.round_rect(x, y, w, 4.0, 2.0, WHITE, 0.28 * ui.a);
-        look::shine(ui, Rect::new(x, y, (w * part(m, cx)).max(4.0), 4.0), WHITE);
+        ui.p.round_rect(x, y, (w * part(m, cx)).max(4.0), 4.0, 2.0, WHITE, ui.a);
     }
 }
 
@@ -151,9 +148,8 @@ impl Music {
         if !self.ready.as_ref().is_some_and(same) {
             self.ready = backdrop(of.map(|a| &**a), size.0, size.1, size.2).map(|picture| Ready { of: of.cloned(), size, picture });
         }
-        let round = ROUND - RIM;
         if let Some(k) = &self.ready {
-            ui.p.still(&k.picture, r.x, r.y, r.w, r.h, round, ui.a);
+            ui.p.still(&k.picture, r.x, r.y, r.w, r.h, ROUND, ui.a);
         }
         if of.is_none() {
             let (s, x, y) = match size.0 {
@@ -163,7 +159,6 @@ impl Music {
             };
             ui.p.icon(Icon::Note, r.x + x - s / 2.0, r.y + y - s / 2.0, s, WHITE, 0.30 * ui.a);
         }
-        ui.p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, round - 0.4, 0.8, WHITE, 0.10 * ui.a);
     }
 }
 
@@ -175,34 +170,37 @@ impl Widget for Music {
             return super::nothing(ui, r, Icon::Note, t("music.none"));
         };
         let who = if m.artist.is_empty() { &m.app } else { &m.artist };
-        let r = Rect::new(r.x + RIM, r.y + RIM, r.w - 2.0 * RIM, r.h - 2.0 * RIM);
         self.cover(ui, m, r, size);
         let mid = r.x + r.w / 2.0;
         let grey = (0.86, 0.86, 0.86);
         match size {
             Size::Small => {
-                let (x, w) = (r.x + 12.0, r.w - 24.0);
-                ui.label(&m.title, x, r.y + 70.0, 10.0, true, WHITE, Some(w), Align::Left);
-                ui.label(who, x, r.y + 85.0, 8.5, false, grey, Some(w), Align::Left);
-                bar(ui, m, cx, x, r.y + 97.0, w);
-                keys(ui, m, mid, r.y + 122.0, 40.0, 28.0);
+                let (x, w) = (r.x + look::PAD, r.w - 2.0 * look::PAD);
+                ui.label(&m.title, x, r.y + 84.0, 10.0, true, WHITE, Some(w), Align::Left);
+                ui.label(who, x, r.y + 99.0, 8.5, false, grey, Some(w), Align::Left);
+                bar(ui, m, cx, x, r.y + 110.0, w);
+                keys(ui, m, mid, r.y + 131.0, 42.0, 27.0);
             }
             Size::Large => {
-                pill(ui, m, who, r.x + 12.0, r.y + 12.0, r.w - 24.0);
+                pill(ui, m, who, r.x + look::PAD, r.y + look::PAD, r.w - 2.0 * look::PAD);
                 let (x, w) = (r.x + 22.0, r.w - 44.0);
-                clock(ui, m, cx, x, r.y + 236.0, w, 10.0);
-                bar(ui, m, cx, x, r.y + 249.0, w);
-                keys(ui, m, mid, r.y + 284.0, 58.0, 40.0);
+                clock(ui, m, cx, x, r.y + 248.0, w, 10.0);
+                bar(ui, m, cx, x, r.y + 261.0, w);
+                keys(ui, m, mid, r.y + 297.0, 58.0, 40.0);
             }
             _ => {
-                let (x, w) = (r.x + r.h + 12.0, r.w - r.h - 28.0);
-                ui.label(&m.title, x, r.y + 24.0, 11.5, true, WHITE, Some(w), Align::Left);
-                ui.label(who, x, r.y + 43.0, 9.0, false, grey, Some(w), Align::Left);
-                clock(ui, m, cx, x, r.y + 65.0, w, 8.5);
-                bar(ui, m, cx, x, r.y + 76.0, w);
-                keys(ui, m, x + w / 2.0, r.y + 110.0, 48.0, 34.0);
+                let (x, w) = (r.x + r.h + 14.0, r.w - r.h - 14.0 - look::PAD);
+                ui.label(&m.title, x, r.y + 28.0, 11.0, true, WHITE, Some(w), Align::Left);
+                ui.label(who, x, r.y + 46.0, 9.0, false, grey, Some(w), Align::Left);
+                clock(ui, m, cx, x, r.y + 73.0, w, 8.5);
+                bar(ui, m, cx, x, r.y + 84.0, w);
+                keys(ui, m, x + w / 2.0, r.y + 122.0, 50.0, 36.0);
             }
         }
+    }
+
+    fn fills(&self) -> bool {
+        self.ready.is_some()
     }
 
     fn looks(&self, cx: &Cx, size: Size) -> String {
@@ -227,8 +225,8 @@ mod tests {
         let mut white = Pixmap::new(300, 300).unwrap();
         white.fill(tiny_skia::Color::WHITE);
         // (the first letters are here: across and down, in heights of the cover)
-        for (size, w, u, v) in [(Size::Small, 144, 0.1, 64.0 / 144.0), (Size::Medium, 320, 156.0 / 144.0, 0.1), (Size::Large, 320, 0.1, 228.0 / 320.0)] {
-            let h = if size == Size::Large { 320 } else { 144 };
+        for (size, w, u, v) in [(Size::Small, 160, 0.1, 78.0 / 160.0), (Size::Medium, 336, 174.0 / 160.0, 0.1), (Size::Large, 336, 0.1, 241.0 / 336.0)] {
+            let h = if size == Size::Large { 336 } else { 160 };
             let p = backdrop(Some(&white), size, w, h).unwrap();
             let c = p.pixel((u * h as f32) as u32, (v * h as f32) as u32).unwrap().red() as f32 / 255.0;
             let light = ((c + 0.055) / 1.055).powf(2.4);
@@ -252,7 +250,7 @@ mod tests {
         cx.now += std::time::Duration::from_secs(5);
         assert_eq!(made(&mut w, &cx, Size::Large), first, "the clock alone");
         made(&mut w, &cx, Size::Small);
-        assert_eq!(w.ready.as_ref().unwrap().size, (Size::Small, 144, 144));
+        assert_eq!(w.ready.as_ref().unwrap().size, (Size::Small, 160, 160));
         let other = Arc::new(Pixmap::new(64, 64).unwrap());
         cx.media.as_mut().unwrap().cover = Some(other.clone());
         made(&mut w, &cx, Size::Small);

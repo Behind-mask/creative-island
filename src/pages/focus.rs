@@ -8,6 +8,7 @@ use crate::focus::{phase_word, Tab};
 use crate::i18n::{duration, minutes, t, tf};
 use crate::timer::Phase;
 use crate::ui::access::Is;
+use crate::ui::theme::Style;
 use crate::ui::{Axis, Rect, Ui};
 
 const BLOCKS: usize = 12; // of five minutes, or five seconds
@@ -38,7 +39,9 @@ fn running(ui: &mut Ui<Action>, cx: &Cx, area: Rect, left: f64) {
     let (timer, th) = (&cx.timer, *ui.theme);
     let (rgb, cy, r) = (colour(ui, cx), area.y + 78.0, area.x + area.w - 6.0);
     let paused = timer.paused();
-    ui.round_button(if paused { Icon::Play } else { Icon::Pause }, area.x + 34.0, cy, 54.0, Some(th.accents.focus),
+    // (with the time on a block that is the one in colour)
+    let accent = Some(th.accents.focus).filter(|_| th.blocks.is_none());
+    ui.round_button(if paused { Icon::Play } else { Icon::Pause }, area.x + 34.0, cy, 54.0, accent,
                     t(if paused { "timer.continue" } else { "timer.pause" }), Action::PauseTimer);
     let mut x = area.x + 34.0 + 66.0;
     if timer.pomodoro().is_some() {
@@ -46,28 +49,43 @@ fn running(ui: &mut Ui<Action>, cx: &Cx, area: Rect, left: f64) {
         x += 66.0;
     }
     ui.round_button(Icon::Stop, x, cy, 54.0, None, t("timer.cancel"), Action::CancelTimer);
-    let w = ui.label(&mmss(left + 0.99), r, cy, BIG, true, rgb, None, Align::Right);
     let what = timer.pomodoro().map_or(t("timer").to_string(), |p| timer.phase_name(p));
-    let room = r - w - 16.0 - x - 40.0;
-    ui.label(&what, r - w - 16.0, cy + 8.0, 12.0, true, rgb, Some(room), Align::Right);
     let sub = match timer.next(cx.now).and_then(|n| n.pomodoro.map(|p| (p, n.len))) {
         _ if paused => t("timer.paused").into(),
         Some((p, len)) => tf("pomodoro.then", &[("phase", phase_word(p.phase)), ("time", &duration(len))]),
         None => tf("timer.length", &[("time", &duration(timer.length))]),
     };
-    ui.label(&sub, r, area.y + 134.0, 9.5, false, th.dim, Some(300.0), Align::Right);
+    let block = Rect::new(area.x + area.w - 290.0, area.y + 8.0, 290.0, 154.0);
+    if ui.block(th.accents.focus).is_some() {
+        // (a short break is another colour's)
+        let accent = if rgb == th.accents.tasks { rgb } else { th.accents.focus };
+        ui.main(block, accent, |ui| {
+            let (th, x, w) = (*ui.theme, block.x + 22.0, block.w - 40.0);
+            ui.label(&what, x, block.y + 24.0, 11.0, true, th.text, Some(w), Align::Left);
+            ui.label(&mmss(left + 0.99), x - 2.0, cy, BIG, false, th.text, None, Align::Left);
+            let size = ui.fitting(&sub, 9.5, false, w);
+            ui.label(&sub, x, area.y + 134.0, size, false, th.dim, Some(w), Align::Left);
+        });
+    } else {
+        let w = ui.label(&mmss(left + 0.99), r, cy, BIG, false, rgb, None, Align::Right);
+        ui.label(&what, r - w - 16.0, cy + 8.0, 12.0, true, rgb, Some(r - w - 16.0 - x - 40.0), Align::Right);
+        ui.label(&sub, r, area.y + 134.0, 9.5, false, th.dim, Some(300.0), Align::Right);
+    }
     if !timer.name.is_empty() {
         ui.label(&timer.name, area.x + 8.0, area.y + 134.0, 11.0, true, th.text, Some(280.0), Align::Left);
     }
 }
 
-/// Twelve blocks, `lit` of them bright.
+/// Twelve blocks, `lit` of them bright; in the matte theme five ticks for each.
 fn blocks(ui: &mut Ui<Action>, r: Rect, gap: f32, radius: f32, lit: f32) {
     let (accent, a) = (ui.theme.accents.focus, ui.a);
+    if ui.theme.style == Style::Matte {
+        return ui.ticks(r, 5 * BLOCKS, lit / BLOCKS as f32, accent);
+    }
     let w = (r.w + gap) / BLOCKS as f32;
     for i in 0..BLOCKS {
         let on = (i as f32) < lit;
-        ui.p.round_rect(r.x + w * i as f32, r.y, w - gap, r.h, radius, accent, if on { a } else { 0.25 * a });
+        ui.p.round_rect(r.x + w * i as f32, r.y, w - gap, r.h, radius, accent, if on { a } else { 0.2 * a });
     }
 }
 
@@ -105,7 +123,7 @@ impl Page for Focus {
             let w = ui.p.text_width(name, 10.5, true);
             ui.label(name, x, area.y + 18.0, 10.5, on, if on { th.text } else { th.dim }, None, Align::Left);
             if on {
-                ui.p.round_rect(x, area.y + 31.0, w, 3.0, 1.5, accent, ui.a);
+                ui.p.round_rect(x, area.y + 31.0, w, 2.0, 1.0, accent, ui.a);
             }
             ui.click_is(Rect::new(x - 8.0, area.y + 4.0, w + 16.0, 30.0), name, Is::Tab(on), Action::FocusTab(tab_));
             x += w + 30.0;
@@ -125,7 +143,7 @@ impl Page for Focus {
         if tab == Tab::Stopwatch {
             let s = watch.read(cx.now);
             let (mx, cy) = (area.x + area.w / 2.0, area.y + 92.0);
-            ui.label(&precise(s), mx, cy, BIG, true, accent, None, Align::Center);
+            ui.label(&precise(s), mx, cy, BIG, false, accent, None, Align::Center);
             blocks(ui, Rect::new(mx - 132.0, area.y + 134.0, 264.0, 14.0), 5.0, 5.0, (s % 60.0 / 5.0) as f32);
             if s > 0.0 && !watch.running() {
                 let w = ui.p.text_width(t("stopwatch.reset"), 9.5, true) + 28.0;
@@ -137,16 +155,22 @@ impl Page for Focus {
         let r = Rect::new(area.x + 8.0, area.y + 72.0, 412.0, 46.0);
         blocks(ui, r, 6.0, 8.0, (length / 5.0) as f32);
         for i in [3, 6, 9, 12] {
-            let x = r.x + 418.0 / 12.0 * (i as f32 - 0.5) - 3.0;
+            // (over the middle of its block, or over its minute's tick)
+            let x = if th.style == Style::Matte { r.x + 1.0 + (r.w - 2.0) * (5.0 * i as f32 - 1.0) / 59.0 } else { r.x + 418.0 / 12.0 * (i as f32 - 0.5) - 3.0 };
             let rgb = if i as f64 <= length / 5.0 { accent } else { th.dim };
             ui.label(&(i * 5).to_string(), x, area.y + 60.0, 9.0, true, rgb, None, Align::Center);
         }
         let at = (length / 60.0) as f32;
         ui.drag(r, Axis::Horizontal, t("timer.minutes"), at, Action::FocusLength);
         ui.is(Is::Slider { at, steps: BLOCKS as u32, most: 60.0 });
-        let mx = area.x + 512.0;
-        ui.label(&mmss(length * 60.0), mx, area.y + 88.0, 25.0, true, accent, None, Align::Center);
-        ui.label(if tab == Tab::Timer { t("timer") } else { t("phase.focus") }, mx, area.y + 116.0, 9.5, false, th.dim, Some(160.0), Align::Center);
+        let block = Rect::new(area.x + area.w - 160.0, area.y + 46.0, 160.0, 82.0);
+        let mx = if ui.block(accent).is_some() { block.x + block.w / 2.0 } else { area.x + 512.0 };
+        let up = if ui.block(accent).is_some() { 6.0 } else { 0.0 };
+        ui.main(block, accent, |ui| {
+            let (dim, c) = (ui.theme.dim, ui.theme.accents.focus);
+            ui.label(&mmss(length * 60.0), mx, area.y + 88.0 - up, 27.0, false, c, None, Align::Center);
+            ui.label(if tab == Tab::Timer { t("timer") } else { t("phase.focus") }, mx, area.y + 116.0 - up, 9.5, false, dim, Some(144.0), Align::Center);
+        });
         if tab == Tab::Timer {
             ui.label(t("timer.choose"), area.x + 8.0, area.y + 140.0, 9.5, false, th.dim, Some(560.0), Align::Left);
             return;

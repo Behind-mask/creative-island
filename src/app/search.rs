@@ -56,6 +56,10 @@ struct Open {
     /// It is dragged: where in the window it is held (pixels), and what is free of the screen.
     held: Option<(f64, f64)>,
     free: Area,
+    /// Where the window is (pixels).
+    at: Area,
+    /// It has moved: something else is behind it.
+    moved: bool,
     plate: f32,
 }
 
@@ -67,6 +71,10 @@ fn place(free: Area, at: [f64; 2], scale: f64) -> Place {
     let y = free.y + (free.h as f64 * at[1].clamp(0.0, 0.9)).round() as i32 - px(AROUND);
     // (all of its width is to be seen, and the field)
     Place { x: x.clamp(free.x - px(AROUND), (free.x + free.w - w + px(AROUND)).max(free.x - px(AROUND))), y, w: w as u32, h: h as u32 }
+}
+
+fn area(p: Place) -> Area {
+    Area { x: p.x, y: p.y, w: p.w as i32, h: p.h as i32 }
 }
 
 /// The way back.
@@ -107,14 +115,17 @@ impl App {
         };
         let none = Used::default();
         let now = Now { used: if self.settings.search_learns { used.get() } else { &none }, time: self.island.cx.time, own: "", convert: &|_, _, _| None };
-        let view = View::new(known, std::mem::take(&mut self.search.icons), &now);
-        match Surface::overlay(el, "creative-island search", Some(place(free, self.settings.search_at, scale))) {
+        let mut view = View::new(known, std::mem::take(&mut self.search.icons), &now);
+        let at = place(free, self.settings.search_at, scale);
+        self.look_behind(el);
+        view.glass = self.backdrop.pane(&theme::choose(&self.settings.style, &self.settings.theme, self.system_dark), area(at));
+        match Surface::overlay(el, "creative-island search", Some(at)) {
             Ok(mut s) => {
                 s.scale = scale;
                 s.keep_place();
                 let (id, now) = (s.id(), Instant::now());
                 self.surfaces.insert(id, s);
-                self.search.open = Some(Open { id, view, files: Files::start(self.tx.clone()), since: now, had: false, lost: None, drawn: None, marks: false, pointer: (0.0, 0.0), held: None, free, plate: 0.0 });
+                self.search.open = Some(Open { id, view, files: Files::start(self.tx.clone()), since: now, had: false, lost: None, drawn: None, marks: false, pointer: (0.0, 0.0), held: None, free, at: area(at), moved: false, plate: 0.0 });
                 if cfg!(windows) {
                     self.paint_search(now);
                 }
@@ -153,6 +164,21 @@ impl App {
             eprintln!("creative-island: {e}");
         }
         self.search.icons.clear();
+    }
+
+    /// Where it would open now (pixels).
+    pub(super) fn search_place(&self, el: &ActiveEventLoop) -> Option<Area> {
+        let mon = self.pointers_screen(el).filter(|_| self.settings.search)?;
+        let (p, s) = (mon.position(), mon.size());
+        let free = platform::work_area(Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 });
+        Some(area(place(free, self.settings.search_at, mon.scale_factor())))
+    }
+
+    /// The theme, or what is behind it, is another one.
+    pub(super) fn search_looks(&mut self, th: &theme::Theme) {
+        if let Some(o) = &mut self.search.open {
+            (o.view.glass, o.view.dirty) = (self.backdrop.pane(th, o.at), true);
+        }
     }
 
     /// Its programs, so that the first search has them.
@@ -205,9 +231,12 @@ impl App {
     }
 
     fn paint_search(&mut self, now: Instant) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(o) = &mut self.search.open else { return };
         o.drawn = Some(now);
+        if std::mem::take(&mut o.moved) {
+            o.view.glass = self.backdrop.pane(&theme, o.at);
+        }
         let Some(s) = self.surfaces.get_mut(&o.id) else { return };
         let took = s.paint(true, &mut self.text, |p, _, _| o.view.draw(p, &theme, now));
         let (c, plate) = (o.view.field.caret(), o.view.plate());
@@ -324,7 +353,11 @@ impl App {
                 if let Some((gx, gy)) = o.held {
                     if let Some((px, py)) = platform::cursor_position(scale) {
                         let at = share(((px - gx) as i32, (py - gy) as i32), o.free, scale);
-                        s.place(place(o.free, at, scale));
+                        let to = place(o.free, at, scale);
+                        s.place(to);
+                        o.at = area(to);
+                        // (made once for each picture, not for each step of the pointer)
+                        o.moved = o.view.glass.is_some();
                         o.view.dirty = true;
                     }
                 } else if o.marks {

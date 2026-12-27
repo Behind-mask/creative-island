@@ -12,7 +12,8 @@ use super::{modules, same, Act, Dock, Entry, Glide, Panel, BELOW, DRAG, HEIGHT, 
 use crate::draw::{Align, Icon, Painter};
 use crate::i18n::t;
 use crate::shell::Program;
-use crate::ui::{theme::Theme, Is, Rect};
+use crate::ui::{theme::{self, Theme}, Is, Rect};
+use crate::widgets::menu::mark;
 use crate::widgets::{self, Kind};
 
 /// A small widget's picture (points): a medium one is as wide as two of them with the gap.
@@ -106,7 +107,7 @@ impl Offer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Way {
+pub(super) enum Way {
     Dock,
     Desktop,
 }
@@ -592,14 +593,15 @@ impl Dock {
     // -- how it looks -------------------------------------------------------
 
     pub(super) fn draw_add(&self, p: &mut Painter, th: &Theme, r: Rect) -> Rect {
-        p.plate(r.x, r.y, r.w, r.h, 22.0, (th.bg_top, th.bg_bottom), 0.98, (th.edge, th.edge_alpha));
+        theme::plate(p, th, (r.x, r.y, r.w, r.h), 22.0, None);
         let over = self.over();
         for (i, (tab, name)) in TABS.into_iter().enumerate() {
             let (b, on) = (Dock::tab_at(r, i), tab == self.add.tab);
-            if on || over == Some(Part::Tab(i)) {
-                p.round_rect(b.x, b.y, b.w, b.h, 14.0, if on { th.control } else { th.control_hover }, if on { 1.0 } else { 0.5 });
+            let mut c = if on || over == Some(Part::Tab(i)) { th.text } else { th.dim };
+            if on {
+                c = mark(p, th, b, 14.0).0;
             }
-            line(p, t(name), b.x + b.w / 2.0, b.y + 14.0, 10.0, true, if on { th.text } else { th.dim }, b.w - 14.0, Align::Center);
+            line(p, t(name), b.x + b.w / 2.0, b.y + 14.0, 10.0, true, c, b.w - 14.0, Align::Center);
         }
         let left = r.x + PAD + 116.0 * TABS.len() as f32 + 6.0;
         line(p, t("add.drag"), r.x + r.w - PAD - 2.0, r.y + 26.0, 8.5, false, th.dim, r.x + r.w - PAD - left, Align::Right);
@@ -658,7 +660,7 @@ impl Dock {
             for way in [Way::Dock, Way::Desktop] {
                 let Some(b) = Dock::button_of(c, o, way) else { continue };
                 let lit = over == Some(Part::Button(i, way));
-                let (back, fg) = if lit { (th.accents.control, th.on_accent) } else { (th.control, th.text) };
+                let (back, fg) = if lit { chosen(th) } else { (th.control, th.text) };
                 p.round_rect(b.x, b.y, b.w, b.h, 9.0, back, 0.96);
                 let (mx, my) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
                 match way {
@@ -683,9 +685,7 @@ impl Dock {
     }
 
     fn draw_app(&self, p: &mut Painter, th: &Theme, one: &Program, c: Rect, here: bool, on: bool) {
-        if here {
-            p.round_rect(c.x + 2.0, c.y, c.w - 4.0, c.h - 2.0, 12.0, th.control_hover, 0.6);
-        }
+        let text = if here { mark(p, th, Rect::new(c.x + 2.0, c.y, c.w - 4.0, c.h - 2.0), 12.0).0 } else { th.text };
         let (x, y) = (c.x + (c.w - 44.0) / 2.0, c.y + 6.0);
         match self.icon_of(one) {
             Some(art) => p.sticker(art.at(44.0 * p.scale), x, y, 44.0, 1.0),
@@ -697,13 +697,19 @@ impl Dock {
         }
         let wide = c.w - 8.0;
         let size = (8.5 * (wide - 1.0) / p.text_width(&one.name, 8.5, false).max(1.0)).clamp(7.5, 8.5);
-        p.text(&one.name, c.x + c.w / 2.0, c.y + 54.0, size, false, th.text, 1.0, Some(wide), Align::Center);
+        p.text(&one.name, c.x + c.w / 2.0, c.y + 54.0, size, false, text, 1.0, Some(wide), Align::Center);
     }
 }
 
+/// A small sign of what is chosen, and what is on it.
+fn chosen(th: &Theme) -> (crate::draw::Rgb, crate::draw::Rgb) {
+    th.blocks.map_or((th.accents.control, th.on_accent), |b| (b.control.fill, b.control.text))
+}
+
 fn tick(p: &mut Painter, th: &Theme, x: f32, y: f32) {
-    p.circle(x, y, 8.0, th.accents.control, 1.0);
-    p.icon(Icon::Check, x - 5.0, y - 5.0, 10.0, th.on_accent, 1.0);
+    let (back, sign) = chosen(th);
+    p.circle(x, y, 8.0, back, 1.0);
+    p.icon(Icon::Check, x - 5.0, y - 5.0, 10.0, sign, 1.0);
 }
 
 /// One line of our own, around `cy`: smaller where it would not fit.

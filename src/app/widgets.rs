@@ -112,10 +112,15 @@ pub(super) struct Host {
 struct Veil {
     window: WindowId,
     screen: usize,
+    part: Area,
+    /// The wallpaper, blurred, in every theme: who looks at it as long as this is there, and what was seen.
+    _watch: glass::Watch,
+    behind: Option<Behind>,
     /// How much of it there is, and the picture for that.
     seen: f32,
     drawn: f32,
     picture: Option<Pixmap>,
+    made: Option<Key>,
     /// It goes then; None: as long as something is held.
     until: Option<Instant>,
     stepped: Instant,
@@ -172,11 +177,14 @@ struct One {
     leaves: bool,
 }
 
+/// Which theme something was made for.
+type Key = (theme::Style, bool);
+
 struct Pane {
     picture: Pixmap,
     /// Where its corner is on the desktop (pixels).
     corner: (i32, i32),
-    made: (Area, bool),
+    made: (Area, Key),
 }
 
 /// A screen, seen by someone who looks at what is behind it.
@@ -317,7 +325,7 @@ impl Host {
         for o in self.all.iter_mut().filter(|o| !o.leaves) {
             let to = if o.id == d.id {
                 if o.screen != l.screen {
-                    (o.dirty, o.before) = (true, None); // (it may have another scale)
+                    (o.dirty, o.before, o.shot) = (true, None, None); // (it may have another scale)
                 }
                 (o.screen, o.size) = (l.screen, l.size);
                 l.at
@@ -364,7 +372,11 @@ impl Host {
     }
 
     pub(super) fn behind_is(&mut self, part: Area, b: &Option<Behind>) {
-        self.seen.iter_mut().filter(|s| s.part == part).for_each(|s| s.behind = b.clone());
+        // (others look at the same screens: what is the same is no reason to draw)
+        self.seen.iter_mut().filter(|s| s.part == part && !glass::same(&s.behind, b)).for_each(|s| s.behind = b.clone());
+        if let Some(v) = self.veil.as_mut().filter(|v| v.part == part && !glass::same(&v.behind, b)) {
+            (v.behind, v.picture, v.drawn) = (b.clone(), None, -1.0);
+        }
     }
 
     pub(super) fn photo_is(&mut self, path: &std::path::Path, size: (u32, u32), picture: &Option<Pixmap>) {
@@ -425,7 +437,9 @@ impl Host {
 
     /// Draw all of them again: the theme or the language is another one.
     pub(super) fn all_dirty(&mut self) {
-        self.all.iter_mut().for_each(|o| (o.dirty, o.before) = (true, None));
+        self.all.iter_mut().for_each(|o| (o.dirty, o.before, o.shot) = (true, None, None));
+        self.menu.iter_mut().for_each(|m| m.menu.dirty = true);
+        self.veil.iter_mut().for_each(|v| v.drawn = -1.0);
     }
 }
 
@@ -509,7 +523,7 @@ impl App {
             }
         }
         if look {
-            h.look_behind(self.settings.widgets_glass && !glass::saving_power(), &self.tx);
+            h.look_behind(self.settings.widgets_glass && theme::Style::of(&self.settings.style) == theme::Style::Glass && !glass::saving_power(), &self.tx);
             self.island.cx.now = now;
             h.all.iter_mut().for_each(|o| o.widget.refresh(&mut self.island.cx));
             if h.all.iter().any(|o| o.widget.wants_pins()) && h.pins.as_ref() != Some(&self.settings.dock_pins) {
@@ -613,7 +627,10 @@ impl App {
                 Ok(mut w) => {
                     w.scale = s.scale;
                     w.keep_place();
-                    h.veil = Some(Veil { window: w.id(), screen, seen: 0.0, drawn: -1.0, picture: None, until, stepped: now, above: 0, blocks: false });
+                    let behind = h.seen.iter().find(|o| o.part == a).and_then(|o| o.behind.clone());
+                    let watch = glass::Watch::start(self.tx.clone());
+                    watch.ask(a);
+                    h.veil = Some(Veil { window: w.id(), screen, part: a, _watch: watch, behind, seen: 0.0, drawn: -1.0, picture: None, made: None, until, stepped: now, above: 0, blocks: false });
                     self.surfaces.insert(w.id(), w);
                 }
                 Err(e) => eprintln!("creative-island: could not show the desktop: {e}"),
@@ -632,13 +649,13 @@ impl App {
         }
         if v.seen != v.drawn {
             v.drawn = v.seen;
-            let theme = theme::choose(&self.settings.theme, self.system_dark);
+            let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             if let Some(s) = self.surfaces.get_mut(&v.window) {
-                if v.picture.is_none() {
+                if v.picture.is_none() || v.made != Some(theme.key()) {
                     // (behind the Dock it looks the same: made of the wallpaper)
-                    let (over, share) = crate::widgets::tint(&theme);
-                    let seen = h.screens.get(v.screen).and_then(|s| h.seen.iter().find(|o| o.part == s.all)).and_then(|o| o.behind.as_ref());
-                    v.picture = seen.and_then(|b| glass::pane(b, over, share * 0.6));
+                    let (over, share) = glass::tint(&theme);
+                    v.made = Some(theme.key());
+                    v.picture = v.behind.as_ref().and_then(|b| glass::pane(b, over, share.min(0.72) * 0.6));
                 }
                 let k = v.seen * v.seen * (3.0 - 2.0 * v.seen);
                 let took = s.paint(true, &mut self.text, |p, _, (w, h)| {
@@ -647,7 +664,7 @@ impl App {
                         Some(q) => p.pm.data_mut().copy_from_slice(q.data()),
                         None => {
                             p.clear((0.0, 0.0, w, h));
-                            p.round_rect(0.0, 0.0, w, h, 0.0, (0.02, 0.02, 0.03), 0.86);
+                            p.round_rect(0.0, 0.0, w, h, 0.0, theme.bg_bottom, 0.86);
                         }
                     }
                     crate::widgets::motion::dim(&mut p.pm, k);
@@ -969,7 +986,7 @@ impl App {
             s.scale = l.scale;
             s.place(window_place(Area { x: x.round() as i32, y: y.round() as i32, ..l.to }, l.scale));
             let (r, seen) = (plate(l.to, pad(AROUND, l.scale), l.scale), l.motion.seen());
-            let theme = theme::choose(&self.settings.theme, self.system_dark);
+            let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             s.paint(true, &mut self.text, |p, _, (w, h)| {
                 p.clear((0.0, 0.0, w, h));
                 crate::widgets::draw_landing(p, &theme, r, seen);
@@ -989,7 +1006,7 @@ impl App {
 
     /// Draw one where it is on its way: its plate, with pictures of what is on it.
     fn paint_moving(&mut self, o: &mut One, screen: &Screen) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let scale = screen.scale;
         let [x, y, w, high] = o.motion.at();
         let cx = &self.island.cx;
@@ -1026,12 +1043,12 @@ impl App {
         s.keep_place();
         let r = Rect::new(pad as f32 / scale as f32, pad as f32 / scale as f32, w / scale as f32, high / scale as f32);
         s.click_areas(&[r], false);
-        let dark = theme.bg_top.1 < 0.5;
-        if o.pane.as_ref().is_none_or(|p| p.made.1 != dark || !covers(p.made.0, wider(at, pad.min(16)))) {
-            let ((over, share), made) = (crate::widgets::tint(&theme), wider(at, 110));
-            o.pane = o.behind.as_ref().and_then(|b| b.cut(made)).and_then(|b| Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made: (made, dark) }));
+        let (key, clear) = (theme.key(), theme.style == theme::Style::Glass);
+        if clear && o.pane.as_ref().is_none_or(|p| p.made.1 != key || !covers(p.made.0, wider(at, pad.min(16)))) {
+            let ((over, share), made) = (glass::tint(&theme), wider(at, 110));
+            o.pane = o.behind.as_ref().and_then(|b| b.cut(made)).and_then(|b| Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made: (made, key) }));
         }
-        let glass = o.pane.as_ref().map(|p| (&p.picture, (p.corner.0 - at.x + pad, p.corner.1 - at.y + pad)));
+        let glass = o.pane.as_ref().filter(|_| clear).map(|p| (&p.picture, (p.corner.0 - at.x + pad, p.corner.1 - at.y + pad)));
         let Some(shot) = &o.shot else { return };
         let look = Moving {
             plate: r, zoom: if o.stretched { 1.0 } else { o.motion.zoom() }, lift: o.motion.lift(), seen: o.motion.seen(), content: shot,
@@ -1217,17 +1234,17 @@ impl App {
             return;
         }
         (o.dirty, o.drawn) = (false, o.size);
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(s) = self.surfaces.get_mut(&o.window) else { return };
         let cx = &self.island.cx;
-        let made = (o.at, theme.bg_top.1 < 0.5);
-        if o.pane.as_ref().is_none_or(|p| p.made != made) {
-            let (over, share) = crate::widgets::tint(&theme);
+        let (made, clear) = ((o.at, theme.key()), theme.style == theme::Style::Glass);
+        if clear && o.pane.as_ref().is_none_or(|p| p.made != made) {
+            let (over, share) = glass::tint(&theme);
             o.pane = o.behind.as_ref().and_then(|b| b.cut(o.at)).and_then(|b| {
                 Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made })
             });
         }
-        let glass = o.pane.as_ref().map(|p| (&p.picture, (p.corner.0 - o.at.x + o.pad, p.corner.1 - o.at.y + o.pad)));
+        let glass = o.pane.as_ref().filter(|_| clear).map(|p| (&p.picture, (p.corner.0 - o.at.x + o.pad, p.corner.1 - o.at.y + o.pad)));
         let r = plate(o.at, o.pad, s.scale);
         self.text.said = s.listened().then(Vec::new);
         let mut size = (0.0, 0.0);
@@ -1289,7 +1306,7 @@ impl App {
     }
 
     fn paint_menu(&mut self, m: &mut Open) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         if let Some(s) = self.surfaces.get_mut(&m.window) {
             s.paint(true, &mut self.text, |p, _, _| m.menu.draw(p, &theme));
             let scale = s.scale as f32;

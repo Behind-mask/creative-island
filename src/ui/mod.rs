@@ -11,10 +11,10 @@ pub mod widgets;
 
 use std::rc::Rc;
 
-use crate::draw::Painter;
+use crate::draw::{Painter, Rgb, BLACK, WHITE};
 use access::Field;
 pub use access::Is;
-use theme::Theme;
+use theme::{Accents, Block, Theme};
 
 /// Where something is after `dt` seconds on its way to `to`, and how fast then: it starts and ends
 /// gently, and never goes too far. It is there after about 7 / `stiff` seconds.
@@ -169,11 +169,57 @@ pub struct Ui<'a, 'b, A> {
     /// What the controls drawn from now on belong to, and more about them.
     pub of: String,
     pub about: String,
+    /// The page's colour, for what is chosen on it. None: the controls' own.
+    pub tone: Option<Rgb>,
+}
+
+/// `a` with so much of `b` in it.
+pub fn blend(a: Rgb, b: Rgb, k: f32) -> Rgb {
+    (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k)
+}
+
+/// `back`, a step away from what is written on it: that stays as readable.
+pub fn away(back: Rgb, text: Rgb, k: f32) -> Rgb {
+    blend(back, if text.1 > 0.5 { BLACK } else { WHITE }, k)
+}
+
+/// The theme for what stands on a block: all of it in the block's two colours.
+pub fn on_block(b: &Block, th: &Theme) -> Theme {
+    let t = b.text;
+    Theme {
+        blocks: None, bg_top: b.fill, bg_bottom: b.fill, edge: t, text: t, dim: b.dim, faint: blend(b.fill, t, 0.32), control: away(b.fill, t, 0.2), control_hover: away(b.fill, t, 0.32),
+        level: t, on_level: b.fill, on_accent: b.fill, alarm: t, good: t, info: t,
+        accents: Accents { music: t, focus: t, water: t, prayer: t, tasks: t, calendar: t, shelf: t, income: t, expense: t, control: t },
+        ..*th
+    }
 }
 
 impl<'a, 'b, A> Ui<'a, 'b, A> {
     pub fn new(p: &'a mut Painter<'b>, theme: &'a Theme, a: f32, pointer: Option<(f32, f32)>) -> Self {
-        Ui { p, theme, a, pointer, hits: Vec::new(), fields: Vec::new(), of: String::new(), about: String::new() }
+        Ui { p, theme, a, pointer, hits: Vec::new(), fields: Vec::new(), of: String::new(), about: String::new(), tone: None }
+    }
+
+    /// In the colour theme: the block for one of its accents (or for its own colour).
+    pub fn block(&self, accent: Rgb) -> Option<Block> {
+        let (b, a) = (self.theme.blocks.as_ref()?, &self.theme.accents);
+        let all = [
+            (a.control, b.control), (a.music, b.music), (a.focus, b.focus), (a.water, b.water), (a.prayer, b.prayer),
+            (a.tasks, b.tasks), (a.calendar, b.calendar), (a.shelf, b.shelf), (a.income, b.income), (a.expense, b.expense),
+        ];
+        all.iter().find(|(_, b)| b.fill == accent).or(all.iter().find(|(a, _)| *a == accent)).map(|(_, b)| *b)
+    }
+
+    /// The one main thing of a page. In the colour theme it stands on a block at `r`, and `f` draws
+    /// it in the colours for that; in the others it stands on the page itself.
+    pub fn main<R>(&mut self, r: Rect, accent: Rgb, f: impl FnOnce(&mut Ui<'_, 'b, A>) -> R) -> R {
+        let Some(b) = self.block(accent) else { return f(self) };
+        self.p.round_rect(r.x, r.y, r.w, r.h, 22.0, b.fill, self.a);
+        let th = on_block(&b, self.theme);
+        let mut ui = Ui::new(&mut *self.p, &th, self.a, self.pointer);
+        (ui.hits, ui.fields, ui.of, ui.about) = (std::mem::take(&mut self.hits), std::mem::take(&mut self.fields), self.of.clone(), self.about.clone());
+        let out = f(&mut ui);
+        (self.hits, self.fields) = (ui.hits, ui.fields);
+        out
     }
 
     pub fn hovered(&self, r: Rect) -> bool {

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::draw::{Align, Icon, Painter};
 use crate::shell::{self, Area, Program, State, Win};
 use crate::store::Store;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{self, Theme};
 use crate::ui::{Hit, Rect, Ui};
 
 /// How wide the side with the stacks is (points).
@@ -343,15 +343,20 @@ impl Stage {
         let mut ui = Ui::new(p, th, 1.0, self.pointer);
         for (i, s) in stacks.iter().enumerate() {
             let r = card(i, stacks.len(), h);
-            let edge = (th.edge, th.edge_alpha.max(0.16));
+            let on = |c| Theme { bg_top: c, bg_bottom: c, ..*th };
             // (those below look out at the right and the top)
             for d in (1..s.windows.len().min(3)).rev() {
-                let (d, less) = (d as f32 * 6.0, d as f32 * 5.0);
-                ui.p.plate(r.x + d + less, r.y - d, r.w - less, r.h - less, 14.0, (th.control, th.control), 0.8, edge);
+                // (what is nearest to the one above it goes in that one's shadow)
+                let (d, less) = (d as f32 * 6.0 + 1.5, d as f32 * 5.0);
+                theme::plate(ui.p, &on(th.control_hover), (r.x + d + less, r.y - d, r.w - less, r.h - less), 14.0, None);
             }
-            let over = ui.hovered(r);
-            let back = if over { (th.control_hover, th.control) } else { (th.bg_top, th.bg_bottom) };
-            ui.p.plate(r.x, r.y, r.w, r.h, 14.0, back, 0.94, edge);
+            // (the one the pointer is on: a block in the colour theme)
+            let (back, text) = match th.blocks {
+                _ if !ui.hovered(r) => (*th, th.text),
+                Some(b) => (on(b.control.fill), b.control.text),
+                None => (on(th.control_hover), th.text),
+            };
+            theme::plate(ui.p, &back, (r.x, r.y, r.w, r.h), 14.0, None);
             let at = places[i].1;
             ui.p.round_rect(at.x, at.y, at.w, at.h, 8.0, th.control, 1.0);
             match (picture(s.windows[0]), &s.program.icon) {
@@ -370,7 +375,7 @@ impl Stage {
                 ui.p.sticker(icon.at(20.0 * ui.p.scale), x, cy - 10.0, 20.0, 1.0);
                 x += 26.0;
             }
-            ui.label(&s.program.name, x, cy, 9.0, true, th.text, Some(r.x + r.w - 8.0 - x), Align::Left);
+            ui.label(&s.program.name, x, cy, 9.0, true, text, Some(r.x + r.w - 10.0 - x), Align::Left);
             ui.click(r, &s.program.name, s.program.key.clone());
         }
         self.hits = ui.hits;
@@ -627,12 +632,12 @@ mod tests {
         let (mut text, mut pic) = (crate::draw::TextEngine::new(), tiny_skia::Pixmap::new(140, 100).unwrap());
         pic.fill(tiny_skia::Color::from_rgba8(230, 235, 240, 255));
         let pic = std::sync::Arc::new(pic);
-        for (name, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
-            let mut pm = tiny_skia::Pixmap::new(WIDE as u32, 700).unwrap();
+        for (name, th) in theme::all() {
+            let mut pm = tiny_skia::Pixmap::new(WIDE as u32 * 2, 1400).unwrap();
             let stacks = d.s.stacks(&ROOM, 700.0);
             d.s.pointer = Some((60.0, 300.0));
-            d.s.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, &stacks, (WIDE, 700.0), &|id| (id == 2).then(|| pic.clone()));
-            image::save_buffer(dir.join(format!("stage-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+            d.s.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th, &stacks, (WIDE, 700.0), &|id| (id == 2).then(|| pic.clone()));
+            pm.save_png(dir.join(format!("stage-{name}.png"))).unwrap();
         }
     }
 }

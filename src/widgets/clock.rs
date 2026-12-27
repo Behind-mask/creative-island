@@ -1,10 +1,9 @@
 //! The time; with more room also the day and what comes next. A click opens the Calendar page.
 
-use super::{entry, link, look, Size, Widget, ENTRY, PAD};
+use super::{entries, link, look, Size, Widget};
 use crate::days;
-use crate::draw::Align;
-use crate::i18n::t;
-use crate::pages::{clock_time, day, Action, Cx, PageId};
+use crate::i18n::near_day;
+use crate::pages::{clock_time, Action, Cx, PageId};
 use crate::ui::{Rect, Ui};
 
 pub struct Clock;
@@ -19,45 +18,27 @@ fn next(cx: &Cx) -> Vec<(f64, String)> {
 }
 
 fn rows(size: Size) -> usize {
-    match size {
-        Size::Large => 3,
-        Size::Medium => 2,
-        _ => 0,
-    }
+    if matches!(size, Size::Large | Size::Medium) { 3 } else { 0 }
+}
+
+/// "Fri 25 Dec"
+fn day(time: f64) -> String {
+    let d = days::date(time);
+    // (seen from far away, so that it is not "Today")
+    near_day(d, days::plus(d, 9))
 }
 
 impl Widget for Clock {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect, size: Size) {
-        let th = *ui.theme;
         link(ui, cx, area, PageId::Calendar);
-        let (c, amber) = (if size == Size::Large { look::whole(area) } else { look::square(area) }, th.accents.focus);
-        look::card(ui, c, amber, 1.0);
-        let (x, w) = (c.x + 13.0, c.w - 26.0);
-        let (time, day) = (clock_time(cx.time), day(cx.time));
-        // (a large one has the time in its upper part, and below a line what comes next)
-        let (mid, below) = if size == Size::Large { (57.0, 117.0) } else { (62.0, 121.0) };
-        look::number(ui, &time, x - 1.5, c.y + mid, if size == Size::Large { 70.0 } else { 46.0 }, w, Align::Left);
-        let small = ui.fitting(&day, 10.5, true, w);
-        ui.label(&day, x, c.y + below, small, true, th.text, Some(w), Align::Left);
-        let n = rows(size);
-        if n == 0 {
-            return;
-        }
-        let list = if size == Size::Large {
-            ui.p.round_rect(x, c.y + 142.0, w, 0.7, 0.3, th.text, 0.12 * ui.a);
-            Rect::new(x, c.y + 148.0, w, 3.0 * ENTRY)
-        } else {
-            let x = c.x + c.w + 18.0;
-            Rect::new(x, area.y + PAD, area.x + area.w - x - 14.0, area.h - 2.0 * PAD)
-        };
-        let all = next(cx);
-        if all.is_empty() {
-            ui.p.text_block(t("calendar.nothing"), list.x, list.y + list.h / 2.0 - 14.0, list.w, 2, 10.0, false, th.dim, ui.a);
-        }
-        let shown = all.len().min(n);
-        let top = if size == Size::Large { list.y + 4.0 } else { list.y + (list.h - ENTRY * shown as f32) / 2.0 };
-        for (i, (at, title)) in all.iter().take(n).enumerate() {
-            entry(ui, list.x, top + ENTRY * i as f32, list.w, title, &clock_time(*at), amber);
+        let (large, amber, paper) = (size == Size::Large, ui.theme.accents.focus, look::paper(ui.theme));
+        // (a large one has the time in its upper half)
+        let part = look::Part::new(ui, if large { Rect { h: super::HALF, ..area } } else { look::square(area) }, |_| paper, amber);
+        part.label(ui, &day(cx.time), 0.0);
+        part.number(ui, &clock_time(cx.time), if large { 66.0 } else { look::LARGE }, look::ALONE);
+        if rows(size) > 0 {
+            let all: Vec<_> = next(cx).into_iter().map(|(at, what)| (clock_time(at), what)).collect();
+            entries(ui, if large { area } else { look::beside(area) }, &all, rows(size), amber);
         }
     }
 

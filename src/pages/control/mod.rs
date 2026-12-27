@@ -237,7 +237,7 @@ fn percent(v: f32) -> String {
 impl Control {
     fn draw_question(&self, ui: &mut Ui<Action>, r: Rect, d: Do) {
         let th = *ui.theme;
-        ui.p.round_rect(r.x, r.y, r.w, r.h, 26.0, th.control, ui.a);
+        ui.card(r, 22.0);
         let (cx, mid) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         ui.p.circle(cx, mid - 62.0, 24.0, th.accents.calendar, 0.24 * ui.a);
         ui.p.icon(Icon::Wifi(false), cx - 12.0, mid - 74.0, 24.0, th.accents.calendar, ui.a);
@@ -248,7 +248,8 @@ impl Control {
         let b = ((w - GAP) / 2.0).min(150.0);
         let y = mid + 34.0;
         let keep = Rect::new(cx - b - GAP / 2.0, y, b, 36.0);
-        ui.p.round_rect(keep.x, keep.y, keep.w, keep.h, 18.0, th.faint, ui.a * if ui.hovered(keep) { 0.7 } else { 1.0 });
+        let over = ui.hovered(keep);
+        ui.face(keep, 18.0, over, 1.0);
         ui.label(t("control.keep"), keep.x + b / 2.0, y + 18.0, 9.5, true, th.text, Some(b - 12.0), Align::Center);
         ui.click(keep, t("control.keep"), Action::ControlSure(None));
         ui.filled_button(Rect::new(cx + GAP / 2.0, y, b, 36.0), t("control.turn_off"), th.accents.calendar, Some(Action::ControlSure(Some(d))));
@@ -335,7 +336,7 @@ impl Control {
             ui.icon_button(Icon::speaker(level as f64 * 100.0, muted), end + 34.0, cy, 28.0, None, word, Some(Action::Mute(!muted)));
             ui.label(&percent(shown), right, cy, 9.5, false, th.dim, None, Align::Right);
             let x = end + 56.0;
-            ui.slider(Rect::new(x, cy - 10.0, right - 42.0 - x, 20.0), Axis::Horizontal, shown, None, th.level, t("music.volume"), Action::Volume);
+            ui.slider(Rect::new(x, cy - 5.0, right - 42.0 - x, 10.0), Axis::Horizontal, shown, None, th.level, t("music.volume"), Action::Volume);
         }
         let place = Rect::new(area.x, area.y + HEAD, area.w, area.h - HEAD);
         let mut groups = sound::groups(cx);
@@ -412,7 +413,7 @@ impl Control {
 /// A picture, a line in bold, some words and a button in the middle.
 fn draw_blank(ui: &mut Ui<Action>, r: Rect, icon: Icon, title: &str, text: &str, button: Option<(&str, Action)>) {
     let th = *ui.theme;
-    ui.p.round_rect(r.x, r.y, r.w, r.h, 18.0, th.control, 0.55 * ui.a);
+    ui.card(r, 18.0);
     let (cx, w) = (r.x + r.w / 2.0, (r.w - 60.0).min(440.0));
     let lines = ui.p.wrapped(text, w, 3, 9.5);
     // (less air where there is less room)

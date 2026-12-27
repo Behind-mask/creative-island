@@ -283,8 +283,9 @@ fn goes<A>(hits: &[Hit<A>], s: &Stop) -> bool {
     !matches!(s.what, What::Hit(i) if hits[i].is == Is::Thing)
 }
 
-/// The line around the control in use.
+/// The line around the control in use, light or dark as it is seen there; `c`: where nothing is behind it.
 pub fn frame(p: &mut Painter, r: Rect, c: Rgb) {
+    let c = p.against(r.x - 1.0, r.y + r.h / 2.0, c);
     p.frame(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0, 11.0_f32.min(r.h / 2.0 + 2.0), 2.0, c, 1.0);
 }
 

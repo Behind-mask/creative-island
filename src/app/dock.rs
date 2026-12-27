@@ -96,6 +96,9 @@ pub struct Docks {
     held: Option<Instant>,
 }
 
+/// A theme, as `Theme::key` has it.
+type Key = (theme::Style, bool);
+
 /// The setting, whether the theme is dark, and when the folder with icons changed.
 type Style = (String, bool, Option<std::time::SystemTime>);
 
@@ -124,12 +127,14 @@ struct Docked {
     own: f64,
     /// It has the Recycle Bin.
     bin: bool,
-    /// It looks at what is behind it, this part of the desktop; what it saw; and whether that was
-    /// made for the dark theme.
+    /// It looks at what is behind it, this part of the desktop; what it saw; and the theme that was
+    /// made for.
     glass: Option<glass::Watch>,
     strip: Area,
     behind: Option<Behind>,
-    tinted: Option<bool>,
+    tinted: Option<Key>,
+    /// The theme it was drawn in.
+    theme: Option<Key>,
     /// Files are held over it; and these were let go.
     files: bool,
     dropped: Vec<PathBuf>,
@@ -142,7 +147,7 @@ struct Docked {
     drawn: Option<Instant>,
     /// How the modules looked when they were drawn, by their keys: what they showed, the theme and
     /// the pixels; and when to look at them again.
-    faces: HashMap<&'static str, (String, bool, u32, Option<usize>, bool)>,
+    faces: HashMap<&'static str, (String, Key, u32, Option<usize>, bool)>,
     /// Which button of a widget the pointer is on, by where they are.
     keys: HashMap<&'static str, Vec<Rect>>,
     shots: HashMap<(&'static str, bool), Shot>,
@@ -153,7 +158,7 @@ struct Docked {
 /// A widget in the gallery: what draws it, and how it was drawn.
 struct Shot {
     widget: Option<Box<dyn Widget>>,
-    made: (String, bool, u32),
+    made: (String, Key, u32),
 }
 
 /// The open card of a module.
@@ -163,7 +168,7 @@ struct Card {
     size: Size,
     /// How it was drawn: what it showed, the theme and the pixels in a point; and what the pointer
     /// was on.
-    made: Option<(String, bool, f32)>,
+    made: Option<(String, Key, f32)>,
     over: Option<usize>,
     /// What can be clicked, where.
     places: Vec<Rect>,
@@ -194,10 +199,6 @@ fn deliver(files: Vec<PathBuf>, to: Option<Target>, tx: Tx) {
 /// Where someone puts icons of their own: pictures with the names of the programs.
 pub(super) fn icon_folder() -> PathBuf {
     crate::settings::config_dir().join("icons")
-}
-
-fn is_dark(t: &theme::Theme) -> bool {
-    t.bg_top.1 < 0.5
 }
 
 /// The saved pins, and the new ones after them.
@@ -278,6 +279,11 @@ impl Docked {
 }
 
 impl App {
+    /// Only the glass theme has any; the others never look at what is behind.
+    fn wants_glass(&self) -> bool {
+        self.settings.dock_glass && theme::Style::of(&self.settings.style) == theme::Style::Glass
+    }
+
     /// Follow the setting, and let the Docks do what is due. Returns when they want to be called
     /// again.
     pub(super) fn run_dock(&mut self, el: &ActiveEventLoop, now: Instant) -> Option<Instant> {
@@ -292,7 +298,7 @@ impl App {
         if d.looked.is_none_or(|t| now >= t + SCREENS) {
             (d.looked, d.news) = (Some(now), true);
             self.follow_screens(el, &mut d);
-            d.frugal = self.settings.dock_glass && glass::saving_power();
+            d.frugal = self.wants_glass() && glass::saving_power();
             let still = !platform::genie::allowed();
             d.all.iter_mut().for_each(|o| o.dock.set_still(still));
         }
@@ -304,7 +310,7 @@ impl App {
             }
         }
         self.dress(&mut d);
-        let glass = self.settings.dock_glass && !d.frugal;
+        let glass = self.wants_glass() && !d.frugal;
         if !glass || d.all.iter().any(|o| o.glass.is_none()) {
             for one in &mut d.all {
                 match glass {
@@ -470,7 +476,7 @@ impl App {
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false, drawn: None, faces: HashMap::new(), keys: HashMap::new(), shots: HashMap::new(), next_faces: None, card: None });
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, theme: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false, drawn: None, faces: HashMap::new(), keys: HashMap::new(), shots: HashMap::new(), next_faces: None, card: None });
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
@@ -560,15 +566,20 @@ impl App {
             // (all along the edge: it stays the same whatever comes and goes)
             d.strip = edge.strip(room, px(Dock::thickness()));
             g.ask(d.strip);
-            let theme = theme::choose(&self.settings.theme, self.system_dark);
-            let dark = is_dark(&theme);
-            if let Some(b) = d.behind.as_ref().filter(|_| d.tinted != Some(dark)) {
+            let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+            if let Some(b) = d.behind.as_ref().filter(|_| d.tinted != Some(theme.key())) {
                 let (over, share) = glass::tint(&theme);
                 d.dock.set_glass(glass::pane(b, over, share).map(Arc::new));
-                d.tinted = Some(dark);
+                d.tinted = Some(theme.key());
             }
         }
-        if self.surfaces.get(&d.id)?.shown {
+        let look = Some(theme::choose(&self.settings.style, &self.settings.theme, self.system_dark).key());
+        // (a hidden one, too: it must not come back in the old colours)
+        let anew = d.theme != look;
+        if anew {
+            d.dock.repaint();
+        }
+        if anew || self.surfaces.get(&d.id)?.shown {
             wake = [wake, self.run_modules(d, now)].into_iter().flatten().min();
         }
         // (on Windows the app waits for the screen instead)
@@ -625,8 +636,9 @@ impl App {
 
     /// Draw the modules that look different now, and the open card. Returns when to look again.
     fn run_modules(&mut self, d: &mut Docked, now: Instant) -> Option<Instant> {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
-        let (dark, time) = (is_dark(&theme), self.island.cx.time);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+        let (key, time) = (theme.key(), self.island.cx.time);
+        let anew = d.theme.replace(key) != Some(key);
         // (a new one, or it is time)
         let here: Vec<&modules::Module> = d.dock.modules().collect();
         let look = d.next_faces.is_none_or(|t| now >= t) || here.iter().any(|m| !d.faces.contains_key(m.key));
@@ -637,14 +649,14 @@ impl App {
         // (a button lights up at once)
         // (and so does another form or size)
         let lights = here.iter().any(|m| d.faces.get(m.key).is_some_and(|f| f.3 != over(m, &d.keys) || f.2 != pixels || f.4 != d.dock.is_long(m)));
-        if look || lights {
+        if look || lights || anew {
             self.island.cx.now = now;
             for m in &here {
                 if look {
                     m.refresh(&mut self.island.cx);
                 }
                 let lies = d.dock.is_long(m);
-                let made = (m.looks(&self.island.cx, lies), dark, pixels, over(m, &d.keys), lies);
+                let made = (m.looks(&self.island.cx, lies), key, pixels, over(m, &d.keys), lies);
                 if d.faces.get(m.key) != Some(&made) {
                     let at = made.3.and(on.map(|(_, at)| at));
                     if let Some(f) = modules::picture(m, &self.island.cx, &theme, &mut self.text, d.own as f32, lies, at) {
@@ -688,7 +700,7 @@ impl App {
                 Some((l, ..)) if !due || other => l.clone(),
                 _ => c.widget.looks(cx, c.size),
             };
-            let made = Some((looks, dark, scale));
+            let made = Some((looks, key, scale));
             if c.made != made || c.over != over {
                 if let Some(drawn) = draw_card(c, cx, &theme, &mut self.text, scale, at) {
                     c.places = drawn.hits.iter().map(|h| h.rect).collect();
@@ -712,7 +724,7 @@ impl App {
             d.shots.clear();
             return None;
         }
-        let (dark, scale, mut n) = (is_dark(theme), d.screen.scale as f32, 0);
+        let (key, scale, mut n) = (theme.key(), d.screen.scale as f32, 0);
         for (o, dock) in all {
             let shot = d.shots.entry((o.key, dock)).or_insert_with(|| Shot { widget: o.kind.filter(|_| !dock).map(|k| (k.make)()), made: Default::default() });
             let cx = &mut self.island.cx;
@@ -726,7 +738,7 @@ impl App {
                 (_, _, Some(m)) => m.looks(cx, true),
                 _ => continue,
             };
-            let (k, made) = (o.zoom(dock) * scale, (format!("{looks} "), dark, (scale * 1000.0) as u32));
+            let (k, made) = (o.zoom(dock) * scale, (format!("{looks} "), key, (scale * 1000.0) as u32));
             if shot.made == made {
                 continue;
             }
@@ -917,7 +929,7 @@ impl App {
     /// Icons in the style that was chosen, for the programs that are new.
     fn dress(&mut self, d: &mut Docks) {
         let s = &self.settings;
-        let (how, dark) = (s.dock_icons.as_str(), is_dark(&theme::choose(&s.theme, self.system_dark)));
+        let (how, dark) = (s.dock_icons.as_str(), theme::choose(&s.style, &s.theme, self.system_dark).is_dark());
         let folder = icon_folder();
         // (looked at once a second, with the screens)
         let changed = match how {
@@ -1081,7 +1093,7 @@ impl App {
 
     /// `full`: also what has not changed (it was just shown or exposed).
     fn paint_dock(&mut self, d: &mut Docked, full: bool) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(s) = self.surfaces.get_mut(&d.id) else { return };
         let took = s.paint(full, &mut self.text, |p, full, _| d.dock.draw(p, &theme, full));
         s.tell(|| d.dock.tree(d.screen.scale as f32));
