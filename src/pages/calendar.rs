@@ -80,6 +80,7 @@ fn weekday(i: u32) -> &'static str {
 fn grid(ui: &mut Ui<Action>, cx: &Cx, x: f32, y: f32, month: NaiveDate, chosen: NaiveDate) {
     let th = *ui.theme;
     let red = th.accents.calendar;
+    let (back, on) = ui.active(red);
     let today = days::date(cx.time);
     let (from, _) = weeks(month);
     let lines = if days::plus(from, 35).month() == month.month() { 6 } else { 5 };
@@ -94,20 +95,20 @@ fn grid(ui: &mut Ui<Action>, cx: &Cx, x: f32, y: f32, month: NaiveDate, chosen: 
         let inside = d.month() == month.month();
         let r = 10.5;
         let rgb = match () {
-            _ if d == today => (1.0, 1.0, 1.0),
+            _ if d == today => on,
             _ if !inside => th.faint,
-            _ if i % 7 == 6 => red,
+            _ if i % 7 == 6 => sunday,
             _ => th.text,
         };
         if d == today {
-            ui.p.circle(cx_, cy, r, red, ui.a);
+            ui.p.circle(cx_, cy, r, back, ui.a);
         }
         if d == chosen {
-            ui.p.arc(cx_, cy, r + 0.7, 0.0, 360.0, 1.4, th.text, ui.a);
+            ui.p.arc(cx_, cy, r + 0.7, 0.0, 360.0, 1.0, th.text, ui.a);
         }
         ui.label(&d.day().to_string(), cx_, cy, 9.0, d == today, rgb, None, Align::Center);
         if inside && (cx.calendar.on(d).next().is_some() || cx.tasks.on(d).next().is_some()) {
-            ui.p.circle(cx_, cy + r + 0.5, 1.7, th.accents.control, ui.a);
+            ui.p.circle(cx_, cy + r + 0.5, 1.6, if d == today { th.text } else { red }, ui.a);
         }
         ui.click_is(Rect::new(cx_ - COLUMN / 2.0, cy - high / 2.0, COLUMN, high), &crate::i18n::date(&d), Is::Choice(d == chosen), Action::Day(d));
     }
@@ -129,7 +130,7 @@ pub fn line(ui: &mut Ui<Action>, cx: &Cx, l: &Line, x: f32, cy: f32, w: f32) {
     ui.small(&time, x + 23.0, cy, 9.5, if on { c.tasks } else { th.dim }, 46.0);
     let done = matches!(l, Line::Task(t, _) if t.done.is_some());
     match l {
-        Line::Event(_) => ui.p.round_rect(x + 54.0, cy - 8.0, 3.5, 16.0, 1.7, if on { c.tasks } else { c.control }, ui.a),
+        Line::Event(_) => ui.p.round_rect(x + 54.0, cy - 8.0, 2.5, 16.0, 1.2, if on { c.tasks } else { c.calendar }, ui.a),
         Line::Task(..) if done => ui.p.circle(x + 55.5, cy, 4.5, c.tasks, ui.a),
         Line::Task(..) => ui.p.arc(x + 55.5, cy, 4.0, 0.0, 360.0, 1.5, c.tasks, ui.a),
     }
@@ -156,13 +157,19 @@ impl Page for Calendar {
         let (th, red) = (*ui.theme, ui.theme.accents.calendar);
         let (month, chosen, today) = (cx.calendar.month(cx.time), cx.calendar.day(cx.time), days::date(cx.time));
         let x = area.x + 30.0;
-        let name = format!("{} {}", t(&format!("month.long.{}", month.month())), month.year());
-        let w = ui.label(&name, x - 10.0, area.y + 10.0, 10.5, true, red, Some(136.0), Align::Left);
-        ui.click(Rect::new(x - 14.0, area.y, w + 8.0, 22.0), t("today"), Action::Today);
-        ui.icon_button(Icon::ChevronLeft, x + 144.0, area.y + 10.0, 22.0, None, t("calendar.earlier"), Some(Action::Month(-1)));
-        ui.icon_button(Icon::ChevronRight, x + 170.0, area.y + 10.0, 22.0, None, t("calendar.later"), Some(Action::Month(1)));
-        grid(ui, cx, x, area.y + 33.0, month, chosen);
-        ui.p.round_rect(area.x + 230.0, area.y + 4.0, 1.0, area.h - 8.0, 0.0, th.faint, ui.a);
+        let plain = ui.block(red).is_none();
+        ui.main(Rect::new(area.x, area.y - 6.0, 228.0, area.h + 6.0), red, |ui| {
+            let red = ui.theme.accents.calendar;
+            let name = format!("{} {}", t(&format!("month.long.{}", month.month())), month.year());
+            let w = ui.label(&name, x - 10.0, area.y + 10.0, 10.5, true, red, Some(136.0), Align::Left);
+            ui.click(Rect::new(x - 14.0, area.y, w + 8.0, 22.0), t("today"), Action::Today);
+            ui.icon_button(Icon::ChevronLeft, x + 144.0, area.y + 10.0, 22.0, None, t("calendar.earlier"), Some(Action::Month(-1)));
+            ui.icon_button(Icon::ChevronRight, x + 170.0, area.y + 10.0, 22.0, None, t("calendar.later"), Some(Action::Month(1)));
+            grid(ui, cx, x, area.y + 33.0, month, chosen);
+        });
+        if plain {
+            ui.p.round_rect(area.x + 230.0, area.y + 4.0, 1.0, area.h - 8.0, 0.0, th.faint, ui.a);
+        }
 
         let (x, right) = (area.x + 250.0, area.x + area.w);
         let list = agenda(cx, chosen);
@@ -179,7 +186,7 @@ impl Page for Calendar {
         let cy = area.y + 155.0;
         let mut bx = x;
         if cx.pages.contains(&PageId::Tasks) {
-            bx += ui.tint_icon_button(bx, cy, 30.0, Icon::Plus, t("calendar.task"), th.accents.control, Action::TaskOn(chosen)) + 8.0;
+            bx += ui.tint_icon_button(bx, cy, 30.0, Icon::Plus, t("calendar.task"), th.text, Action::TaskOn(chosen)) + 8.0;
         }
         if !cx.calendar.any {
             let label = t("calendar.add");

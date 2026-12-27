@@ -33,12 +33,12 @@ impl Page for Mirror {
         match &cx.mirror {
             View::Picture(p) => ui.p.still(p, r.x, r.y, r.w, r.h, ROUND, ui.a),
             View::Starting => {
-                ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, th.control, 0.55 * ui.a);
+                ui.card(r, ROUND);
                 ui.p.icon(Icon::Camera, mx - 16.0, my - 30.0, 32.0, th.dim, ui.a);
                 ui.label(t("mirror.starting"), mx, my + 22.0, 10.0, false, th.dim, Some(r.w - 40.0), Align::Center);
             }
             View::Failed(f) => {
-                ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, th.control, 0.55 * ui.a);
+                ui.card(r, ROUND);
                 ui.p.icon(Icon::Camera, mx - 16.0, my - 76.0, 32.0, th.dim, ui.a);
                 let (title, text) = match f {
                     Fault::None => ("mirror.none", ""),

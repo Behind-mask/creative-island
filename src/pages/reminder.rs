@@ -9,7 +9,7 @@ use crate::note::STEPS;
 use crate::pick::What;
 use crate::ui::access::Is;
 use crate::ui::textfield::TextField;
-use crate::ui::theme::rgb;
+
 use crate::ui::{Rect, Ui};
 
 pub struct Reminder {
@@ -51,16 +51,25 @@ impl Page for Reminder {
 
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
         let (th, note) = (*ui.theme, &cx.note);
-        let (pink, r) = (rgb(0xD9487D), picture(area));
+        let (pink, r) = (th.accents.music, picture(area));
         match &note.picture {
             Some(img) => ui.p.picture(img, r.x, r.y, r.w, r.h, 22.0, ui.a),
             None => {
-                ui.p.gradient_rect(r.x, r.y, r.w, r.h, 22.0, rgb(0xFFB199), rgb(0xA78BFA), ui.a);
+                let heart = match ui.block(pink) {
+                    Some(b) => {
+                        ui.p.round_rect(r.x, r.y, r.w, r.h, 22.0, b.fill, ui.a);
+                        b.text
+                    }
+                    None => {
+                        ui.face(r, 22.0, false, 1.0);
+                        pink
+                    }
+                };
                 // it beats: twice, then a rest
                 let at = cx.time.rem_euclid(1.2) as f32;
                 let beat = |from: f32| (1.0 - ((at - from) / 0.14).abs()).max(0.0);
                 let s = 52.0 + 7.0 * beat(0.15) + 5.0 * beat(0.45);
-                ui.p.icon(Icon::Heart, r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0, s, (1.0, 1.0, 1.0), ui.a);
+                ui.p.icon(Icon::Heart, r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0, s, heart, ui.a);
             }
         }
         let (x, w) = (area.x + 14.0, 316.0);
@@ -87,7 +96,7 @@ impl Page for Reminder {
             Some(at) => (mmss((at - cx.time).max(0.0) + 0.99), t("reminder.left")),
             None => ("0:00".into(), t("reminder.off")),
         };
-        let tw = ui.label(&time, x, cy, 26.0, true, th.text, None, Align::Left);
+        let tw = ui.label(&time, x, cy, 28.0, false, th.text, None, Align::Left);
         ui.label(side, x + tw + 12.0, cy + 6.0, 10.0, false, th.dim, Some(80.0), Align::Left);
         ui.label(&tf("reminder.repeats", &[("time", &duration(every as f64 * 60.0))]), x, area.y + 140.0, 9.5, false, th.dim, Some(w), Align::Left);
         ui.round_button(Icon::Sliders, x + 258.0, cy, 34.0, None, t("reminder.change"), Action::Reminder(Do::Edit));

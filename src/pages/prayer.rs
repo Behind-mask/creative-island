@@ -151,14 +151,12 @@ impl Page for Prayer {
         Prayer::place_column(ui, cx, px, area, city);
 
         let (mx, my, r) = (area.x + 84.0, area.y + 86.0, 68.0);
-        ui.p.arc(mx, my, r, 0.0, 360.0, 8.0, th.faint, 0.7 * ui.a);
-        for i in 0..36 {
-            ui.p.arc(mx, my, r - 11.0, i as f32 * 10.0, 4.0, 1.4, th.faint, ui.a);
-        }
+
         let x = area.x + 188.0;
         let today = cx.prayer.times(city, city.day(cx.time));
         let (Some(next), Some(times)) = (cx.prayer.next(city, cx.time), today) else {
-            ui.label("–", mx, my, 21.0, true, th.dim, None, Align::Center);
+            ui.ring(mx, my, r, 7.0, 0.0, blue);
+            ui.label("–", mx, my, 21.0, false, th.dim, None, Align::Center);
             let hand = source(city) == Source::Hand;
             let text = match &cx.prayer.wrong {
                 _ if hand => t("prayer.only_hand"),
@@ -175,24 +173,19 @@ impl Page for Prayer {
             return;
         };
         let part = ((cx.time - next.since) / (next.at - next.since).max(1.0)).clamp(0.0, 1.0) as f32;
-        ui.p.arc(mx, my, r, 0.0, 360.0 * part, 8.0, blue, ui.a);
+        ui.ring(mx, my, r, 7.0, part, blue);
         let (sin, cos) = (part * std::f32::consts::TAU).sin_cos();
-        let (kx, ky) = (mx + r * sin, my - r * cos);
-        for (size, a) in [(15.0, 0.12), (11.5, 0.22), (8.0, 1.0)] {
-            ui.p.circle(kx, ky, size, SUN, a * ui.a);
-        }
+        ui.p.circle(mx + r * sin, my - r * cos, 5.0, blue, ui.a);
         ui.p.icon(if matches!(next.which, 0 | 4) { Icon::Moon } else { Icon::Sun }, mx - 9.0, my - 40.0, 18.0, SUN, ui.a);
         ui.small(name(next.which), mx, my - 7.0, 10.0, th.text, 92.0);
-        ui.label(&clock(city.minute(next.at)), mx, my + 13.0, 15.0, true, blue, None, Align::Center);
+        ui.label(&clock(city.minute(next.at)), mx, my + 13.0, 18.0, false, th.text, None, Align::Center);
 
         ui.label(name(next.which), x, area.y + 22.0, 17.0, true, th.text, Some(238.0), Align::Left);
         let left = countdown(next.at - cx.time);
-        let lw = ui.label(&left, x, area.y + 54.0, 14.0, true, blue, None, Align::Left);
-        ui.label(t("prayer.left"), x + lw + 8.0, area.y + 55.0, 9.5, false, th.dim, Some(230.0 - lw), Align::Left);
+        let lw = ui.label(&left, x, area.y + 54.0, 18.0, false, blue, None, Align::Left);
+        ui.label(t("prayer.left"), x + lw + 8.0, area.y + 57.0, 9.5, false, th.dim, Some(230.0 - lw), Align::Left);
         let wide = 236.0;
-        ui.p.round_rect(x, area.y + 79.0, wide, 6.0, 3.0, th.faint, 0.8 * ui.a);
-        ui.p.round_rect(x, area.y + 79.0, (wide * part).max(6.0), 6.0, 3.0, blue, ui.a);
-        ui.p.circle(x + wide * part, area.y + 82.0, 6.0, th.text, ui.a);
+        ui.meter(x, area.y + 84.0, wide, part, blue);
         if cx.prayer.sounding {
             ui.icon_button(Icon::Stop, x + 222.0, area.y + 22.0, 30.0, Some(blue), t("prayer.stop"), Some(Action::Silence));
         }
@@ -201,13 +194,21 @@ impl Page for Prayer {
         for (i, at) in times.into_iter().enumerate() {
             let r = Rect::new(area.x + 185.0 + step * i as f32, area.y + 113.0, w, 54.0);
             let on = i == next.which;
-            if on {
-                ui.p.round_rect(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0, 13.0, blue, 0.6 * ui.a);
-                ui.p.round_rect(r.x, r.y, r.w, r.h, 12.0, th.bg_bottom, ui.a);
+            // (only the next one is on a plate)
+            let (mut c, mut small) = (th.text, th.dim);
+            match th.blocks.map(|b| b.prayer).filter(|_| on) {
+                Some(b) => {
+                    ui.p.round_rect(r.x, r.y, r.w, r.h, 14.0, b.fill, ui.a);
+                    (c, small) = (b.text, b.dim);
+                }
+                None if on => {
+                    ui.face(r, 14.0, false, 1.0);
+                    (c, small) = (blue, th.text);
+                }
+                None => {}
             }
-            ui.p.round_rect(r.x, r.y, r.w, r.h, 12.0, if on { blue } else { th.control }, if on { 0.28 } else { 0.55 } * ui.a);
-            ui.small(name(i), r.x + w / 2.0, r.y + 18.0, 9.0, if on { th.text } else { th.dim }, w - 6.0);
-            ui.label(&clock(at), r.x + w / 2.0, r.y + 37.0, 11.5, true, if on { blue } else { th.text }, None, Align::Center);
+            ui.small(name(i), r.x + w / 2.0, r.y + 18.0, 9.0, small, w - 6.0);
+            ui.label(&clock(at), r.x + w / 2.0, r.y + 37.0, 11.5, true, c, None, Align::Center);
         }
     }
 
