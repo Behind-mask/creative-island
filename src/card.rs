@@ -28,6 +28,10 @@ const DOWN: (f64, f64) = (16.5, 0.92);
 pub const LANDS: f64 = 0.92;
 /// Round corners are no larger than this on the way, of the app's width.
 const SOFT: f64 = 0.045;
+/// The icon of a program that starts is at most so much larger in the middle of its card.
+const WAITING: f64 = 0.5;
+/// So long (seconds) until a card that was sent on is as round as it has to be there.
+const ROUNDS: f64 = 0.15;
 /// Nearer to its icon than this, the card is before the Dock, and else behind it, as windows are.
 const FRONT: f64 = 0.4;
 
@@ -98,6 +102,10 @@ pub struct Card {
     corner: f64,
     /// Where it goes: open, or into its icon.
     pub open: bool,
+    /// Its program only starts: the icon stays in its middle.
+    pub waits: bool,
+    /// How round it was when it was sent on.
+    was: Option<f64>,
 }
 
 impl Card {
@@ -105,12 +113,23 @@ impl Card {
     pub fn rest(icon: Rect, app: Rect, corner: f64, open: bool) -> Card {
         let r = if open { app } else { icon };
         let s = |v: f32| Spring::rest(v as f64);
-        Card { w: s(r.w), h: s(r.h), x: s(r.x + r.w / 2.0), y: s(r.y + r.h / 2.0), icon, app, corner, open }
+        Card { w: s(r.w), h: s(r.h), x: s(r.x + r.w / 2.0), y: s(r.y + r.h / 2.0), icon, app, corner, open, waits: false, was: None }
     }
 
     /// The same at rest with its icon elsewhere, perhaps in another size.
     pub fn aimed(&self, icon: Rect, app: Rect, open: bool) -> Card {
-        Card::rest(icon, app, self.corner * (icon.w / self.icon.w.max(1.0)) as f64, open)
+        Card { waits: self.waits, ..Card::rest(icon, app, self.corner * (icon.w / self.icon.w.max(1.0)) as f64, open) }
+    }
+
+    /// After `t` seconds it is known that the window is here: it goes on to there, without a jump. `end`: the
+    /// round corners of the window.
+    pub fn sent(&self, t: f64, app: Rect, end: f64) -> Card {
+        Card { was: Some(self.round(t, end)), ..Card { app, ..*self }.go(t, true) }
+    }
+
+    /// The same, back to its icon, which may be elsewhere by now.
+    pub fn called_back(&self, t: f64, icon: Rect, end: f64) -> Card {
+        Card { was: Some(self.round(t, end)), ..Card { icon, ..*self }.go(t, false) }
     }
 
     /// `t` seconds after it was told the last time it is told again.
@@ -123,6 +142,7 @@ impl Card {
             x: self.x.turn(t, x, if open { (WIDE, 1.0) } else { DOWN }, if open { LATER } else { 0.0 }),
             y: self.y.turn(t, y, if open { (WIDE, 1.0) } else { DOWN }, if open { LATER } else { 0.0 }),
             open,
+            was: None,
             ..*self
         }
     }
@@ -141,6 +161,9 @@ impl Card {
 
     /// How much of the icon is seen on it: that goes early, and comes late.
     pub fn icon_seen(&self, t: f64) -> f64 {
+        if self.waits {
+            return 1.0;
+        }
         let (from, over) = if self.open { (0.2, 0.32) } else { (0.27, 0.27) };
         1.0 - ((self.part(t) - from) / over).clamp(0.0, 1.0)
     }
@@ -148,7 +171,8 @@ impl Card {
     /// How large the icon is on it: as large as fits, in its middle.
     pub fn icon_size(&self, t: f64) -> f64 {
         let (.., w, h) = self.at(t);
-        w.min(h)
+        let (now, own) = (w.min(h), self.icon.w.min(self.icon.h).max(1.0) as f64);
+        if self.waits && now > own { own * (1.0 + WAITING * (1.0 - (1.0 - now / own).exp())) } else { now }
     }
 
     /// How much of its finely drawn picture is seen, which is good for the size it has in the Dock only.
@@ -165,9 +189,11 @@ impl Card {
     /// Its round corners: they grow with it; `end`: those of the app.
     pub fn round(&self, t: f64, end: f64) -> f64 {
         let p = self.part(t);
-        let grown = self.corner * self.icon_size(t) / (self.icon.w.min(self.icon.h) as f64).max(1.0);
+        let (.., w, h) = self.at(t);
+        let grown = self.corner * w.min(h) / (self.icon.w.min(self.icon.h) as f64).max(1.0);
         let way = grown.min((self.app.w as f64 * SOFT).max(self.corner));
-        way + (end - way) * p * p
+        let round = way + (end - way) * p * p;
+        self.was.map_or(round, |was| was + (round - was) * (t / ROUNDS).clamp(0.0, 1.0))
     }
 
     /// Whether it is so near to its icon that it is before the Dock.
@@ -295,6 +321,40 @@ mod tests {
                 assert!((b.at(1.0).2 - if first { smaller(ICON).w } else { APP.w } as f64).abs() < 0.01);
             }
         }
+    }
+
+    /// The window is somewhere else than it was the last time, or there is none after all: nothing jumps.
+    #[test]
+    fn it_is_sent_on_without_a_jump() {
+        let there = Rect::new(900.0, 200.0, 1000.0, 500.0);
+        for ms in (0..900).step_by(13) {
+            let (a, t) = (Card { waits: true, ..Card::rest(ICON, APP, 40.0, false) }.go(0.0, true), ms as f64 / 1000.0);
+            for b in [a.sent(t, there, 8.0), a.called_back(t, ICON, 8.0)] {
+                let ((x0, y0, w0, h0), (x1, y1, w1, h1)) = (a.at(t), b.at(0.0));
+                assert!((x0 - x1).abs() + (y0 - y1).abs() + (w0 - w1).abs() + (h0 - h1).abs() < 0.01, "{ms}");
+                assert!((a.round(t, 8.0) - b.round(0.0, 8.0)).abs() < 0.01 && (a.icon_size(t) - b.icon_size(0.0)).abs() < 0.01, "{ms}");
+            }
+            let all = LASTS.as_secs_f64();
+            let (x, y, w, h) = a.sent(t, there, 8.0).at(all);
+            assert!((x - 900.0).abs() + (y - 200.0).abs() + (w - 1000.0).abs() + (h - 500.0).abs() < 0.01);
+            assert!((a.sent(t, there, 8.0).round(all, 8.0) - 8.0).abs() < 0.01);
+            let home = smaller(ICON);
+            assert!((a.called_back(t, ICON, 8.0).at(all).2 - home.w as f64).abs() < 0.01);
+        }
+    }
+
+    /// While a program starts, its icon stays in the middle: it grows a little, and never more than the card.
+    #[test]
+    fn the_icon_waits_in_the_middle() {
+        let c = Card { waits: true, ..Card::rest(ICON, APP, 40.0, false) }.go(0.0, true);
+        let mut last = 0.0;
+        for ms in 0..500 {
+            let t = ms as f64 / 1000.0;
+            let (size, (.., w, h)) = (c.icon_size(t), c.at(t));
+            assert!(size >= last - 0.001 && size <= w.min(h) + 0.001 && c.icon_seen(t) == 1.0, "{ms}: {size}");
+            last = size;
+        }
+        assert!(last > 162.0 * 1.3 && last < 162.0 * 1.5, "{last}");
     }
 
     #[test]

@@ -13,11 +13,13 @@ use winit::window::WindowId;
 use super::App;
 use crate::dock::add::Over;
 use crate::dock::layout::{Edge, ICON};
+use crate::dock::places::Places;
 use crate::dock::{members, modules, Act, Dock, Drawn, Hide, Step, Target, ROUND_CARD};
 use crate::draw::Painter;
 use crate::genie::{Face, Flies, Layout, Look, Spot, Way};
 use crate::glass::{self, Behind};
 use crate::jumps::Jump;
+use crate::launch::{number, Launch};
 use crate::model::{AppEvent, Tx};
 use crate::pages::{control::Step as Near, Action};
 use crate::platform::{self, genie::Genie, reserve::Reserved, thumbs::Picture};
@@ -71,6 +73,9 @@ pub struct Docks {
     /// They have a folder for programs without a window.
     folder: bool,
     screens: Vec<Screen>,
+    /// All there are, also those without a Dock; and where windows of programs were on them.
+    everywhere: Vec<Area>,
+    places: Places,
     looked: Option<Instant>,
     /// The battery is to last, or nothing is to be see-through: no glass.
     frugal: bool,
@@ -143,6 +148,8 @@ struct Docked {
     /// What the genie was told to expect, and when; the pointer has moved since.
     expected: Option<(Do, Instant)>,
     stirs: bool,
+    /// The program whose start it was told to expect, and when.
+    primed: Option<(String, Instant)>,
     /// When it last had something new to draw.
     drawn: Option<Instant>,
     /// How the modules looked when they were drawn, by their keys: what they showed, the theme and
@@ -276,6 +283,29 @@ impl Docked {
             }
         }
     }
+
+    /// The same for a program that a click would start.
+    fn prime(&mut self, genie: &Genie, places: &Places, everywhere: &[Area], now: Instant) {
+        let key = self.dock.would_start(now);
+        if self.primed.as_ref().is_some_and(|(k, t)| Some(k.as_str()) == key && now < *t + AGAIN) {
+            return;
+        }
+        // (it is laid out only if it is known where to)
+        let l = key.and_then(|k| self.launch(k, places, everywhere)).filter(|l| l.place.is_some());
+        self.primed = l.map(|l| {
+            let key = l.key.clone();
+            genie.prime(l);
+            (key, now)
+        });
+    }
+
+    /// What has to be known for this program to grow out of its icon here. None: it has no icon, or a window.
+    fn launch(&self, key: &str, places: &Places, everywhere: &[Area]) -> Option<Launch> {
+        let p = self.dock.sleeper(key)?;
+        let rests = self.on_screen(self.dock.icon_at_rest(&p.key)?);
+        let icon = self.dock.icon_now(&p.key).map_or(rests, |r| self.on_screen(r));
+        Some(Launch { id: number(), key: p.key.clone(), icon, rests, face: self.dock.face(p).map(Face), place: places.of(&p.key, everywhere) })
+    }
 }
 
 impl App {
@@ -333,7 +363,13 @@ impl App {
         let wake = [wake, self.carry(el, &mut d, now)].into_iter().flatten().min();
         self.look_after_genie(&mut d);
         if let Some(g) = &d.genie {
-            d.all.iter_mut().for_each(|one| one.expect(g, now));
+            let (places, everywhere, card) = (&d.places, &d.everywhere, self.settings.dock_look != "genie");
+            for one in &mut d.all {
+                one.expect(g, now);
+                if card {
+                    one.prime(g, places, everywhere, now);
+                }
+            }
         }
         self.dock = Some(d);
         wake
@@ -407,6 +443,23 @@ impl App {
         }
     }
 
+    /// Start a program: it grows out of its icon on this Dock, if it can.
+    fn open_program(&mut self, at: usize, key: &str) {
+        let card = self.settings.dock_look != "genie" && platform::genie::allowed();
+        let begun = self.dock.as_mut().filter(|_| card).and_then(|d| {
+            let l = d.all.get(at)?.launch(key, &d.places, &d.everywhere)?;
+            let g = d.genie.as_ref()?;
+            d.all.iter_mut().for_each(|o| o.dock.launches(l.id, &l.key));
+            g.begin(l);
+            Some(())
+        });
+        match begun {
+            // (Windows may take a while to start it, and the Dock has to go on meanwhile)
+            Some(()) => shell::open_aside(key),
+            None => shell::open(key),
+        }
+    }
+
     fn open_docks(&mut self) {
         let alone = platform::taskbar::hide();
         if let Err(e) = &alone {
@@ -414,7 +467,7 @@ impl App {
         }
         self.dock = Some(Docks {
             all: Vec::new(), _watch: Watch::start(self.tx.clone()), alone: alone.is_ok(), state: None, background: None, folder: false,
-            screens: Vec::new(), looked: None, frugal: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), aims: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(), listened: None, ghost: None, handed: false, held: None,
+            screens: Vec::new(), everywhere: Vec::new(), places: Places::load(), looked: None, frugal: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), aims: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(), listened: None, ghost: None, handed: false, held: None,
         });
     }
 
@@ -455,6 +508,10 @@ impl App {
                 }
                 all
             });
+        d.everywhere = el.available_monitors().map(|m| {
+            let (p, s) = (m.position(), m.size());
+            Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 }
+        }).collect();
         if screens == d.screens || screens.is_empty() {
             return;
         }
@@ -476,7 +533,7 @@ impl App {
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, theme: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false, drawn: None, faces: HashMap::new(), keys: HashMap::new(), shots: HashMap::new(), next_faces: None, card: None });
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, theme: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false, primed: None, drawn: None, faces: HashMap::new(), keys: HashMap::new(), shots: HashMap::new(), next_faces: None, card: None });
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
@@ -894,6 +951,10 @@ impl App {
                 one.dock.set(s.clone());
                 one.dock.warm_up(&mut self.text);
             }
+            // (only a card has a use for that)
+            if d.genie.is_some() {
+                d.places.look(&s, &programs(&self.settings.dock_pins), &d.everywhere);
+            }
             (d.state, d.news) = (Some(s), true);
         }
     }
@@ -1052,7 +1113,8 @@ impl App {
     fn dock_act(&mut self, at: usize, a: Act) {
         match a {
             Act::Window(d) => self.window_act(d),
-            Act::Open(key) => shell::open(&key),
+            Act::Open(key) => self.open_program(at, &key),
+            Act::Recall(id) => self.dock.iter().filter_map(|d| d.genie.as_ref()).for_each(|g| g.recall(id)),
             Act::Close(all) => all.into_iter().for_each(shell::act),
             Act::Settings => self.show_section = Some(crate::settings_window::Section::Dock),
             Act::Pins => {

@@ -32,10 +32,10 @@ const PATIENCE: Duration = Duration::from_millis(300);
 const PAINTS: Duration = Duration::from_millis(120);
 const FADES: Duration = Duration::from_millis(100);
 /// So many seconds a card that has landed stays, until the Dock has its icon again.
-const HANDS: f32 = 0.07;
+pub const HANDS: f32 = 0.07;
 /// After so many seconds one that opens is far away, and the Dock may have an icon again.
 #[cfg_attr(not(windows), allow(dead_code))]
-const LEAVES: f32 = 0.26;
+pub const LEAVES: f32 = 0.26;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way {

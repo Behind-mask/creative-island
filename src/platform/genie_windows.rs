@@ -73,11 +73,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetLayeredWindowAttributes, GetWindowDisplayAffinity, LAYERED_WINDOW_ATTRIBUTES_FLAGS, WINDOW_EX_STYLE, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+use crate::launch::{is_launch, Launch};
 use crate::genie::{frame, reach, turned, Beat, Edge, Flies, Layout, Look, Next, Painted, Tell, Trip, Way};
 use super::touchpad::Touchpad;
 
 #[path = "card_windows.rs"]
 mod card;
+#[path = "launch_windows.rs"]
+mod launch;
 use crate::shell::{act, Area, Do};
 use crate::ui::Rect;
 
@@ -256,6 +259,10 @@ enum Order {
     /// A click would do this now.
     Expect(u64, Way),
     Fly(u64, Way),
+    /// This program is likely to be started; it is; and someone has clicked its icon again.
+    Prime(Launch),
+    Begin(Launch),
+    Recall(u64),
     /// Icons are here just now, and in this size.
     Aim(Vec<(u64, Area)>),
     /// The picture of this window that was asked for; None: there is none.
@@ -335,6 +342,21 @@ impl Genie {
     /// are not told are at rest.
     pub fn aim(&self, icons: Vec<(u64, Area)>) {
         let _ = self.orders.send(Order::Aim(icons));
+    }
+
+    /// Someone may be about to start this program: then its card is there at once.
+    pub fn prime(&self, l: Launch) {
+        let _ = self.orders.send(Order::Prime(l));
+    }
+
+    /// This program is being started: it grows out of its icon, if that is possible.
+    pub fn begin(&self, l: Launch) {
+        let _ = self.orders.send(Order::Begin(l));
+    }
+
+    /// Its icon was clicked again.
+    pub fn recall(&self, id: u64) {
+        let _ = self.orders.send(Order::Recall(id));
     }
 
     /// Put a window away. Should the effect not be possible, it is done without.
@@ -419,12 +441,22 @@ impl Shot {
     /// Something is drawn on it. What is behind a window that has not painted itself yet (Windows' own soft
     /// picture of the wallpaper) has many colours, but nowhere two that differ side by side.
     fn has_edges(&self) -> bool {
+        self.has_edges_below(0)
+    }
+
+    /// There is a window, but only with a title: its program has yet to paint what is in it.
+    fn is_empty(&self) -> bool {
+        const TITLE: f32 = 48.0;
+        !self.has_edges_below((TITLE * self.point) as usize)
+    }
+
+    fn has_edges_below(&self, top: usize) -> bool {
         let Some(p) = self.picture() else { return false };
         let (w, h, all) = (p.width() as usize, p.height() as usize, p.data());
         // (not at the border, which every window has)
         let (x0, y0) = (24.min(w / 8), 24.min(h / 8));
         let (mut seen, mut sharp) = (0usize, 0usize);
-        for y in (y0..h - y0).step_by(3) {
+        for y in (y0.max(top)..h - y0).step_by(3) {
             for x in (x0 * 4..(w - x0).max(x0 + 2) * 4 - 8).step_by(8) {
                 let y = y * w * 4;
                 seen += 1;
@@ -441,7 +473,8 @@ impl Shot {
 
 enum Ask {
     /// `seen`: where it was when it was last seen. `back`: someone else brings it back, or has done so.
-    Take { id: u64, seen: Option<Area>, icon: Option<Area>, back: bool, edge: Edge, look: Look },
+    /// `opens`: its program has just made it, and may take longer to paint something on it.
+    Take { id: u64, seen: Option<Area>, icon: Option<Area>, back: bool, opens: bool, edge: Edge, look: Look },
     Stop,
 }
 
@@ -456,7 +489,7 @@ fn take(me: usize, inbox: Receiver<Ask>, stage: Pane, orders: Post<Order>) {
         unsafe { DispatchMessageW(&m) };
         while let Ok(ask) = inbox.try_recv() {
             match ask {
-                Ask::Take { id, seen, icon, back, edge, look } => {
+                Ask::Take { id, seen, icon, back, opens, edge, look } => {
                     let live = Thumbnail::new(stage.0, handle(id));
                     let mut shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, look));
                     // (one that is back is perhaps not in its place yet, or has not painted itself: nobody sees
@@ -468,8 +501,8 @@ fn take(me: usize, inbox: Receiver<Ask>, stage: Pane, orders: Post<Order>) {
                         if s.has_edges() { all.remove(&id) } else { all.insert(id) };
                     }
                     drop(all);
-                    let blank = |s: &Shot| if soft { s.is_flat() } else { s.is_blank() };
-                    while back && begun.elapsed() < PAINTED && shot.as_ref().is_none_or(blank) {
+                    let blank = |s: &Shot| if opens { s.is_empty() } else if soft { s.is_flat() } else { s.is_blank() };
+                    while back && begun.elapsed() < if opens { crate::launch::PAINTS } else { PAINTED } && shot.as_ref().is_none_or(blank) {
                         std::thread::sleep(Duration::from_millis(8));
                         shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, look));
                     }
@@ -942,6 +975,8 @@ struct Worker {
     /// The same for cards, once there was one.
     deck: Option<card::Deck>,
     tables: Vec<card::Table>,
+    /// Programs that start.
+    starts: launch::Starts,
     stops: bool,
 }
 
@@ -1031,6 +1066,7 @@ impl Worker {
             spare: (0..FLOCK).map(|_| Pane::sky()).collect::<Option<_>>()?,
             deck: None,
             tables: Vec::new(),
+            starts: launch::Starts::default(),
             stops: false,
         })
     }
@@ -1038,6 +1074,7 @@ impl Worker {
     fn message(&mut self, m: &MSG) {
         self.stops |= m.message == WM_QUIT;
         if m.message == SOON && m.hwnd.is_invalid() {
+            self.start_gives_way();
             self.hold_still(None);
             if self.holds.is_some() && self.up && !super::desktop_in_front() {
                 let _ = unsafe { DwmFlush() };
@@ -1050,6 +1087,7 @@ impl Worker {
             unsafe { SetTimer(None, 0, WIDGETS.as_millis() as u32 + 1, None) };
         }
         if m.hwnd.is_invalid() && [SWITCHES, SETTLE].contains(&m.message) {
+            self.start_gives_way();
             self.finish();
             if self.idle() && allowed() && !super::keys::elsewhere() {
                 // (Tab goes down some time before Alt is let go)
@@ -1090,11 +1128,13 @@ impl Worker {
             return;
         }
         if let Some(down) = (m.message == WM_INPUT).then(|| self.touchpad.swiped(m.lParam)).flatten() {
+            self.start_gives_way();
             self.hold_still(Some(if down { Way::In } else { Way::Out }));
         }
         if m.message == WM_TIMER && m.hwnd.is_invalid() {
             // (what was made ready is not kept for long)
             let _ = unsafe { KillTimer(None, m.wParam.0) };
+            self.starts.ticked(m.wParam.0);
             if self.tick.take_if(|t| t.0 == m.wParam.0).is_some() {
                 self.ticked = true;
             }
@@ -1117,7 +1157,13 @@ impl Worker {
                 Order::Layout(l) => self.set(l),
                 Order::Aim(icons) => self.aims = icons,
                 Order::Expect(id, way) => self.expect(Flight { id, way, gone: false }),
-                Order::Fly(id, way) => self.go(Flight { id, way, gone: false }),
+                Order::Fly(id, way) => {
+                    self.start_gives_way();
+                    self.go(Flight { id, way, gone: false });
+                }
+                Order::Prime(l) => self.prime(l),
+                Order::Begin(l) => self.begin(l),
+                Order::Recall(id) => self.recall(id),
                 Order::Picture(from, id, shot) => {
                     self.busy[from] = self.busy[from].saturating_sub(1);
                     self.picture(id, shot);
@@ -1128,6 +1174,7 @@ impl Worker {
         // (a program that is busy may take long to do it)
         self.ours.retain(|(.., t)| t.elapsed() < Duration::from_secs(10));
         let mut all = WENT.take();
+        self.listen_for_start(&all);
         // (those we knew of already: see below)
         all.retain(|n| n.1 != News::Went || !self.leaving.contains(&n.0));
         // (one that was behind others has come to the front: it flies there, as if it had just come back)
@@ -1380,7 +1427,7 @@ impl Worker {
         let flies = self.flying.iter().filter(|f| f.trip.veiled()).map(|f| f.id);
         let waits = self.waiting.iter().filter(|(f, ..)| f.way == Way::Out && f.gone).map(|(f, ..)| f.id);
         let ready = self.gathered.iter().map(|(f, _)| f.id);
-        let now: Vec<u64> = flies.chain(waits).chain(ready).chain(self.coming.iter().map(|c| c.0)).collect();
+        let now: Vec<u64> = flies.chain(waits).chain(ready).chain(self.coming.iter().map(|c| c.0)).chain(self.starts.veiled()).collect();
         self.veils = now;
         let goes = |f: &Flight| f.way == Way::In && f.gone;
         // (once they fly the screen itself is as the veil: what comes to the front then is to be seen)
@@ -1425,6 +1472,7 @@ impl Worker {
                 // (the Dock on the lid stays until the pictures are behind the real one)
                 self.veil.hide();
                 self.flying.iter().for_each(|f| f.show_behind(&self.layout.over));
+                self.starts.show_behind(&self.layout.over);
                 self.lid.hide();
                 // (while something flies it would hold that up)
                 if self.idle() {
@@ -1440,7 +1488,7 @@ impl Worker {
     /// back. (Nothing is painted while the veil is hidden.)
     fn prepare(&mut self) {
         // (nobody to fly for)
-        if self.layout.spots.is_empty() {
+        if self.layout.spots.is_empty() && !self.starts.any() {
             self.lids.clear();
             return self.behind.clear();
         }
@@ -1467,7 +1515,10 @@ impl Worker {
     fn raise(&mut self, at: Option<Area>) {
         BUSY.store(true, Ordering::SeqCst);
         self.put_lid();
-        self.veil.show(self.above_veil(), at);
+        // (a card that is out already is never behind it, not for one picture)
+        self.starts.show_behind(self.above_veil());
+        let above: Vec<u64> = self.above_veil().iter().copied().chain(self.starts.sky()).collect();
+        self.veil.show(&above, at);
         self.flying.iter().for_each(|f| f.show_behind(self.above_veil()));
     }
 
@@ -1623,7 +1674,8 @@ impl Worker {
             flies.or_else(|| Some(self.waiting.iter().find(|(f, ..)| f.id == id)?.0.way))
         };
         let brings = |id: u64| self.flying.iter().any(|f| f.id == id && f.trip.brings());
-        let now: Vec<Flies> = self.told.iter().filter_map(|t| Some(Flies { way: way(t.id)?, brings: brings(t.id), ..*t })).collect();
+        let now = self.told.iter().filter(|t| !is_launch(t.id)).filter_map(|t| Some(Flies { way: way(t.id)?, brings: brings(t.id), ..*t }));
+        let now: Vec<Flies> = now.chain(self.starts.flies()).collect();
         if now != self.told {
             self.told = now;
             (self.tell)(self.told.clone());
@@ -1651,6 +1703,7 @@ impl Worker {
         if l.look != self.layout.look {
             let r = self.ready.take();
             self.put_back(r);
+            self.start_gives_way();
         }
         self.layout = l;
         if self.layout.look == Look::Card && self.deck.is_none() && self.idle() {
@@ -1749,7 +1802,11 @@ impl Worker {
     /// `back`: it may have to paint itself first.
     fn ask_for(&mut self, f: Flight, back: bool) -> bool {
         let icon = self.icon_of(f.id);
-        let ask = Ask::Take { id: f.id, seen: self.areas.get(&f.id).copied(), icon, back, edge: self.layout.edge, look: self.layout.look };
+        self.ask_picture(Ask::Take { id: f.id, seen: self.areas.get(&f.id).copied(), icon, back, opens: false, edge: self.layout.edge, look: self.layout.look })
+    }
+
+    /// The one with the least to do takes it.
+    fn ask_picture(&mut self, ask: Ask) -> bool {
         let free = (0..FLOCK).min_by_key(|i| self.busy[*i]).unwrap_or(0);
         self.busy[free] += 1;
         self.pictures[free].send(ask).is_ok()
@@ -1868,6 +1925,9 @@ impl Worker {
     }
 
     fn show_picture(&mut self, id: u64, shot: Option<Shot>) {
+        if self.start_picture(id, &shot) {
+            return;
+        }
         // (its card did not wait for it)
         let on = self.flying.iter().chain(self.gathered.iter().map(|g| &g.1)).find(|f| f.id == id);
         match (on.and_then(|f| f.card.as_ref()), &shot) {
@@ -1892,7 +1952,7 @@ impl Worker {
             self.every = period();
             let mut shot = shot;
             if shot.look == Look::Card {
-                if let Some(c) = self.deal(f, &shot, true, icon) {
+                if let Some(c) = self.deal(f, &shot, card::Shows::Now, icon) {
                     return Flying::card(f, shot, icon, c, self.every);
                 }
                 // (Windows can't: painted, then)
@@ -1924,14 +1984,19 @@ impl Worker {
     /// It does not fly after all.
     fn put_back(&mut self, f: Option<Flying>) {
         if let Some(c) = f.and_then(|f| f.card) {
-            // (or it would be seen once more as it was, the next time)
-            if let Some(d) = &self.deck {
-                let _ = d.fade(&c.table, 0.0);
-            }
-            c.table.clear();
-            if self.tables.len() < 2 {
-                self.tables.push(c.table);
-            }
+            self.keep(c.table);
+        }
+    }
+
+    /// Nothing is on this table any more: it is kept for the next card.
+    fn keep(&mut self, table: card::Table) {
+        // (or it would be seen once more as it was, the next time)
+        if let Some(d) = &self.deck {
+            let _ = d.fade(&table, 0.0);
+        }
+        table.clear();
+        if self.tables.len() < 2 {
+            self.tables.push(table);
         }
     }
 
@@ -1953,22 +2018,26 @@ impl Worker {
         let point = unsafe { GetDpiForWindow(handle(f.id)) }.max(96) as f32 / 96.0;
         let shot = Shot { canvas: Canvas::new(1, 1)?, turned: None, edge: self.layout.edge, look: Look::Card, at, point, taken: Instant::now(), room: None };
         self.every = period();
-        let c = self.deal(f, &shot, false, icon)?;
+        let c = self.deal(f, &shot, card::Shows::Later, icon)?;
         Flying::card(f, shot, icon, c, self.every)
     }
 
     /// Make a card of it.
-    fn deal(&mut self, f: Flight, shot: &Shot, there: bool, icon: Area) -> Option<card::Played> {
+    fn deal(&mut self, f: Flight, shot: &Shot, shows: card::Shows, icon: Area) -> Option<card::Played> {
+        let face = self.layout.faces.iter().find(|a| a.0 == f.id).map(|a| a.1.clone());
+        // (nothing is to wait while windows come back or fly: they are looked after here. One that goes is still
+        // in its place)
+        let calm = (f.way == Way::In || !self.up || self.switched) && self.flying.is_empty();
+        self.lay_card(shot, shows, icon, face.as_ref().map(|f| &*f.0), f.way, calm)
+    }
+
+    fn lay_card(&mut self, shot: &Shot, shows: card::Shows, icon: Area, face: Option<&crate::shell::Art>, way: Way, wait: bool) -> Option<card::Played> {
         if self.deck.is_none() {
             self.lay_out();
         }
         let deck = self.deck.as_ref()?;
-        let face = self.layout.faces.iter().find(|a| a.0 == f.id).map(|a| &*a.1.0);
-        // (nothing is to wait while windows come back or fly: they are looked after here. One that goes is still
-        // in its place)
-        let calm = (f.way == Way::In || !self.up || self.switched) && self.flying.is_empty();
         let table = self.tables.pop().map_or_else(|| deck.table(), Ok);
-        match table.and_then(|t| deck.lay(t, shot, there, icon, face, f.way, calm)) {
+        match table.and_then(|t| deck.lay(t, shot, shows, icon, face, way, wait)) {
             Ok(c) => Some(c),
             Err(e) => {
                 // (Windows' part of it may have been started anew: so is ours, the next time)
@@ -2254,6 +2323,7 @@ impl Worker {
         }
         self.gathered.clear();
         self.leaving.clear();
+        self.end_starts();
         self.report();
         self.ready = None;
         self.coming.clear();

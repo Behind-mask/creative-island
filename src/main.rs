@@ -28,6 +28,8 @@ mod finance;
 mod focus;
 mod glass;
 mod genie;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod launch;
 mod note;
 mod notify;
 mod online;

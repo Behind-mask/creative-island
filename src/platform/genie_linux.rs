@@ -2,6 +2,7 @@
 //! manager, so they are put away as it does that.
 
 use crate::genie::{Layout, Tell, Way};
+use crate::launch::Launch;
 
 pub fn id(_: &winit::window::Window) -> u64 {
     0
@@ -36,6 +37,12 @@ impl Genie {
     pub fn expect(&self, _: u64, _: Way) {}
 
     pub fn aim(&self, _: Vec<(u64, crate::shell::Area)>) {}
+
+    pub fn prime(&self, _: Launch) {}
+
+    pub fn begin(&self, _: Launch) {}
+
+    pub fn recall(&self, _: u64) {}
 
     pub fn minimise(&self, id: u64) {
         crate::shell::act(crate::shell::Do::Minimise(id));
