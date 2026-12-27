@@ -3449,8 +3449,9 @@ mod tests {
         assert_eq!((carry(&mut r, 1.0, 0.0, 400), pins(&r)), (Some(Act::Pins), "group:y|x|a".into()));
         assert_eq!(keys(&r), ["group:y|x|a", "c", "b"]);
         assert_eq!(r.d.entries[0].windows, 1, "the window of one of them");
-        // a group does not join another icon
-        assert_eq!((carry(&mut r, 0.0, 1.0, 400), pins(&r)), (None, "group:y|x|a".into()));
+        // a group does not join another icon: it takes its place, and goes back
+        assert_eq!((carry(&mut r, 0.0, 1.0, 400), keys(&r)), (Some(Act::Pins), vec!["c", "group:y|x|a", "b"]));
+        assert_eq!((carry(&mut r, 1.0, 0.0, 400), keys(&r)), (Some(Act::Pins), vec!["group:y|x|a", "c", "b"]));
         // it opens and closes with a click; what is inside starts or comes to the front
         let p = middle(&r, 0.0);
         let inside = |r: &mut Run, i: usize| {
@@ -3654,8 +3655,8 @@ mod tests {
         r.d.files_at(None, r.t);
         assert_eq!(r.d.target(), None);
         // the bin can be moved like the others, but joins none of them
-        assert_eq!((carry(&mut r, 5.0, 1.0, 400), at(&r, BIN), r.d.entries.len()), (Some(Act::Pins), 2, 6));
-        assert_eq!((carry(&mut r, 2.0, 5.0, 400), at(&r, BIN)), (Some(Act::Pins), 5));
+        assert_eq!((carry(&mut r, 5.0, 1.0, 400), at(&r, BIN), r.d.entries.len()), (Some(Act::Pins), 1, 6));
+        assert_eq!((carry(&mut r, 1.0, 5.0, 400), at(&r, BIN)), (Some(Act::Pins), 5));
         // it opens with a click, and is not pinned
         let p = middle(&r, 5.0);
         r.d.set_pointer(Some(p), r.t);
