@@ -205,7 +205,7 @@ impl App {
     }
 
     fn paint_search(&mut self, now: Instant) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(o) = &mut self.search.open else { return };
         o.drawn = Some(now);
         let Some(s) = self.surfaces.get_mut(&o.id) else { return };

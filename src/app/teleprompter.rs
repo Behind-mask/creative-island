@@ -92,7 +92,7 @@ impl App {
     }
 
     fn paint_teleprompter(&mut self) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(t) = &mut self.teleprompter else { return };
         let Some(s) = self.surfaces.get_mut(&t.id) else { return };
         let prompter = &mut t.prompter;

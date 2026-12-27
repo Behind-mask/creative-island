@@ -556,7 +556,7 @@ impl App {
             // (all along the edge: it stays the same whatever comes and goes)
             d.strip = edge.strip(room, px(Dock::thickness()));
             g.ask(d.strip);
-            let theme = theme::choose(&self.settings.theme, self.system_dark);
+            let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             let dark = is_dark(&theme);
             if let Some(b) = d.behind.as_ref().filter(|_| d.tinted != Some(dark)) {
                 let (over, share) = glass::tint(&theme);
@@ -617,7 +617,7 @@ impl App {
 
     /// Draw the modules that look different now, and the open card. Returns when to look again.
     fn run_modules(&mut self, d: &mut Docked, now: Instant) -> Option<Instant> {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let (dark, time) = (is_dark(&theme), self.island.cx.time);
         // (a new one, or it is time)
         let here: Vec<&modules::Module> = d.dock.modules().collect();
@@ -906,7 +906,7 @@ impl App {
     /// Icons in the style that was chosen, for the programs that are new.
     fn dress(&mut self, d: &mut Docks) {
         let s = &self.settings;
-        let (how, dark) = (s.dock_icons.as_str(), is_dark(&theme::choose(&s.theme, self.system_dark)));
+        let (how, dark) = (s.dock_icons.as_str(), is_dark(&theme::choose(&s.style, &s.theme, self.system_dark)));
         let folder = icon_folder();
         // (looked at once a second, with the screens)
         let changed = match how {
@@ -1070,7 +1070,7 @@ impl App {
 
     /// `full`: also what has not changed (it was just shown or exposed).
     fn paint_dock(&mut self, d: &mut Docked, full: bool) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(s) = self.surfaces.get_mut(&d.id) else { return };
         let took = s.paint(full, &mut self.text, |p, full, _| d.dock.draw(p, &theme, full));
         if let Some(took) = took {

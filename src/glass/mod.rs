@@ -124,7 +124,7 @@ impl Behind {
 /// The colour that a theme lays over what is behind, and its share.
 pub fn tint(t: &crate::ui::theme::Theme) -> ((f32, f32, f32), f32) {
     let (a, b) = (t.bg_top, t.bg_bottom);
-    (((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, (a.2 + b.2) / 2.0), if a.1 < 0.5 { 0.52 } else { 0.58 })
+    (((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, (a.2 + b.2) / 2.0), t.share)
 }
 
 /// The picture in its full size with a colour over it, `share` of it (0 to 1), ready to be laid

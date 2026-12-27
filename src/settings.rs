@@ -72,6 +72,8 @@ pub struct Settings {
     pub idle: IdleTimes,
     /// Over a full-screen program: show the time, battery or timer for a moment now and then.
     pub glances: bool,
+    /// "glass", "matte" or "colour" (`ui::theme::Style`).
+    pub style: String,
     /// "dark", "light" or "system" (as the desktop is).
     pub theme: String,
     /// Gap in points between the top of the screen and the pill. 0: it hangs from the edge.
@@ -243,6 +245,7 @@ impl Default for Settings {
             idle_style: "clock".into(),
             idle: IdleTimes::default(),
             glances: true,
+            style: "matte".into(),
             theme: "dark".into(),
             top_gap: 0.0,
             notch_size: 100.0,

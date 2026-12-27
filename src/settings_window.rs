@@ -13,7 +13,7 @@ use crate::pages::{arrange, PageId};
 use crate::settings::Settings;
 use crate::ui::access::{self, Field, Is, Said, Scene, What, Wish};
 use crate::ui::textfield::{Clip, TextField, Typed};
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Style, Theme};
 use crate::ui::{hit_at, Hit, Rect, Ui};
 
 /// Points.
@@ -943,6 +943,11 @@ fn appearance(rows: &mut Rows, shown: &Shown) {
         "system" => 2,
         _ => 0,
     };
+    rows.choice("style", &[
+        ("style.glass", Act::Change(|s| s.style = "glass".into())),
+        ("style.matte", Act::Change(|s| s.style = "matte".into())),
+        ("style.colour", Act::Change(|s| s.style = "colour".into())),
+    ], match Style::of(&s.style) { Style::Glass => 0, Style::Matte => 1, Style::Colour => 2 });
     rows.choice("theme", &[
         ("theme.dark", Act::Change(|s| s.theme = "dark".into())),
         ("theme.light", Act::Change(|s| s.theme = "light".into())),

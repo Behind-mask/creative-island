@@ -621,7 +621,7 @@ impl App {
         }
         if v.seen != v.drawn {
             v.drawn = v.seen;
-            let theme = theme::choose(&self.settings.theme, self.system_dark);
+            let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             if let Some(s) = self.surfaces.get_mut(&v.window) {
                 if v.picture.is_none() {
                     // (behind the Dock it looks the same: made of the wallpaper)
@@ -960,7 +960,7 @@ impl App {
             s.scale = l.scale;
             s.place(window_place(Area { x: x.round() as i32, y: y.round() as i32, ..l.to }, l.scale));
             let (r, seen) = (plate(l.to, pad(AROUND, l.scale), l.scale), l.motion.seen());
-            let theme = theme::choose(&self.settings.theme, self.system_dark);
+            let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             s.paint(true, &mut self.text, |p, _, (w, h)| {
                 p.clear((0.0, 0.0, w, h));
                 crate::widgets::draw_landing(p, &theme, r, seen);
@@ -980,7 +980,7 @@ impl App {
 
     /// Draw one where it is on its way: its plate, with pictures of what is on it.
     fn paint_moving(&mut self, o: &mut One, screen: &Screen) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let scale = screen.scale;
         let [x, y, w, high] = o.motion.at();
         let cx = &self.island.cx;
@@ -1206,7 +1206,7 @@ impl App {
             return;
         }
         (o.dirty, o.drawn) = (false, o.size);
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(s) = self.surfaces.get_mut(&o.window) else { return };
         let cx = &self.island.cx;
         let made = (o.at, theme.bg_top.1 < 0.5);
@@ -1265,7 +1265,7 @@ impl App {
     }
 
     fn paint_menu(&mut self, m: &mut Open) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         if let Some(s) = self.surfaces.get_mut(&m.window) {
             s.paint(true, &mut self.text, |p, _, _| m.menu.draw(p, &theme));
         }

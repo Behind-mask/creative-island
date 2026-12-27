@@ -105,7 +105,7 @@ impl App {
     }
 
     fn paint_note(&mut self, now: Instant) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(w) = &mut self.writes else { return };
         w.drawn = Some(now);
         let Some(s) = self.surfaces.get_mut(&w.window) else { return };

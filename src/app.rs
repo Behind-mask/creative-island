@@ -412,7 +412,7 @@ impl App {
         cx.talk.choose(p, model.into());
         self.island.set_idle_times(s.idle.times());
         self.widgets.all_dirty();
-        self.island.set_theme(theme::choose(&s.theme, self.system_dark));
+        self.island.set_theme(theme::choose(&s.style, &s.theme, self.system_dark));
         if s.theme == "system" && !self.watching_theme {
             self.watching_theme = true;
             platform::watch_theme(self.tx.clone());
@@ -665,7 +665,7 @@ impl App {
     }
 
     fn paint_select(&mut self, full: bool) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some((id, sel)) = &mut self.select else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         s.paint(full, &mut self.text, |p, full, _| sel.draw(p, &theme, full));
@@ -990,7 +990,7 @@ impl App {
     fn desktop_is(&mut self, dark: bool) {
         self.system_dark = Some(dark);
         self.widgets.all_dirty();
-        self.island.set_theme(theme::choose(&self.settings.theme, self.system_dark));
+        self.island.set_theme(theme::choose(&self.settings.style, &self.settings.theme, self.system_dark));
         self.refresh_settings_window();
     }
 
@@ -1880,7 +1880,7 @@ fn shown<'a>(
 ) -> Shown<'a> {
     Shown {
         settings,
-        theme: theme::choose(&settings.theme, dark),
+        theme: theme::choose(&settings.style, &settings.theme, dark),
         pages: island.all_pages(),
         autostart,
         pinned: island.pinned(),

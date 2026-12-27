@@ -434,6 +434,7 @@ The window keeps the settings in a small text file, which you can also edit by h
     "glance_every": 600, "glance_for": 3
   },
   "glances": true,
+  "style": "matte",
   "theme": "dark",
   "top_gap": 0.0,
   "notch_size": 100,
@@ -495,7 +496,7 @@ for a pair of eyes, and later for a slim pill that peeks out now and then; `idle
 in seconds. Over a full-screen program the pill is hidden, and with `glances` it shows the time,
 the battery or a running timer for a moment every ten minutes (not with `hidden`).
 
-`theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
+`style` is `glass`, `matte` or `colour`. `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
 a turning record), `cover` or `cassette`. `lyrics` shows the song's words, and `lyrics_backup` lets it
 ask NetEase as well.
 

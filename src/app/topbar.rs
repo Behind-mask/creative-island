@@ -115,7 +115,7 @@ impl App {
             b.looked = Some(now);
             self.look_at_bar(el, b, now);
         }
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let dark = Some(theme.bg_top.1 < 0.5);
         if b.dark != dark {
             (b.dark, b.dirty) = (dark, true);
@@ -209,7 +209,7 @@ impl App {
 
     fn paint_bar(&mut self, b: &mut Bar) {
         b.dirty = false;
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let middle = NOTCH * self.size() as f32;
         let Some(s) = self.surfaces.get_mut(&b.id) else { return };
         let took = s.paint(true, &mut self.text, |p, _, (w, h)| {
@@ -287,7 +287,7 @@ impl App {
     }
 
     fn paint_bar_menu(&mut self, m: &mut Open) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         if let Some(s) = self.surfaces.get_mut(&m.id) {
             s.paint(true, &mut self.text, |p, _, _| m.menu.draw(p, &theme));
         }

@@ -197,7 +197,7 @@ impl App {
             d.looks.retain(|id, _| there(id));
             (d.stacks, d.dirty) = (stacks, true);
         }
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let dark = Some(theme.bg_top.1 < 0.5);
         d.dirty |= dark != d.dark;
         d.dark = dark;
