@@ -50,7 +50,7 @@ impl Widget for Tasks {
             (r.x + 170.0, r.y + 36.0, r.w - 170.0 - 14.0)
         } else {
             look::card(ui, look::whole(r), green, 0.7);
-            let (x, w) = (r.x + PAD + 3.0, r.w - 2.0 * PAD - 6.0);
+            let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
             let cw = ui.label(&count, x + w, r.y + 29.0, 11.0, false, th.dim, None, Align::Right);
             ui.label(PageId::Tasks.title(), x, r.y + 29.0, 12.0, true, th.text, Some(w - cw - 6.0), Align::Left);
             (x, r.y + 62.0, w)
