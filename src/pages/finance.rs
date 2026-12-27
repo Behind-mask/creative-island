@@ -88,7 +88,7 @@ impl Finance {
             ui.p.circle(r.x + 22.0, cy, 4.0, c, ui.a);
             let right = r.x + r.w - 18.0;
             let used = if on {
-                ui.round_button(Icon::Close, right - 10.0, cy, 26.0, Some(th.accents.calendar), t("tasks.delete"), Action::Finance(Do::Delete(e.id)));
+                ui.of(name, |ui| ui.round_button(Icon::Close, right - 10.0, cy, 26.0, Some(th.accents.calendar), t("tasks.delete"), Action::Finance(Do::Delete(e.id))));
                 34.0
             } else {
                 let text = if e.income { format!("+{}", cur.show(e.amount)) } else { cur.show(e.amount) };
@@ -218,6 +218,10 @@ impl Page for Finance {
     fn key(&mut self, key: &Key, m: ModifiersState, cx: &mut Cx) -> bool {
         cx.listening = false; // typing instead
         self.log.as_mut().is_some_and(|l| l.key(key, m, cx))
+    }
+
+    fn chooses(&self) -> Option<&'static str> {
+        self.log.as_ref().and_then(|l| l.chooses())
     }
 
     fn escaped(&mut self, cx: &mut Cx) -> Option<Outcome> {

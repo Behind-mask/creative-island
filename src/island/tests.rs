@@ -1,3 +1,5 @@
+use accesskit::Role;
+
 use super::*;
 use crate::focus::Tab;
 use crate::pages::home::SIZE as HOME;
@@ -8,12 +10,14 @@ pub(super) struct Run {
     pub(super) i: Island,
     pub(super) t: Instant,
     pub(super) text: TextEngine,
+    /// What a screen reader has been told last.
+    pub(super) told: Vec<String>,
 }
 
 impl Run {
     pub(super) fn new(i: Island) -> Run {
         let t = i.last;
-        let mut r = Run { i, t, text: TextEngine::new() };
+        let mut r = Run { i, t, text: TextEngine::new(), told: Vec::new() };
         r.i.epoch = Some((t, 1_790_000_010.0));
         r.ms(500);
         r
@@ -50,7 +54,16 @@ impl Run {
         static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
         let s = *SCALE.get_or_init(|| std::env::var("NOTCH_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0));
         let mut pm = Pixmap::new((self.i.win.0 * s) as u32, (self.i.win.1 * s) as u32).unwrap();
+        // (whatever a test shows, a screen reader is to make sense of it, too)
+        self.i.listened = true;
         self.i.draw(&mut Painter::new(pm.as_mut(), s, &mut self.text), true);
+        if let Some(t) = self.i.tree(s) {
+            self.told = access::read(&t);
+            for (_, n) in &t.nodes {
+                let named = n.label().or(n.value()).is_some_and(|l| !l.trim().is_empty());
+                assert!(named || matches!(n.role(), Role::TabList | Role::RadioGroup | Role::TextRun), "{:?} without a name: {:?}", n.role(), self.told);
+            }
+        }
         pm
     }
 
@@ -965,7 +978,7 @@ fn the_control_center_opens_and_closes_with_its_key() {
 }
 
 /// The Control Center is open, with both radios on.
-fn control_open(r: &mut Run) {
+pub(super) fn control_open(r: &mut Run) {
     let mut s = crate::control::tests::state();
     s.radios.bluetooth = Some(true);
     r.i.control(s);
@@ -975,7 +988,7 @@ fn control_open(r: &mut Run) {
     r.ms(500);
 }
 
-fn sound(r: &mut Run) {
+pub(super) fn sound(r: &mut Run) {
     r.i.sound(crate::control::sound::News(crate::control::sound::tests::state(), None));
     r.ms(50);
 }
@@ -1964,7 +1977,7 @@ fn any_length_pause_and_pomodoro() {
     r.open();
     r.i.go(PageId::Focus);
     r.ms(400);
-    assert_eq!(drag(&mut r, "Tap or drag the ruler to set the minutes", 0.31), None);
+    assert_eq!(drag(&mut r, "Length in minutes", 0.31), None);
     r.ms(50);
     r.press("Start");
     assert_eq!(r.i.cx.timer.length, 1200.0);
@@ -1982,7 +1995,7 @@ fn any_length_pause_and_pomodoro() {
     r.press("Pomodoro");
     r.ms(100);
     // its length is a setting: said once, when let go
-    assert_eq!(drag(&mut r, "Tap or drag the ruler to set the minutes", 0.99), Some(Outcome::PomodoroFocus(60.0)));
+    assert_eq!(drag(&mut r, "Length in minutes", 0.99), Some(Outcome::PomodoroFocus(60.0)));
     r.i.set_plan(plan);
     r.ms(100);
     r.press("Start");
@@ -2282,7 +2295,7 @@ fn page_gallery() {
     save(&mut r, "calendar-day");
     r.press("Next month");
     r.ms(50);
-    r.press(&crate::days::key(crate::days::date(t + 20.0 * 86400.0)));
+    r.press(&crate::i18n::date(&crate::days::date(t + 20.0 * 86400.0)));
     r.ms(50);
     save(&mut r, "calendar-other");
     r.i.go(PageId::Weather);
@@ -3459,7 +3472,7 @@ fn a_task_for_a_day_of_the_calendar() {
     r.press("Next month");
     r.ms(50);
     assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-10-01"));
-    r.press("2026-10-14");
+    r.press(&crate::i18n::date(&crate::days::from_key("2026-10-14").unwrap()));
     r.ms(50);
     r.press("Task");
     r.ms(400);

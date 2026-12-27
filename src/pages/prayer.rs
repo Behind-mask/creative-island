@@ -72,7 +72,7 @@ impl Prayer {
         }
         let names: Vec<&str> = (0..5).map(name).collect();
         ui.label(&names.join(" · "), area.x + 10.0, area.y + 14.0, 10.5, true, th.text, Some(area.w - 20.0), Align::Left);
-        f.field.draw(ui, Rect::new(area.x + 6.0, area.y + 32.0, area.w - 12.0, 36.0), cx.now);
+        ui.of(t("prayer.by_hand"), |ui| f.field.draw(ui, Rect::new(area.x + 6.0, area.y + 32.0, area.w - 12.0, 36.0), cx.now));
         let (text, c) = if f.wrong { (t("prayer.hand_wrong"), th.accents.calendar) } else { (t("prayer.hand_hint"), th.dim) };
         ui.p.text_block(text, area.x + 10.0, area.y + 78.0, area.w - 20.0, 2, 9.5, false, c, ui.a);
         let y = area.y + 134.0;
