@@ -197,6 +197,8 @@ impl Worker {
         let clock = number(unsafe { GetSystemTimePreciseAsFileTime() });
         let primed = self.starts.primed.take_if(|p| (&p.launch.key, p.launch.place) == (&l.key, l.place));
         self.unprime();
+        // (a quick one has its window while a card is laid out: that would be taken for an old one)
+        let there = primed.is_none().then(seen_now);
         let card = l.place.filter(|_| self.may_start()).and_then(|place| match primed {
             Some(mut p) => {
                 // (the pointer makes the icon larger, or smaller)
@@ -216,7 +218,7 @@ impl Worker {
             let _ = d.fade(&c.table, 1.0);
         }
         // (the card is on its way: this takes a moment)
-        s.there = seen_now();
+        s.there = there.unwrap_or_else(seen_now);
         self.starts.one = Some(s);
         self.report();
         // (what is on the veil takes a moment)
