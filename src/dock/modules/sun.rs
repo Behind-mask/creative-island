@@ -113,7 +113,9 @@ impl Widget for Card {
 
     fn looks(&self, cx: &Cx, _: Size) -> String {
         let steps = here(cx).map(|s| (s, part(s, cx.time).map(|v| (v * 200.0) as i32)));
-        format!("{:?} {steps:?}", cx.places.home().map(|c| &c.name))
+        // (which of them comes next, also where no part of the day has gone)
+        let next = here(cx).map(|s| matches!(s, Sun::Rises { up, .. } if cx.time < up));
+        format!("{:?} {steps:?} {next:?}", cx.places.home().map(|c| &c.name))
     }
 }
 

@@ -4,10 +4,9 @@
 
 use std::time::Duration;
 
-use cosmic_text::{Buffer, Editor, Metrics, Shaping, Weight, Wrap};
 use tiny_skia::Pixmap;
 
-use crate::draw::{pt, Align, Icon, Painter, Rgb};
+use crate::draw::{Align, Icon, Painter, Rgb};
 use crate::i18n::duration;
 use crate::lyrics::{Lyrics, State};
 use crate::model::MediaInfo;
@@ -161,31 +160,12 @@ pub fn draw(p: &mut Painter, look: Look, behind: Option<&Pixmap>, cx: &Cx, style
 /// the light letters of the font, where it has some. Returns their size.
 #[allow(clippy::too_many_arguments)]
 pub fn thin(p: &mut Painter, s: &str, x: f32, cy: f32, size: f32, rgb: Rgb, a: f32, w: f32, align: Align) -> f32 {
-    let scale = p.scale;
-    let mut lay = |size: f32| {
-        let (fonts, attrs) = p.text.for_editing();
-        let px = pt(size) * scale;
-        let mut b = Buffer::new(fonts, Metrics::new(px, (px * 1.25).ceil()));
-        b.set_wrap(Wrap::None);
-        b.set_text(&crate::draw::marked(s), &attrs.weight(Weight::LIGHT), Shaping::Advanced, Some(cosmic_text::Align::Left));
-        b.shape_until_scroll(fonts, false);
-        let wide = b.layout_runs().map(|r| r.line_w).fold(0.0, f32::max) / scale;
-        (b, wide)
-    };
-    let (mut b, mut wide) = lay(size);
-    let mut size = size;
-    if wide > w {
-        size *= w / wide * 0.99;
-        (b, wide) = lay(size);
-    }
-    let left = match align {
-        Align::Left => x,
-        Align::Center => x - wide / 2.0,
-        Align::Right => x - wide,
-    };
-    let high = line_height(size);
-    p.editor(&mut Editor::new(b), (left - 2.0, cy - high / 2.0, wide + 6.0, high * 1.1), -2.0 * scale, rgb, rgb, a);
-    size
+    p.thin(|p| {
+        let wide = p.text_width(s, size, false);
+        let size = if wide > w { size * w / wide * 0.99 } else { size };
+        p.text(s, x, cy - line_height(size) / 2.0, size, false, rgb, a, None, align);
+        size
+    })
 }
 
 /// The time, large and thin, its middle at `cy`, and the day below it.

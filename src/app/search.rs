@@ -58,6 +58,8 @@ struct Open {
     free: Area,
     /// Where the window is (pixels).
     at: Area,
+    /// It has moved: something else is behind it.
+    moved: bool,
     plate: f32,
 }
 
@@ -123,7 +125,7 @@ impl App {
                 s.keep_place();
                 let (id, now) = (s.id(), Instant::now());
                 self.surfaces.insert(id, s);
-                self.search.open = Some(Open { id, view, files: Files::start(self.tx.clone()), since: now, had: false, lost: None, drawn: None, marks: false, pointer: (0.0, 0.0), held: None, free, at: area(at), plate: 0.0 });
+                self.search.open = Some(Open { id, view, files: Files::start(self.tx.clone()), since: now, had: false, lost: None, drawn: None, marks: false, pointer: (0.0, 0.0), held: None, free, at: area(at), moved: false, plate: 0.0 });
                 if cfg!(windows) {
                     self.paint_search(now);
                 }
@@ -170,10 +172,6 @@ impl App {
         let (p, s) = (mon.position(), mon.size());
         let free = platform::work_area(Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 });
         Some(area(place(free, self.settings.search_at, mon.scale_factor())))
-    }
-
-    pub(super) fn search_is_open(&self) -> bool {
-        self.search.open.is_some()
     }
 
     /// The theme, or what is behind it, is another one.
@@ -236,6 +234,9 @@ impl App {
         let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(o) = &mut self.search.open else { return };
         o.drawn = Some(now);
+        if std::mem::take(&mut o.moved) {
+            o.view.glass = self.backdrop.pane(&theme, o.at);
+        }
         let Some(s) = self.surfaces.get_mut(&o.id) else { return };
         let took = s.paint(true, &mut self.text, |p, _, _| o.view.draw(p, &theme, now));
         let (c, plate) = (o.view.field.caret(), o.view.plate());
@@ -355,9 +356,8 @@ impl App {
                         let to = place(o.free, at, scale);
                         s.place(to);
                         o.at = area(to);
-                        if o.view.glass.is_some() {
-                            o.view.glass = self.backdrop.pane(&theme::choose(&self.settings.style, &self.settings.theme, self.system_dark), o.at);
-                        }
+                        // (made once for each picture, not for each step of the pointer)
+                        o.moved = o.view.glass.is_some();
                         o.view.dirty = true;
                     }
                 } else if o.marks {

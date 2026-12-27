@@ -102,6 +102,15 @@ impl News {
     }
 }
 
+/// The same can be seen on both: whoever looked first has it already.
+pub fn same(a: &Option<Behind>, b: &Option<Behind>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.part == b.part && (Arc::ptr_eq(&a.picture, &b.picture) || alike(&a.picture, &b.picture)),
+        _ => false,
+    }
+}
+
 impl Behind {
     /// Only what is behind `a`, and a little around it: the small picture has no corner just there.
     pub fn cut(&self, a: Area) -> Option<Behind> {

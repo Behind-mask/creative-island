@@ -89,7 +89,8 @@ pub struct Prompter {
 /// The theme for a sheet one writes on: one colour all over, so that the field on it has no box of its own.
 pub fn written_on(th: &Theme) -> Theme {
     let c = crate::glass::tint(th).0;
-    let mut one = Theme { bg_top: c, bg_bottom: c, control: c, ..*th };
+    // (glass would lay its veil on the field)
+    let mut one = Theme { style: Style::Matte, bg_top: c, bg_bottom: c, control: c, ..*th };
     if th.style == Style::Glass {
         // (what is marked there can be read)
         one.accents.control = theme::rgb(if th.is_dark() { 0x94979D } else { 0x5A5E68 });

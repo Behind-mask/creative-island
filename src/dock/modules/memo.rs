@@ -353,14 +353,13 @@ impl Widget for Card {
             ui.p.icon(Icon::Play, x, line.y + 9.0, 10.0, red, ui.a);
             let long = mmss(memo.seconds.round());
             let room = w - 18.0 - ui.p.text_width(&long, 8.5, false) - 6.0;
-            let mut name = format!("{day}, {}", clock_time(memo.made));
-            if ui.p.text_width(&name, 7.5, false) > room {
-                name = clock_time(memo.made);
-            }
+            let full = format!("{day}, {}", clock_time(memo.made));
+            // (where the day has no room, it is still said)
+            let name = if ui.p.text_width(&full, 7.5, false) > room { clock_time(memo.made) } else { full.clone() };
             let size = ui.fitting(&name, 9.5, false, room);
             ui.label(&name, x + 18.0, line.y + 14.0, size, false, th.text, Some(room), Align::Left);
             ui.label(&long, x + w, line.y + 14.0, 8.5, false, th.dim, None, Align::Right);
-            ui.click(line, &name, act_of(Do::Play(memo.path.clone())));
+            ui.click(line, &full, act_of(Do::Play(memo.path.clone())));
         }
         look::Part::plain(ui, r, red).button(ui, Rect::new(x, r.y + r.h - look::PAD - 30.0, w, 30.0), t("capture.folder"), act_of(Do::Folder));
     }

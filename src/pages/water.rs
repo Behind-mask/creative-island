@@ -91,7 +91,7 @@ impl Page for Water {
 
     fn moving_parts(&self, _cx: &Cx, area: Rect) -> Vec<Rect> {
         let (x, y) = middle(area);
-        let r = R - 13.0;
+        let r = R - 9.0;
         vec![Rect::new(x - r, y - r, 2.0 * r, 2.0 * r)]
     }
 
