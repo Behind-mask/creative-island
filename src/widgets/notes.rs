@@ -2,10 +2,8 @@
 //! desktop never has the keyboard).
 
 use super::{look, Do, Size, Widget, PAD};
-use crate::draw::Rgb;
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 const SIZE: f32 = 10.5;
@@ -31,10 +29,6 @@ impl Widget for Notes {
             // (an empty line is one, too)
             y += ui.p.text_block(part, r.x + PAD, y, w, room, SIZE, false, c, ui.a).max(line * 0.8);
         }
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.focus)
     }
 
     fn looks(&self, _: &Cx, _: Size) -> String {

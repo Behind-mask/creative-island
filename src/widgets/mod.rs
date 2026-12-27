@@ -39,8 +39,6 @@ use layout::Spot;
 const ROUND: f32 = 22.0;
 /// So much of the plate is seen round the card on it.
 const RIM: f32 = 8.0;
-/// So far the light along the edge falls inwards.
-const REACH: f32 = 13.0;
 /// From the plate's edge to what is on it.
 const PAD: f32 = 18.0;
 /// The height of a line with a time below it (`entry`).
@@ -90,11 +88,6 @@ pub trait Widget {
     /// It covers all of its plate, as a photo does.
     fn fills(&self) -> bool {
         false
-    }
-
-    /// The colour of the light along its edge; None: white.
-    fn glow(&self, _cx: &Cx, _th: &Theme) -> Option<Rgb> {
-        None
     }
 
     /// Something that is different when it has to be drawn again. It is looked at once a second.
@@ -189,22 +182,13 @@ pub fn nothing_in(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
 /// widget stays calm on whatever picture there is.
 pub fn tint(th: &Theme) -> (Rgb, f32) {
     let dark = th.bg_top.1 < 0.5;
-    if dark { ((0.085, 0.095, 0.13), 0.86) } else { ((0.93, 0.94, 0.965), 0.90) }
+    if dark { ((0.055, 0.058, 0.070), 0.88) } else { ((0.93, 0.94, 0.965), 0.90) }
 }
 
-/// The light along the edge of a plate: the same on a widget that rests, on one that moves and in
-/// the gallery.
-fn rim(p: &mut Painter, th: &Theme, r: Rect, round: f32, glow: Option<Rgb>) {
-    let dark = th.bg_top.1 < 0.5;
-    let (line, soft) = match (dark, glow.is_some()) {
-        (true, true) => (0.42, 0.13),
-        (true, false) => (0.42, 0.08),
-        (false, true) => (0.90, 0.30),
-        (false, false) => (0.90, 0.30),
-    };
-    // (on something bright a colour is no light, but dirt: much white goes into it)
-    let glow = glow.map(|c| if dark { c } else { look::pastel(c, 0.62) });
-    p.rim(r.x, r.y, r.w, r.h, round, REACH * round / ROUND, glow.unwrap_or((1.0, 1.0, 1.0)), (line, soft));
+/// The hairline round a plate: the same on a widget that rests, on one that moves and in the
+/// gallery.
+fn rim(p: &mut Painter, th: &Theme, r: Rect, round: f32) {
+    p.rim(r.x, r.y, r.w, r.h, round, (1.0, 1.0, 1.0), if th.bg_top.1 < 0.5 { 0.20 } else { 0.85 });
 }
 
 /// A widget on its plate at `r` (of `glass`: a picture, and the pixel where its corner is), and under the pointer the handle in its corner, when it `resizes`.
@@ -218,7 +202,7 @@ pub fn draw(p: &mut Painter, th: &Theme, cx: &Cx, w: &mut dyn Widget, r: Rect, s
     let mut ui = Ui::new(p, th, 1.0, pointer);
     w.draw(&mut ui, cx, r, size);
     let hits = ui.hits;
-    rim(p, th, r, ROUND, w.glow(cx, th));
+    rim(p, th, r, ROUND);
     if resizes && pointer.is_some() {
         handle(p, th, r, false);
     }
@@ -251,7 +235,7 @@ pub fn shot(text: &mut TextEngine, th: &Theme, cx: &Cx, w: &mut dyn Widget, size
     p.push_clip(0.0, 0.0, wide, high, ROUND);
     w.draw(&mut Ui::new(&mut p, th, 1.0, None), cx, r, size);
     p.pop_clip();
-    rim(&mut p, th, r, ROUND, w.glow(cx, th));
+    rim(&mut p, th, r, ROUND);
     Some(pm)
 }
 
@@ -269,8 +253,6 @@ pub struct Moving<'a> {
     /// Someone holds its corner.
     pub stretched: bool,
     pub glass: Option<(&'a Pixmap, (i32, i32))>,
-    /// The light along its edge (`Widget::glow`).
-    pub glow: Option<Rgb>,
 }
 
 pub fn draw_moving(p: &mut Painter, th: &Theme, m: &Moving) {
@@ -297,7 +279,7 @@ pub fn draw_moving(p: &mut Painter, th: &Theme, m: &Moving) {
         let mixed = m.before.and_then(|(b, k)| motion::blend(b, m.content, k));
         motion::lay(&mut p.pm, mixed.as_ref().unwrap_or(m.content), (shape.x, shape.y), k, 1.0, shape);
     }
-    rim(p, th, at, round, m.glow);
+    rim(p, th, at, round);
     if m.stretched {
         p.frame(at.x + 0.75, at.y + 0.75, at.w - 1.5, at.h - 1.5, round, 1.5, th.accents.control, 0.8 * m.lift.min(1.0));
         handle(p, th, at, true);
@@ -621,7 +603,7 @@ pub mod tests {
             let mut pm = Pixmap::new(620, 620).unwrap();
             draw_moving(&mut Painter::new(pm.as_mut(), s, text), &th, &Moving {
                 plate: Rect::new(34.0, 34.0, w / s, h / s), zoom: if stretched { 1.0 } else { m.zoom() }, lift: m.lift(), seen: m.seen(), content: a,
-                before: b.map(|b| (b, m.mix())), fills: false, stretched, glass: Some((&glass, (0, 0))), glow: None,
+                before: b.map(|b| (b, m.mix())), fills: false, stretched, glass: Some((&glass, (0, 0))),
             });
             pm
         };

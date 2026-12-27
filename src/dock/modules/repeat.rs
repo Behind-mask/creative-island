@@ -5,10 +5,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use super::tools::{self, Tools};
-use crate::draw::{mmss, Align, Icon, Rgb};
+use crate::draw::{mmss, Align, Icon};
 use crate::i18n::{duration, t, tf};
 use crate::pages::{Action, Cx};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 use crate::widgets::{look, Size, Widget};
 
@@ -114,10 +113,6 @@ impl Widget for Card {
         } else {
             ui.filled_button(at, t("timer.start"), c, Some(act_of(Do::Start)));
         }
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.focus)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

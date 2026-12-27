@@ -7,11 +7,10 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use super::tools::{self, Ask, Tools};
-use crate::draw::{mmss, Align, Icon, Rgb};
+use crate::draw::{mmss, Align, Icon};
 use crate::i18n::t;
 use crate::model::Tx;
 use crate::pages::{clock_time, Action, Cx};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 use crate::widgets::{look, Size, Widget};
 
@@ -358,10 +357,6 @@ impl Widget for Card {
             ui.click(line, &name, act_of(Do::Play(memo.path.clone())));
         }
         ui.button(Rect::new(x, r.y + r.h - PAD - 28.0, w, 28.0), t("capture.folder"), act_of(Do::Folder));
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.calendar)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

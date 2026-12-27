@@ -2,10 +2,9 @@
 
 use super::{entry, link, look, Size, Widget, ENTRY, PAD};
 use crate::days;
-use crate::draw::{Align, Rgb};
+use crate::draw::Align;
 use crate::i18n::t;
 use crate::pages::{clock_time, day, Action, Cx, PageId};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 pub struct Clock;
@@ -60,10 +59,6 @@ impl Widget for Clock {
         for (i, (at, title)) in all.iter().take(n).enumerate() {
             entry(ui, list.x, top + ENTRY * i as f32, list.w, title, &clock_time(*at), amber);
         }
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.focus)
     }
 
     fn looks(&self, cx: &Cx, size: Size) -> String {

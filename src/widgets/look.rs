@@ -69,14 +69,8 @@ fn dark(ui: &Ui<Action>) -> bool {
     ui.theme.bg_top.1 < 0.5
 }
 
-/// A bar that shines: itself, and a soft light round it.
+/// A bar with round ends.
 pub fn shine(ui: &mut Ui<Action>, r: Rect, rgb: Rgb) {
-    let k = r.w.min(r.h) / 4.0;
-    for i in 0..9 {
-        let by = (5.0 - 0.55 * i as f32) * k;
-        let a = 0.012 + 0.006 * i as f32;
-        ui.p.round_rect(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by, r.w.min(r.h) / 2.0 + by, rgb, a * ui.a);
-    }
     ui.p.round_rect(r.x, r.y, r.w, r.h, r.w.min(r.h) / 2.0, rgb, ui.a);
 }
 
@@ -119,17 +113,15 @@ pub fn pastel(c: Rgb, white: f32) -> Rgb {
     (part(c.0), part(c.1), part(c.2))
 }
 
-/// The card on a widget's plate, `RIM` inside of its edge: black above (white in the light look),
-/// and light in the widget's one colour rises from its lower edge. `much`: 1, or less where
-/// something is written down there.
+/// The card on a widget's plate, `RIM` inside of its edge: nearly black, white in the light look,
+/// with a hint of the widget's one colour in its lower part. `much`: 1, or less where something
+/// is written down there.
 pub fn card(ui: &mut Ui<Action>, r: Rect, rgb: Rgb, much: f32) {
     let round = super::ROUND - super::RIM;
     if dark(ui) {
-        ui.p.lit(r.x, r.y, r.w, r.h, round, (0.018, 0.020, 0.030), (0.97, 0.88), rgb, much, ui.a);
-        ui.p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, round - 0.4, 0.7, (1.0, 1.0, 1.0), 0.06 * ui.a);
+        ui.p.lit(r.x, r.y, r.w, r.h, round, (0.030, 0.032, 0.040), (0.92, 0.92), rgb, 0.13 * much, ui.a);
     } else {
-        let pale = pastel(rgb, 0.42);
-        ui.p.lit(r.x, r.y, r.w, r.h, round, (1.0, 1.0, 1.0), (0.97, 0.94), pale, 0.62 * much, ui.a);
+        ui.p.lit(r.x, r.y, r.w, r.h, round, (1.0, 1.0, 1.0), (0.95, 0.95), pastel(rgb, 0.45), 0.18 * much, ui.a);
     }
 }
 
@@ -140,17 +132,13 @@ pub fn number(ui: &mut Ui<Action>, s: &str, x: f32, cy: f32, size: f32, w: f32, 
     ui.label(s, x, cy, size, false, c, Some(w + 2.0), align);
 }
 
-/// A thin ring that shines, up to `v` (0 to 1).
+/// A thin ring, up to `v` (0 to 1).
 pub fn halo(ui: &mut Ui<Action>, (x, y, r): (f32, f32, f32), wide: f32, v: f32, rgb: Rgb) {
-    let (v, k) = (v.clamp(0.0, 1.0), if dark(ui) { 1.0 } else { 0.5 });
+    let v = v.clamp(0.0, 1.0);
     let text = ui.theme.text;
     ui.p.arc(x, y, r, 0.0, 360.0, wide, text, 0.09 * ui.a);
     if v <= 0.0 {
         return;
-    }
-    for i in 0..8 {
-        let (by, a) = (3.0 - 0.36 * i as f32, 0.012 + 0.006 * i as f32);
-        ui.p.arc(x, y, r, 0.0, 360.0 * v, wide * (1.0 + by), rgb, a * k * ui.a);
     }
     ui.p.arc(x, y, r, 0.0, 360.0 * v, wide, rgb, ui.a);
 }

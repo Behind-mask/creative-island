@@ -9,11 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::tools::{self, Ask, Tools};
-use crate::draw::{Align, Icon, Rgb};
+use crate::draw::{Align, Icon};
 use crate::finance::Currency;
 use crate::i18n::{self, t, tf};
 use crate::pages::{Action, Cx};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 use crate::widgets::{look, Size, Widget};
 
@@ -289,10 +288,6 @@ impl Widget for Card {
         ui.p.round_rect(at.x, at.y, at.w, at.h, 10.0, accent, ui.a * if ui.hovered(at) { 0.36 } else { 0.24 });
         ui.p.icon(Icon::Clipboard, at.x + at.w / 2.0 - 9.0, at.y + at.h / 2.0 - 9.0, 18.0, accent, ui.a);
         ui.click(at, t("currency.copy"), act_of(Do::Copy));
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.tasks)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

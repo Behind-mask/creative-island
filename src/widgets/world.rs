@@ -3,10 +3,9 @@
 use chrono::Timelike;
 
 use super::{link, look, Size, Widget, PAD};
-use crate::draw::{Align, Rgb};
+use crate::draw::Align;
 use crate::i18n::t;
 use crate::pages::{Action, Cx, PageId};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 const OTHERS: [(&str, &str); 4] = [("city.london", "Europe/London"), ("city.new_york", "America/New_York"), ("city.tokyo", "Asia/Tokyo"), ("city.dubai", "Asia/Dubai")];
@@ -75,10 +74,6 @@ impl Widget for World {
             ui.small(&name, x, r.y + 103.0, 9.0, th.dim, step - 6.0);
             ui.small(&time(minute, ahead), x, r.y + 123.0, 10.5, th.text, step - 6.0);
         }
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.shelf)
     }
 
     fn looks(&self, cx: &Cx, size: Size) -> String {

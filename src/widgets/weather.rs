@@ -7,7 +7,7 @@ use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::t;
 use crate::pages::weather::sky;
 use crate::pages::{Action, Cx, PageId};
-use crate::ui::theme::{rgb, Theme};
+use crate::ui::theme::rgb;
 use crate::ui::{Rect, Ui};
 use crate::weather::{degrees, look};
 
@@ -87,11 +87,6 @@ impl Widget for Weather {
         }
     }
 
-    fn glow(&self, cx: &Cx, _: &Theme) -> Option<Rgb> {
-        let f = cx.weather.at(cx.places.home()?, cx.time)?;
-        Some(light(f.code, f.light))
-    }
-
     fn looks(&self, cx: &Cx, _: Size) -> String {
         let city = cx.places.home();
         let f = city.and_then(|c| cx.weather.at(c, cx.time));
@@ -111,6 +106,7 @@ mod tests {
 
     use super::*;
     use crate::draw::{Painter, TextEngine};
+    use crate::ui::theme::Theme;
 
     /// The words down in the light can be read, whatever the weather: at least 4.5 to 1.
     #[test]

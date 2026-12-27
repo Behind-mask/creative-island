@@ -9,10 +9,9 @@ use serde::{Deserialize, Serialize};
 use tiny_skia::Pixmap;
 
 use super::tools::{self, Ask, Tools};
-use crate::draw::{Icon, Rgb};
+use crate::draw::Icon;
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 use crate::widgets::{look, Size, Widget};
 
@@ -271,10 +270,6 @@ impl Widget for Card {
             ui.stepper(x, foot, turns - 8.0, &format!("{} / {pages}", w.page + 1), (t("notes.before"), Some(act_of(Do::Turn(-1)))), (t("notes.next"), Some(act_of(Do::Turn(1)))));
         }
         ui.button(Rect::new(x + turns, foot - 14.0, wide - turns, 28.0), t("wallpaper.other"), Action::Pick(crate::pick::What::Wallpaper));
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.control)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

@@ -1,10 +1,9 @@
 //! How much water was drunk today, and a glass more.
 
 use super::{link, look, Size, Widget, RIM};
-use crate::draw::{Align, Icon, Rgb};
+use crate::draw::{Align, Icon};
 use crate::i18n::{t, tf};
 use crate::pages::{Action, Cx, PageId};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 pub struct Water;
@@ -42,10 +41,6 @@ impl Widget for Water {
             ui.p.round_rect(x + step * i as f32, r.y + 102.0 - h, step - 6.0, h, 2.0, if ml > 0 { c } else { th.text }, ui.a * if ml == 0 { 0.12 } else if i == 6 { 1.0 } else { 0.55 });
         }
         look::pill(ui, Rect::new(x, r.y + 114.0, wide, 29.0), &label, Action::Drink);
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.water)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

@@ -1,11 +1,10 @@
 //! The next prayer, how long until then, and the day's five times. A click opens the Prayer page.
 
 use super::{link, look, Size, Widget, PAD};
-use crate::draw::{Align, Icon, Rgb};
+use crate::draw::{Align, Icon};
 use crate::i18n::{duration, t, tf};
 use crate::pages::{Action, Cx, PageId};
 use crate::prayer::{clock, name};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 pub struct Prayer;
@@ -42,10 +41,6 @@ impl Widget for Prayer {
             let tw = ui.label(&clock(at), x + w, cy, 10.5, false, if on { blue } else { th.text }, None, Align::Right);
             ui.label(name(i), x, cy, 10.5, false, if on { blue } else if size == Size::Tall && i > 3 { th.text } else { th.dim }, Some(w - tw - 8.0), Align::Left);
         }
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.prayer)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

@@ -8,7 +8,6 @@ use crate::draw::{Align, Rgb};
 use crate::i18n::{near_day, t};
 use crate::pages::calendar::{agenda, Line};
 use crate::pages::{clock_time, Action, Cx, PageId};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 const AHEAD: i64 = 6;
@@ -123,10 +122,6 @@ impl Widget for Date {
         }
     }
 
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.control)
-    }
-
     fn looks(&self, cx: &Cx, size: Size) -> String {
         let list = if size == Size::Medium { next(cx).into_iter().take(2).collect() } else { Vec::new() };
         format!("{} {list:?}", days::key(days::date(cx.time)))
@@ -158,10 +153,6 @@ impl Widget for Month {
         }
     }
 
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.calendar)
-    }
-
     fn looks(&self, cx: &Cx, size: Size) -> String {
         let first = days::month(days::date(cx.time), 0);
         let dots: Vec<bool> = (0..31).map(|i| days::plus(first, i)).map(|d| cx.calendar.on(d).next().is_some() || cx.tasks.on(d).next().is_some()).collect();
@@ -186,10 +177,6 @@ impl Widget for Agenda {
         look::card(ui, look::whole(r), th.accents.calendar, 0.7);
         ui.label(&title, r.x + PAD + 2.0, r.y + 28.0, 12.0, true, th.text, Some(r.w - 2.0 * PAD), Align::Left);
         list(ui, cx, Rect::new(r.x + PAD + 2.0, r.y + 46.0, r.w - 2.0 * PAD - 2.0, r.h - 46.0 - 14.0), th.accents.calendar);
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.calendar)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

@@ -1,11 +1,10 @@
 //! What there is to do; a click on a line ticks it off, one beside them opens the Tasks page.
 
 use super::{link, look, Size, Widget, PAD};
-use crate::draw::{Align, Rgb};
+use crate::draw::Align;
 use crate::i18n::t;
 use crate::pages::tasks::tick_row;
 use crate::pages::{Action, Cx, PageId};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 const LINE: f32 = 29.0;
@@ -64,10 +63,6 @@ impl Widget for Tasks {
             tick_row(ui, task, x, cy, 10.0, w);
             ui.click(Rect::new(x - 4.0, cy - LINE / 2.0, w + 8.0, LINE), &task.text, Action::TaskDone(task.id, task.done.is_none()));
         }
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.tasks)
     }
 
     fn looks(&self, cx: &Cx, size: Size) -> String {

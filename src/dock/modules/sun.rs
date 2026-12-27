@@ -3,11 +3,10 @@
 
 use chrono::NaiveDate;
 
-use crate::draw::{Align, Icon, Rgb};
+use crate::draw::{Align, Icon};
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
 use crate::prayer::clock;
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 use crate::widgets::{look, nothing, Size, Widget};
 
@@ -108,10 +107,6 @@ impl Widget for Card {
                 }
             }
         }
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.focus)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

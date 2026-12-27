@@ -9,7 +9,6 @@ use crate::draw::{mmss, Align, Icon, Rgb};
 use crate::i18n::t;
 use crate::model::{MediaCmd, MediaInfo};
 use crate::pages::{Action, Cx, PageId};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 /// A cover has its own colours, in the light look too: what is on it is white, on something dark.
@@ -28,8 +27,6 @@ struct Ready {
     of: Option<Arc<Pixmap>>,
     size: (Size, u32, u32),
     picture: Pixmap,
-    /// The cover's own colour, for the light round it.
-    glow: Option<Rgb>,
 }
 
 /// From 0 at `from` to 1 at `to`, softly.
@@ -73,27 +70,6 @@ fn backdrop(cover: Option<&Pixmap>, size: Size, w: u32, h: u32) -> Option<Pixmap
         c[3] = 255;
     }
     Some(to)
-}
-
-/// The colour a cover has most of, made bright enough to shine; None: it is grey.
-fn hue(cover: &Pixmap) -> Option<Rgb> {
-    let (mut sum, mut all) = ([0.0f32; 3], 0.0);
-    // (some hundred pixels tell it, and the colourful ones count)
-    let step = (cover.pixels().len() / 900).max(1) | 1;
-    for p in cover.pixels().iter().step_by(step) {
-        let c = [p.red(), p.green(), p.blue()].map(|v| v as f32 / 255.0);
-        let (most, least) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
-        let k = (most - least).powi(2);
-        (0..3).for_each(|i| sum[i] += c[i] * k);
-        all += k;
-    }
-    if all / 900.0 < 0.004 {
-        return None;
-    }
-    let c = sum.map(|v| v / all);
-    let k = 1.0 / c[0].max(c[1]).max(c[2]).max(0.05);
-    // (a little white in it)
-    Some((0.18 + 0.82 * c[0] * k, 0.18 + 0.82 * c[1] * k, 0.18 + 0.82 * c[2] * k))
 }
 
 fn part(m: &MediaInfo, cx: &Cx) -> f32 {
@@ -173,7 +149,7 @@ impl Music {
         let size = (size, px(r.w), px(r.h));
         let same = |k: &Ready| k.size == size && k.of.as_ref().map(Arc::as_ptr) == of.map(Arc::as_ptr);
         if !self.ready.as_ref().is_some_and(same) {
-            self.ready = backdrop(of.map(|a| &**a), size.0, size.1, size.2).map(|picture| Ready { of: of.cloned(), size, picture, glow: of.and_then(|a| hue(a)) });
+            self.ready = backdrop(of.map(|a| &**a), size.0, size.1, size.2).map(|picture| Ready { of: of.cloned(), size, picture });
         }
         let round = ROUND - RIM;
         if let Some(k) = &self.ready {
@@ -229,10 +205,6 @@ impl Widget for Music {
         }
     }
 
-    fn glow(&self, _: &Cx, _: &Theme) -> Option<Rgb> {
-        self.ready.as_ref()?.glow
-    }
-
     fn looks(&self, cx: &Cx, size: Size) -> String {
         cx.media.as_ref().map_or(String::new(), |m| {
             let art = m.art.as_ref().map(|a| Arc::as_ptr(a) as usize);
@@ -246,6 +218,7 @@ impl Widget for Music {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::theme::Theme;
     use crate::draw::{Painter, TextEngine};
 
     /// White letters on a white cover: at least 4.5 to 1.

@@ -2,11 +2,10 @@
 
 use super::{look, Do, Size, Widget};
 use crate::control;
-use crate::draw::{Icon, Rgb};
+use crate::draw::Icon;
 use crate::i18n::{t, tf};
 use crate::pages::{Action, Cx, PageId};
 use crate::settings_window::Section;
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 const PICTURE: f32 = 34.0;
@@ -74,10 +73,6 @@ impl Widget for Shortcuts {
             }
             ui.click(cell, &name, act);
         }
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.control)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

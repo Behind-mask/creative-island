@@ -4,10 +4,9 @@ use std::time::{Duration, Instant};
 
 use super::look::{self, percent};
 use super::{nothing, Size, Widget, PAD, RIM};
-use crate::draw::{Align, Icon, Rgb};
+use crate::draw::{Align, Icon};
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 /// Often enough for something to glance at, and it costs only half.
@@ -44,10 +43,6 @@ impl Widget for Battery {
         let y = y + if b.1 { 42.0 } else { 26.0 };
         ui.p.round_rect(x, y, w, 4.0, 2.0, th.text, 0.10 * ui.a);
         look::shine(ui, Rect::new(x, y, (w * b.0.clamp(0.0, 1.0)).max(4.0), 4.0), c);
-    }
-
-    fn glow(&self, cx: &Cx, th: &Theme) -> Option<Rgb> {
-        cx.battery.map(|b| look::charge_of(th, b))
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {
@@ -87,10 +82,6 @@ impl Widget for System {
             }
             look::level(ui, x, r.y + 110.0, w, v.unwrap_or(0.0), c);
         }
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(look::processor_of(th))
     }
 
     fn looks(&self, cx: &Cx, size: Size) -> String {

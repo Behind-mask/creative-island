@@ -7,7 +7,6 @@ use super::tools::{self, Ask, Tools};
 use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
-use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 use crate::widgets::{look, Size, Widget};
 
@@ -109,10 +108,6 @@ impl Widget for Card {
         }
         let wide = if all.is_empty() { w } else { w - 23.0 * MOST as f32 - 6.0 };
         ui.filled_button(Rect::new(x + w - wide, cy - 15.0, wide, 30.0), t("picker.pick"), th.accents.control, Some(act_of(Do::Pick)));
-    }
-
-    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
-        Some(th.accents.control)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {
