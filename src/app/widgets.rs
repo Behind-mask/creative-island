@@ -911,7 +911,8 @@ impl App {
                 o.motion.step(&goal, held == Some(false), held == Some(true), dt)
             };
             if held.is_none() && o.motion.is_at(&goal) && !o.leaves {
-                self.rest(o, &h.screens[o.screen]);
+                let keys = h.keys.filter(|k| k.id == o.id).map(|k| k.keys);
+                self.rest(o, &h.screens[o.screen], keys);
             } else if news || o.dirty || o.drawn != o.size || self.surfaces.get(&o.window).is_some_and(|s| s.is_due()) {
                 o.roomy |= !o.motion.only_glides(&goal);
                 self.paint_moving(o, &h.screens[o.screen]);
@@ -933,12 +934,10 @@ impl App {
     }
 
     /// It is where it belongs, and is drawn there as ever.
-    fn rest(&mut self, o: &mut One, screen: &Screen) {
+    fn rest(&mut self, o: &mut One, screen: &Screen, keys: Option<Keys>) {
         (o.moving, o.roomy, o.stretched, o.shot, o.before, o.dirty) = (false, false, false, None, None, true);
         self.place_widget(o, screen);
-        // (it is painted with the others: they know where the keyboard is)
-        self.paint_widget(o, None);
-        o.dirty = true;
+        self.paint_widget(o, keys);
     }
 
     /// The outline goes where it will be; without `to` it fades.

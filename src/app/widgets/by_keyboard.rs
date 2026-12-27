@@ -5,7 +5,6 @@
 use std::time::Instant;
 
 use winit::event::KeyEvent;
-use winit::keyboard::Key;
 use winit::window::WindowId;
 
 use super::super::App;

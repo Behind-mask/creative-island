@@ -2889,7 +2889,7 @@ mod tests {
         assert_eq!(size, modules::of("module:water").unwrap().card_size());
         // something on it
         let hit = |a| Hit::new(Rect::new(20.0, 20.0, 40.0, 40.0), crate::ui::HitKind::Click(a), "x");
-        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::Drink)] });
+        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::Drink)], said: Vec::new() });
         let on = |r: &mut Run| {
             for _ in 0..3 {
                 let c = r.d.panel().unwrap();
@@ -2905,7 +2905,7 @@ mod tests {
         assert_eq!(click(&mut r, (c.x + c.w - 5.0, c.y + 5.0)), None);
         assert!(r.d.open_card().is_some(), "it stays");
         // its page: the notch opens, and this makes way
-        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::GoTo(crate::pages::PageId::Water))] });
+        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::GoTo(crate::pages::PageId::Water))], said: Vec::new() });
         let p = on(&mut r);
         assert!(matches!(click(&mut r, p), Some(Act::Do(Action::GoTo(_)))));
         assert!(r.d.open_card().is_none());
@@ -3068,7 +3068,7 @@ mod tests {
         r.ms(600);
         let m = modules::of("module:music").unwrap();
         let hit = Hit::new(Rect::new(150.0, 14.0, 28.0, 28.0), crate::ui::HitKind::Click(Action::Drink), "x");
-        r.d.set_face(m, modules::Face { picture: Pixmap::new(250, 56).unwrap(), hits: vec![hit] });
+        r.d.set_face(m, modules::Face { picture: Pixmap::new(250, 56).unwrap(), hits: vec![hit], said: Vec::new(), about: String::new(), is: crate::ui::Is::Button });
         let left = r.d.icon_at_rest("module:music").unwrap().x + ICON / 2.0 - m.wide(true) / 2.0;
         let at = |x: f32| (left + x, r.d.high() - BELOW - HEIGHT / 2.0);
         let (on, beside) = (at(164.0), at(40.0));

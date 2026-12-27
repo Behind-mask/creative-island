@@ -91,9 +91,9 @@ impl Dock {
                 }
             }
             Panel::Preview(k) => {
-                let program = self.entries.iter().find(|e| e.program.key == *k).map_or("", |e| &e.program.name);
+                let program = self.entries.iter().find(|e| e.program.key == *k).map_or("", |e| e.program.name.as_str());
                 for (i, c) in self.cards.iter().enumerate() {
-                    let (at, title) = (self.card(r, i), if c.title.is_empty() { program } else { &c.title });
+                    let (at, title) = (self.card(r, i), if c.title.is_empty() { program } else { c.title.as_str() });
                     let about = if c.minimised { t("dock.minimised") } else { "" };
                     all.push(Hit { about: about.into(), ..hit(at, title, Does::Part(i)) });
                     all.push(Hit { of: title.into(), ..hit(Dock::cross(at), t("dock.close"), Does::Cross(i)) });
@@ -460,16 +460,6 @@ mod tests {
         r
     }
 
-    fn tab_to(r: &mut Run, name: &str) {
-        for _ in 0..200 {
-            if at(r) == name {
-                return;
-            }
-            key(r, NamedKey::Tab);
-        }
-        panic!("Tab does not get to {name}, but to {}", at(r));
-    }
-
     #[test]
     fn only_a_shortcut_gives_it_the_keyboard() {
         let mut r = Run::new(three());
@@ -553,7 +543,10 @@ mod tests {
         assert!(matches!(r.d.panel, Panel::Preview(_)) && r.d.cards.len() == 2);
         r.ms(3000);
         assert!(matches!(r.d.panel, Panel::Preview(_)));
-        tab_to(&mut r, &r.d.controls().iter().find(|h| matches!(h.kind, HitKind::Click(Does::Cross(1)))).unwrap().name());
+        for _ in 0..3 {
+            key(&mut r, NamedKey::Tab);
+        }
+        assert_eq!(r.d.does(&r.d.controls()), Some(Does::Cross(1)), "window, its cross, window, its cross");
         let id = r.d.cards[1].id;
         assert_eq!(key(&mut r, NamedKey::Enter), Some(Act::Close(vec![Do::Close(id)])));
         key(&mut r, NamedKey::Escape);

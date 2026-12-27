@@ -12,7 +12,8 @@ pub mod widgets;
 use std::rc::Rc;
 
 use crate::draw::Painter;
-use access::{Field, Is};
+use access::Field;
+pub use access::Is;
 use theme::Theme;
 
 /// Where something is after `dt` seconds on its way to `to`, and how fast then: it starts and ends
@@ -92,6 +93,10 @@ pub struct Hit<A> {
 }
 
 impl<A> Hit<A> {
+    pub fn is_drag(&self) -> bool {
+        !matches!(self.kind, HitKind::Click(_))
+    }
+
     pub fn new(rect: Rect, kind: HitKind<A>, label: &str) -> Hit<A> {
         let is = match kind {
             HitKind::Click(_) => Is::Button,
@@ -138,10 +143,6 @@ impl<A: Clone> Hit<A> {
             }
             HitKind::Carry(f) => f((x - self.rect.x) / self.rect.w.max(1.0), (y - self.rect.y) / self.rect.h.max(1.0)),
         }
-    }
-
-    pub fn is_drag(&self) -> bool {
-        !matches!(self.kind, HitKind::Click(_))
     }
 }
 

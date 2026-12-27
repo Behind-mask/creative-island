@@ -671,6 +671,9 @@ impl<'a> Painter<'a> {
             number(over(fill, a * inside, over(edge, edge_a * inside * (1.0 - deep), below)))
         };
         let (left, right) = (((x0 - soft).floor() as i32).max(0), ((x0 + w + soft).ceil() as i32).min(pw));
+        if left >= right {
+            return; // (all of it is beside the picture: the window has not got its size yet)
+        }
         // (between these a row has one colour)
         let (from, to) = (((x0 + r + 1.0).ceil() as i32).clamp(left, right), ((x0 + w - r - 1.0).floor() as i32).clamp(left, right));
         let to = to.max(from);
@@ -1741,6 +1744,17 @@ pub fn tray_icon_rgba(size: u32, rgb: Rgb) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window that has just opened may still be tiny, and the Dock's plate is beside it then.
+    #[test]
+    fn a_plate_beside_the_picture() {
+        let (mut text, mut pm) = (TextEngine::new(), Pixmap::new(20, 20).unwrap());
+        let white = (1.0, 1.0, 1.0);
+        for x in [40.0, -100.0] {
+            Painter::new(pm.as_mut(), 1.0, &mut text).plate(x, 0.0, 50.0, 20.0, 5.0, (white, white), 1.0, (white, 0.1));
+        }
+        assert!(pm.data().iter().all(|v| *v == 0));
+    }
 
     /// The plate of glass has the shape of the other one, and the picture where it belongs.
     #[test]

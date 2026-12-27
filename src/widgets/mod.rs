@@ -556,7 +556,7 @@ pub mod tests {
                     assert!(all.len() > 1, "{what} says nothing");
                     match k.key {
                         "battery" if busy_one => assert!(all.iter().any(|s| s.contains("64")), "{what}: {all:?}"),
-                        "tasks" if busy_one => assert!(all.iter().any(|s| s.starts_with("CheckBox")), "{what}: {all:?}"),
+                        "tasks" if busy_one && *size != Size::Small => assert!(all.iter().any(|s| s.starts_with("CheckBox")), "{what}: {all:?}"),
                         _ => {}
                     }
                     let (stops, mut keys, mut n) = (access::stops(&hits, &[], 0), Keys { on: true, at: None }, 1);

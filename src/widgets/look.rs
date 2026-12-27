@@ -214,9 +214,13 @@ pub fn share(ui: &mut Ui<Action>, v: f32, x: f32, y: f32, size: f32, rgb: Rgb) {
     let sign = size * 0.42;
     let (wide, small) = (ui.p.text_width(&number, size, false), ui.p.text_width("%", sign, false));
     let from = x - (wide + small + 1.0) / 2.0;
+    // (screen readers get it in one piece)
+    ui.p.tell(&percent(Some(v)), (from, y - size / 2.0, wide + small, size));
+    let said = ui.p.text.said.take();
     ui.label(&number, from, y, size, false, rgb, None, Align::Left);
     let dim = ui.theme.dim;
     ui.label("%", from + wide + 2.0, y + size * 0.15, sign, false, dim, None, Align::Left);
+    ui.p.text.said = said;
 }
 
 /// A battery in words.
