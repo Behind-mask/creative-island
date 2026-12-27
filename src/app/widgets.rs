@@ -1026,7 +1026,7 @@ impl App {
         let Some(shot) = &o.shot else { return };
         let look = Moving {
             plate: r, zoom: if o.stretched { 1.0 } else { o.motion.zoom() }, lift: o.motion.lift(), seen: o.motion.seen(), content: shot,
-            before: o.before.as_ref().map(|b| (b, o.motion.mix())), fills: o.widget.fills(), stretched: o.stretched && o.motion.lift() > 0.0, glass,
+            before: o.before.as_ref().map(|b| (b, o.motion.mix())), fills: o.widget.fills(), stretched: o.stretched && o.motion.lift() > 0.0, glass, glow: o.widget.glow(cx, &theme),
         };
         let took = s.paint(true, &mut self.text, |p, _, (w, h)| {
             p.clear((0.0, 0.0, w, h));

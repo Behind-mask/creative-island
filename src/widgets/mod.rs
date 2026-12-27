@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use tiny_skia::Pixmap;
 
 use crate::dock::modules;
-use crate::draw::{Align, Icon, Painter, TextEngine};
+use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::pages::{Action, Cx, PageId};
 use crate::ui::textfield::TextField;
 use crate::ui::theme::Theme;
@@ -37,6 +37,10 @@ use layout::Spot;
 
 /// The corners of its plate (points).
 const ROUND: f32 = 22.0;
+/// So much of the plate is seen round the card on it.
+const RIM: f32 = 8.0;
+/// So far the light along the edge falls inwards.
+const REACH: f32 = 13.0;
 /// From the plate's edge to what is on it.
 const PAD: f32 = 18.0;
 /// The height of a line with a time below it (`entry`).
@@ -86,6 +90,11 @@ pub trait Widget {
     /// It covers all of its plate, as a photo does.
     fn fills(&self) -> bool {
         false
+    }
+
+    /// The colour of the light along its edge; None: white.
+    fn glow(&self, _cx: &Cx, _th: &Theme) -> Option<Rgb> {
+        None
     }
 
     /// Something that is different when it has to be drawn again. It is looked at once a second.
@@ -169,6 +178,24 @@ pub fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
     }
 }
 
+/// The light along the edge of a plate: the same on a widget that rests, on one that moves and in
+/// the gallery.
+fn rim(p: &mut Painter, th: &Theme, r: Rect, round: f32, glow: Option<Rgb>) {
+    let dark = th.bg_top.1 < 0.5;
+    let (line, soft) = match (dark, glow.is_some()) {
+        (true, true) => (0.80, 0.40),
+        (true, false) => (0.70, 0.20),
+        (false, true) => (0.95, 0.55),
+        (false, false) => (0.95, 0.50),
+    };
+    // (on something bright a colour is no light, but dirt: much white goes into it)
+    let glow = glow.map(|c| {
+        let k = if dark { 0.0 } else { 0.62 };
+        (c.0 + (1.0 - c.0) * k, c.1 + (1.0 - c.1) * k, c.2 + (1.0 - c.2) * k)
+    });
+    p.rim(r.x, r.y, r.w, r.h, round, REACH * round / ROUND, glow.unwrap_or((1.0, 1.0, 1.0)), (line, soft));
+}
+
 /// A widget on its plate at `r` (of `glass`: a picture, and the pixel where its corner is), and under the pointer the handle in its corner, when it `resizes`.
 /// Returns what can be clicked.
 #[allow(clippy::too_many_arguments)]
@@ -180,6 +207,7 @@ pub fn draw(p: &mut Painter, th: &Theme, cx: &Cx, w: &mut dyn Widget, r: Rect, s
     let mut ui = Ui::new(p, th, 1.0, pointer);
     w.draw(&mut ui, cx, r, size);
     let hits = ui.hits;
+    rim(p, th, r, ROUND, w.glow(cx, th));
     if resizes && pointer.is_some() {
         handle(p, th, r, false);
     }
@@ -189,7 +217,7 @@ pub fn draw(p: &mut Painter, th: &Theme, cx: &Cx, w: &mut dyn Widget, r: Rect, s
 /// Along the plate's right lower corner. (`arc` counts from the top.)
 fn handle(p: &mut Painter, th: &Theme, r: Rect, held: bool) {
     let (rgb, wide) = if held { (th.text, 4.0) } else { (th.dim, 3.0) };
-    p.arc(r.x + r.w - ROUND, r.y + r.h - ROUND, ROUND - 7.0, 100.0, 70.0, wide, rgb, 0.9);
+    p.arc(r.x + r.w - ROUND, r.y + r.h - ROUND, ROUND - RIM / 2.0, 100.0, 70.0, wide, rgb, 0.9);
 }
 
 /// What is on a widget of this size, without its plate: for while it moves.
@@ -212,6 +240,7 @@ pub fn shot(text: &mut TextEngine, th: &Theme, cx: &Cx, w: &mut dyn Widget, size
     p.push_clip(0.0, 0.0, wide, high, ROUND);
     w.draw(&mut Ui::new(&mut p, th, 1.0, None), cx, r, size);
     p.pop_clip();
+    rim(&mut p, th, r, ROUND, w.glow(cx, th));
     Some(pm)
 }
 
@@ -229,6 +258,8 @@ pub struct Moving<'a> {
     /// Someone holds its corner.
     pub stretched: bool,
     pub glass: Option<(&'a Pixmap, (i32, i32))>,
+    /// The light along its edge (`Widget::glow`).
+    pub glow: Option<Rgb>,
 }
 
 pub fn draw_moving(p: &mut Painter, th: &Theme, m: &Moving) {
@@ -255,6 +286,7 @@ pub fn draw_moving(p: &mut Painter, th: &Theme, m: &Moving) {
         let mixed = m.before.and_then(|(b, k)| motion::blend(b, m.content, k));
         motion::lay(&mut p.pm, mixed.as_ref().unwrap_or(m.content), (shape.x, shape.y), k, 1.0, shape);
     }
+    rim(p, th, at, round, m.glow);
     if m.stretched {
         p.frame(at.x + 0.75, at.y + 0.75, at.w - 1.5, at.h - 1.5, round, 1.5, th.accents.control, 0.8 * m.lift.min(1.0));
         handle(p, th, at, true);
@@ -414,7 +446,7 @@ pub mod tests {
             let (x, y, mut n) = (r.x + r.w - ROUND, r.y + r.h - ROUND, 0);
             for (i, (a, b)) in with.pixels().iter().zip(without.pixels()).enumerate().filter(|(_, (a, b))| a != b) {
                 let (dx, dy) = ((i as u32 % with.width()) as f32 + 0.5 - x, (i as u32 / with.width()) as f32 + 0.5 - y);
-                assert!(dx > -1.0 && dy > -1.0 && (dx.hypot(dy) - (ROUND - 7.0)).abs() < 3.0, "{size:?}: {dx}, {dy}: {a:?} {b:?}");
+                assert!(dx > -1.0 && dy > -1.0 && (dx.hypot(dy) - (ROUND - RIM / 2.0)).abs() < 3.0, "{size:?}: {dx}, {dy}: {a:?} {b:?}");
                 n += 1;
             }
             assert!(n > 30, "{size:?}: {n}");
@@ -577,7 +609,7 @@ pub mod tests {
             let mut pm = Pixmap::new(620, 620).unwrap();
             draw_moving(&mut Painter::new(pm.as_mut(), s, text), &th, &Moving {
                 plate: Rect::new(34.0, 34.0, w / s, h / s), zoom: if stretched { 1.0 } else { m.zoom() }, lift: m.lift(), seen: m.seen(), content: a,
-                before: b.map(|b| (b, m.mix())), fills: false, stretched, glass: Some((&glass, (0, 0))),
+                before: b.map(|b| (b, m.mix())), fills: false, stretched, glass: Some((&glass, (0, 0))), glow: None,
             });
             pm
         };

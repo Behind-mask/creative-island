@@ -4,7 +4,7 @@
 use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::{t, tf};
 use crate::pages::Action;
-use crate::ui::theme::rgb;
+use crate::ui::theme::{rgb, Theme};
 use crate::ui::{Rect, Ui};
 
 /// Rows of five dots, the left one is the highest bit.
@@ -64,6 +64,53 @@ pub fn heavy(ui: &mut Ui<Action>, s: &str, x: f32, cy: f32, size: f32, rgb: Rgb,
     ui.label(s, x + by / 2.0, cy, size, true, rgb, Some(w), align);
 }
 
+/// Light on something dark is stronger than colour on something bright.
+fn dark(ui: &Ui<Action>) -> bool {
+    ui.theme.bg_top.1 < 0.5
+}
+
+/// A bar that shines: itself, and a soft light round it.
+pub fn shine(ui: &mut Ui<Action>, r: Rect, rgb: Rgb) {
+    let k = r.w.min(r.h) / 4.0;
+    for i in 0..9 {
+        let by = (5.0 - 0.55 * i as f32) * k;
+        let a = 0.012 + 0.006 * i as f32;
+        ui.p.round_rect(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by, r.w.min(r.h) / 2.0 + by, rgb, a * ui.a);
+    }
+    ui.p.round_rect(r.x, r.y, r.w, r.h, r.w.min(r.h) / 2.0, rgb, ui.a);
+}
+
+/// The card on a widget's plate, `RIM` inside of its edge, in the look's own colour: calm, with a
+/// breath of `rgb` from above.
+pub fn card(ui: &mut Ui<Action>, r: Rect, rgb: Rgb) {
+    let (round, dark) = (super::ROUND - super::RIM, dark(ui));
+    let mix = |c: Rgb, k: f32| (c.0 + (rgb.0 - c.0) * k, c.1 + (rgb.1 - c.1) * k, c.2 + (rgb.2 - c.2) * k);
+    let (top, bottom, a) = if dark { (mix((0.05, 0.053, 0.07), 0.12), (0.04, 0.042, 0.055), 0.84) } else { (mix((1.0, 1.0, 1.0), 0.05), (1.0, 1.0, 1.0), 0.88) };
+    ui.p.gradient_rect(r.x, r.y, r.w, r.h, round, top, bottom, a * ui.a);
+    ui.p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, round - 0.4, 0.8, (1.0, 1.0, 1.0), if dark { 0.10 } else { 0.8 } * ui.a);
+}
+
+/// A ring that shines, up to `v` (0 to 1), with a point of light where it ends.
+pub fn halo(ui: &mut Ui<Action>, (x, y, r): (f32, f32, f32), wide: f32, v: f32, rgb: Rgb) {
+    let (v, k) = (v.clamp(0.0, 1.0), if dark(ui) { 1.0 } else { 0.6 });
+    let faint = ui.theme.faint;
+    ui.p.arc(x, y, r, 0.0, 360.0, wide, faint, 0.55 * ui.a);
+    if v <= 0.0 {
+        return;
+    }
+    for i in 0..10 {
+        let (by, a) = (2.0 - 0.19 * i as f32, 0.014 + 0.006 * i as f32);
+        ui.p.arc(x, y, r, 0.0, 360.0 * v, wide * (1.0 + by), rgb, a * k * ui.a);
+    }
+    ui.p.arc(x, y, r, 0.0, 360.0 * v, wide, rgb, ui.a);
+    // (lit from the upper left, as the plate's edge is)
+    ui.p.arc(x, y, r + wide * 0.22, 0.0, 360.0 * v, wide * 0.16, (1.0, 1.0, 1.0), 0.34 * ui.a);
+    let end = (v * std::f32::consts::TAU).sin_cos();
+    let (ex, ey) = (x + r * end.0, y - r * end.1);
+    ui.p.glow(ex, ey, wide * 1.5, (1.0, 1.0, 1.0), 0.55 * ui.a);
+    ui.p.circle(ex, ey, wide * 0.24, (1.0, 1.0, 1.0), ui.a);
+}
+
 /// A bar of so many pieces, lit up to `v` (0 to 1).
 pub fn segments(ui: &mut Ui<Action>, r: Rect, n: usize, v: f32, rgb: Rgb) {
     let gap = (r.w / n as f32 * 0.22).min(3.0);
@@ -116,8 +163,23 @@ pub fn memory(ui: &Ui<Action>) -> Rgb {
     on(ui, 0x8B7CF8, 0x5B3FD6)
 }
 
-pub fn charge_colour(ui: &Ui<Action>, (level, charging): (f32, bool)) -> Rgb {
-    if level <= 0.2 && !charging { ui.theme.accents.calendar } else { on(ui, 0x47DC63, 0x177A45) }
+pub fn charge_colour(ui: &Ui<Action>, b: (f32, bool)) -> Rgb {
+    charge_of(ui.theme, b)
+}
+
+pub fn charge_of(th: &Theme, (level, charging): (f32, bool)) -> Rgb {
+    if level <= 0.2 && !charging { th.accents.calendar } else { rgb(if th.bg_top.1 < 0.5 { 0x47DC63 } else { 0x177A45 }) }
+}
+
+/// A share as a large number, with its sign small beside it, in the middle of `x` and `y`.
+pub fn share(ui: &mut Ui<Action>, v: f32, x: f32, y: f32, size: f32, rgb: Rgb) {
+    let number = ((v * 100.0).round() as i32).to_string();
+    let sign = size * 0.42;
+    let (wide, small) = (ui.p.text_width(&number, size, true), ui.p.text_width("%", sign, true));
+    let from = x - (wide + small + 1.0) / 2.0;
+    heavy(ui, &number, from, y, size, rgb, wide + 4.0, Align::Left);
+    let dim = ui.theme.dim;
+    ui.label("%", from + wide + 1.5, y + size * 0.16, sign, true, dim, None, Align::Left);
 }
 
 /// A battery's ring around its number, with a small battery below that.
@@ -176,6 +238,35 @@ pub fn key(ui: &mut Ui<Action>, icon: Icon, (x, y, d): (f32, f32, f32), main: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is on a card can be read, on the glass of the worst wallpaper: a white one in the dark
+    /// look, a black one in the light look.
+    #[test]
+    fn can_be_read_on_a_card() {
+        use crate::draw::{Painter, TextEngine};
+        let light = |c: Rgb| {
+            let l = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * l(c.0) + 0.7152 * l(c.1) + 0.0722 * l(c.2) + 0.05
+        };
+        let mut text = TextEngine::new();
+        for (th, paper) in [(Theme::dark(), 1.0), (Theme::light(), 0.0)] {
+            let (over, share) = crate::glass::tint(&th);
+            let glass = [over.0, over.1, over.2].map(|v| ((v * share + paper * (1.0 - share)) * 255.0) as u8);
+            for tint in [th.accents.calendar, charge_of(&th, (0.6, false)), charge_of(&th, (0.1, false))] {
+                let mut pm = tiny_skia::Pixmap::new(40, 40).unwrap();
+                pm.fill(tiny_skia::Color::from_rgba8(glass[0], glass[1], glass[2], 255));
+                card(&mut Ui::new(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, 1.0, None), Rect::new(0.0, 0.0, 40.0, 40.0), tint);
+                for y in [3, 20, 36] {
+                    let p = pm.pixel(20, y).unwrap();
+                    let on = light((p.red() as f32 / 255.0, p.green() as f32 / 255.0, p.blue() as f32 / 255.0));
+                    for c in [th.text, th.dim, tint] {
+                        let c = light(c);
+                        assert!(c.max(on) / c.min(on) >= 4.5, "{paper} {tint:?} at {y}: {}", c.max(on) / c.min(on));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn times_have_dots() {

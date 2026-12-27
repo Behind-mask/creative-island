@@ -10,7 +10,7 @@ use cosmic_text::{
 };
 use tiny_skia::{
     FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
-    PathBuilder, Pattern, Pixmap, PixmapMut, Point, Rect, SpreadMode, Stroke, Transform,
+    PathBuilder, Pattern, Pixmap, PixmapMut, Point, RadialGradient, Rect, SpreadMode, Stroke, Transform,
 };
 
 pub type Rgb = (f32, f32, f32);
@@ -1470,6 +1470,68 @@ impl Painter<'_> {
                 self.pm.fill_path(&path, &p, FillRule::Winding, t, self.clips.last());
             }
             None => self.fill(Some(path), top, a), // no height: nothing to blend over
+        }
+    }
+
+    /// Light round a point: strongest there, and gone `r` away from it.
+    pub fn glow(&mut self, cx: f32, cy: f32, r: f32, rgb: Rgb, a: f32) {
+        // (it falls off as light does, not in a straight line)
+        let stops = [(0.0, 1.0), (0.25, 0.56), (0.5, 0.25), (0.75, 0.06), (1.0, 0.0)].map(|(at, k): (f32, f32)| {
+            GradientStop::new(at, tiny_skia::Color::from_rgba(rgb.0.clamp(0.0, 1.0), rgb.1.clamp(0.0, 1.0), rgb.2.clamp(0.0, 1.0), (a * k).clamp(0.0, 1.0)).expect("in range"))
+        });
+        let mid = Point::from_xy(cx, cy);
+        if let Some(shader) = RadialGradient::new(mid, 0.0, mid, r, stops.to_vec(), SpreadMode::Pad, Transform::identity()) {
+            let (path, t) = (PathBuilder::from_circle(cx, cy, r), self.ts());
+            if let Some(path) = path.filter(|p| self.reaches(p, 0.0)) {
+                self.pm.fill_path(&path, &Paint { shader, anti_alias: true, ..Paint::default() }, FillRule::Winding, t, self.clips.last());
+            }
+        }
+    }
+
+    /// Light along the inside of a plate's edge: a thin line, bright towards the upper left and
+    /// again a little at the lower right, as on the edge of a thick glass, and below it a soft
+    /// glow that falls `reach` far inwards. Only the pixels along the edge are looked at.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rim(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, reach: f32, rgb: Rgb, (line, soft): (f32, f32)) {
+        let s = self.scale;
+        let (x0, y0) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32);
+        let (w, h, r, reach, thick) = (w * s, h * s, (r * s).min(w * s / 2.0).min(h * s / 2.0), reach * s, 1.1 * s);
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let (left, right) = ((x0.floor() as i32).clamp(0, pw), ((x0 + w).ceil() as i32).clamp(0, pw));
+        // (further in than this nothing shines, in the rows between the corners)
+        let deep = r.max(reach) + 1.0;
+        let data = self.pm.data_mut();
+        for py in (y0.floor() as i32).max(0)..((y0 + h).ceil() as i32).min(ph) {
+            let cy = py as f32 + 0.5 - y0 - h / 2.0;
+            let qy = cy.abs() - h / 2.0 + r;
+            let (a, b) = if qy - r > -reach { (right, right) } else { (((x0 + deep) as i32).clamp(left, right), ((x0 + w - deep) as i32).clamp(left, right)) };
+            let row = &mut data[(py * pw) as usize * 4..((py + 1) * pw) as usize * 4];
+            for px in (left..a).chain(b.max(a)..right) {
+                let cx = px as f32 + 0.5 - x0 - w / 2.0;
+                let qx = cx.abs() - w / 2.0 + r;
+                let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+                let far = (ox * ox + oy * oy).sqrt();
+                // how deep inside this pixel is, and which way the edge looks there
+                let d = r - far - qx.max(qy).min(0.0);
+                if d <= -0.5 || d >= reach {
+                    continue;
+                }
+                let (nx, ny) = if far > 0.0 { (ox / far * cx.signum(), oy / far * cy.signum()) } else if qx > qy { (cx.signum(), 0.0) } else { (0.0, cy.signum()) };
+                let to = -(nx * 0.55 + ny * 0.835);
+                let lit = 0.34 + 0.66 * to.max(0.0).powi(2) + 0.30 * (-to).max(0.0).powi(4);
+                let on = (d + 0.5).clamp(0.0, 1.0);
+                let thin = (thick - d + 0.5).clamp(0.0, 1.0);
+                let fall = (1.0 - d.max(0.0) / reach).powi(3);
+                let (a_line, a_soft) = (line * lit * thin, soft * (0.55 + 0.45 * lit) * fall);
+                let a = (a_line + a_soft * (1.0 - a_line)).min(1.0) * on;
+                // (the line itself is nearly white, whatever its glow's colour)
+                let white = if a_line + a_soft > 0.0 { 0.62 * a_line / (a_line + a_soft) } else { 0.0 };
+                let p = &mut row[px as usize * 4..px as usize * 4 + 4];
+                for (p, c) in p.iter_mut().zip([rgb.0, rgb.1, rgb.2, 1.0]) {
+                    let c = c + (1.0 - c) * white;
+                    *p = (*p as f32 * (1.0 - a) + c * a * 255.0 + 0.5) as u8;
+                }
+            }
         }
     }
 

@@ -3,10 +3,11 @@
 use std::time::{Duration, Instant};
 
 use super::look::{self, percent};
-use super::{nothing, Size, Widget, PAD};
-use crate::draw::{Align, Icon};
+use super::{nothing, Size, Widget, PAD, RIM};
+use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
+use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 /// Often enough for something to glance at, and it costs only half.
@@ -22,18 +23,33 @@ pub struct System {
 impl Widget for Battery {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         let Some(b) = cx.battery else { return nothing(ui, r, Icon::Battery(false), t("widget.no_battery")) };
+        let (th, c) = (*ui.theme, look::charge_colour(ui, b));
+        let r = Rect::new(r.x + RIM, r.y + RIM, r.w - 2.0 * RIM, r.h - 2.0 * RIM);
+        look::card(ui, r, c);
+        // (the ring stands in its own light)
+        let (x, y, round) = (r.x + 72.0, r.y + r.h / 2.0, 49.0);
+        ui.p.push_clip(r.x, r.y, r.w, r.h, super::ROUND - RIM);
+        ui.p.glow(x, y, 92.0, c, 0.26 * ui.a);
+        ui.p.pop_clip();
+        look::halo(ui, (x, y, round), 10.0, b.0, c);
+        look::share(ui, b.0, x, y, 31.0, th.text);
         if size == Size::Small {
-            return look::charge(ui, (r.x + r.w / 2.0, r.y + r.h / 2.0, 54.0), b);
+            return;
         }
-        look::charge(ui, (r.x + 80.0, r.y + r.h / 2.0, 54.0), b);
-        let (th, c, x, w) = (*ui.theme, look::charge_colour(ui, b), r.x + 160.0, r.w - 160.0 - PAD);
         // (in the middle, with one line or with two)
-        let y = r.y + if b.1 { 54.0 } else { 64.0 };
+        let (x, w) = (r.x + 152.0, r.w - 152.0 - 16.0);
+        let y = r.y + if b.1 { 46.0 } else { 56.0 };
         ui.name(t("home.battery"), x, y, 14.0, th.text, w);
         if b.1 {
             ui.name(t("battery.charging"), x, y + 22.0, 10.0, c, w);
         }
-        look::segments(ui, Rect::new(x, y + if b.1 { 42.0 } else { 24.0 }, w, 8.0), 10, b.0, c);
+        let y = y + if b.1 { 42.0 } else { 24.0 };
+        ui.p.round_rect(x, y, w, 7.0, 3.5, th.faint, 0.6 * ui.a);
+        look::shine(ui, Rect::new(x, y, (w * b.0.clamp(0.0, 1.0)).max(7.0), 7.0), c);
+    }
+
+    fn glow(&self, cx: &Cx, th: &Theme) -> Option<Rgb> {
+        cx.battery.map(|b| look::charge_of(th, b))
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {
