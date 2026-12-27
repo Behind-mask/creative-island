@@ -84,8 +84,8 @@ fn label(r: Rect) -> Rect {
     Rect::new(r.x + 16.0, r.y + 12.0, r.w - 32.0, 90.0)
 }
 
-/// The window with the reels.
-fn window(r: Rect) -> Rect {
+/// The window with the reels: they grow and shrink in steps (see `wound`).
+pub fn window(r: Rect) -> Rect {
     let l = label(r);
     Rect::new(l.x + 18.0, l.y + 36.0, l.w - 36.0, 46.0)
 }

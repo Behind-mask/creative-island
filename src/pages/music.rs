@@ -51,6 +51,8 @@ struct Shown {
     words: Option<(Option<usize>, usize)>,
     /// The step the wave is at.
     wave: i64,
+    /// The step the tape on the reels is at.
+    wound: u32,
 }
 
 impl Shown {
@@ -63,7 +65,8 @@ impl Shown {
             }
             _ => None,
         };
-        Shown { row, words, wave: (m.position_now(cx.now) * WAVES).floor() as i64 }
+        let wound = if m.length > 0.0 { cassette::wound((pos / m.length) as f32).0 } else { 0 };
+        Shown { row, words, wave: (m.position_now(cx.now) * WAVES).floor() as i64, wound }
     }
 }
 
@@ -407,8 +410,10 @@ impl Page for Music {
             let more = |r: Rect, by: f32| Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by);
             let row = Rect::new(p.left.x - 2.0, p.left.y + 52.0, p.left.w + 4.0, 34.0);
             let next = cx.media.as_ref().map(|m| Shown::of(cx, m, self.place(cx, m)));
-            let (times, words) = next.map_or((true, true), |n| (n.row != self.shown.row, n.words != self.shown.words));
-            return [Some(more(cassette::hubs(p.tape), 1.0)), times.then_some(row), p.words.filter(|_| words)].into_iter().flatten().collect();
+            let (times, words, wound) = next.map_or((true, true, true), |n| (n.row != self.shown.row, n.words != self.shown.words, n.wound != self.shown.wound));
+            // (the reels are higher than their hubs)
+            let reels = if wound { cassette::window(p.tape) } else { more(cassette::hubs(p.tape), 1.0) };
+            return [Some(reels), times.then_some(row), p.words.filter(|_| words)].into_iter().flatten().collect();
         }
         // the row with the times and the wave, and the record
         let at = places(cx, area);
