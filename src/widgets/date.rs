@@ -58,18 +58,14 @@ fn next(cx: &Cx) -> Vec<(String, String)> {
     all.into_iter().map(|(_, when, what)| (when, what)).collect()
 }
 
-fn list(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
+fn list(ui: &mut Ui<Action>, cx: &Cx, r: Rect, rgb: Rgb) {
     let all = next(cx);
     if all.is_empty() {
         ui.p.text_block(t("calendar.nothing"), r.x, r.y + r.h / 2.0 - 14.0, r.w, 2, 10.0, false, ui.theme.dim, ui.a);
     }
     for (i, (when, what)) in all.iter().take((r.h / ENTRY) as usize).enumerate() {
-        entry(ui, r.x, r.y + ENTRY * i as f32, r.w, what, when);
+        entry(ui, r.x, r.y + ENTRY * i as f32, r.w, what, when, rgb);
     }
-}
-
-fn lighter(c: Rgb) -> Rgb {
-    (c.0 + (1.0 - c.0) * 0.12, c.1 + (1.0 - c.1) * 0.12, c.2 + (1.0 - c.2) * 0.12)
 }
 
 fn grid(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
@@ -82,17 +78,14 @@ fn grid(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
     let (w, h) = (r.w / 7.0, r.h / (lines + 2) as f32);
     let size = (h * 0.42).min(11.0);
     ui.label(month(today), r.x + 4.0, r.y + h * 0.4, size * 1.2, true, th.text, Some(r.w - 8.0), Align::Left);
-    // (the column of today is lit a little, down to it)
-    let col = today.weekday().num_days_from_monday() as f32;
-    let at = (days::plus(first, today.day() as i64 - 1) - from).num_days() / 7;
-    let wide = h.min(w) * 0.98;
-    ui.p.gradient_rect(r.x + w * (col + 0.5) - wide / 2.0, r.y + h * 0.95, wide, h * (at as f32 + 1.5) + wide / 2.0, wide / 2.0, red, red, 0.13 * ui.a);
+    let col = today.weekday().num_days_from_monday();
+    let wide = h.min(w) * 0.96;
     for i in 0..7 {
         // (a few letters where the name is long: Arabic)
         let name = weekday(days::plus(from, i));
         let short: String = name.strip_prefix("ال").unwrap_or(name).chars().take(3).collect();
         let fits = ui.p.text_width(name, 6.5, false) < w - 1.0;
-        let c = if i as f32 == col { th.text } else { th.dim };
+        let c = if i == col as i64 { th.text } else { th.dim };
         ui.small(if fits { name } else { &short }, r.x + w * (i as f32 + 0.5), r.y + h * 1.4, size * 0.85, c, w - 1.0);
     }
     for i in 0..lines * 7 {
@@ -101,16 +94,13 @@ fn grid(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
             continue;
         }
         let (x, y) = (r.x + w * ((i % 7) as f32 + 0.5), r.y + h * ((i / 7) as f32 + 2.45));
-        let c = if d == today { th.on_accent } else if i % 7 == 6 { red } else { th.text };
+        let c = if d == today { th.on_accent } else { th.text };
         if d == today {
-            ui.p.glow(x, y, wide * 1.05, red, 0.75 * ui.a);
-            ui.p.gradient_rect(x - wide / 2.0, y - wide / 2.0, wide, wide, wide / 2.0, lighter(red), red, ui.a);
+            ui.p.circle(x, y, wide / 2.0, red, ui.a);
         }
         ui.label(&d.day().to_string(), x, y, size, d == today, c, None, Align::Center);
         if d != today && (cx.calendar.on(d).next().is_some() || cx.tasks.on(d).next().is_some()) {
-            let k = (h / 20.0).min(1.7);
-            ui.p.glow(x, y + h * 0.41, 4.5 * k, th.accents.control, 0.6 * ui.a);
-            ui.p.circle(x, y + h * 0.41, 1.4 * k, th.accents.control, ui.a);
+            ui.p.circle(x, y + h * 0.40, 1.3 * (h / 20.0).min(1.6), red, ui.a);
         }
     }
 }
@@ -119,16 +109,22 @@ impl Widget for Date {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         link(ui, cx, r, PageId::Calendar);
         let (th, d) = (*ui.theme, days::date(cx.time));
+        let c = Rect::new(r.x + RIM, r.y + RIM, r.h - 2.0 * RIM, r.h - 2.0 * RIM);
+        look::card(ui, c, th.accents.control, 1.0);
+        let (x, w) = (c.x + 13.0, c.w - 26.0);
+        let size_of = ui.fitting(month(d), 12.0, true, w);
+        ui.label(month(d), x, c.y + 20.0, size_of, true, th.text, Some(w), Align::Left);
+        look::number(ui, &d.day().to_string(), x - 2.0, c.y + 65.0, 54.0, w, Align::Left);
+        let size_of = ui.fitting(weekday(d), 11.0, true, w);
+        ui.label(weekday(d), x, c.y + 121.0, size_of, true, th.text, Some(w), Align::Left);
         if size == Size::Medium {
-            list(ui, cx, Rect::new(r.x + 160.0, r.y + (r.h - 2.0 * ENTRY) / 2.0, r.w - 160.0 - PAD, 2.0 * ENTRY));
+            let x = c.x + c.w + 18.0;
+            list(ui, cx, Rect::new(x, r.y + (r.h - 2.0 * ENTRY) / 2.0, r.x + r.w - x - 14.0, 2.0 * ENTRY), th.accents.control);
         }
-        let r = Rect { w: 160.0, ..r };
-        let mid = r.x + r.w / 2.0;
-        ui.small(weekday(d), mid, r.y + 27.0, 12.0, th.accents.calendar, r.w - 2.0 * PAD);
-        let (s, apart) = (d.day().to_string(), 9.4);
-        let long = look::columns(&s).unwrap_or(0.0) * apart;
-        look::dots(ui, &s, mid - long / 2.0, r.y + 80.0 - look::ROWS * apart / 2.0, apart, th.text);
-        ui.small(month(d), mid, r.y + 134.0, 11.0, th.dim, r.w - 2.0 * PAD);
+    }
+
+    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
+        Some(th.accents.control)
     }
 
     fn looks(&self, cx: &Cx, size: Size) -> String {
@@ -152,12 +148,13 @@ impl Widget for Month {
         // (the month on a card; what is on is beside it, on the glass)
         let wide = if size == Size::Medium { 160.0 } else { r.w } - 2.0 * RIM;
         let c = Rect::new(r.x + RIM, r.y + RIM, wide, r.h - 2.0 * RIM);
-        look::card(ui, c, red);
+        // (little light: the last days are down there)
+        look::card(ui, c, red, 0.42);
         let pad = if size == Size::Large { 12.0 } else { 6.0 };
         grid(ui, cx, Rect::new(c.x + pad, c.y + pad, c.w - 2.0 * pad, c.h - 2.0 * pad));
         if size == Size::Medium {
             let x = r.x + 172.0;
-            list(ui, cx, Rect::new(x, r.y + PAD, r.x + r.w - x - PAD, r.h - 2.0 * PAD));
+            list(ui, cx, Rect::new(x, r.y + PAD, r.x + r.w - x - PAD, r.h - 2.0 * PAD), red);
         }
     }
 
@@ -187,7 +184,7 @@ impl Widget for Agenda {
         let (th, d) = (*ui.theme, days::date(cx.time));
         let title = format!("{} {}", weekday(d), d.day());
         ui.label(&title, r.x + PAD, r.y + 24.0, 12.0, true, th.accents.calendar, Some(r.w - 2.0 * PAD), Align::Left);
-        list(ui, cx, Rect::new(r.x + PAD, r.y + 44.0, r.w - 2.0 * PAD, r.h - 44.0 - 10.0));
+        list(ui, cx, Rect::new(r.x + PAD, r.y + 44.0, r.w - 2.0 * PAD, r.h - 44.0 - 10.0), th.accents.calendar);
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

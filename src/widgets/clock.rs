@@ -59,7 +59,7 @@ impl Widget for Clock {
         let shown = all.len().min(n);
         let top = if size == Size::Large { list.y + 4.0 } else { list.y + (list.h - ENTRY * shown as f32) / 2.0 };
         for (i, (at, title)) in all.iter().take(n).enumerate() {
-            entry(ui, list.x, top + ENTRY * i as f32, list.w, title, &clock_time(*at));
+            entry(ui, list.x, top + ENTRY * i as f32, list.w, title, &clock_time(*at), ui.theme.accents.calendar);
         }
     }
 

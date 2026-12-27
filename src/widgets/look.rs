@@ -80,35 +80,40 @@ pub fn shine(ui: &mut Ui<Action>, r: Rect, rgb: Rgb) {
     ui.p.round_rect(r.x, r.y, r.w, r.h, r.w.min(r.h) / 2.0, rgb, ui.a);
 }
 
-/// The card on a widget's plate, `RIM` inside of its edge, in the look's own colour: calm, with a
-/// breath of `rgb` from above.
-pub fn card(ui: &mut Ui<Action>, r: Rect, rgb: Rgb) {
-    let (round, dark) = (super::ROUND - super::RIM, dark(ui));
-    let mix = |c: Rgb, k: f32| (c.0 + (rgb.0 - c.0) * k, c.1 + (rgb.1 - c.1) * k, c.2 + (rgb.2 - c.2) * k);
-    let (top, bottom, a) = if dark { (mix((0.05, 0.053, 0.07), 0.12), (0.04, 0.042, 0.055), 0.84) } else { (mix((1.0, 1.0, 1.0), 0.05), (1.0, 1.0, 1.0), 0.88) };
-    ui.p.gradient_rect(r.x, r.y, r.w, r.h, round, top, bottom, a * ui.a);
-    ui.p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, round - 0.4, 0.8, (1.0, 1.0, 1.0), if dark { 0.10 } else { 0.8 } * ui.a);
+/// The card on a widget's plate, `RIM` inside of its edge: black above (white in the light look),
+/// and light in the widget's one colour rises from its lower edge. `much`: 1, or less where
+/// something is written down there.
+pub fn card(ui: &mut Ui<Action>, r: Rect, rgb: Rgb, much: f32) {
+    let round = super::ROUND - super::RIM;
+    if dark(ui) {
+        ui.p.lit(r.x, r.y, r.w, r.h, round, (0.018, 0.020, 0.030), (0.97, 0.88), rgb, much, ui.a);
+        ui.p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, round - 0.4, 0.7, (1.0, 1.0, 1.0), 0.06 * ui.a);
+    } else {
+        let pale = (rgb.0 + (1.0 - rgb.0) * 0.42, rgb.1 + (1.0 - rgb.1) * 0.42, rgb.2 + (1.0 - rgb.2) * 0.42);
+        ui.p.lit(r.x, r.y, r.w, r.h, round, (1.0, 1.0, 1.0), (0.97, 0.94), pale, 0.62 * much, ui.a);
+    }
 }
 
-/// A ring that shines, up to `v` (0 to 1), with a point of light where it ends.
+/// A large number, thin.
+pub fn number(ui: &mut Ui<Action>, s: &str, x: f32, cy: f32, size: f32, w: f32, align: Align) {
+    let size = ui.fitting(s, size, false, w);
+    let c = ui.theme.text;
+    ui.label(s, x, cy, size, false, c, Some(w + 2.0), align);
+}
+
+/// A thin ring that shines, up to `v` (0 to 1).
 pub fn halo(ui: &mut Ui<Action>, (x, y, r): (f32, f32, f32), wide: f32, v: f32, rgb: Rgb) {
-    let (v, k) = (v.clamp(0.0, 1.0), if dark(ui) { 1.0 } else { 0.6 });
-    let faint = ui.theme.faint;
-    ui.p.arc(x, y, r, 0.0, 360.0, wide, faint, 0.55 * ui.a);
+    let (v, k) = (v.clamp(0.0, 1.0), if dark(ui) { 1.0 } else { 0.5 });
+    let text = ui.theme.text;
+    ui.p.arc(x, y, r, 0.0, 360.0, wide, text, 0.09 * ui.a);
     if v <= 0.0 {
         return;
     }
-    for i in 0..10 {
-        let (by, a) = (2.0 - 0.19 * i as f32, 0.014 + 0.006 * i as f32);
+    for i in 0..8 {
+        let (by, a) = (3.0 - 0.36 * i as f32, 0.012 + 0.006 * i as f32);
         ui.p.arc(x, y, r, 0.0, 360.0 * v, wide * (1.0 + by), rgb, a * k * ui.a);
     }
     ui.p.arc(x, y, r, 0.0, 360.0 * v, wide, rgb, ui.a);
-    // (lit from the upper left, as the plate's edge is)
-    ui.p.arc(x, y, r + wide * 0.22, 0.0, 360.0 * v, wide * 0.16, (1.0, 1.0, 1.0), 0.34 * ui.a);
-    let end = (v * std::f32::consts::TAU).sin_cos();
-    let (ex, ey) = (x + r * end.0, y - r * end.1);
-    ui.p.glow(ex, ey, wide * 1.5, (1.0, 1.0, 1.0), 0.55 * ui.a);
-    ui.p.circle(ex, ey, wide * 0.24, (1.0, 1.0, 1.0), ui.a);
 }
 
 /// A bar of so many pieces, lit up to `v` (0 to 1).
@@ -175,11 +180,11 @@ pub fn charge_of(th: &Theme, (level, charging): (f32, bool)) -> Rgb {
 pub fn share(ui: &mut Ui<Action>, v: f32, x: f32, y: f32, size: f32, rgb: Rgb) {
     let number = ((v * 100.0).round() as i32).to_string();
     let sign = size * 0.42;
-    let (wide, small) = (ui.p.text_width(&number, size, true), ui.p.text_width("%", sign, true));
+    let (wide, small) = (ui.p.text_width(&number, size, false), ui.p.text_width("%", sign, false));
     let from = x - (wide + small + 1.0) / 2.0;
-    heavy(ui, &number, from, y, size, rgb, wide + 4.0, Align::Left);
+    ui.label(&number, from, y, size, false, rgb, None, Align::Left);
     let dim = ui.theme.dim;
-    ui.label("%", from + wide + 1.5, y + size * 0.16, sign, true, dim, None, Align::Left);
+    ui.label("%", from + wide + 2.0, y + size * 0.15, sign, false, dim, None, Align::Left);
 }
 
 /// A battery's ring around its number, with a small battery below that.
@@ -250,16 +255,18 @@ mod tests {
         };
         let mut text = TextEngine::new();
         for (th, paper) in [(Theme::dark(), 1.0), (Theme::light(), 0.0)] {
-            let (over, share) = crate::glass::tint(&th);
+            let (over, share) = super::super::tint(&th);
             let glass = [over.0, over.1, over.2].map(|v| ((v * share + paper * (1.0 - share)) * 255.0) as u8);
             for tint in [th.accents.calendar, charge_of(&th, (0.6, false)), charge_of(&th, (0.1, false))] {
-                let mut pm = tiny_skia::Pixmap::new(40, 40).unwrap();
+                let mut pm = tiny_skia::Pixmap::new(40, 144).unwrap();
                 pm.fill(tiny_skia::Color::from_rgba8(glass[0], glass[1], glass[2], 255));
-                card(&mut Ui::new(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, 1.0, None), Rect::new(0.0, 0.0, 40.0, 40.0), tint);
-                for y in [3, 20, 36] {
+                card(&mut Ui::new(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, 1.0, None), Rect::new(0.0, 0.0, 40.0, 144.0), tint, 1.0);
+                // (the lowest letters end 17 above the edge)
+                for y in [3, 20, 72, 110, 118, 127] {
                     let p = pm.pixel(20, y).unwrap();
                     let on = light((p.red() as f32 / 255.0, p.green() as f32 / 255.0, p.blue() as f32 / 255.0));
-                    for c in [th.text, th.dim, tint] {
+                    // (down in the light there is only the text's own colour)
+                    for c in if y > 100 { vec![th.text] } else { vec![th.text, th.dim, tint] } {
                         let c = light(c);
                         assert!(c.max(on) / c.min(on) >= 4.5, "{paper} {tint:?} at {y}: {}", c.max(on) / c.min(on));
                     }

@@ -159,10 +159,11 @@ fn link(ui: &mut Ui<Action>, cx: &Cx, r: Rect, page: PageId) {
 }
 
 /// Something with a time: `ENTRY` high.
-fn entry(ui: &mut Ui<Action>, x: f32, y: f32, w: f32, what: &str, when: &str) {
+#[allow(clippy::too_many_arguments)]
+fn entry(ui: &mut Ui<Action>, x: f32, y: f32, w: f32, what: &str, when: &str, rgb: Rgb) {
     let th = *ui.theme;
-    ui.p.round_rect(x, y + 4.0, 3.5, ENTRY - 10.0, 1.7, th.accents.calendar, ui.a);
-    ui.label(what, x + 12.0, y + 13.0, 10.5, true, th.text, Some(w - 12.0), Align::Left);
+    ui.p.round_rect(x, y + 6.0, 2.5, ENTRY - 14.0, 1.2, rgb, ui.a);
+    ui.label(what, x + 12.0, y + 13.0, 10.5, false, th.text, Some(w - 12.0), Align::Left);
     let size = ui.fitting(when, 9.5, false, w - 13.0).max(6.0);
     ui.label(when, x + 12.0, y + 29.0, size, false, th.dim, Some(w - 12.0), Align::Left);
 }
@@ -178,15 +179,22 @@ pub fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
     }
 }
 
+/// The plate's colour and its share over the wallpaper: more than that of the Dock, so that a
+/// widget stays calm on whatever picture there is.
+pub fn tint(th: &Theme) -> (Rgb, f32) {
+    let dark = th.bg_top.1 < 0.5;
+    if dark { ((0.085, 0.095, 0.13), 0.76) } else { ((0.93, 0.94, 0.965), 0.74) }
+}
+
 /// The light along the edge of a plate: the same on a widget that rests, on one that moves and in
 /// the gallery.
 fn rim(p: &mut Painter, th: &Theme, r: Rect, round: f32, glow: Option<Rgb>) {
     let dark = th.bg_top.1 < 0.5;
     let (line, soft) = match (dark, glow.is_some()) {
-        (true, true) => (0.80, 0.40),
-        (true, false) => (0.70, 0.20),
-        (false, true) => (0.95, 0.55),
-        (false, false) => (0.95, 0.50),
+        (true, true) => (0.42, 0.13),
+        (true, false) => (0.42, 0.08),
+        (false, true) => (0.90, 0.30),
+        (false, false) => (0.90, 0.30),
     };
     // (on something bright a colour is no light, but dirt: much white goes into it)
     let glow = glow.map(|c| {
@@ -557,9 +565,10 @@ pub mod tests {
                             let mut paper = Pixmap::new(pm.width().div_ceil(4), pm.height().div_ceil(4)).unwrap();
                             let wide = paper.width() as usize;
                             for (i, c) in paper.data_mut().chunks_exact_mut(4).enumerate() {
-                                c.copy_from_slice(&[(i % wide * 200 / wide) as u8 + 40, 120, 200 - (i / wide * 2).min(150) as u8, 255]);
+                                let (x, y) = ((i % wide * 60 / wide) as u8, (i / wide).min(60) as u8);
+                                c.copy_from_slice(&if look == "dark" { [24 + x, 40, 150 - y, 255] } else { [150 + x, 190, 240 - y / 2, 255] });
                             }
-                            let (over, share) = crate::glass::tint(&th);
+                            let (over, share) = tint(&th);
                             let glass = crate::glass::pane(&crate::glass::Behind { part, picture: std::sync::Arc::new(paper) }, over, share);
                             let glass = glass.as_ref().filter(|_| name == "busy").map(|g| (g, (0, 0)));
                             let mut one = (k.make)();
@@ -589,7 +598,7 @@ pub mod tests {
         for (i, c) in small.data_mut().chunks_exact_mut(4).enumerate() {
             c.copy_from_slice(&[(i % wide * 200 / wide) as u8 + 40, 120, 200 - (i / wide * 2).min(150) as u8, 255]);
         }
-        let (over, share) = crate::glass::tint(th);
+        let (over, share) = tint(th);
         crate::glass::pane(&crate::glass::Behind { part: crate::shell::Area { x: 0, y: 0, w, h }, picture: std::sync::Arc::new(small) }, over, share).unwrap()
     }
 

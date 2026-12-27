@@ -10,7 +10,7 @@ use cosmic_text::{
 };
 use tiny_skia::{
     FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
-    PathBuilder, Pattern, Pixmap, PixmapMut, Point, RadialGradient, Rect, SpreadMode, Stroke, Transform,
+    PathBuilder, Pattern, Pixmap, PixmapMut, Point, Rect, SpreadMode, Stroke, Transform,
 };
 
 pub type Rgb = (f32, f32, f32);
@@ -1473,21 +1473,6 @@ impl Painter<'_> {
         }
     }
 
-    /// Light round a point: strongest there, and gone `r` away from it.
-    pub fn glow(&mut self, cx: f32, cy: f32, r: f32, rgb: Rgb, a: f32) {
-        // (it falls off as light does, not in a straight line)
-        let stops = [(0.0, 1.0), (0.25, 0.56), (0.5, 0.25), (0.75, 0.06), (1.0, 0.0)].map(|(at, k): (f32, f32)| {
-            GradientStop::new(at, tiny_skia::Color::from_rgba(rgb.0.clamp(0.0, 1.0), rgb.1.clamp(0.0, 1.0), rgb.2.clamp(0.0, 1.0), (a * k).clamp(0.0, 1.0)).expect("in range"))
-        });
-        let mid = Point::from_xy(cx, cy);
-        if let Some(shader) = RadialGradient::new(mid, 0.0, mid, r, stops.to_vec(), SpreadMode::Pad, Transform::identity()) {
-            let (path, t) = (PathBuilder::from_circle(cx, cy, r), self.ts());
-            if let Some(path) = path.filter(|p| self.reaches(p, 0.0)) {
-                self.pm.fill_path(&path, &Paint { shader, anti_alias: true, ..Paint::default() }, FillRule::Winding, t, self.clips.last());
-            }
-        }
-    }
-
     /// Light along the inside of a plate's edge: a thin line, bright towards the upper left and
     /// again a little at the lower right, as on the edge of a thick glass, and below it a soft
     /// glow that falls `reach` far inwards. Only the pixels along the edge are looked at.
@@ -1531,6 +1516,52 @@ impl Painter<'_> {
                     let c = c + (1.0 - c) * white;
                     *p = (*p as f32 * (1.0 - a) + c * a * 255.0 + 0.5) as u8;
                 }
+            }
+        }
+    }
+
+    /// A card that light rises into from its lower edge: `base` (as solid as `solid` says at the top
+    /// and at the bottom) going over into `light`, which also follows the sides a little and is
+    /// brightest right at the edge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lit(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, base: Rgb, solid: (f32, f32), light: Rgb, much: f32, a: f32) {
+        let s = self.scale;
+        let (x0, y0) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32);
+        let (w, h, r) = (w * s, h * s, (r * s).min(w * s / 2.0).min(h * s / 2.0));
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let (left, right) = ((x0.floor() as i32).clamp(0, pw), ((x0 + w).ceil() as i32).clamp(0, pw));
+        // how far up the light reaches, and inwards from the sides
+        let (reach, side) = ((h * 0.46).min(84.0 * s), 15.0 * s);
+        let data = self.pm.data_mut();
+        for py in (y0.floor() as i32).max(0)..((y0 + h).ceil() as i32).min(ph) {
+            let cy = py as f32 + 0.5 - y0;
+            let v = (cy / h).clamp(0.0, 1.0);
+            let qy = (cy - h / 2.0).abs() - h / 2.0 + r;
+            let up = (h - cy).max(0.0);
+            let rise = (1.0 - up / reach).max(0.0).powi(3);
+            let edge = 0.06 + 0.60 * v * v * v;
+            let white = 0.42 * (1.0 - up / (20.0 * s)).max(0.0).powi(2);
+            let solid = solid.0 + (solid.1 - solid.0) * v;
+            let row = &mut data[(py * pw) as usize * 4..((py + 1) * pw) as usize * 4];
+            for px in left..right {
+                let qx = (px as f32 + 0.5 - x0 - w / 2.0).abs() - w / 2.0 + r;
+                let d = r - (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() - qx.max(qy).min(0.0);
+                let on = (d + 0.5).clamp(0.0, 1.0) * a;
+                if on <= 0.0 {
+                    continue;
+                }
+                let k = ((rise * 0.80 + edge * (1.0 - d / side).max(0.0).powi(2)) * much).min(1.0);
+                let all = (solid + (1.0 - solid) * k) * on;
+                // (less than a step of colour, here a little more and there a little less: a dark
+                // colour that runs out slowly would have stripes)
+                let grain = (((px * 5 + py * 3) & 7) as f32 - 3.5) / 9.0;
+                let p = &mut row[px as usize * 4..px as usize * 4 + 4];
+                for (p, (b, l)) in p.iter_mut().zip([(base.0, light.0), (base.1, light.1), (base.2, light.2), (1.0, 1.0)]) {
+                    let c = b + (l + (1.0 - l) * white - b) * k;
+                    let to = *p as f32 * (1.0 - all) + c * all * 255.0;
+                    *p = if b == 1.0 && l == 1.0 { to + 0.5 } else { to + 0.5 + grain } as u8;
+                }
+                p[3] = p[3].max(p[0]).max(p[1]).max(p[2]);
             }
         }
     }

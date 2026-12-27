@@ -25,27 +25,25 @@ impl Widget for Battery {
         let Some(b) = cx.battery else { return nothing(ui, r, Icon::Battery(false), t("widget.no_battery")) };
         let (th, c) = (*ui.theme, look::charge_colour(ui, b));
         let r = Rect::new(r.x + RIM, r.y + RIM, r.w - 2.0 * RIM, r.h - 2.0 * RIM);
-        look::card(ui, r, c);
-        // (the ring stands in its own light)
-        let (x, y, round) = (r.x + 72.0, r.y + r.h / 2.0, 49.0);
-        ui.p.push_clip(r.x, r.y, r.w, r.h, super::ROUND - RIM);
-        ui.p.glow(x, y, 92.0, c, 0.26 * ui.a);
-        ui.p.pop_clip();
-        look::halo(ui, (x, y, round), 10.0, b.0, c);
-        look::share(ui, b.0, x, y, 31.0, th.text);
+        // (the ring on a card; its words are beside it, on the plate)
+        look::card(ui, Rect { w: r.h, ..r }, c, 0.8);
+        let (x, y) = (r.x + r.h / 2.0, r.y + r.h / 2.0);
+        look::halo(ui, (x, y, 48.0), 5.0, b.0, c);
+        look::share(ui, b.0, x, y, 34.0, th.text);
         if size == Size::Small {
             return;
         }
+        let (x, w) = (r.x + r.h + 20.0, r.w - r.h - 36.0);
         // (in the middle, with one line or with two)
-        let (x, w) = (r.x + 152.0, r.w - 152.0 - 16.0);
-        let y = r.y + if b.1 { 46.0 } else { 56.0 };
-        ui.name(t("home.battery"), x, y, 14.0, th.text, w);
+        let y = r.y + if b.1 { 48.0 } else { 58.0 };
+        ui.name(t("home.battery"), x, y, 13.0, th.text, w);
         if b.1 {
-            ui.name(t("battery.charging"), x, y + 22.0, 10.0, c, w);
+            let size = ui.fitting(t("battery.charging"), 10.0, false, w);
+            ui.label(t("battery.charging"), x, y + 21.0, size, false, th.dim, Some(w), Align::Left);
         }
-        let y = y + if b.1 { 42.0 } else { 24.0 };
-        ui.p.round_rect(x, y, w, 7.0, 3.5, th.faint, 0.6 * ui.a);
-        look::shine(ui, Rect::new(x, y, (w * b.0.clamp(0.0, 1.0)).max(7.0), 7.0), c);
+        let y = y + if b.1 { 42.0 } else { 26.0 };
+        ui.p.round_rect(x, y, w, 4.0, 2.0, th.text, 0.10 * ui.a);
+        look::shine(ui, Rect::new(x, y, (w * b.0.clamp(0.0, 1.0)).max(4.0), 4.0), c);
     }
 
     fn glow(&self, cx: &Cx, th: &Theme) -> Option<Rgb> {
