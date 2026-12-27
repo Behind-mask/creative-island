@@ -458,7 +458,7 @@ impl App {
                 self.outcome(out);
             }
             Act::App(c) => _ = self.tx.send_event(crate::model::AppEvent::Command(c)),
-            Act::Gallery => _ = self.open_gallery(platform::cursor_position(1.0).unwrap_or_default()),
+            Act::Gallery => _ = self.open_gallery(platform::cursor_position(1.0).unwrap_or_default(), false),
             Act::Order(o) => match o {
                 Order::Volume(v) => self.outcome(Some(Outcome::Volume(crate::volume::Set { level: Some(v), muted: Some(false) }))),
                 Order::Mute(m) => self.outcome(Some(Outcome::Volume(crate::volume::Set { level: None, muted: Some(m) }))),

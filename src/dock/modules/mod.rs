@@ -22,13 +22,14 @@ use super::layout::ICON;
 use crate::control::sound;
 use crate::days;
 use crate::draw::{Icon, Painter, TextEngine};
-use crate::i18n::t;
+use crate::i18n::{t, tn};
 use crate::model::MediaInfo;
-use crate::pages::{control::Step, weather::sky, Action, Cx, PageId};
+use crate::pages::{clock_time, control::Step, weather::sky, Action, Cx, PageId};
 use crate::prayer;
 use crate::shell::Program;
 use crate::ui::theme::Theme;
-use crate::ui::{Hit, Rect, Ui};
+use crate::ui::access::Said;
+use crate::ui::{Hit, Is, Rect, Ui};
 use crate::weather::degrees;
 use crate::widgets::{self, look, Size, Widget};
 
@@ -217,11 +218,17 @@ fn timer(cx: &Cx) -> Option<(f32, i32)> {
 pub struct Face {
     pub picture: Pixmap,
     pub hits: Vec<Hit<Action>>,
+    /// In words, for screen readers: what is written on it (pixels), what else it shows, and what kind
+    /// of control it is.
+    pub said: Vec<Said>,
+    pub about: String,
+    pub is: Is,
 }
 
 /// `scale`: how many pixels are in a point of the Dock. `pointer`: where that is on it.
 pub fn picture(m: &Module, cx: &Cx, th: &Theme, text: &mut TextEngine, scale: f32, lies: bool, pointer: Option<(f32, f32)>) -> Option<Face> {
     let wide = m.wide(lies);
+    text.said = Some(Vec::new());
     let mut picture = Pixmap::new((wide * scale).round().max(1.0) as u32, (tile::HIGH * scale).round().max(1.0) as u32)?;
     let hits = if lies && tile::is_wide(m.key) {
         let mut p = Painter::new(picture.as_mut(), scale, text);
@@ -235,7 +242,26 @@ pub fn picture(m: &Module, cx: &Cx, th: &Theme, text: &mut TextEngine, scale: f3
         face(m, &mut Ui::new(&mut p, th, 1.0, None), cx);
         Vec::new()
     };
-    Some(Face { picture, hits })
+    // (a microphone is on when it is not muted)
+    let is = if m.key == "mic" { cx.control.sound.state.mic.map_or(Is::Button, |muted| Is::Switch(!muted)) } else { Is::Button };
+    Some(Face { picture, hits, said: text.said.take().unwrap_or_default(), about: about(m, cx), is })
+}
+
+/// What its face shows without words.
+fn about(m: &Module, cx: &Cx) -> String {
+    match m.key {
+        "clock" => clock_time(cx.time),
+        "music" => cx.media.as_ref().map_or(t("music.none").into(), |m| [m.title.as_str(), m.artist.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")),
+        "battery" => cx.battery.map_or(String::new(), look::charged),
+        "system" => [("CPU", cx.load.processor), ("RAM", cx.load.memory)].into_iter().filter(|(_, v)| v.is_some()).map(|(n, v)| format!("{n} {}", look::percent(v))).collect::<Vec<_>>().join(", "),
+        "water" => cx.water.litres(cx.water.today(cx.time)),
+        "pomodoro" => match timer(cx) {
+            Some((_, min)) if cx.timer.paused() => format!("{}, {}", tn("minutes", min.max(0) as u64), t("timer.paused")),
+            Some((_, min)) => tn("minutes", min.max(0) as u64),
+            None => String::new(),
+        },
+        _ => String::new(),
+    }
 }
 
 /// On a square of `ICON` points.

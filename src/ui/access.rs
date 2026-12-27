@@ -7,8 +7,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use accesskit::{Action, Live, Node, NodeId, Role, TextPosition, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate};
 use unicode_segmentation::UnicodeSegmentation;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::{Hit, HitKind, Rect};
+use crate::draw::{Painter, Rgb};
 
 /// What kind of control something is, and how it stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -142,7 +144,7 @@ fn group<A>(hits: &[Hit<A>], stops: &[Stop], i: usize) -> (usize, usize) {
 pub fn next<A>(hits: &[Hit<A>], stops: &[Stop], from: Option<u64>, back: bool) -> Option<Stop> {
     let n = stops.len();
     let on = |i: usize| matches!(stops[i].what, What::Hit(h) if matches!(hits[h].is, Is::Choice(true) | Is::Tab(true)));
-    let is = |i: usize| !matches!(stops[i].what, What::Hit(h) if hits[h].is == Is::Thing);
+    let is = |i: usize| goes(hits, &stops[i]);
     let was = from.and_then(|id| stops.iter().position(|s| s.id == id));
     let mut i = match was {
         Some(i) => if back { group(hits, stops, i).0 + n - 1 } else { group(hits, stops, i).1 },
@@ -168,16 +170,122 @@ pub fn beside<A>(hits: &[Hit<A>], stops: &[Stop], from: u64, (dx, dy): (f32, f32
     if end - first < 2 {
         return None;
     }
+    Some(toward(&stops[i], &stops[first..end], (dx, dy)).unwrap_or(stops[i]))
+}
+
+/// The nearest of these in a direction, first of all straight on.
+fn toward(from: &Stop, among: &[Stop], (dx, dy): (f32, f32)) -> Option<Stop> {
     let mid = |s: &Stop| (s.rect.x + s.rect.w / 2.0, s.rect.y + s.rect.h / 2.0);
-    let (x, y) = mid(&stops[i]);
-    // (first of all straight on)
+    let (x, y) = mid(from);
     let far = |s: &Stop| {
         let (sx, sy) = mid(s);
         let (along, across) = ((sx - x) * dx + (sy - y) * dy, ((sx - x) * dy + (sy - y) * dx).abs());
         (along > 1.0).then_some(along + 4.0 * across)
     };
-    let to = stops[first..end].iter().filter_map(|s| Some((far(s)?, s))).min_by(|a, b| a.0.total_cmp(&b.0));
-    Some(*to.map_or(&stops[i], |(_, s)| s))
+    among.iter().filter_map(|s| Some((far(s)?, s))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, s)| *s)
+}
+
+/// The keyboard on a window where all controls are in sight: a Dock, a widget, its menu.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Keys {
+    /// Someone has asked for it. Nothing else may set this.
+    pub on: bool,
+    pub at: Option<Stop>,
+}
+
+/// What a key asks for, when it was not only to go somewhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    /// The control with this number is pressed, or set to this place.
+    Press(usize),
+    Set(usize, f32),
+    /// Its menu.
+    Menu,
+    /// Esc.
+    Leave,
+    /// Tab went past the last control, or back past the first.
+    Past(bool),
+    /// An arrow, and there is nothing in that direction; or with Alt: to move something.
+    Arrow((f32, f32)),
+    Move((f32, f32)),
+}
+
+impl Keys {
+    /// A key was pressed. `stops` may be only some of those that `hits` have.
+    pub fn turn<A>(&mut self, hits: &[Hit<A>], stops: &[Stop], key: &Key, m: ModifiersState) -> Option<Turn> {
+        let Key::Named(key) = key else { return None };
+        let place = |s: &Stop| stops.iter().position(|o| o.id == s.id);
+        let on = self.at.and_then(|s| stops.get(place(&s)?)).copied();
+        let hit = on.and_then(|s| if let What::Hit(i) = s.what { Some((i, hits.get(i)?)) } else { None });
+        let side = match key {
+            NamedKey::ArrowLeft => (-1.0, 0.0),
+            NamedKey::ArrowRight => (1.0, 0.0),
+            NamedKey::ArrowUp => (0.0, -1.0),
+            NamedKey::ArrowDown => (0.0, 1.0),
+            NamedKey::Tab if !m.control_key() && !m.alt_key() => {
+                let back = m.shift_key();
+                let to = next(hits, stops, on.map(|s| s.id), back);
+                let on = |s: Option<Stop>| s.and_then(|s| place(&s));
+                let past = match (on(self.at), on(to)) {
+                    (_, None) => true,
+                    (Some(a), Some(b)) => if back { b >= a } else { b <= a },
+                    (None, _) => false,
+                };
+                if past {
+                    return Some(Turn::Past(back));
+                }
+                self.at = to;
+                return None;
+            }
+            NamedKey::Enter | NamedKey::Space => return hit.filter(|(_, h)| !h.is_drag() && h.is != Is::Thing).map(|(i, _)| Turn::Press(i)),
+            NamedKey::ContextMenu => return Some(Turn::Menu),
+            NamedKey::F10 if m.shift_key() => return Some(Turn::Menu),
+            NamedKey::Escape => return Some(Turn::Leave),
+            _ => return None,
+        };
+        if m.alt_key() {
+            return Some(Turn::Move(side));
+        }
+        let Some(s) = on else { return Some(Turn::Arrow(side)) };
+        if let Some(to) = beside(hits, stops, s.id, side) {
+            self.at = Some(to);
+        } else if let Some((i, to)) = hit.and_then(|(i, h)| Some((i, h.stepped((side.0 - side.1) as i32)?))) {
+            return Some(Turn::Set(i, to));
+        } else {
+            let all: Vec<Stop> = stops.iter().filter(|s| goes(hits, s)).copied().collect();
+            match toward(&s, &all, side) {
+                Some(to) => self.at = Some(to),
+                None => return Some(Turn::Arrow(side)),
+            }
+        }
+        None
+    }
+
+    /// Go to the first control, or the last.
+    pub fn enter<A>(&mut self, hits: &[Hit<A>], stops: &[Stop], back: bool) {
+        self.at = next(hits, stops, None, back);
+    }
+
+    /// The controls were drawn anew: it stays on the same one, or goes to the nearest when that is gone.
+    pub fn settle<A>(&mut self, hits: &[Hit<A>], stops: &[Stop]) {
+        let Some(was) = self.at else { return };
+        let far = |s: &Stop| {
+            let (a, b) = (s.rect, was.rect);
+            (a.x + a.w / 2.0 - b.x - b.w / 2.0).hypot(a.y + a.h / 2.0 - b.y - b.h / 2.0)
+        };
+        let near = || stops.iter().filter(|s| goes(hits, s)).min_by(|a, b| far(a).total_cmp(&far(b)));
+        self.at = stops.iter().find(|s| s.id == was.id).or_else(near).copied();
+    }
+}
+
+/// Whether the keyboard goes there.
+fn goes<A>(hits: &[Hit<A>], s: &Stop) -> bool {
+    !matches!(s.what, What::Hit(i) if hits[i].is == Is::Thing)
+}
+
+/// The line around the control in use.
+pub fn frame(p: &mut Painter, r: Rect, c: Rgb) {
+    p.frame(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0, 11.0_f32.min(r.h / 2.0 + 2.0), 2.0, c, 1.0);
 }
 
 /// A window, as it was drawn last.

@@ -5,7 +5,7 @@ use crate::draw::Align;
 use crate::i18n::t;
 use crate::pages::tasks::tick_row;
 use crate::pages::{Action, Cx, PageId};
-use crate::ui::{Rect, Ui};
+use crate::ui::{Is, Rect, Ui};
 
 const LINE: f32 = 29.0;
 
@@ -56,7 +56,7 @@ impl Widget for Tasks {
         for (i, task) in list.into_iter().take(rows(size)).enumerate() {
             let cy = y + LINE * i as f32;
             tick_row(ui, task, x, cy, 10.0, w);
-            ui.click(Rect::new(x - 4.0, cy - LINE / 2.0, w + 8.0, LINE), &task.text, Action::TaskDone(task.id, task.done.is_none()));
+            ui.click_is(Rect::new(x - 4.0, cy - LINE / 2.0, w + 8.0, LINE), &task.text, Is::Check(task.done.is_some()), Action::TaskDone(task.id, task.done.is_none()));
         }
     }
 

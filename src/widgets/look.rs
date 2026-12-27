@@ -40,6 +40,7 @@ pub fn columns(s: &str) -> Option<f32> {
 /// Returns false when it has a sign there are no dots for.
 pub fn dots(ui: &mut Ui<Action>, s: &str, mut x: f32, y: f32, apart: f32, rgb: Rgb) -> bool {
     let Some(all) = signs(s) else { return false };
+    ui.p.tell(s, (x, y, columns(s).unwrap_or(0.0) * apart, ROWS * apart));
     for (wide, rows) in all {
         for (j, row) in rows.iter().enumerate() {
             for i in 0..wide {
@@ -120,10 +121,17 @@ pub fn charge_colour(ui: &Ui<Action>, (level, charging): (f32, bool)) -> Rgb {
     if level <= 0.2 && !charging { ui.theme.accents.calendar } else { on(ui, 0x47DC63, 0x177A45) }
 }
 
+/// A battery in words.
+pub fn charged((level, charging): (f32, bool)) -> String {
+    let level = percent(Some(level));
+    if charging { format!("{level}, {}", t("battery.charging")) } else { level }
+}
+
 /// A battery's ring around its number, with a small battery below that.
 pub fn charge(ui: &mut Ui<Action>, (x, y, r): (f32, f32, f32), b: (f32, bool)) {
     let (th, c) = (*ui.theme, charge_colour(ui, b));
     ui.ring(x, y, r, r * 0.2, b.0, c);
+    ui.p.tell(&charged(b), (x - r, y - r, 2.0 * r, 2.0 * r));
     heavy(ui, &((b.0 * 100.0).round() as i32).to_string(), x, y - r * 0.04, r * 0.58, th.text, r * 1.6, Align::Center);
     if b.1 {
         let s = r * 0.6;

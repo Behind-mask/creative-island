@@ -24,6 +24,8 @@ use crate::platform::{self, genie::Genie, reserve::Reserved, thumbs::Picture};
 use crate::settings::Settings;
 use crate::shell::{self, Area, Art, Do, Program, State, Watch};
 use crate::surface::{Place, Surface};
+use crate::i18n::t;
+use crate::ui::access::Wish;
 use crate::ui::{theme, Rect};
 use crate::widgets::{motion, Ask, Size, Widget};
 
@@ -247,9 +249,10 @@ fn draw_card(c: &mut Card, cx: &crate::pages::Cx, th: &theme::Theme, text: &mut 
     let (w, h) = c.module.card_size()?;
     let px = |v: f32| ((v + 2.0 * ROUND_CARD) * scale).ceil() as u32;
     let mut picture = Pixmap::new(px(w), px(h))?;
+    text.said = Some(Vec::new());
     let r = Rect::new(ROUND_CARD, ROUND_CARD, w, h);
     let hits = crate::widgets::draw(&mut Painter::new(picture.as_mut(), scale, text), th, cx, c.widget.as_mut(), r, c.size, at, false, None);
-    Some(Drawn { picture, hits })
+    Some(Drawn { picture, hits, said: text.said.take().unwrap_or_default() })
 }
 
 impl Docked {
@@ -458,7 +461,8 @@ impl App {
                 continue;
             }
             match Surface::overlay(el, "creative-island dock", None) {
-                Ok(w) => {
+                Ok(mut w) => {
+                    w.accessible(el, &self.tx);
                     let mut dock = Dock::new();
                     dock.set_folder(d.folder);
                     dock.set_looks(&d.looks, true);
@@ -605,7 +609,11 @@ impl App {
                 self.run_modules(d, now);
                 wake = Some(now);
             }
-            self.surfaces.get_mut(&d.id)?.show(step.visible);
+            let s = self.surfaces.get_mut(&d.id)?;
+            s.show(step.visible);
+            if !step.visible {
+                s.tell(|| crate::ui::access::nothing(t("dock")));
+            }
             // (there a window that is not on the screen can't be painted on)
             if step.visible && cfg!(unix) {
                 self.paint_dock(d, true);
@@ -826,12 +834,15 @@ impl App {
     }
 
     /// The gallery of widgets, on the Dock of the screen that this place is on. False: there is none.
-    pub(super) fn open_gallery(&mut self, at: (f64, f64)) -> bool {
+    pub(super) fn open_gallery(&mut self, at: (f64, f64), keys: bool) -> bool {
         let Some(d) = &mut self.dock else { return false };
         let on = |o: &Docked| o.screen.area.meets(&Area { x: at.0 as i32, y: at.1 as i32, w: 1, h: 1 });
         let i = d.all.iter().position(on).unwrap_or(0);
         let Some(one) = d.all.get_mut(i).filter(|o| !o.dock.is_empty()) else { return false };
         one.dock.show_gallery(Instant::now());
+        if keys {
+            one.dock.take_keys();
+        }
         true
     }
 
@@ -1073,8 +1084,64 @@ impl App {
         let theme = theme::choose(&self.settings.theme, self.system_dark);
         let Some(s) = self.surfaces.get_mut(&d.id) else { return };
         let took = s.paint(full, &mut self.text, |p, full, _| d.dock.draw(p, &theme, full));
+        s.tell(|| d.dock.tree(d.screen.scale as f32));
         if let Some(took) = took {
             self.count_frame(took);
+        }
+    }
+
+    // -- the keyboard, and screen readers -------------------------------------
+
+    /// A shortcut: the Dock where the pointer is gets the keyboard, or gives it back.
+    pub(super) fn toggle_dock_keys(&mut self, el: &ActiveEventLoop) {
+        let screen = self.pointers_screen(el).map(|m| m.position());
+        self.give_widget_keys();
+        let Some(d) = &mut self.dock else { return };
+        let i = d.all.iter().position(|o| o.dock.wants_keyboard()).or_else(|| d.all.iter().position(|o| screen.is_some_and(|p| (o.screen.area.x, o.screen.area.y) == (p.x, p.y))));
+        if let Some(o) = d.all.get_mut(i.unwrap_or(0)) {
+            o.dock.toggle_keys(Instant::now());
+        }
+    }
+
+    /// The window of the Dock that is to have the keyboard.
+    pub(super) fn dock_keys(&self) -> Option<WindowId> {
+        let one = self.dock.iter().flat_map(|d| &d.all).find(|o| o.dock.wants_keyboard())?;
+        // (it comes first)
+        self.surfaces.get(&one.id).filter(|s| s.shown).map(|_| one.id)
+    }
+
+    pub(super) fn dock_lost_keys(&mut self, now: Instant) {
+        self.dock.iter_mut().flat_map(|d| &mut d.all).for_each(|o| o.dock.give_keys_back(now));
+    }
+
+    pub(super) fn dock_access(&mut self, e: accesskit_winit::Event) {
+        use accesskit_winit::WindowEvent::{AccessibilityDeactivated, ActionRequested, InitialTreeRequested};
+        let now = Instant::now();
+        let Some(s) = self.surfaces.get_mut(&e.window_id) else { return };
+        let Some(i) = self.dock.as_ref().and_then(|d| d.all.iter().position(|o| o.id == e.window_id)) else { return };
+        let Some(one) = self.dock.as_mut().and_then(|d| d.all.get_mut(i)) else { return };
+        match e.window_event {
+            InitialTreeRequested => {
+                s.listen(true);
+                s.tell(|| crate::ui::access::nothing(t("dock")));
+                one.dock.touch(); // (what is on it comes with the next picture)
+            }
+            AccessibilityDeactivated => s.listen(false),
+            ActionRequested(r) => {
+                let act = Wish::of(&r).and_then(|w| one.dock.wish(r.target_node.0, w, now));
+                if let Some(a) = act {
+                    self.dock_act_by_keys(i, a);
+                }
+            }
+        }
+    }
+
+    /// The same as with a click; but when that opens the notch, the keyboard goes there.
+    fn dock_act_by_keys(&mut self, at: usize, a: Act) {
+        let opens = matches!(a, Act::Do(Action::GoTo(_)));
+        self.dock_act(at, a);
+        if opens {
+            self.island.take_keys();
         }
     }
 
@@ -1082,7 +1149,21 @@ impl App {
         let now = Instant::now();
         let Some(mut all) = self.dock.take() else { return };
         let at = all.all.iter().position(|o| o.id == id);
-        let what = at.and_then(|i| self.event_of_one(&mut all.all[i], ev, now));
+        let what = match &ev {
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
+                let act = self.pressed_key(event).and_then(|k| all.all.get_mut(at?)?.dock.key(&k, self.mods, now));
+                self.dock = Some(all);
+                if let (Some(at), Some(a)) = (at, act) {
+                    self.dock_act_by_keys(at, a);
+                }
+                return;
+            }
+            WindowEvent::Focused(false) => {
+                self.keys_maybe_lost(id, now);
+                None
+            }
+            _ => at.and_then(|i| self.event_of_one(&mut all.all[i], ev, now)),
+        };
         self.dock = Some(all);
         if let (Some(at), Some(what)) = (at, what) {
             self.dock_act(at, what);

@@ -31,6 +31,15 @@ impl Edge {
         }
     }
 
+    /// The arrow key that points away from the edge.
+    pub fn away(self) -> (f32, f32) {
+        match self {
+            Edge::Bottom => (0.0, -1.0),
+            Edge::Left => (1.0, 0.0),
+            Edge::Right => (-1.0, 0.0),
+        }
+    }
+
     /// The Dock stands beside the screen, its icons above each other.
     pub fn stands(self) -> bool {
         self != Edge::Bottom

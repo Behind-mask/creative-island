@@ -794,6 +794,12 @@ impl<'a> Painter<'a> {
         w / sc
     }
 
+    /// Something is to be seen here that is not written as text: in words, for screen readers.
+    pub fn tell(&mut self, text: &str, (x, y, w, h): (f32, f32, f32, f32)) {
+        let sc = self.scale;
+        self.say(text, x * sc, y * sc, w * sc, h * sc);
+    }
+
     fn say(&mut self, text: &str, x: f32, y: f32, w: f32, h: f32) {
         if let Some(all) = &mut self.text.said {
             all.push(crate::ui::access::Said { rect: crate::ui::Rect::new(x, y, w, h), text: text.into() });
