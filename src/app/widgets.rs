@@ -2,6 +2,8 @@
 //! added and taken away; what is on them is drawn in `widgets/`, how they move is in
 //! `widgets/motion.rs`, and who makes way for whom in `widgets/layout.rs`.
 
+mod by_keyboard;
+
 use std::time::{Duration, Instant};
 
 use tiny_skia::Pixmap;
@@ -20,6 +22,7 @@ use crate::settings::Settings;
 use crate::shell::{self, Area};
 use crate::store::Store;
 use crate::surface::{Place, Surface};
+use crate::ui::access::Keys;
 use crate::ui::{hit_at, theme, Hit, Rect};
 use crate::widgets::layout::{arrange, nearest_size, Screen};
 use crate::widgets::menu::{Item, Menu};
@@ -72,6 +75,10 @@ pub(super) struct Host {
     menu: Option<Open>,
     /// Open it for this one, here (pixels).
     wants_menu: Option<(u32, (f64, f64))>,
+    menu_by_keys: bool,
+    /// The one with the keyboard; and the screen whose widgets are above the windows for that.
+    keys: Option<by_keyboard::Held>,
+    lifted: Option<usize>,
     asks: Vec<Ask>,
     /// This one's note is to be opened.
     wants_write: Option<u32>,
@@ -484,6 +491,7 @@ impl App {
                 self.surfaces.remove(&v.window);
             }
             (h.held, h.looked, h.wants_menu, h.stepped, h.begun) = (None, None, None, None, false);
+            (h.keys, h.lifted, h.menu_by_keys) = (None, None, false);
             h.failed &= self.settings.widgets;
             None
         };
@@ -528,6 +536,8 @@ impl App {
                 shell::ask_programs(super::dock::programs(&self.settings.dock_pins), self.tx.clone());
             }
         }
+        h.settle_keys();
+        self.lift_widgets(h, now);
         let time = self.island.cx.time;
         // (the Calendar page may show another month: then this one's events are not here)
         let other = self.island.cx.calendar.loaded.is_some_and(|m| m != crate::days::month(crate::days::date(time), 0));
@@ -549,7 +559,8 @@ impl App {
             }
             wake.extend(o.wake.map(|w| now + Duration::from_secs_f64((w - time).clamp(0.0, 3600.0))));
             if o.dirty || self.surfaces.get(&o.window).is_some_and(|s| s.is_due()) {
-                self.paint_widget(o);
+                let keys = h.keys.filter(|k| k.id == o.id).map(|k| k.keys);
+                self.paint_widget(o, keys);
             }
         }
         self.animate(el, h, now, &mut wake);
@@ -849,11 +860,8 @@ impl App {
         if !d.moves {
             let hit = o.pointer.and_then(|(x, y)| Some((hit_at(&o.hits, x, y)?, x, y)));
             let what = hit.filter(|(h, ..)| Some(h.rect) == d.pressed && !d.resizes).map(|(h, x, y)| h.action(x, y));
-            if let Some(Action::Widget(a)) = what {
-                self.widget_do(h, d.id, a, now);
-            } else if let Some(a) = what {
-                let out = self.island.from_widget(a);
-                self.outcome(out);
+            if let Some(a) = what {
+                self.widget_act(h, d.id, a, false, now);
             }
             return;
         }
@@ -925,7 +933,8 @@ impl App {
                 o.motion.step(&goal, held == Some(false), held == Some(true), dt)
             };
             if held.is_none() && o.motion.is_at(&goal) && !o.leaves {
-                self.rest(o, &h.screens[o.screen]);
+                let keys = h.keys.filter(|k| k.id == o.id).map(|k| k.keys);
+                self.rest(o, &h.screens[o.screen], keys);
             } else if news || o.dirty || o.drawn != o.size || self.surfaces.get(&o.window).is_some_and(|s| s.is_due()) {
                 o.roomy |= !o.motion.only_glides(&goal);
                 self.paint_moving(o, &h.screens[o.screen]);
@@ -947,10 +956,10 @@ impl App {
     }
 
     /// It is where it belongs, and is drawn there as ever.
-    fn rest(&mut self, o: &mut One, screen: &Screen) {
+    fn rest(&mut self, o: &mut One, screen: &Screen, keys: Option<Keys>) {
         (o.moving, o.roomy, o.stretched, o.shot, o.before, o.dirty) = (false, false, false, None, None, true);
         self.place_widget(o, screen);
-        self.paint_widget(o);
+        self.paint_widget(o, keys);
     }
 
     /// The outline goes where it will be; without `to` it fades.
@@ -1165,7 +1174,8 @@ impl App {
             let i = match h.all.iter().position(|o| o.id == p.id) {
                 Some(i) => i,
                 None => match Surface::desktop(el, "creative-island widget", window_place(at, h.screens[screen].scale)) {
-                    Ok(s) => {
+                    Ok(mut s) => {
+                        s.accessible(el, &self.tx);
                         let window = s.id();
                         self.surfaces.insert(window, s);
                         h.all.push(One {
@@ -1197,7 +1207,7 @@ impl App {
                 if o.moving && cfg!(windows) {
                     self.paint_moving(o, &h.screens[screen]);
                 } else if cfg!(windows) {
-                    self.paint_widget(o);
+                    self.paint_widget(o, None);
                 }
                 if let Some(s) = self.surfaces.get_mut(&o.window) {
                     s.show(true);
@@ -1222,7 +1232,8 @@ impl App {
         s.click_areas(&[plate(o.at, o.pad, screen.scale)], false);
     }
 
-    fn paint_widget(&mut self, o: &mut One) {
+    /// `keys`: the keyboard is there.
+    fn paint_widget(&mut self, o: &mut One, keys: Option<Keys>) {
         if o.moving {
             o.dirty = true; // (its next step is on its way)
             return;
@@ -1240,11 +1251,21 @@ impl App {
         }
         let glass = o.pane.as_ref().filter(|_| clear).map(|p| (&p.picture, (p.corner.0 - o.at.x + o.pad, p.corner.1 - o.at.y + o.pad)));
         let r = plate(o.at, o.pad, s.scale);
+        self.text.said = s.listened().then(Vec::new);
+        let mut size = (0.0, 0.0);
         let took = s.paint(true, &mut self.text, |p, _, (w, h)| {
+            size = (w * p.scale, h * p.scale);
             p.clear((0.0, 0.0, w, h));
             o.hits = crate::widgets::draw(p, &theme, cx, o.widget.as_mut(), r, o.size, o.pointer, o.kind.sizes.len() > 1, glass);
+            if let Some(k) = keys {
+                crate::widgets::draw_keys(p, &theme, r, k.at.map(|s| s.rect));
+            }
             (0.0, 0.0, w, h)
         });
+        if let Some(said) = self.text.said.take() {
+            let scale = s.scale as f32;
+            s.tell(|| o.tree(&said, scale, size, keys));
+        }
         if let Some(took) = took {
             self.count_frame(took);
         }
@@ -1252,15 +1273,18 @@ impl App {
 
     fn open_menu(&mut self, el: &ActiveEventLoop, h: &mut Host, id: u32, at: (f64, f64), now: Instant) {
         let again = h.menu.as_ref().is_some_and(|m| m.id == id);
+        let keys = std::mem::take(&mut h.menu_by_keys) && h.keys.is_some_and(|k| k.id == id);
         self.close_menu(h);
         let Some(o) = h.all.iter().find(|o| o.id == id).filter(|_| !again) else { return };
         let s = &h.screens[o.screen];
-        let menu = Menu::new(o.kind.sizes, o.size, o.widget.chooses(), now, &mut self.text);
+        let mut menu = Menu::new(o.kind.sizes, o.size, o.widget.chooses(), now, &mut self.text);
+        (menu.keys.on, menu.title) = (keys, t(o.kind.title));
         let (w, high) = menu.size();
         let px = |v: f32| (v as f64 * s.scale).ceil() as i32;
         let p = menu_place(at, (px(w), px(high)), s.free);
         match Surface::overlay(el, "creative-island menu", Some(Place { x: p.x, y: p.y, w: p.w as u32, h: p.h as u32 })) {
             Ok(mut w) => {
+                w.accessible(el, &self.tx);
                 w.scale = s.scale;
                 w.keep_place();
                 let window = w.id();
@@ -1290,10 +1314,20 @@ impl App {
         let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         if let Some(s) = self.surfaces.get_mut(&m.window) {
             s.paint(true, &mut self.text, |p, _, _| m.menu.draw(p, &theme));
+            let scale = s.scale as f32;
+            s.tell(|| m.menu.tree(scale));
         }
     }
 
     // -- a note -------------------------------------------------------------
+
+    /// Something on this one was pressed. `keys`: by keyboard.
+    fn widget_act(&mut self, h: &mut Host, id: u32, a: Action, keys: bool, now: Instant) {
+        match a {
+            Action::Widget(a) => self.widget_do(h, id, a, now),
+            a => self.do_from_widget(a, keys),
+        }
+    }
 
     fn widget_do(&mut self, h: &mut Host, id: u32, what: Do, now: Instant) {
         match what {
@@ -1345,12 +1379,21 @@ impl App {
         let (scale, pos) = (s.scale, s.pos);
         let points = |x: f64, y: f64| ((x / scale) as f32, (y / scale) as f32);
         let id = h.all[i].id;
+        match &ev {
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => return self.key_on_widget(h, i, event, now),
+            WindowEvent::Focused(false) => {
+                let window = h.all[i].window;
+                return self.keys_maybe_lost(window, now);
+            }
+            _ => {}
+        }
         let o = &mut h.all[i];
         match ev {
             WindowEvent::Resized(_) if s.as_painted() => {}
             WindowEvent::RedrawRequested | WindowEvent::Resized(_) => {
                 s.click_areas_again();
-                self.paint_widget(o);
+                let keys = h.keys.filter(|k| k.id == id).map(|k| k.keys);
+                self.paint_widget(o, keys);
             }
             // (winit gives it another size then)
             WindowEvent::ScaleFactorChanged { .. } => {
@@ -1433,7 +1476,14 @@ impl App {
     }
 
     fn event_on_menu(&mut self, h: &mut Host, ev: WindowEvent, now: Instant) {
+        if let WindowEvent::KeyboardInput { event, is_synthetic: false, .. } = &ev {
+            return self.key_on_menu(h, event, now);
+        }
         let Some(m) = &mut h.menu else { return };
+        if let WindowEvent::Focused(false) = ev {
+            let window = m.window;
+            return self.keys_maybe_lost(window, now);
+        }
         let scale = self.surfaces.get(&m.window).map_or(1.0, |s| s.scale);
         let points = |x: f64, y: f64| Some(((x / scale) as f32, (y / scale) as f32));
         let mut chosen = None;
@@ -1457,16 +1507,25 @@ impl App {
         }
         let (Some(what), id) = (chosen, m.id) else { return };
         self.close_menu(h);
+        self.choose_in_menu(h, id, what, now);
+    }
+
+    fn choose_in_menu(&mut self, h: &mut Host, id: u32, what: Item, now: Instant) {
         match what {
             Item::Size(size) => {
                 if h.one(id).is_some_and(|o| o.size != size) {
                     self.resize(h, id, size, now);
                 }
             }
-            Item::Choose => self.widget_do(h, id, Do::Choose, now),
+            Item::Choose => {
+                h.keys = None; // (the dialog has it)
+                self.widget_do(h, id, Do::Choose, now);
+            }
             Item::Add => {
-                let at = platform::cursor_position(scale).unwrap_or_default();
-                if !self.open_gallery(at) {
+                // (from here the keyboard goes along; else to the Dock where the pointer is)
+                let from = h.keys.take().and_then(|_| h.one(id)).map(|o| (o.at.x as f64, o.at.y as f64));
+                let at = from.or(platform::cursor_position(1.0)).unwrap_or_default();
+                if !self.open_gallery(at, from.is_some()) {
                     self.show_section = Some(crate::settings_window::Section::Widgets);
                 }
             }

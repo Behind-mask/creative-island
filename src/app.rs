@@ -3,6 +3,7 @@
 //! the pointer is looked at ~30 times a second while the pill is on screen.
 
 mod backdrop;
+mod by_keyboard;
 mod dock;
 mod stage;
 mod standby;
@@ -121,6 +122,7 @@ pub struct App {
     system_dark: Option<bool>, // how the desktop is
     watching_theme: bool,
     keyboard: bool,             // we asked for it, for the notch
+    holder: by_keyboard::Holder, // ... and for a Dock or a widget
     input_method: bool,         // ... and someone types there
     maybe_lost: Option<Instant>, // look then whether another window has it
     mods: ModifiersState,
@@ -281,6 +283,7 @@ impl App {
             system_dark: None,
             watching_theme: false,
             keyboard: false,
+            holder: Default::default(),
             input_method: false,
             maybe_lost: None,
             mods: ModifiersState::empty(),
@@ -961,6 +964,12 @@ impl App {
     fn access(&mut self, e: accesskit_winit::Event) {
         use accesskit_winit::WindowEvent::{AccessibilityDeactivated, ActionRequested, InitialTreeRequested};
         let notch = Some(e.window_id) == self.notch;
+        if self.is_dock(e.window_id) {
+            return self.dock_access(e);
+        }
+        if self.is_widget(e.window_id) {
+            return self.widget_access(e);
+        }
         let Some(s) = self.surfaces.get_mut(&e.window_id) else { return };
         match e.window_event {
             InitialTreeRequested => {
@@ -1683,6 +1692,8 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(Shortcut::Teleprompter) => self.command(Command::Teleprompter, el),
                 Some(Shortcut::Stage) => self.command(Command::Stage, el),
                 Some(Shortcut::Search) => self.command(Command::Search, el),
+                Some(Shortcut::Dock) => self.toggle_dock_keys(el),
+                Some(Shortcut::Widgets) => self.toggle_widget_keys(),
                 None => {}
             },
             AppEvent::Caught(keys) => {
@@ -1866,6 +1877,10 @@ impl ApplicationHandler<AppEvent> for App {
         platform::toast::pill_shows(self.island.shows_notes());
         self.moves = step.moving && step.redraw;
         for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_tools(el, now), self.run_note(now), self.run_stage(el, now), self.run_topbar(el, now), self.run_search(now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
+            wake = wake.min(t);
+        }
+        // (after all of them: who is to have it is known now)
+        if let Some(t) = self.follow_keys(now) {
             wake = wake.min(t);
         }
         if let Some(every) = self.settings_window.as_ref().and_then(|(_, w)| w.frame_every()) {
