@@ -203,14 +203,15 @@ one in use.
   the titles and icons.)
 - **Right-click** a program to keep it in the Dock, or to take it out again. A pinned program stays
   when you close it, and a click starts it. The same menu closes all its windows.
-- **Drag** an icon to give it another place.
+- **Drag** an icon to give it another place: a pinned program, one that only runs now, a widget, the Recycle Bin.
+  It is still there after a restart, and a program that you close comes back to its place.
 - When the window in use reaches the Dock's place, the Dock steps aside. Rest the pointer at the bottom
   edge of the screen to have it back.
 - **Groups**: hold an icon over another one for a moment and let go. A click shows what is in the group; pull
   a program off it to take it out, or choose **Take apart** in the group's menu.
 - The menu of an icon also has the program's **recent files and tasks**, as the task bar shows them.
 - **Drop files** on an icon to open them with that program. With **Recycle Bin** turned on in the settings, the bin
-  is at the end of the Dock: drop files on it, or click it to see what is in it.
+  is at the end of the Dock until you drag it elsewhere: drop files on it, or click it to see what is in it.
 - **Right-click › Add widgets…** opens the gallery. It shows each widget as it will look. Drag one onto the Dock, or
   out onto the desktop: your windows fade while you hold it, so that you see where it lands. Or point at one and
   choose the Dock or the desktop. **Programs** has all that are on this computer, to click or to drag into the Dock.

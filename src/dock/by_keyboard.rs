@@ -314,12 +314,12 @@ impl Dock {
     /// One place on, or back.
     fn move_icon(&mut self, key: &str, side: (f32, f32)) -> Option<Act> {
         let by = if self.edge.stands() { side.1 } else { side.0 };
-        let i = self.entries.iter().position(|e| e.program.key == key && !e.is_fixed())?;
-        let to = i.checked_add_signed(by as isize).filter(|to| *to != i && self.entries.get(*to).is_some_and(|e| !e.is_fixed()))?;
-        let before = self.pins();
-        self.rearrange(|all| all.swap(i, to));
+        let i = self.entries.iter().position(|e| e.program.key == key)?;
+        let to = i.checked_add_signed(by as isize).filter(|to| *to != i && *to < self.entries.len())?;
+        let before = (self.pins(), self.keys_now());
+        self.rearrange(|d| d.entries.swap(i, to));
         self.dirty = true;
-        (before != self.pins()).then_some(Act::Pins)
+        self.moved(before)
     }
 
     /// The gallery scrolls to where the keyboard is.
