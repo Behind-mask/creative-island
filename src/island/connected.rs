@@ -88,9 +88,10 @@ fn the_tape_moves_with_the_song() {
 /// Only what moves is drawn again: that must look like the whole.
 #[test]
 fn moving_parts_of_music_match_the_whole() {
-    for cassette in [true, false] {
+    // (from there on the tape goes on by a step at different moments)
+    for (cassette, from) in [(true, 68.0), (true, 69.65), (true, 73.7), (false, 70.0)] {
         let mut r = Run::new(Island::new());
-        r.i.set_media(Some(media(true)));
+        r.i.set_media(Some(MediaInfo { position: from, position_at: r.t, ..media(true) }));
         r.i.cx.cassette = cassette;
         r.open();
         sing(&mut r);
@@ -108,7 +109,7 @@ fn moving_parts_of_music_match_the_whole() {
                 parts += 1;
                 let whole = r.draw();
                 let off: Vec<u8> = pm.data().iter().zip(whole.data()).map(|(a, b)| a.abs_diff(*b)).filter(|d| *d > 4).collect();
-                assert!(off.len() < 400 && off.iter().all(|d| *d < 60), "{cassette}: {} {:?}", off.len(), off.iter().max());
+                assert!(off.len() < 400 && off.iter().all(|d| *d < 60), "{cassette} {from}: {} {:?}", off.len(), off.iter().max());
             }
         }
         assert!(parts > 5);

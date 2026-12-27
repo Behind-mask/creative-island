@@ -56,6 +56,8 @@ pub struct Surface {
     /// How much was reserved at the top when `go_back` last looked.
     tried: Option<i32>,
     pub shown: bool,
+    /// It is hidden once nothing flies any more.
+    hides: bool,
     areas: Vec<(i32, i32, u32, u32)>, // pixels
     pointer_beside: bool,
 }
@@ -135,6 +137,7 @@ impl Surface {
             due: false,
             tried: None,
             shown: false,
+            hides: false,
             areas: Vec::new(),
             pointer_beside: false,
         }
@@ -190,10 +193,21 @@ impl Surface {
     /// Put a window without a frame on the screen, or take it off. It comes with the picture it was last given.
     pub fn show(&mut self, on: bool) {
         self.shown = on;
+        self.hides = !on && platform::genie::busy();
+        if self.hides {
+            return; // (see `hide_late`)
+        }
         platform::show(&self.window, on);
         if on {
             platform::prepare_window(&self.window, self.kind); // some systems reset these when showing
             self.click_areas_again();
+        }
+    }
+
+    /// It was to be hidden while something flew.
+    pub fn hide_late(&mut self) {
+        if self.hides && !platform::genie::busy() {
+            self.show(false);
         }
     }
 

@@ -12,6 +12,16 @@ pub fn allowed() -> bool {
     true
 }
 
+/// Whether something flies.
+pub fn busy() -> bool {
+    false
+}
+
+/// (nobody has to know beforehand)
+pub fn pointer_at(_: i32, _: i32) -> bool {
+    false
+}
+
 pub struct Genie;
 
 impl Genie {
