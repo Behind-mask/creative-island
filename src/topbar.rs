@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use crate::control::power::End;
-use crate::draw::{Align, Icon, Painter, TextEngine};
+use crate::draw::{Align, Icon, Painter};
 use crate::i18n::{t, tf};
 use crate::shell::Program;
 use crate::sysinfo::Link;
@@ -367,6 +367,7 @@ pub fn sample() -> Facts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw::TextEngine;
     use crate::i18n::{self, Lang};
     use tiny_skia::Pixmap;
 

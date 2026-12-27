@@ -54,7 +54,7 @@ impl<A> Ui<'_, '_, A> {
         let th = self.theme;
         if th.style == Style::Glass {
             let a = if th.is_dark() { 0.13 } else { 0.10 };
-            self.p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, (radius - 0.4).max(0.0), 0.8, th.edge, a * much.min(1.0) * self.a);
+            self.p.hairline(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, (radius - 0.4).max(0.0), 0.8, th.edge, a * much.min(1.0) * self.a);
         }
     }
 

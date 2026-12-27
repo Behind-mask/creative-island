@@ -211,7 +211,7 @@ pub fn draw(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
         }
         "tasks" => {
             let (done, all) = cx.tasks.count(cx.time);
-            ui.ring(PAD + 15.0, MID, 15.0, 2.6, done as f32 / all.max(1) as f32, a.tasks);
+            ui.ring(PAD + 15.0, MID, 15.0, 4.2, done as f32 / all.max(1) as f32, a.tasks);
             ui.small(&(all - done).to_string(), PAD + 15.0, MID, 11.0, th.text, 22.0);
             match cx.tasks.list(cx.time).into_iter().find(|t| t.done.is_none()) {
                 Some(one) => two(ui, x, w, &one.text, &format!("{done}/{all}")),

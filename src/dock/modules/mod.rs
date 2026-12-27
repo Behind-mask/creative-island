@@ -281,8 +281,8 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
                 tile::meter(ui, Rect::new(8.5, 12.5, ICON - 17.0, 8.0), all[0], a.control);
                 tile::meter(ui, Rect::new(8.5, 25.5, ICON - 17.0, 8.0), all[1], th.text);
             } else {
-                ui.ring(MID, MID, RING - 1.0, 2.6, all[0], a.control);
-                ui.ring(MID, MID, RING - 6.5, 2.6, all[1], th.text);
+                ui.ring(MID, MID, RING - 1.0, 4.2, all[0], a.control);
+                ui.ring(MID, MID, RING - 6.5, 4.2, all[1], th.text);
             }
         }
         "prayer" => match next_prayer(cx) {
@@ -311,7 +311,7 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
         },
         "pomodoro" => match timer(cx) {
             Some((v, min)) => {
-                ui.ring(MID, MID, RING - 1.0, 2.6, v, a.focus);
+                ui.ring(MID, MID, RING - 1.0, 4.2, v, a.focus);
                 if cx.timer.paused() {
                     ui.p.icon(Icon::Pause, MID - 7.0, MID - 7.0, 14.0, th.text, 1.0);
                 } else {
@@ -326,7 +326,7 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
                 ui.p.icon(Icon::Drop, MID - 8.0, 8.0, 16.0, a.water, 1.0);
                 tile::meter(ui, Rect::new(8.5, 30.0, ICON - 17.0, 7.0), v, a.water);
             } else {
-                ui.ring(MID, MID, RING - 1.0, 2.6, v, a.water);
+                ui.ring(MID, MID, RING - 1.0, 4.2, v, a.water);
                 ui.p.icon(Icon::Drop, MID - 8.0, MID - 8.0, 16.0, a.water, 1.0);
             }
         }
@@ -358,7 +358,7 @@ fn face(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
             let s = &cx.tools.saved().repeat;
             match (s.left(cx.time), s.part(cx.time)) {
                 (Some(left), Some(v)) => {
-                    ui.ring(MID, MID, RING - 1.0, 2.6, v, a.focus);
+                    ui.ring(MID, MID, RING - 1.0, 4.2, v, a.focus);
                     ui.small(&((left / 60.0).ceil() as i32).to_string(), MID, MID, 11.0, th.text, 24.0);
                 }
                 _ => sign(ui, Icon::Again, a.focus),
@@ -390,7 +390,7 @@ fn charge(ui: &mut Ui<Action>, (mid, ring): (f32, f32), b: (f32, bool)) {
             y = 16.0;
             tile::meter(ui, Rect::new(8.5, 29.0, ICON - 17.0, 8.0), b.0, c);
         }
-        Style::Glass => ui.ring(mid, mid, ring - 1.0, 2.6, b.0, c),
+        Style::Glass => ui.ring(mid, mid, ring - 1.0, 4.2, b.0, c),
         // (the block itself is as full as the battery: what is not is darker)
         Style::Colour => {
             let round = tile::ROUND * ICON / tile::HIGH;

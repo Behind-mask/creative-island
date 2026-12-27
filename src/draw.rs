@@ -1474,6 +1474,42 @@ impl Painter<'_> {
         self.stroke(rounded(x, y, w, h, r), width, rgb, a);
     }
 
+    /// The same for a line of about a pixel round something large: only the pixels along the edge are
+    /// looked at, so it takes a fraction of the time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hairline(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, rgb: Rgb, a: f32) {
+        if !self.clips.is_empty() {
+            return self.frame(x, y, w, h, r, width, rgb, a);
+        }
+        let s = self.scale;
+        let (x0, y0) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32);
+        let (w, h, half) = (w * s, h * s, width * s / 2.0);
+        let r = (r * s).min(w / 2.0).min(h / 2.0).max(0.0);
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let reach = half + 1.0;
+        let (left, right) = (((x0 - reach).floor() as i32).clamp(0, pw), ((x0 + w + reach).ceil() as i32).clamp(0, pw));
+        let data = self.pm.data_mut();
+        for py in ((y0 - reach).floor() as i32).max(0)..((y0 + h + reach).ceil() as i32).min(ph) {
+            let qy = (py as f32 + 0.5 - y0 - h / 2.0).abs() - h / 2.0 + r;
+            // (in the rows between the corners only their ends; above and below them all of it)
+            let deep = if qy <= 0.0 { reach } else { r + reach };
+            let middle = qy - r > -reach;
+            let (from, to) = if middle { (right, right) } else { (((x0 + deep).ceil() as i32).clamp(left, right), ((x0 + w - deep).floor() as i32).clamp(left, right)) };
+            let row = &mut data[(py * pw) as usize * 4..((py + 1) * pw) as usize * 4];
+            for px in (left..from).chain(to.max(from)..right) {
+                let qx = (px as f32 + 0.5 - x0 - w / 2.0).abs() - w / 2.0 + r;
+                let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                let k = (half + 0.5 - d.abs()).clamp(0.0, 1.0).min(2.0 * half) * a;
+                if k <= 0.0 {
+                    continue;
+                }
+                for (p, c) in row[px as usize * 4..px as usize * 4 + 4].iter_mut().zip([rgb.0, rgb.1, rgb.2, 1.0]) {
+                    *p = (*p as f32 * (1.0 - k) + c * k * 255.0 + 0.5) as u8;
+                }
+            }
+        }
+    }
+
     /// Water in a round glass, filled up to `level` (0 to 1); `phase` (0 to 1) moves the wave.
     #[allow(clippy::too_many_arguments)]
     pub fn wave(&mut self, cx: f32, cy: f32, r: f32, level: f32, phase: f32, rgb: Rgb, a: f32) {
@@ -1741,6 +1777,27 @@ mod tests {
 
     /// The plate of glass has the shape of the other one, and the picture where it belongs.
     /// Thin numbers are of the same font as all others, or they are not thin.
+    /// The quick thin line looks as the usual one, on small and large things, at any scale.
+    #[test]
+    fn a_hairline_is_a_frame() {
+        let mut text = TextEngine::new();
+        for scale in [1.0f32, 1.5, 2.0] {
+            for (x, y, w, h, r) in [(5.4, 6.4, 60.0, 40.0, 14.0), (10.0, 10.0, 30.0, 30.0, 15.0), (3.2, 20.7, 90.0, 24.0, 12.0)] {
+                let mut shot = |quick: bool| {
+                    let mut pm = Pixmap::new(200, 140).unwrap();
+                    pm.fill(tiny_skia::Color::from_rgba8(20, 22, 26, 255));
+                    let mut p = Painter::new(pm.as_mut(), scale, &mut text);
+                    if quick { p.hairline(x, y, w, h, r, 0.8, (1.0, 1.0, 1.0), 0.5) } else { p.frame(x, y, w, h, r, 0.8, (1.0, 1.0, 1.0), 0.5) }
+                    pm
+                };
+                let (a, b) = (shot(true), shot(false));
+                let far = a.data().iter().zip(b.data()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                let sum = |p: &Pixmap| p.pixels().iter().map(|p| p.red() as f32 - 20.0).sum::<f32>();
+                assert!(far <= 60 && (sum(&a) / sum(&b) - 1.0).abs() < 0.12, "{scale} {w}: {far}, {} {}", sum(&a), sum(&b));
+            }
+        }
+    }
+
     #[test]
     fn thin_numbers() {
         let mut text = TextEngine::new();
