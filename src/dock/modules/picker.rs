@@ -14,7 +14,6 @@ pub type Colour = [u8; 3];
 
 /// So many are kept.
 const MOST: usize = 7;
-const PAD: f32 = 18.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
@@ -73,41 +72,51 @@ pub struct Card;
 
 impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
-        let (th, (x, y, w)) = (*ui.theme, (r.x + PAD, r.y + PAD, r.w - 2.0 * PAD));
-        look::card(ui, look::whole(r), th.accents.control, 0.45);
-        let all = &cx.tools.saved().colours;
+        let (th, all) = (*ui.theme, &cx.tools.saved().colours);
+        let on = look::Part::plain(ui, r, th.accents.control);
+        let (x, y, w) = (r.x + r.h + look::PAD, r.y + look::PAD, r.w - r.h - 2.0 * look::PAD);
         match all.first() {
             Some(&c) => {
-                ui.p.round_rect(x, y, 66.0, 66.0, 14.0, rgb(c), ui.a);
-                ui.p.frame(x, y, 66.0, 66.0, 14.0, 1.0, th.text, 0.18 * ui.a);
+                // (the colour itself is the block)
+                let (b, name) = (Rect::new(r.x + look::PAD, y, r.h - 2.0 * look::PAD, r.h - 2.0 * look::PAD), hex(c));
+                if th.blocks.is_some() {
+                    ui.p.patch(r.x - 1.0, r.y - 1.0, r.h + 2.0, r.h + 2.0, 23.0, rgb(c), ui.a);
+                } else {
+                    ui.p.round_rect(b.x, b.y, b.w, b.h, 12.0, rgb(c), ui.a);
+                    ui.p.frame(b.x + 0.5, b.y + 0.5, b.w - 1.0, b.h - 1.0, 11.5, 1.0, th.text, 0.16 * ui.a);
+                }
+                ui.click(b, &name, act_of(Do::Copy(name.clone())));
                 let [red, green, blue] = c;
-                for (i, s) in [hex(c), format!("rgb({red}, {green}, {blue})"), hsl(c)].into_iter().enumerate() {
-                    let line = Rect::new(x + 76.0, y + 22.0 * i as f32, w - 76.0, 22.0);
+                for (i, s) in [name, format!("rgb({red}, {green}, {blue})"), hsl(c)].into_iter().enumerate() {
+                    let line = Rect::new(x - 7.0, y - 3.0 + 21.0 * i as f32, w + 14.0, 21.0);
+                    let room = w - 16.0;
                     if ui.hovered(line) {
                         ui.p.round_rect(line.x, line.y, line.w, line.h, 7.0, th.control_hover, ui.a);
-                        ui.p.icon(Icon::Clipboard, line.x + line.w - 19.0, line.y + 5.0, 12.0, th.dim, ui.a);
+                        ui.p.icon(Icon::Clipboard, x + w - 12.0, line.y + 4.5, 12.0, th.dim, ui.a);
                     }
-                    ui.label(&s, line.x + 8.0, line.y + 11.0, if i == 0 { 12.0 } else { 10.0 }, i == 0, if i == 0 { th.text } else { th.dim }, Some(line.w - 30.0), Align::Left);
+                    let size = ui.fitting(&s, if i == 0 { 11.5 } else { 9.0 }, i == 0, room);
+                    ui.label(&s, x, line.y + 10.5, size, i == 0, if i == 0 { th.text } else { th.dim }, Some(room), Align::Left);
                     ui.click(line, &s.clone(), act_of(Do::Copy(s)));
                 }
             }
             None => {
-                for (i, line) in ui.p.wrapped(t("picker.none"), w - 44.0, 3, 10.5).iter().enumerate() {
-                    ui.label(line, x + 44.0, y + 16.0 + 18.0 * i as f32, 10.5, false, th.dim, Some(w - 44.0), Align::Left);
+                let b = look::Part::new(ui, look::square(r), |b| b.control, th.accents.control);
+                ui.p.icon(Icon::Dropper, r.x + r.h / 2.0 - 19.0, r.y + r.h / 2.0 - 19.0, 38.0, b.text, ui.a);
+                for (i, line) in ui.p.wrapped(t("picker.none"), w, 5, 9.5).iter().enumerate() {
+                    ui.label(line, x, r.y + look::LINE + 16.0 * i as f32, 9.5, false, th.dim, Some(w), Align::Left);
                 }
-                ui.p.icon(Icon::Dropper, x + 4.0, y + 12.0, 26.0, th.dim, ui.a);
             }
         }
-        let cy = y + 124.0 - 15.0;
+        let step = (w - 15.0) / (MOST - 1) as f32;
         for (i, c) in all.iter().enumerate() {
-            let (cx, name) = (x + 10.0 + 23.0 * i as f32, hex(*c));
+            let (cx, cy, name) = (x + 7.5 + step * i as f32, y + 77.0, hex(*c));
             let place = Rect::new(cx - 10.0, cy - 10.0, 20.0, 20.0);
-            ui.p.circle(cx, cy, if ui.hovered(place) { 10.0 } else { 8.5 }, rgb(*c), ui.a);
-            ui.p.frame(cx - 8.5, cy - 8.5, 17.0, 17.0, 8.5, 1.0, th.text, 0.18 * ui.a);
+            let round = if ui.hovered(place) { 8.5 } else { 7.5 };
+            ui.p.circle(cx, cy, round, rgb(*c), ui.a);
+            ui.p.frame(cx - round + 0.5, cy - round + 0.5, 2.0 * round - 1.0, 2.0 * round - 1.0, round, 1.0, th.text, 0.16 * ui.a);
             ui.click(place, &name.clone(), act_of(Do::Copy(name)));
         }
-        let wide = if all.is_empty() { w } else { w - 23.0 * MOST as f32 - 6.0 };
-        ui.filled_button(Rect::new(x + w - wide, cy - 15.0, wide, 30.0), t("picker.pick"), th.accents.control, Some(act_of(Do::Pick)));
+        on.button(ui, Rect::new(x, r.y + r.h - look::PAD - 30.0, w, 30.0), t("picker.pick"), act_of(Do::Pick));
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

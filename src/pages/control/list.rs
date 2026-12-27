@@ -118,7 +118,7 @@ pub fn draw(
         ui.label(g.caption, r.x + 14.0, y + 11.0, 9.0, true, th.dim, Some(w - 28.0), Align::Left);
         y += g.head();
         let h: f32 = g.rows.iter().map(|r| ROW + r.more).sum();
-        ui.p.round_rect(r.x, y, w, h, 18.0, th.control, 0.55 * ui.a);
+        ui.card(Rect::new(r.x, y, w, h), 18.0);
         for (i, one) in g.rows.iter().enumerate() {
             let place = Rect::new(r.x, y, w, ROW);
             if i > 0 {
@@ -177,11 +177,11 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) 
     let cy = r.y + r.h / 2.0;
     if let Some(tap) = &row.tap {
         if ui.hovered(r) {
-            ui.p.round_rect(r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0, 14.0, th.control_hover, 0.7 * ui.a);
+            ui.face(Rect::new(r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0), 14.0, true, 0.7);
         }
         ui.click(r, &row.title, Action::Near(tap.clone()));
     }
-    let (back, fg): (Rgb, Rgb) = if row.on { (th.accents.control, th.on_accent) } else { (th.faint, th.text) };
+    let (back, fg): (Rgb, Rgb) = if row.on { ui.active(th.accents.control) } else { (th.faint, th.text) };
     ui.p.circle(r.x + 28.0, cy, 16.0, back, ui.a);
     ui.p.icon(row.icon, r.x + 20.0, cy - 8.0, 16.0, fg, ui.a);
     let mut right = r.x + r.w - 14.0;
@@ -193,7 +193,7 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) 
         let shown = if l.muted { 0.0 } else { l.value };
         ui.label(&super::percent(shown), right, cy, 9.5, false, th.dim, None, Align::Right);
         let id = l.id.clone();
-        ui.slider(Rect::new(right - 40.0 - W, cy - 8.0, W, 16.0), Axis::Horizontal, shown, None, th.level, &row.title, move |v| {
+        ui.slider(Rect::new(right - 40.0 - W, cy - 5.0, W, 10.0), Axis::Horizontal, shown, None, th.level, &row.title, move |v| {
             Action::Near(Step::Sound(sound::Do::App(id.clone(), v)))
         });
         right -= W + 56.0;

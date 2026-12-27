@@ -4,9 +4,9 @@
 use std::time::{Duration, Instant};
 
 use super::Size;
-use crate::draw::{Align, Icon, Painter, TextEngine};
+use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::i18n::t;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{self, Style, Theme};
 use crate::ui::{hit_at, Hit, Rect, Ui};
 
 /// Around its plate, for the shadow.
@@ -37,6 +37,23 @@ impl Item {
             Item::Remove => "calendar.remove",
         })
     }
+}
+
+/// What is hovered or chosen in a menu or list: a block in the colour theme, or else a quiet
+/// surface. Returns the colours of what is written on it, and of what is less important.
+pub fn mark(p: &mut Painter, th: &Theme, r: Rect, round: f32) -> (Rgb, Rgb) {
+    let (c, a, on) = match th.blocks {
+        Some(b) => (b.control.fill, 1.0, (b.control.text, b.control.dim)),
+        None if th.style == Style::Glass => (th.text, 0.10, (th.text, th.dim)),
+        None => (th.control, 1.0, (th.text, th.dim)),
+    };
+    p.round_rect(r.x, r.y, r.w, r.h, round, c, a);
+    on
+}
+
+/// The line between two parts of a menu.
+pub fn apart(p: &mut Painter, th: &Theme, r: Rect) {
+    p.round_rect(r.x + 10.0, r.y - 0.5, r.w - 20.0, 1.0, 0.5, th.text, 0.10);
 }
 
 pub struct Menu {
@@ -104,25 +121,35 @@ impl Menu {
         self.dirty = false;
         let ((w, h), m) = (self.size(), self.plate());
         p.clear((0.0, 0.0, w, h));
-        p.plate(m.x, m.y, m.w, m.h, 14.0, (th.bg_top, th.bg_bottom), 0.97, (th.edge, th.edge_alpha));
+        theme::plate(p, th, (m.x, m.y, m.w, m.h), 14.0, None);
         let mut ui = Ui::new(p, th, 1.0, self.pointer);
         for (i, item) in self.items.iter().enumerate() {
             let r = Rect::new(m.x + PAD, m.y + PAD + LINE * i as f32, m.w - 2.0 * PAD, LINE);
-            if ui.hovered(r) {
-                ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control_hover, 0.8);
-            }
             if *item == Item::Add && i > 0 {
-                ui.p.round_rect(r.x + 10.0, r.y - 0.5, r.w - 20.0, 1.0, 0.5, th.text, 0.12);
+                apart(ui.p, th, r);
             }
+            let over = ui.hovered(r).then(|| mark(ui.p, th, r, 8.0));
+            let text = over.map_or(th.text, |c| c.0);
             if *item == Item::Size(self.now) {
-                ui.p.icon(Icon::Check, r.x + 8.0, r.y + LINE / 2.0 - 6.5, 13.0, th.accents.control, 1.0);
+                ui.p.icon(Icon::Check, r.x + 8.0, r.y + LINE / 2.0 - 6.5, 13.0, if over.is_some() { text } else { th.accents.control }, 1.0);
             }
-            ui.label(item.label(), r.x + 30.0, r.y + LINE / 2.0, 10.0, false, th.text, Some(r.w - 38.0), Align::Left);
+            ui.label(item.label(), r.x + 30.0, r.y + LINE / 2.0, 10.0, false, text, Some(r.w - 38.0), Align::Left);
             ui.click(r, item.label(), *item);
         }
         self.hits = ui.hits;
         (0.0, 0.0, w, h)
     }
+}
+
+/// WCAG contrast of two colours, 1 to 21.
+#[cfg(test)]
+pub fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let lum = |c: Rgb| {
+        let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c.0) + 0.7152 * f(c.1) + 0.0722 * f(c.2)
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 #[cfg(test)]
@@ -154,5 +181,20 @@ mod tests {
         m.moved(None, t0);
         assert_eq!(m.ends(), Some(t0 + STAYS));
         assert_eq!(Menu::new(&[Size::Small], Size::Small, false, t0, &mut e).items, [Item::Add, Item::Remove]);
+    }
+
+    /// What is written on a line that is hovered, in each theme.
+    #[test]
+    fn a_marked_line_can_be_read() {
+        let mut e = TextEngine::new();
+        for (name, th) in theme::all() {
+            let mut pm = Pixmap::new(20, 20).unwrap();
+            let mut p = Painter::new(pm.as_mut(), 1.0, &mut e);
+            p.round_rect(0.0, 0.0, 20.0, 20.0, 0.0, th.bg_top, 1.0);
+            let (text, dim) = mark(&mut p, &th, Rect::new(0.0, 0.0, 20.0, 20.0), 0.0);
+            let c = pm.pixel(10, 10).unwrap();
+            let on = (c.red() as f32 / 255.0, c.green() as f32 / 255.0, c.blue() as f32 / 255.0);
+            assert!(contrast(text, on) >= 4.5 && contrast(dim, on) >= 4.5, "{name}");
+        }
     }
 }

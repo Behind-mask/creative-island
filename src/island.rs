@@ -31,7 +31,8 @@ use crate::remind::{self, Bell};
 use crate::timer::{Phase, Plan};
 use crate::ui::access::{self, Field, Is, Said, Scene, Stop, What, Wish};
 use crate::ui::textfield::{Clip, TextField, Typed};
-use crate::ui::{hit_at, theme::Theme, Hit, Rect, Ui};
+use crate::ui::theme::{Style, Theme};
+use crate::ui::{away, blend, hit_at, Hit, Rect, Ui};
 
 const IDLE: (f32, f32) = (126.0, 24.0); // at rest
 const SLIM: (f32, f32) = (72.0, 8.0); // at rest for long
@@ -1220,6 +1221,12 @@ impl Island {
     }
 
     pub fn set_theme(&mut self, t: Theme) {
+        if self.theme.key() != t.key() {
+            // (all that is kept as a picture has the old colours)
+            (self.still, self.changed, self.only_moving) = (None, true, false);
+            self.beneath.clear();
+            self.under.clear();
+        }
         self.theme = t;
         self.dirty = true;
     }
@@ -2448,12 +2455,17 @@ impl Island {
     /// The notch's colours, from the closed pill (0) to fully open (1).
     fn look(&self, open: f32, tint: Option<Rgb>) -> NotchLook {
         let t = &self.theme;
-        // weak enough for every text on it
+        let glass = t.style == Style::Glass;
+        // glass goes from dark at the screen's edge to a smoky grey. (Nothing is blurred behind it: that would be
+        // other programs' windows, which change all the time. So it is solid.)
+        let (top, bottom) = if glass { if t.is_dark() { (t.bg_top, blend(t.bg_bottom, WHITE, 0.08)) } else { (blend(t.bg_top, BLACK, 0.03), blend(t.bg_bottom, BLACK, 0.05)) } } else { (t.bg_top, t.bg_bottom) };
+        // weak enough for every text on it; and only glass takes on a colour
+        let tint = tint.filter(|_| glass);
         let dyed = |c: Rgb, much: f32| tint.map_or(c, |t| (c.0 + (t.0 - c.0) * much, c.1 + (t.1 - c.1) * much, c.2 + (t.2 - c.2) * much));
         let part = |from: f32, to: f32| from + (to - from) * open;
         let mix = |c: Rgb| (part(t.pill.0, c.0), part(t.pill.1, c.1), part(t.pill.2, c.2));
         NotchLook {
-            top: mix(dyed(t.bg_top, 0.08)), bottom: mix(dyed(t.bg_bottom, 0.22)), edge: t.edge, edge_a: part(t.pill_edge_alpha, t.edge_alpha), shadow: 1.0, a: self.alpha,
+            top: mix(dyed(top, 0.08)), bottom: mix(dyed(bottom, 0.16)), edge: t.edge, edge_a: part(t.pill_edge_alpha, t.edge_alpha), shadow: 1.0, a: self.alpha,
         }
     }
 
@@ -2617,12 +2629,13 @@ impl Island {
         let cy = y + h / 2.0;
         let mut ui = Ui::new(p, th, a, self.pointer);
         let mut right = x + w - 8.0;
+        let (back, on) = message_colours(th, ev.colour);
         for (i, (label, bw, act)) in ev.buttons.iter().enumerate().rev() {
             let r = Rect::new(right - bw, cy - 14.0, *bw, 28.0);
             if i + 1 == ev.buttons.len() {
-                let alpha = if ui.hovered(r) { 0.85 } else { 1.0 };
-                ui.p.round_rect(r.x, r.y, r.w, r.h, 14.0, ev.colour, a * alpha);
-                ui.label(label, r.x + r.w / 2.0, cy, 9.5, true, WHITE, None, Align::Center);
+                let plate = if ui.hovered(r) { away(back, on, 0.16) } else { back };
+                ui.p.round_rect(r.x, r.y, r.w, r.h, 14.0, plate, a);
+                ui.label(label, r.x + r.w / 2.0, cy, 9.5, true, on, None, Align::Center);
                 ui.click(r, label, act.clone());
             } else {
                 ui.button(r, label, act.clone());
@@ -2635,8 +2648,8 @@ impl Island {
             match &n.art {
                 Some(img) => p.image(img, x + 11.0, cy - 14.0, 28.0, 7.0, a),
                 None => {
-                    p.circle(x + 25.0, cy, 14.0, ev.colour, a);
-                    p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
+                    p.circle(x + 25.0, cy, 14.0, back, a);
+                    p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, on, a);
                 }
             }
             let mut y = cy - 15.0 - NOTE_LINE / 2.0 * (n.lines.len() as f32 - 1.0);
@@ -2654,8 +2667,8 @@ impl Island {
             }
             return;
         }
-        p.circle(x + 25.0, cy, 14.0, ev.colour, a);
-        p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, WHITE, a);
+        p.circle(x + 25.0, cy, 14.0, back, a);
+        p.icon(ev.icon, x + 17.0, cy - 8.0, 16.0, on, a);
         // a long title is a little smaller
         let size = (10.0 * (room - 1.0) / p.text_width(&ev.title, 10.0, true).max(1.0)).clamp(8.5, 10.0);
         if ev.body.is_empty() {
@@ -2753,6 +2766,17 @@ impl Island {
         }
         // it has grown or shrunk while it drew itself
         self.dirty |= self.framed(self.current(), self.current().size(&self.cx)) != (pw, ph);
+    }
+}
+
+/// The plate of a message's sign and button, and what is written on it.
+fn message_colours(th: &Theme, c: Rgb) -> (Rgb, Rgb) {
+    match th.blocks {
+        _ if th.style == Style::Glass => (th.level, th.on_level),
+        Some(b) if c == BLUE => (b.control.fill, b.control.text),
+        // (white letters want a deeper blue)
+        _ if c == BLUE => (Theme::light().accents.control, WHITE),
+        _ => (c, if 0.30 * c.0 + 0.59 * c.1 + 0.11 * c.2 > 0.5 { BLACK } else { WHITE }),
     }
 }
 

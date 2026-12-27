@@ -313,8 +313,7 @@ impl Page for Music {
             _ if cx.vinyl => self.draw_disc(ui, m, at.record),
             Some(img) => ui.p.image(img, area.x, top, COVER, 18.0, ui.a),
             None => {
-                let c = ui.theme.control;
-                ui.p.round_rect(area.x, top, COVER, COVER, 18.0, c, ui.a);
+                ui.face(Rect::new(area.x, top, COVER, COVER), 18.0, false, 1.0);
                 ui.p.icon(Icon::Note, area.x + COVER / 2.0 - 28.0, top + COVER / 2.0 - 28.0, 56.0, dim, ui.a);
             }
         }
@@ -324,7 +323,8 @@ impl Page for Music {
         let (mid, cy) = ((l + r) / 2.0, top + 112.0);
         let play = if m.playing { (Icon::Pause, t("music.pause")) } else { (Icon::Play, t("music.play")) };
         ui.icon_button(Icon::Previous, mid - 58.0, cy, 36.0, None, t("music.previous"), m.can_prev.then_some(Action::Media(MediaCmd::Previous)));
-        ui.icon_button(play.0, mid, cy, 44.0, None, play.1, Some(Action::Media(MediaCmd::PlayPause)));
+        let main = ui.block(accent).map(|b| b.fill);
+        ui.icon_button(play.0, mid, cy, 44.0, main, play.1, Some(Action::Media(MediaCmd::PlayPause)));
         ui.icon_button(Icon::Next, mid + 58.0, cy, 36.0, None, t("music.next"), m.can_next.then_some(Action::Media(MediaCmd::Next)));
         if let Some(v) = cx.volume {
             volume(ui, v, r, cy);
@@ -445,7 +445,7 @@ fn volume(ui: &mut Ui<Action>, (level, muted): (f32, bool), r: f32, cy: f32) {
     let name = if muted { t("music.unmute") } else { t("music.mute") };
     ui.icon_button(Icon::speaker(level as f64 * 100.0, muted), r - 92.0, cy, 28.0, None, name, Some(Action::Mute(!muted)));
     let shown = if muted { 0.0 } else { level };
-    ui.slider(Rect::new(r - 72.0, cy - 4.0, 72.0, 8.0), Axis::Horizontal, shown, None, text, t("music.volume"), Action::Volume);
+    ui.slider(Rect::new(r - 72.0, cy - 3.0, 72.0, 6.0), Axis::Horizontal, shown, None, text, t("music.volume"), Action::Volume);
 }
 
 fn capitalize(s: &str) -> String {

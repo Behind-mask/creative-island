@@ -1,11 +1,26 @@
 //! The controls themselves.
 
 use super::access::Is;
-use super::{Axis, Rect, Ui};
-use crate::draw::{Align, Icon, Rgb};
+use super::theme::{Style, Theme};
+use super::{away, Axis, Rect, Ui};
+use crate::draw::{Align, Icon, Rgb, WHITE};
 
 /// How strong the tone behind an icon in the same colour is under the pointer.
 pub const HOVERED_TINT: f32 = 0.30;
+/// Rings are drawn finer than they are asked for: so much of it.
+const FINE: f32 = 0.6;
+/// How far a filled button goes from its text under the pointer.
+const OVER: f32 = 0.16;
+
+/// Controls on glass are a veil of white: how much of it.
+pub fn veil(th: &Theme, over: bool) -> f32 {
+    match (th.is_dark(), over) {
+        (true, false) => 0.10,
+        (true, true) => 0.17,
+        (false, false) => 0.66,
+        (false, true) => 1.0,
+    }
+}
 
 /// Height in window points of a line of text of `size` typographic points.
 pub fn line_height(size: f32) -> f32 {
@@ -20,8 +35,80 @@ impl<A> Ui<'_, '_, A> {
     }
 
     fn surface(&mut self, r: Rect, radius: f32) {
-        let c = if self.hovered(r) { self.theme.control_hover } else { self.theme.control };
-        self.p.round_rect(r.x, r.y, r.w, r.h, radius, c, self.a);
+        let over = self.hovered(r);
+        self.face(r, radius, over, 1.0);
+    }
+
+    /// What a control is on, `much` of it: flat, or on glass a veil with a hairline.
+    pub fn face(&mut self, r: Rect, radius: f32, over: bool, much: f32) {
+        let th = self.theme;
+        if th.style == Style::Glass {
+            self.p.round_rect(r.x, r.y, r.w, r.h, radius, WHITE, veil(th, over) * much * self.a);
+            return self.hairline(r, radius, much);
+        }
+        self.p.round_rect(r.x, r.y, r.w, r.h, radius, if over { th.control_hover } else { th.control }, much * self.a);
+    }
+
+    /// The thin line round what is on glass; nothing in the other themes.
+    pub fn hairline(&mut self, r: Rect, radius: f32, much: f32) {
+        let th = self.theme;
+        if th.style == Style::Glass {
+            let a = if th.is_dark() { 0.13 } else { 0.10 };
+            self.p.hairline(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, (radius - 0.4).max(0.0), 0.8, th.edge, a * much.min(1.0) * self.a);
+        }
+    }
+
+    /// A quiet surface for a list or a message.
+    pub fn card(&mut self, r: Rect, radius: f32) {
+        self.face(r, radius, false, 0.55);
+    }
+
+    /// What is on, chosen or to be done next: its colour, and that of what is written on it.
+    pub fn active(&self, accent: Rgb) -> (Rgb, Rgb) {
+        self.block(accent).map_or((accent, self.theme.on_accent), |b| (b.fill, b.text))
+    }
+
+    /// The same as a plate. Returns the colour for what is written on it.
+    pub fn filled(&mut self, r: Rect, radius: f32, accent: Rgb) -> Rgb {
+        let (back, text) = self.active(accent);
+        let back = if self.hovered(r) { away(back, text, OVER) } else { back };
+        self.p.round_rect(r.x, r.y, r.w, r.h, radius, back, self.a);
+        text
+    }
+
+    /// A plate in a pale tone of `accent`.
+    fn pale(&mut self, r: Rect, radius: f32, accent: Rgb, over: f32) {
+        // (on a block all colours are that of the text: a tone of it would take the text's contrast)
+        if accent == self.theme.text {
+            return self.surface(r, radius);
+        }
+        // (the light glass theme's colours are dark: less of them is enough)
+        let k = if self.theme.style == Style::Glass && !self.theme.is_dark() { 0.6 } else { 1.0 };
+        self.p.round_rect(r.x, r.y, r.w, r.h, radius, accent, self.a * k * if self.hovered(r) { over } else { 0.24 });
+        self.hairline(r, radius, 1.0);
+    }
+
+    /// How full something is: a thin bar around `cy`, in the matte theme a row of fine upright ticks.
+    pub fn meter(&mut self, x: f32, cy: f32, w: f32, part: f32, rgb: Rgb) {
+        let (part, faint) = (if part.is_finite() { part.clamp(0.0, 1.0) } else { 0.0 }, self.theme.faint);
+        if self.theme.style == Style::Matte {
+            return self.ticks(Rect::new(x, cy - 5.0, w, 10.0), (w / 5.0).round().max(2.0) as usize, part, rgb);
+        }
+        self.p.round_rect(x, cy - 2.0, w, 4.0, 2.0, faint, 0.8 * self.a);
+        if part > 0.0 {
+            self.p.round_rect(x, cy - 2.0, (w * part).max(4.0), 4.0, 2.0, rgb, self.a);
+        }
+    }
+
+    /// `n` upright ticks over all of `r`, `part` of them bright.
+    pub fn ticks(&mut self, r: Rect, n: usize, part: f32, rgb: Rgb) {
+        const W: f32 = 2.0;
+        let (step, lit) = ((r.w - W) / (n.max(2) - 1) as f32, part * n as f32);
+        for i in 0..n {
+            // (a little is to be seen, too)
+            let on = (i as f32) + 0.5 <= lit || i == 0 && part > 0.0;
+            self.p.round_rect(r.x + step * i as f32, r.y, W, r.h, W / 2.0, if on { rgb } else { self.theme.faint }, self.a);
+        }
     }
 
     /// The size at which a text fits into `w`: `size`, or a little smaller.
@@ -60,8 +147,7 @@ impl<A> Ui<'_, '_, A> {
 
     /// A button in a pale tone of `accent`. (Its text is not in that colour: too little contrast.)
     pub fn tint_button(&mut self, r: Rect, label: &str, accent: Rgb, act: A) {
-        let strength = if self.hovered(r) { 0.36 } else { 0.24 };
-        self.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, accent, self.a * strength);
+        self.pale(r, r.h / 2.0, accent, 0.36);
         let size = if r.h > 32.0 { 10.5 } else { 9.5 };
         self.label(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, true, self.theme.text, Some(r.w - 12.0), Align::Center);
         self.click(r, label, act);
@@ -69,11 +155,13 @@ impl<A> Ui<'_, '_, A> {
 
     /// A button filled with `accent`: the thing to do next. None as action: not yet.
     pub fn filled_button(&mut self, r: Rect, label: &str, accent: Rgb, act: Option<A>) {
-        let (back, fg, a) = match &act {
-            Some(_) => (accent, self.theme.on_accent, if self.hovered(r) { 0.85 } else { 1.0 }),
-            None => (self.theme.faint, self.theme.dim, 0.6),
+        let fg = match &act {
+            Some(_) => self.filled(r, r.h / 2.0, accent),
+            None => {
+                self.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, self.theme.faint, self.a * 0.6);
+                self.theme.dim
+            }
         };
-        self.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, back, self.a * a);
         self.label(label, r.x + r.w / 2.0, r.y + r.h / 2.0, 9.5, true, fg, Some(r.w - 12.0), Align::Center);
         if let Some(act) = act {
             self.click(r, label, act);
@@ -85,7 +173,7 @@ impl<A> Ui<'_, '_, A> {
     pub fn tint_icon_button(&mut self, x: f32, cy: f32, h: f32, icon: Icon, label: &str, accent: Rgb, act: A) -> f32 {
         let w = self.p.text_width(label, 10.0, true) + h + 14.0;
         let r = Rect::new(x, cy - h / 2.0, w, h);
-        self.p.round_rect(r.x, r.y, r.w, r.h, h / 2.0, accent, self.a * if self.hovered(r) { 0.36 } else { 0.24 });
+        self.pale(r, h / 2.0, accent, 0.36);
         self.p.icon(icon, x + h / 2.0 - 5.0, cy - 8.0, 16.0, accent, self.a);
         let text = self.theme.text;
         self.label(label, x + h / 2.0 + 17.0, cy, 10.0, true, text, None, Align::Left);
@@ -105,13 +193,15 @@ impl<A> Ui<'_, '_, A> {
         self.label(value, x + w / 2.0, cy, 9.5, true, c, Some(w - 56.0), Align::Center);
     }
 
-    /// A round button with an icon, in a pale tone of `accent` or grey.
+    /// A round button with an icon, in a pale tone of `accent` or grey; in the colour theme on its block.
     #[allow(clippy::too_many_arguments)]
     pub fn round_button(&mut self, icon: Icon, cx: f32, cy: f32, d: f32, accent: Option<Rgb>, label: &str, act: A) {
         let r = Rect::new(cx - d / 2.0, cy - d / 2.0, d, d);
         let fg = match accent {
+            // (what deletes or warns stays pale: there may be one in every row)
+            Some(c) if c != self.theme.accents.calendar && self.block(c).is_some() => self.filled(r, d / 2.0, c),
             Some(c) => {
-                self.p.circle(cx, cy, d / 2.0, c, self.a * if self.hovered(r) { HOVERED_TINT } else { 0.24 });
+                self.pale(r, d / 2.0, c, HOVERED_TINT);
                 c
             }
             None => {
@@ -129,10 +219,11 @@ impl<A> Ui<'_, '_, A> {
         const W: f32 = 38.0;
         const H: f32 = 22.0;
         let r = Rect::new(right - W, cy - H / 2.0, W, H);
-        let track = if on { self.theme.accents.control } else { self.theme.faint };
+        let (lit, on_it) = self.active(self.theme.accents.control);
+        let track = if on { lit } else { self.theme.faint };
         let a = self.a * if act.is_some() { 1.0 } else { 0.4 };
         self.p.round_rect(r.x, r.y, W, H, H / 2.0, track, a);
-        let (x, knob) = if on { (r.x + W - H / 2.0, self.theme.on_accent) } else { (r.x + H / 2.0, self.theme.dim) };
+        let (x, knob) = if on { (r.x + W - H / 2.0, on_it) } else { (r.x + H / 2.0, self.theme.dim) };
         if !on {
             // the track alone can hardly be told from what is behind it
             self.p.frame(r.x + 0.5, r.y + 0.5, W - 1.0, H - 1.0, H / 2.0 - 0.5, 1.0, self.theme.dim, a);
@@ -148,9 +239,7 @@ impl<A> Ui<'_, '_, A> {
         let extra = if icon.is_some() { 20.0 } else { 0.0 };
         let w = self.p.text_width(label, 9.5, true) + 28.0 + extra;
         let r = Rect::new(x, y, w, h);
-        let a = self.a * if self.hovered(r) { 0.85 } else { 1.0 };
-        self.p.round_rect(x, y, w, h, h / 2.0, accent, a);
-        let fg = self.theme.on_accent;
+        let fg = self.filled(r, h / 2.0, accent);
         if let Some(i) = icon {
             self.p.icon(i, x + 12.0, y + h / 2.0 - 7.0, 14.0, fg, self.a);
         }
@@ -165,10 +254,7 @@ impl<A> Ui<'_, '_, A> {
     pub fn icon_button(&mut self, icon: Icon, cx: f32, cy: f32, d: f32, on: Option<Rgb>, label: &str, act: Option<A>) {
         let r = Rect::new(cx - d / 2.0, cy - d / 2.0, d, d);
         let fg = match on {
-            Some(c) => {
-                self.p.circle(cx, cy, d / 2.0, c, self.a);
-                self.theme.on_accent
-            }
+            Some(c) => self.filled(r, d / 2.0, c),
             None => {
                 if act.is_some() {
                     self.surface(r, d / 2.0);
@@ -186,7 +272,7 @@ impl<A> Ui<'_, '_, A> {
 
     /// Progress around a circle, from the top.
     pub fn ring(&mut self, cx: f32, cy: f32, r: f32, width: f32, fraction: f32, rgb: Rgb) {
-        let faint = self.theme.faint;
+        let (faint, width) = (self.theme.faint, width * FINE);
         self.p.arc(cx, cy, r, 0.0, 360.0, width, faint, self.a * 0.7);
         self.p.arc(cx, cy, r, 0.0, 360.0 * fraction.clamp(0.0, 1.0), width, rgb, self.a);
     }
@@ -229,15 +315,22 @@ impl<A> Ui<'_, '_, A> {
         if labels.is_empty() {
             return;
         }
-        let (control, hover, text, dim) = (self.theme.control, self.theme.control_hover, self.theme.text, self.theme.dim);
-        self.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, control, self.a * 0.6);
+        let (text, dim) = (self.theme.text, self.theme.dim);
+        self.face(r, r.h / 2.0, false, 0.6);
         let w = r.w / labels.len() as f32;
         for (i, l) in labels.iter().enumerate() {
             let s = Rect::new(r.x + w * i as f32, r.y, w, r.h);
+            let mut fg = if i == chosen || self.hovered(s) { text } else { dim };
             if i == chosen {
-                self.p.round_rect(s.x + 2.0, s.y + 2.0, s.w - 4.0, s.h - 4.0, s.h / 2.0 - 2.0, hover, self.a);
+                let (on, round) = (Rect::new(s.x + 2.0, s.y + 2.0, s.w - 4.0, s.h - 4.0), s.h / 2.0 - 2.0);
+                match self.block(self.tone.unwrap_or(self.theme.accents.control)) {
+                    Some(b) => {
+                        self.p.round_rect(on.x, on.y, on.w, on.h, round, b.fill, self.a);
+                        fg = b.text;
+                    }
+                    None => self.face(on, round, true, 1.0),
+                }
             }
-            let fg = if i == chosen || self.hovered(s) { text } else { dim };
             self.label(l, s.x + w / 2.0, s.y + s.h / 2.0, 9.0, i == chosen, fg, Some(w - 8.0), Align::Center);
             self.click_is(s, l, Is::Choice(i == chosen), act(i));
         }
@@ -289,7 +382,7 @@ impl<A> Ui<'_, '_, A> {
         let (cy, at) = (r.y + r.h / 2.0, r.x + r.w * f);
         let faint = self.theme.faint;
         if at < r.x + r.w {
-            self.p.polyline(&[(at, cy), (r.x + r.w, cy)], 4.0, faint, self.a);
+            self.p.polyline(&[(at, cy), (r.x + r.w, cy)], 3.0, faint, self.a);
         }
         let height = (r.h / 2.0 - 2.0).clamp(0.0, 3.5);
         let n = ((at - r.x) / 1.5).ceil() as usize;
@@ -300,10 +393,10 @@ impl<A> Ui<'_, '_, A> {
                 let calm = ((x - r.x).min(at - x) / 10.0).clamp(0.0, 1.0);
                 (x, cy + height * calm * ((x - r.x) / LENGTH * std::f32::consts::TAU + phase).sin())
             }).collect();
-            self.p.polyline(&pts, 4.0, rgb, self.a);
+            self.p.polyline(&pts, 3.0, rgb, self.a);
         }
         if let Some(act) = act {
-            self.p.circle(at, cy, 7.0, rgb, self.a);
+            self.p.circle(at, cy, 6.0, rgb, self.a);
             self.drag(r, Axis::Horizontal, label, f, act);
         }
     }
@@ -388,6 +481,65 @@ mod tests {
         }
     }
 
+    /// WCAG contrast of two colours, 1 to 21.
+    fn contrast(a: Rgb, b: Rgb) -> f32 {
+        let lum = |c: Rgb| {
+            let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * f(c.0) + 0.7152 * f(c.1) + 0.0722 * f(c.2)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn letters_are_readable_on_every_part() {
+        use crate::ui::{blend, on_block};
+        for (name, th) in crate::ui::theme::all() {
+            let is = |what: &str, a: Rgb, b: Rgb, least: f32| assert!(contrast(a, b) >= least, "{name} {what}: {}", contrast(a, b));
+            let c = th.accents;
+            let accents = [c.music, c.focus, c.water, c.prayer, c.tasks, c.calendar, c.shelf, c.income, c.expense, c.control];
+            for bg in [th.bg_top, th.bg_bottom] {
+                let face = |over: bool| if th.style == Style::Glass { blend(bg, WHITE, veil(&th, over)) } else if over { th.control_hover } else { th.control };
+                is("button", th.text, face(false), 4.5);
+                is("button under the pointer", th.text, face(true), 4.5);
+                is("hint on a card", th.dim, blend(bg, face(false), if th.style == Style::Glass { 1.0 } else { 0.55 }), 4.5);
+                for a in accents {
+                    is("text on a pale button", th.text, blend(bg, a, 0.36), 4.5);
+                }
+            }
+            let (mut pm, mut text) = (Pixmap::new(4, 4).unwrap(), TextEngine::new());
+            let mut p = Painter::new(pm.as_mut(), 1.0, &mut text);
+            let ui: Ui<Do> = Ui::new(&mut p, &th, 1.0, None);
+            for a in accents {
+                let (back, fg) = ui.active(a);
+                is("what is on", fg, back, 4.5);
+                is("the same under the pointer", fg, away(back, fg, OVER), 4.5);
+                let Some(b) = ui.block(a) else { continue };
+                let on = on_block(&b, &th);
+                for back in [on.bg_top, on.control, on.control_hover] {
+                    is("text on a block", on.text, back, 4.5);
+                }
+                is("hint on a block", on.dim, on.bg_top, 4.5);
+                is("button on a block", on.on_accent, on.accents.control, 4.5);
+            }
+            assert_eq!(ui.block(c.control).is_some(), th.style == Style::Colour);
+        }
+    }
+
+    #[test]
+    fn a_block_keeps_what_was_drawn_before() {
+        let th = Theme::of(Style::Colour, true);
+        let (mut pm, mut text) = (Pixmap::new(300, 100).unwrap(), TextEngine::new());
+        let mut p = Painter::new(pm.as_mut(), 1.0, &mut text);
+        let mut ui = Ui::new(&mut p, &th, 1.0, None);
+        ui.button(Rect::new(0.0, 0.0, 80.0, 28.0), "Before", Do::Tap);
+        ui.main(Rect::new(100.0, 0.0, 90.0, 60.0), th.accents.water, |ui| ui.button(Rect::new(110.0, 10.0, 60.0, 28.0), "On it", Do::Tap));
+        ui.button(Rect::new(200.0, 0.0, 80.0, 28.0), "After", Do::Tap);
+        assert_eq!(ui.hits.iter().map(|h| h.label.as_str()).collect::<Vec<_>>(), ["Before", "On it", "After"]);
+        let fill = th.blocks.unwrap().water.fill;
+        assert!((pm.pixel(145, 50).unwrap().blue() as f32 - fill.2 * 255.0).abs() < 2.0);
+    }
+
     /// Everything on one picture, to look at:
     /// UI_GALLERY=/some/folder cargo test gallery -- --ignored
     #[test]
@@ -395,7 +547,7 @@ mod tests {
     fn gallery() {
         let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
         let mut text = TextEngine::new();
-        for (name, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for (name, theme) in crate::ui::theme::all() {
             let s = 2.0;
             let mut pm = Pixmap::new(1420, 700).unwrap();
             pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));

@@ -2,6 +2,7 @@
 //! the backends feeding the pill. Clicks pass through the window except on the pill itself:
 //! the pointer is looked at ~30 times a second while the pill is on screen.
 
+mod backdrop;
 mod dock;
 mod stage;
 mod standby;
@@ -84,6 +85,7 @@ pub struct App {
     topbar: Option<topbar::Bar>,
     no_topbar: bool,
     search: search::Search,
+    backdrop: backdrop::Backdrop,
     /// The notch or the Dock has just been drawn while it moves.
     moves: bool,
     media: Option<MediaInfo>,
@@ -246,6 +248,7 @@ impl App {
             topbar: None,
             no_topbar: false,
             search: search::Search::default(),
+            backdrop: Default::default(),
             moves: false,
             media: None,
             meetings: Vec::new(),
@@ -412,7 +415,7 @@ impl App {
         cx.talk.choose(p, model.into());
         self.island.set_idle_times(s.idle.times());
         self.widgets.all_dirty();
-        self.island.set_theme(theme::choose(&s.theme, self.system_dark));
+        self.island.set_theme(theme::choose(&s.style, &s.theme, self.system_dark));
         if s.theme == "system" && !self.watching_theme {
             self.watching_theme = true;
             platform::watch_theme(self.tx.clone());
@@ -482,6 +485,9 @@ impl App {
             if let (Some((_, why)), None) = (self.key_faults.first().cloned(), &self.settings_window) {
                 self.announce(t("key.unavailable"), &why, "", "");
             }
+        }
+        if old.is_some_and(|o| (&o.style, &o.theme) != (&self.settings.style, &self.settings.theme)) {
+            self.windows_again();
         }
         self.refresh_settings_window();
     }
@@ -665,7 +671,7 @@ impl App {
     }
 
     fn paint_select(&mut self, full: bool) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some((id, sel)) = &mut self.select else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         s.paint(full, &mut self.text, |p, full, _| sel.draw(p, &theme, full));
@@ -990,7 +996,8 @@ impl App {
     fn desktop_is(&mut self, dark: bool) {
         self.system_dark = Some(dark);
         self.widgets.all_dirty();
-        self.island.set_theme(theme::choose(&self.settings.theme, self.system_dark));
+        self.island.set_theme(theme::choose(&self.settings.style, &self.settings.theme, self.system_dark));
+        self.windows_again();
         self.refresh_settings_window();
     }
 
@@ -1116,6 +1123,7 @@ impl App {
         }
         self.slow_count = self.slow_count.wrapping_add(1);
         self.run_updates();
+        self.look_behind(el);
         if self.slow_count == WARMS {
             self.prepare_search();
         }
@@ -1565,6 +1573,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::NotOpened(why) => self.announce(t("drop.not_opened"), &why, "info", ""),
             AppEvent::Behind(part, b) => {
                 self.widgets.behind_is(part, &b);
+                self.backdrop_is(part, &b);
                 self.behind_is(part, b);
             }
             AppEvent::Tool(n) => self.tool_news(n),
@@ -1880,7 +1889,7 @@ fn shown<'a>(
 ) -> Shown<'a> {
     Shown {
         settings,
-        theme: theme::choose(&settings.theme, dark),
+        theme: theme::choose(&settings.style, &settings.theme, dark),
         pages: island.all_pages(),
         autostart,
         pinned: island.pinned(),

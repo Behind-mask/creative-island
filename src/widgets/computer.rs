@@ -2,11 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use super::look::{self, percent};
-use super::{nothing, Size, Widget, PAD, RIM};
-use crate::draw::{Align, Icon};
+use super::look::{self, percent, PAD};
+use super::{Size, Widget, ROUND};
+use crate::draw::Align;
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
+use crate::ui::theme::{Blocks, Style};
 use crate::ui::{Rect, Ui};
 
 /// Often enough for something to glance at, and it costs only half.
@@ -21,28 +22,34 @@ pub struct System {
 
 impl Widget for Battery {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
-        let Some(b) = cx.battery else { return nothing(ui, r, Icon::Battery(false), t("widget.no_battery")) };
+        let Some(b) = cx.battery else {
+            let on = look::Part::plain(ui, r, ui.theme.dim);
+            on.label(ui, t("home.battery"), 0.0);
+            on.words(ui, "", t("widget.no_battery"));
+            return;
+        };
         let (th, c) = (*ui.theme, look::charge_colour(ui, b));
-        let r = Rect::new(r.x + RIM, r.y + RIM, r.w - 2.0 * RIM, r.h - 2.0 * RIM);
-        // (the ring on a card; its words are beside it, on the plate)
-        look::card(ui, Rect { w: r.h, ..r }, c, 0.8);
-        let (x, y) = (r.x + r.h / 2.0, r.y + r.h / 2.0);
-        look::halo(ui, (x, y, 48.0), 5.0, b.0, c);
-        look::share(ui, b.0, x, y, 34.0, th.text);
+        let low = b.0 <= 0.2 && !b.1;
+        let (of, number) = (move |k: &Blocks| if low { k.calendar } else { k.tasks }, percent(Some(b.0)));
         if size == Size::Small {
+            _ = look::gauge(ui, r, of, c, (t("home.battery"), 0.0), &number, b.0);
             return;
         }
-        let (x, w) = (r.x + r.h + 20.0, r.w - r.h - 36.0);
-        // (in the middle, with one line or with two)
-        let y = r.y + if b.1 { 48.0 } else { 58.0 };
-        ui.name(t("home.battery"), x, y, 13.0, th.text, w);
-        if b.1 {
-            let size = ui.fitting(t("battery.charging"), 10.0, false, w);
-            ui.label(t("battery.charging"), x, y + 21.0, size, false, th.dim, Some(w), Align::Left);
+        let mut on = look::Part::plain(ui, r, c);
+        if let Some(k) = th.blocks {
+            // (a wide one is full from the left)
+            let k = of(&k);
+            on = look::Part { text: k.text, dim: k.dim, mark: k.text, block: true, ..on };
+            ui.p.patch(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0, ROUND + 1.0, look::empty(k), ui.a);
+            let a = ui.a;
+            ui.p.before(r.x, r.y, r.w, r.h, r.x + r.w * b.0.clamp(0.0, 1.0), |p| p.round_rect(r.x, r.y, r.w, r.h, ROUND, k.fill, a));
         }
-        let y = y + if b.1 { 42.0 } else { 26.0 };
-        ui.p.round_rect(x, y, w, 4.0, 2.0, th.text, 0.10 * ui.a);
-        look::shine(ui, Rect::new(x, y, (w * b.0.clamp(0.0, 1.0)).max(4.0), 4.0), c);
+        let side = if b.1 { on.side(ui, t("battery.charging")) } else { 0.0 };
+        on.label(ui, t("home.battery"), side);
+        on.number(ui, &number, look::LARGE, if on.block { look::ALONE } else { look::OVER_TICKS });
+        if !on.block {
+            on.full(ui, b.0);
+        }
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {
@@ -53,34 +60,54 @@ impl Widget for Battery {
 impl Widget for System {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         ui.click(r, t("top.tasks"), Action::TaskManager);
-        let (cpu, memory) = (("CPU", cx.load.processor, look::processor(ui)), ("RAM", cx.load.memory, look::memory(ui)));
         let th = *ui.theme;
-        look::card(ui, look::whole(r), cpu.2, 0.8);
+        let blue = th.accents.control;
+        let mut all = vec![("CPU", cx.load.processor, blue), ("RAM", cx.load.memory, blue)];
         if size == Size::Small {
-            for (i, (name, v, c)) in [cpu, memory].into_iter().enumerate() {
-                let (x, y, w) = (r.x + PAD + 3.0, r.y + 40.0 + 54.0 * i as f32, r.w - 2.0 * PAD - 6.0);
-                ui.label(name, x, y + 1.0, 10.0, false, th.dim, Some(46.0), Align::Left);
-                look::number(ui, &percent(v), x + w, y, 19.0, w - 46.0, Align::Right);
-                look::level(ui, x, y + 18.0, w, v.unwrap_or(0.0), c);
+            let on = look::Part::new(ui, r, |b| b.control, blue);
+            let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+            for (i, (name, v, _)) in all.into_iter().enumerate() {
+                let y = r.y + PAD + 73.0 * i as f32;
+                ui.label(name, x, y + 16.0, 9.5, false, on.dim, None, Align::Left);
+                look::figure(ui, &percent(v), x + w, y + 25.0, 22.0, w - 40.0, (on.text, on.dim), Align::Right);
+                on.full_at(ui, Rect::new(x, y + 43.0, w, 14.0), v.unwrap_or(0.0));
             }
             return;
         }
-        let mut all = vec![cpu, memory];
-        all.extend(cx.battery.map(|b| (t("home.battery"), Some(b.0), look::charge_colour(ui, b))));
-        let (gap, n) = (28.0, all.len() as f32);
-        let w = (r.w - 2.0 * (PAD + 6.0) - gap * (n - 1.0)) / n;
-        for (i, (name, v, c)) in all.into_iter().enumerate() {
-            let x = r.x + PAD + 6.0 + (w + gap) * i as f32;
-            let size = ui.fitting(name, 9.5, false, w);
-            ui.label(name, x, r.y + 42.0, size, false, th.dim, Some(w), Align::Left);
-            // (the number large, its sign small beside it)
-            let number = v.map_or("–".into(), |v| ((v * 100.0).round() as i32).to_string());
-            ui.label(&number, x - 1.0, r.y + 76.0, 32.0, false, th.text, None, Align::Left);
-            if v.is_some() {
-                let wide = ui.p.text_width(&number, 32.0, false);
-                ui.label("%", x + wide + 2.0, r.y + 81.0, 12.0, false, th.dim, None, Align::Left);
+        all.extend(cx.battery.map(|b| (t("home.battery"), Some(b.0), if th.style == Style::Colour { th.accents.tasks } else if b.0 <= 0.2 && !b.1 { th.accents.calendar } else { blue })));
+        if th.blocks.is_some() {
+            // (the processor on its block, the others beside it)
+            let on = look::Part::new(ui, look::square(r), |b| b.control, blue);
+            on.label(ui, "CPU", 0.0);
+            on.number(ui, &percent(cx.load.processor), look::LARGE, look::OVER_TICKS);
+            on.full(ui, cx.load.processor.unwrap_or(0.0));
+            let at = look::beside(r);
+            let (x, w, two) = (at.x + PAD, at.w - 2.0 * PAD, all.len() > 2);
+            for (i, (name, v, c)) in all.into_iter().skip(1).enumerate() {
+                let on = look::Part::plain(ui, at, c);
+                let y = r.y + if two { PAD + 73.0 * i as f32 } else { 51.0 };
+                let size = ui.fitting(name, 9.5, false, w - 62.0);
+                ui.label(name, x, y + 16.0, size, false, on.dim, Some(w - 60.0), Align::Left);
+                look::figure(ui, &percent(v), x + w, y + 25.0, 22.0, 56.0, (on.text, on.dim), Align::Right);
+                on.full_at(ui, Rect::new(x, y + 43.0, w, 14.0), v.unwrap_or(0.0));
             }
-            look::level(ui, x, r.y + 110.0, w, v.unwrap_or(0.0), c);
+            return;
+        }
+        // (side by side: rings on glass, ticks in the matte theme)
+        let (gap, n) = (22.0, all.len() as f32);
+        let w = (r.w - 2.0 * PAD - gap * (n - 1.0)) / n;
+        for (i, (name, v, c)) in all.into_iter().enumerate() {
+            let x = r.x + PAD + (w + gap) * i as f32;
+            let on = look::Part::plain(ui, Rect::new(x - PAD, r.y, w + 2.0 * PAD, r.h), c);
+            if th.style == Style::Glass {
+                look::ring(ui, (x + w / 2.0, r.y + 66.0, 38.0), 3.0, v.unwrap_or(0.0), on.mark);
+                look::figure(ui, &percent(v), x + w / 2.0, r.y + 73.0, 20.0, 60.0, (on.text, on.dim), Align::Center);
+                ui.small(name, x + w / 2.0, r.y + 132.0, 9.5, on.dim, w);
+            } else {
+                on.label(ui, name, 0.0);
+                on.number(ui, &percent(v), 32.0, look::OVER_TICKS);
+                on.full(ui, v.unwrap_or(0.0));
+            }
         }
     }
 

@@ -151,9 +151,12 @@ impl Page for Tasks {
         let (th, green) = (*ui.theme, ui.theme.accents.tasks);
         let (done, all) = cx.tasks.count(cx.time);
         let (mx, my) = (area.x + 66.0, area.y + 64.0);
-        ui.ring(mx, my, 50.0, 10.0, if all > 0 { done as f32 / all as f32 } else { 0.0 }, green);
-        ui.label(&format!("{done}/{all}"), mx, my - 5.0, 15.0, true, th.text, Some(80.0), Align::Center);
-        ui.small(t("tasks.done"), mx, my + 15.0, 8.0, th.dim, 80.0);
+        ui.main(Rect::new(area.x, area.y - 2.0, 132.0, 132.0), green, |ui| {
+            let (th, c) = (*ui.theme, ui.theme.accents.tasks);
+            ui.ring(mx, my, 50.0, 8.0, if all > 0 { done as f32 / all as f32 } else { 0.0 }, c);
+            ui.label(&format!("{done}/{all}"), mx, my - 6.0, 18.0, false, th.text, Some(84.0), Align::Center);
+            ui.small(t("tasks.done"), mx, my + 16.0, 8.0, th.dim, 80.0);
+        });
         let list = cx.tasks.list(cx.time);
         self.from = self.from.min(list.len().saturating_sub(1) / ROWS * ROWS);
         let (from, cy) = (self.from, area.y + 152.0);
@@ -165,7 +168,7 @@ impl Page for Tasks {
             if self.pen {
                 ui.icon_button(Icon::Pen, x, cy, 32.0, Some(green), t("tasks.change"), Some(act(Do::Pen)));
             } else {
-                ui.round_button(Icon::Pen, x, cy, 32.0, Some(green), t("tasks.change"), act(Do::Pen));
+                ui.round_button(Icon::Pen, x, cy, 32.0, None, t("tasks.change"), act(Do::Pen));
             }
             x += 38.0;
         }
@@ -176,7 +179,9 @@ impl Page for Tasks {
             }
         }
         let r = Rect::new(area.x + 146.0, area.y + 2.0, area.w - 146.0, 172.0);
-        ui.p.round_rect(r.x, r.y, r.w, r.h, 24.0, th.control, 0.55 * ui.a);
+        if ui.block(green).is_none() {
+            ui.p.round_rect(r.x + 4.0, r.y + 4.0, 1.0, r.h - 8.0, 0.0, th.faint, ui.a);
+        }
         if list.is_empty() {
             let mid = r.x + r.w / 2.0;
             ui.label(t("tasks.none"), mid, r.y + r.h / 2.0 - 10.0, 12.0, true, th.text, Some(r.w - 40.0), Align::Center);
@@ -186,9 +191,12 @@ impl Page for Tasks {
         let h = 52.0;
         for (i, task) in list.iter().skip(from).take(ROWS).enumerate() {
             let cy = r.y + 8.0 + h * (i as f32 + 0.5);
-            let right = r.x + r.w - 14.0;
+            let right = r.x + r.w - 2.0;
             let done = task.done.is_some();
             let mut end = right;
+            if i > 0 {
+                ui.p.round_rect(r.x + 20.0, cy - h / 2.0, r.w - 22.0, 1.0, 0.0, th.faint, 0.5 * ui.a);
+            }
             if self.pen {
                 let c = Rect::new(right - 32.0, cy - 16.0, 32.0, 32.0);
                 ui.of(&task.text, |ui| {
@@ -207,7 +215,7 @@ impl Page for Tasks {
                 end -= ui.label(&when(at, cx.time), end, cy, 9.0, false, rgb, None, Align::Right) + 12.0;
             }
             let row = Rect::new(r.x + 8.0, cy - h / 2.0 + 4.0, end - r.x - 8.0, h - 8.0);
-            tick_row(ui, task, r.x + 16.0, cy, 10.5, end - r.x - 16.0);
+            tick_row(ui, task, r.x + 20.0, cy, 10.5, end - r.x - 20.0);
             let is = if self.pen { Is::Button } else { Is::Check(done) };
             ui.click_is(row, &task.text, is, act(if self.pen { Do::Edit(task.id) } else { Do::Tick(task.id, !done) }));
         }

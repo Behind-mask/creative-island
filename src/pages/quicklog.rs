@@ -171,13 +171,14 @@ impl Log {
         let sw = names.iter().map(|n| ui.p.text_width(n, 9.0, true)).fold(60.0, f32::max) * 2.0 + 56.0;
         let r = Rect::new(x, y, sw, 32.0);
         mark(ui, self.at == 1, r);
+        ui.tone = Some(c);
         ui.of(t("finance.type"), |ui| ui.segmented(r, &names, d.income as usize, |i| act(Do::Income(i == 1))));
         let (text, rgb, size) = match d.amount {
-            Some(a) => (cx.finance.currency.show(a), c, 19.0),
+            Some(a) => (cx.finance.currency.show(a), c, 21.0),
             None if self.missing => (t("finance.no_amount").into(), th.alarm, 11.0),
-            None => (cx.finance.currency.show(0), th.dim, 19.0),
+            None => (cx.finance.currency.show(0), th.dim, 21.0),
         };
-        ui.label(&text, x + w, y + 16.0, size, true, rgb, Some(w - sw - 20.0), Align::Right);
+        ui.label(&text, x + w, y + 16.0, size, size < 18.0, rgb, Some(w - sw - 20.0), Align::Right);
 
         // what was logged before
         let mut left = x;
@@ -187,16 +188,22 @@ impl Log {
                 break;
             }
             let r = Rect::new(left, y + 46.0, pw, 28.0);
-            ui.p.round_rect(r.x, r.y, r.w, r.h, 14.0, if ui.hovered(r) { th.control_hover } else { th.control }, 0.6 * ui.a);
+            let over = ui.hovered(r);
+            ui.face(r, 14.0, over, 0.6);
             ui.label(&line, r.x + 12.0, r.y + 14.0, 9.0, false, th.text, Some(pw - 22.0), Align::Left);
             ui.click(r, &line, act(Do::Preset(line.clone())));
             left += pw + 8.0;
         }
 
         let choice = |ui: &mut Ui<Action>, r: Rect, name: &str, on: bool, a: Do| {
-            let back = if on { c } else if ui.hovered(r) { th.control_hover } else { th.control };
-            ui.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, back, ui.a);
-            ui.small(name, r.x + r.w / 2.0, r.y + r.h / 2.0, 9.0, if on { th.on_accent } else { th.text }, r.w - 14.0);
+            let rgb = if on {
+                ui.filled(r, r.h / 2.0, c)
+            } else {
+                let over = ui.hovered(r);
+                ui.face(r, r.h / 2.0, over, 1.0);
+                th.text
+            };
+            ui.small(name, r.x + r.w / 2.0, r.y + r.h / 2.0, 9.0, rgb, r.w - 14.0);
             ui.click_is(r, name, Is::Choice(on), act(a));
         };
         // the categories, in two rows

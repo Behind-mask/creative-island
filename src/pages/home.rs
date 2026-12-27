@@ -9,7 +9,7 @@ use super::calendar::{agenda, Line};
 use super::weather::sky;
 use super::{clock_time, tasks, Action, Cx, Outcome, Page, PageId};
 use crate::days;
-use crate::draw::{Align, Icon, Rgb};
+use crate::draw::{Align, Icon};
 use crate::i18n::{near_day, t, tf};
 use crate::model::MediaCmd;
 use crate::ui::access::Is;
@@ -45,7 +45,7 @@ fn music(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
     match art {
         Some(img) => ui.p.image(img, r.x, y, COVER, 14.0, ui.a),
         None => {
-            ui.p.round_rect(r.x, y, COVER, COVER, 14.0, th.control, ui.a);
+            ui.face(Rect::new(r.x, y, COVER, COVER), 14.0, false, 1.0);
             ui.p.icon(Icon::Note, r.x + COVER / 2.0 - 20.0, y + COVER / 2.0 - 20.0, 40.0, th.dim, ui.a);
         }
     }
@@ -57,8 +57,8 @@ fn music(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
     ui.label(if m.artist.is_empty() { &m.app } else { &m.artist }, x, y + 35.0, 9.5, false, th.dim, Some(w), Align::Left);
     if m.length > 0.0 {
         let part = (m.position_now(cx.now) / m.length).clamp(0.0, 1.0) as f32;
-        ui.p.round_rect(x, y + 54.0, w, 4.0, 2.0, th.faint, ui.a);
-        ui.p.round_rect(x, y + 54.0, (w * part).max(4.0), 4.0, 2.0, th.text, ui.a);
+        ui.p.round_rect(x, y + 54.0, w, 3.0, 1.5, th.faint, ui.a);
+        ui.p.round_rect(x, y + 54.0, (w * part).max(3.0), 3.0, 1.5, th.text, ui.a);
     }
     let (mid, cy) = (x + w / 2.0, y + 84.0);
     let play = if m.playing { (Icon::Pause, t("music.pause")) } else { (Icon::Play, t("music.play")) };
@@ -78,13 +78,15 @@ fn next_days(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
         let x = r.x + step * (i as f32 + 0.5);
         let now = d == today;
         ui.small(t(&format!("weekday.{}", d.weekday().num_days_from_monday())), x, r.y + 38.0, 8.0, if now { red } else { th.dim }, step - 2.0);
+        let mut c = th.text;
         if now {
-            ui.p.circle(x, r.y + 61.0, 15.0, red, ui.a);
+            let (back, on) = ui.active(red);
+            ui.p.circle(x, r.y + 61.0, 14.0, back, ui.a);
+            c = on;
         }
-        let c: Rgb = if now { (1.0, 1.0, 1.0) } else { th.text };
-        ui.label(&d.day().to_string(), x, r.y + 61.0, if now { 13.5 } else { 10.5 }, now, c, None, Align::Center);
+        ui.label(&d.day().to_string(), x, r.y + 61.0, if now { 12.5 } else { 10.5 }, now, c, None, Align::Center);
         if cx.calendar.on(d).next().is_some() || cx.tasks.on(d).next().is_some() {
-            ui.p.circle(x, r.y + 82.0, 2.0, th.accents.control, ui.a);
+            ui.p.circle(x, r.y + 82.0, 2.0, th.dim, ui.a);
         }
     }
     // the first thing that is still to come
@@ -102,7 +104,7 @@ fn next_days(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
             if d != today {
                 when = format!("{} {when}", near_day(d, today));
             }
-            ui.p.round_rect(r.x, y - 12.0, 3.5, 30.0, 1.7, th.accents.control, ui.a);
+            ui.p.round_rect(r.x, y - 12.0, 2.5, 30.0, 1.2, red, ui.a);
             ui.label(title, r.x + 12.0, y - 5.0, 10.0, true, th.text, Some(r.w - 12.0), Align::Left);
             ui.label(&when, r.x + 12.0, y + 12.0, 9.0, false, th.dim, Some(r.w - 12.0), Align::Left);
         }
@@ -130,7 +132,7 @@ fn weather(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
         return;
     };
     sky(ui, f.code, f.light, r.x + 28.0, r.y + 18.0, 46.0);
-    ui.label(&degrees(f.now), r.x + 92.0, r.y + 42.0, 26.0, true, th.text, None, Align::Left);
+    ui.label(&degrees(f.now), r.x + 92.0, r.y + 42.0, 28.0, false, th.text, None, Align::Left);
     ui.small(look(f.code, f.light).1, mid, r.y + 88.0, 11.0, th.text, r.w);
     if let Some((_, d)) = f.from(city.day(cx.time)).next() {
         ui.label(&format!("{} – {}", degrees(d.low), degrees(d.high)), mid, r.y + 108.0, 9.5, false, th.dim, None, Align::Center);
@@ -160,15 +162,14 @@ fn computer(ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
     let th = *ui.theme;
     let a = th.accents;
     let battery = cx.battery.map(|b| b.0);
-    let rows = [("home.processor", cx.load.processor, a.control), ("home.memory", cx.load.memory, a.focus), ("home.battery", battery, a.tasks)];
+    let rows = [("home.processor", cx.load.processor, a.control), ("home.memory", cx.load.memory, a.control), ("home.battery", battery, a.control)];
     ui.label(t("home.computer"), r.x, r.y + 14.0, 11.0, true, th.text, Some(r.w), Align::Left);
     for (i, (name, v, c)) in rows.into_iter().filter(|r| r.0 != "home.battery" || r.1.is_some()).enumerate() {
         let y = r.y + 44.0 + 36.0 * i as f32;
         let text = v.map_or("–".into(), |v| tf("percent", &[("n", &(v * 100.0).round().to_string())]));
         let w = ui.label(&text, r.x + r.w, y, 10.0, true, th.text, None, Align::Right);
         ui.label(t(name), r.x, y, 9.5, false, th.dim, Some(r.w - w - 8.0), Align::Left);
-        ui.p.round_rect(r.x, y + 10.0, r.w, 5.0, 2.5, th.faint, 0.8 * ui.a);
-        ui.p.round_rect(r.x, y + 10.0, (r.w * v.unwrap_or(0.0)).max(5.0), 5.0, 2.5, c, ui.a);
+        ui.meter(r.x, y + 14.0, r.w, v.unwrap_or(0.0), c);
     }
 }
 
@@ -212,7 +213,10 @@ impl Page for Home {
 
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
         let th = *ui.theme;
-        for i in 1..4 {
+        // one of them is the main one: on a block it needs no lines beside it
+        let (main, c) = if cx.work { (3, th.accents.tasks) } else { (2, th.accents.control) };
+        let has = ui.block(c).is_some();
+        for i in (1..4).filter(|i| !has || *i != main && *i != main + 1) {
             ui.p.round_rect(area.x + COLUMNS[i].0 - 16.5, area.y + 6.0, 1.0, 142.0, 0.0, th.faint, ui.a);
         }
         music(ui, cx, column(area, 0));
@@ -221,11 +225,15 @@ impl Page for Home {
         } else {
             next_days(ui, cx, column(area, 1));
         }
+        let r = column(area, main);
+        // (the last one is beside an arrow)
+        let side = if main == 3 { 9.0 } else { 14.0 };
+        let block = Rect::new(r.x - side, r.y - 2.0, r.w + 2.0 * side, r.h + 2.0);
         if cx.work {
             computer(ui, cx, column(area, 2));
-            to_do(ui, cx, column(area, 3));
+            ui.main(block, c, |ui| to_do(ui, cx, r));
         } else {
-            weather(ui, cx, column(area, 2));
+            ui.main(block, c, |ui| weather(ui, cx, r));
             water(ui, cx, column(area, 3));
         }
         let names = [t("home.daily"), t("home.work")];

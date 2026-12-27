@@ -17,7 +17,8 @@ use crate::i18n::t;
 use crate::jumps::{Jump, Kind};
 use crate::pages::Action;
 use crate::shell::{Area, Art, Do, Program, State};
-use crate::ui::{hit_at, spring, theme::Theme, Hit, Rect};
+use crate::ui::{hit_at, spring, theme::{self, Style, Theme}, Hit, Rect};
+use crate::widgets::menu::{apart, mark};
 use layout::{spots, Cell, Edge, Spot, EDGE, GAP, GROWS, ICON};
 use modules::tile::HIGH;
 
@@ -67,7 +68,7 @@ const PAD: f32 = 10.0;
 /// From the open folder's lower edge to that of the window: an icon grows below it.
 const UNDER: f32 = 8.0 + ICON * GROWS + HEIGHT + BELOW;
 /// The menu of an icon: its width, and the height of a line.
-const MENU_W: f32 = 176.0;
+const MENU_W: f32 = 216.0;
 const LINE: f32 = 30.0;
 /// ... when it has names of documents; and so many of them at most, of each kind and in all.
 const MENU_WIDE: f32 = 236.0;
@@ -823,6 +824,11 @@ impl Dock {
 
     pub fn set_glass(&mut self, picture: Option<Arc<Pixmap>>) {
         self.glass = picture;
+        self.dirty = true;
+    }
+
+    /// The theme is another: all of it is to be drawn again.
+    pub fn repaint(&mut self) {
         self.dirty = true;
     }
 
@@ -1803,14 +1809,7 @@ impl Dock {
         let (down, w) = (self.down(), b - a);
         let top = h - BELOW - HEIGHT + down;
         let r = on(a, top, w, HEIGHT);
-        match &self.glass {
-            Some(g) => p.plate_with(r.x, r.y, r.w, r.h, ROUND, (g, self.glass_at), (th.edge, th.edge_alpha.max(0.16))),
-            // (a little brighter than the widgets on it)
-            None => {
-                let up = |c: crate::draw::Rgb, k: f32| (c.0 + (th.control.0 - c.0) * k, c.1 + (th.control.1 - c.1) * k, c.2 + (th.control.2 - c.2) * k);
-                p.plate(r.x, r.y, r.w, r.h, ROUND, (up(th.bg_top, 0.75), up(th.bg_bottom, 0.2)), 0.94, (th.edge, th.edge_alpha.max(0.16)));
-            }
-        }
+        theme::plate(p, th, (r.x, r.y, r.w, r.h), ROUND, self.glass.as_deref().map(|g| (g, self.glass_at)));
         let foot = h - BELOW - DOTS - 5.0 + down;
         let into = self.target();
         for (e, s) in self.entries.iter().zip(&icons).filter(|(_, s)| s.size > 1.0) {
@@ -1831,7 +1830,7 @@ impl Dock {
             };
             if takes || self.joins && self.onto.as_ref().is_some_and(|(k, _)| *k == e.program.key) {
                 // (what is held goes into this one when it is let go)
-                p.round_rect(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, r.w * 0.28, th.accents.control, 0.55);
+                p.round_rect(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, r.w * 0.28, th.accents.control, if th.style == Style::Glass { 0.30 } else { 0.55 });
             }
             match self.icon_of(&e.program) {
                 _ if e.is_folder() => self.draw_small(p, th, r, seen, self.background.as_deref().unwrap_or_default(), 4),
@@ -1840,7 +1839,7 @@ impl Dock {
                 Some(art) if dark > 0.0 => p.sticker(&darker(art.at(size * p.scale), dark), r.x, r.y, size, seen),
                 Some(art) => p.sticker(art.at(size * p.scale), r.x, r.y, size, seen),
                 None => {
-                    p.round_rect(r.x, r.y, size, size, size * 0.24, th.control, seen);
+                    ground(p, th, r, size * 0.24, seen);
                     let first: String = e.program.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
                     let high = size * 0.36;
                     p.text(&first, r.x + size / 2.0, r.y + size / 2.0 - high * 0.8, high, true, th.text, seen, None, crate::draw::Align::Center);
@@ -1902,7 +1901,7 @@ impl Dock {
                     p.picture(&f.picture, r.x, r.y, r.w, r.h, 0.0, seen);
                 }
             }
-            None => p.round_rect(r.x, r.y, r.w, r.h, modules::tile::ROUND, th.control, 0.6 * seen),
+            None => ground(p, th, r, modules::tile::ROUND, seen),
         }
         if e.held.at > 0.0 {
             p.round_rect(r.x, r.y, r.w, r.h, modules::tile::ROUND * k, (0.0, 0.0, 0.0), 0.5 * DARKENS * e.held.at.clamp(0.0, 1.0));
@@ -1911,7 +1910,7 @@ impl Dock {
 
     /// The icon of a folder or group: what is in it, small. `n`: how many there are at least.
     fn draw_small(&self, p: &mut Painter, th: &Theme, r: Rect, a: f32, all: &[Program], n: usize) {
-        p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, th.control, a);
+        ground(p, th, r, r.w * 0.24, a);
         let (one, gap) = (r.w * 0.32, r.w * 0.12);
         // (two stand in the middle)
         let down = if n <= 2 { (one + gap) / 2.0 } else { 0.0 };
@@ -1925,7 +1924,7 @@ impl Dock {
     }
 
     fn draw_folder(&self, p: &mut Painter, th: &Theme, f: Rect) -> Rect {
-        p.plate(f.x, f.y, f.w, f.h, 18.0, (th.bg_top, th.bg_bottom), 0.96, (th.edge, th.edge_alpha));
+        theme::plate(p, th, (f.x, f.y, f.w, f.h), 18.0, None);
         let mid = crate::draw::Align::Center;
         if self.inside() == 0 {
             let text = if self.background.is_some() { t("dock.no_background") } else { "…" };
@@ -1934,18 +1933,16 @@ impl Dock {
         let over = self.pointer.and_then(|(x, y)| self.part_at(x, y));
         for (i, one) in self.contents().iter().take(self.inside()).enumerate() {
             let c = Dock::cell(f, i);
-            if over == Some(i) {
-                p.round_rect(c.x + 2.0, c.y + 1.0, c.w - 4.0, c.h - 2.0, 12.0, th.control_hover, 0.7);
-            }
+            let (text, dim) = if over == Some(i) { mark(p, th, Rect::new(c.x + 2.0, c.y + 1.0, c.w - 4.0, c.h - 2.0), 10.0) } else { (th.text, th.dim) };
             let (x, y) = (c.x + (c.w - 38.0) / 2.0, c.y + 8.0);
             match self.icon_of(one) {
                 Some(art) => p.sticker(art.at(38.0 * p.scale), x, y, 38.0, 1.0),
                 None => p.round_rect(x, y, 38.0, 38.0, 9.0, th.control, 1.0),
             }
             if self.panel != Panel::Folder && self.state.windows.iter().any(|w| same(&w.program, &one.key)) {
-                p.circle(c.x + c.w / 2.0, c.y + 4.0, 1.8, th.dim, 1.0); // (it runs)
+                p.circle(c.x + c.w / 2.0, c.y + 4.0, 1.8, dim, 1.0); // (it runs)
             }
-            p.text(&one.name, c.x + c.w / 2.0, c.y + 51.0, 8.0, false, th.text, 1.0, Some(c.w - 10.0), mid);
+            p.text(&one.name, c.x + c.w / 2.0, c.y + 51.0, 8.0, false, text, 1.0, Some(c.w - 10.0), mid);
         }
         Rect::new(f.x - 5.0, f.y - 5.0, f.w + 10.0, f.h + 10.0)
     }
@@ -1960,14 +1957,14 @@ impl Dock {
                 let (w, h) = (c.picture.width() as f32 / p.scale, c.picture.height() as f32 / p.scale);
                 p.picture(&c.picture, whole(out.x), whole(out.y), w, h, 0.0, 1.0);
             }
-            None => p.plate(r.x, r.y, r.w, r.h, 22.0, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha)),
+            None => theme::plate(p, th, (r.x, r.y, r.w, r.h), 22.0, None),
         }
         Rect::new(out.x - 1.0, out.y - 1.0, out.w + 2.0, out.h + 2.0)
     }
 
     /// The windows of a program. The live pictures are laid over it by the system.
     fn draw_preview(&self, p: &mut Painter, th: &Theme, r: Rect) -> Rect {
-        p.plate(r.x, r.y, r.w, r.h, 16.0, (th.bg_top, th.bg_bottom), 0.97, (th.edge, th.edge_alpha));
+        theme::plate(p, th, (r.x, r.y, r.w, r.h), 16.0, None);
         let icon = match &self.panel {
             Panel::Preview(k) => self.entries.iter().find(|e| e.program.key == *k).and_then(|e| e.program.icon.as_ref()),
             _ => None,
@@ -1976,19 +1973,20 @@ impl Dock {
         for (i, card) in self.cards.iter().enumerate() {
             let c = self.card(r, i);
             let over = at.is_some_and(|(o, _)| o == i);
-            if over {
-                p.round_rect(c.x, c.y, c.w, c.h, 10.0, th.control_hover, 0.8);
-            }
+            let (text, dim) = if over { mark(p, th, c, 10.0) } else { (th.text, th.dim) };
             let room = c.w - 14.0 - if over { 22.0 } else { 0.0 };
-            p.text(&card.title, c.x + 7.0, c.y + 5.0, 8.5, false, th.text, 1.0, Some(room), crate::draw::Align::Left);
+            p.text(&card.title, c.x + 7.0, c.y + 5.0, 8.5, false, text, 1.0, Some(room), crate::draw::Align::Left);
             if over {
                 let x = Dock::cross(c);
                 let on = at.is_some_and(|(_, (px, py))| x.contains(px, py));
-                p.circle(x.x + 10.0, x.y + 10.0, 10.0, if on { th.accents.calendar } else { th.faint }, 1.0);
-                p.icon(crate::draw::Icon::Close, x.x + 5.0, x.y + 5.0, 10.0, if on { th.on_accent } else { th.text }, 1.0);
+                let (red, sign) = th.blocks.map_or((th.accents.calendar, th.on_accent), |b| (b.calendar.fill, b.calendar.text));
+                if on {
+                    p.circle(x.x + 10.0, x.y + 10.0, 9.0, red, 1.0);
+                }
+                p.icon(crate::draw::Icon::Close, x.x + 5.0, x.y + 5.0, 10.0, if on { sign } else { dim }, 1.0);
             }
             let b = self.picture(c);
-            p.round_rect(b.x, b.y, b.w, b.h, 6.0, th.control, if over { 0.4 } else { 0.7 });
+            p.round_rect(b.x, b.y, b.w, b.h, 6.0, if over { th.bg_top } else { th.control }, if over { 0.45 } else { 0.7 });
             if let Some(pic) = card.picture.as_ref().filter(|_| !card.minimised) {
                 // (on whole pixels: it has the right size already)
                 let (w, h) = (pic.width() as f32 / p.scale, pic.height() as f32 / p.scale);
@@ -2006,23 +2004,21 @@ impl Dock {
     }
 
     fn draw_menu(&self, p: &mut Painter, th: &Theme, m: Rect) -> Rect {
-        p.plate(m.x, m.y, m.w, m.h, 14.0, (th.bg_top, th.bg_bottom), 0.97, (th.edge, th.edge_alpha));
+        theme::plate(p, th, (m.x, m.y, m.w, m.h), 14.0, None);
         let over = self.pointer.and_then(|(x, y)| self.part_at(x, y));
         let items = self.items();
         for (i, item) in items.iter().enumerate() {
             let r = Dock::line(m, i);
-            if over == Some(i) {
-                p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control_hover, 0.8);
-            }
             if matches!(item, Item::Head(_)) {
                 p.text(item.label(&self.jumps), r.x + 12.0, r.y + 11.0, 8.0, true, th.dim, 1.0, Some(r.w - 24.0), crate::draw::Align::Left);
                 continue;
             }
             // (a line between what the program offers and what the Dock does)
             if i > 0 && matches!(items[i - 1], Item::Jump(_)) && !matches!(item, Item::Jump(_)) {
-                p.round_rect(r.x + 10.0, r.y - 0.5, r.w - 20.0, 1.0, 0.5, th.text, 0.12);
+                apart(p, th, r);
             }
-            p.text(item.label(&self.jumps), r.x + 12.0, r.y + 7.0, 9.5, false, th.text, 1.0, Some(r.w - 24.0), crate::draw::Align::Left);
+            let text = if over == Some(i) { mark(p, th, r, 8.0).0 } else { th.text };
+            p.text(item.label(&self.jumps), r.x + 12.0, r.y + 7.0, 9.5, false, text, 1.0, Some(r.w - 24.0), crate::draw::Align::Left);
         }
         Rect::new(m.x - 5.0, m.y - 5.0, m.w + 10.0, m.h + 10.0)
     }
@@ -2035,8 +2031,9 @@ impl Dock {
         let x = (s.x - along / 2.0).clamp(0.0, (self.size().0 - along).max(0.0));
         let top = if self.entries[i].is_module() { self.tile_top() } else { foot - s.size };
         let r = scaled(self.edge.out(Rect::new(x, top - 8.0 - up, along, up), self.high()), z);
-        p.round_rect(r.x, r.y, r.w, r.h, 12.0, th.edge, th.edge_alpha * seen);
-        p.round_rect(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, 11.25, th.bg_bottom, 0.95 * seen);
+        // (as `theme::plate`, but it comes softly, and an icon that hops may be below it)
+        p.round_rect(r.x, r.y, r.w, r.h, 12.0, th.bg_top, seen * if th.style == Style::Glass { 0.95 } else { 1.0 });
+        p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, 11.6, 0.8, th.edge, th.edge_alpha * seen);
         p.text(name, r.x + r.w / 2.0, r.y + 4.0, 9.5, true, th.text, seen, Some(r.w - 16.0), crate::draw::Align::Center);
         Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0)
     }
@@ -2062,8 +2059,14 @@ fn darker(art: &Pixmap, by: f32) -> Pixmap {
     pm
 }
 
+/// What a folder, the bin and a program without an icon stand on.
+fn ground(p: &mut Painter, th: &Theme, r: Rect, round: f32, a: f32) {
+    let (c, solid) = if th.style == Style::Glass { (th.text, 0.12) } else { (th.control, 1.0) };
+    p.round_rect(r.x, r.y, r.w, r.h, round, c, solid * a);
+}
+
 fn draw_bin(p: &mut Painter, th: &Theme, r: Rect, a: f32) {
-    p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, th.control, a);
+    ground(p, th, r, r.w * 0.24, a);
     // on a square of 16
     let k = r.w / 16.0;
     let mut part = |x: f32, y: f32, w: f32, h: f32, round: f32, colour, a: f32| p.round_rect(r.x + x * k, r.y + y * k, w * k, h * k, round * k, colour, a);
@@ -2668,6 +2671,20 @@ mod tests {
         assert_eq!(keys(&r), ["x", "a"]);
     }
 
+    /// On Linux the letters may be wider: a tenth of the room stays free.
+    #[test]
+    fn a_menu_has_room_for_wider_letters() {
+        let mut text = TextEngine::new();
+        for l in crate::i18n::Lang::ALL {
+            crate::i18n::choose(l.code());
+            for i in [Item::Open, Item::Again, Item::Pin, Item::Unpin, Item::Close, Item::Apart, Item::Page, Item::Add, Item::Tasks, Item::Settings] {
+                let (w, room) = (text.width(i.label(&[]), 9.5, false), MENU_W - 2.0 * MENU_PAD - 24.0);
+                assert!(1.1 * w <= room, "{} {}: {w} of {room}", l.code(), i.label(&[]));
+            }
+        }
+        crate::i18n::choose("en");
+    }
+
     #[test]
     fn the_menu_of_an_icon() {
         let mut r = Run::new(three()); // c (two windows), b, a
@@ -3096,7 +3113,7 @@ mod tests {
         let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
         const TIME: f64 = 1_798_230_600.0;
         let mut text = TextEngine::new();
-        for (name, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for (name, th) in theme::all() {
             let mut busy = crate::widgets::tests::busy(Instant::now(), TIME);
             modules::tests::fill(&mut busy);
             for (full, cx) in [("busy", busy), ("empty", crate::pages::Cx::new(Instant::now(), TIME))] {
@@ -3141,6 +3158,108 @@ mod tests {
                     pm.save_png(dir.join(format!("card-{name}-{full}-{}.png", m.key))).unwrap();
                 }
             }
+        }
+    }
+
+    /// Something like icons, all made up.
+    fn icon(i: usize) -> Option<Arc<Art>> {
+        let c = [0x3B82F6u32, 0xF59E0B, 0x10B981, 0xEF4444, 0x8B5CF6, 0xF4F4F5][i % 6];
+        let (mut pm, mut text) = (Pixmap::new(96, 96)?, TextEngine::new());
+        let mut p = Painter::new(pm.as_mut(), 1.0, &mut text);
+        p.round_rect(4.0, 4.0, 88.0, 88.0, 22.0, theme::rgb(c), 1.0);
+        let sign = [crate::draw::Icon::Folder, crate::draw::Icon::Bell, crate::draw::Icon::Phone, crate::draw::Icon::Heart, crate::draw::Icon::Camera, crate::draw::Icon::Search][i % 6];
+        p.icon(sign, 24.0, 24.0, 48.0, if i % 6 == 5 { (0.2, 0.2, 0.2) } else { (1.0, 1.0, 1.0) }, 1.0);
+        Art::new(pm).map(Arc::new)
+    }
+
+    /// The parts of one picture for each theme, on a wallpaper (`PAPER`, a picture):
+    /// UI_GALLERY=/some/folder PAPER=/a/picture.png cargo test dock_overview -- --ignored
+    #[test]
+    #[ignore = "needs a folder"]
+    fn dock_overview() {
+        let (Some(dir), Some(paper)) = (std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from), std::env::var_os("PAPER")) else { return };
+        let paper = Pixmap::load_png(paper).unwrap();
+        const TIME: f64 = 1_798_230_600.0;
+        let mut text = TextEngine::new();
+        let mut cx = crate::widgets::tests::busy(Instant::now(), TIME);
+        modules::tests::fill(&mut cx);
+        cx.battery = Some((0.84, false));
+        let mut s = state(vec![win(1, "Mail", false), win(2, "Files", false), win(3, "Files", true), win(4, "Studio", false)], Some(2));
+        s.programs.iter_mut().enumerate().for_each(|(i, p)| (p.name, p.icon) = (p.key.clone(), icon(i)));
+        let apps: Vec<Program> = ["Camera", "Search", "Phone", "Notes"].iter().enumerate().map(|(i, k)| Program { key: k.to_string(), name: k.to_string(), icon: icon(i + 2) }).collect();
+        for (name, th) in theme::all() {
+            let new = |keys: &[&str]| {
+                let mut r = Run::new(s.clone());
+                r.d.set_place(Edge::Bottom, 1.0, Hide::Never, (1500.0, 900.0), SCREEN);
+                r.d.set_pins(&["Mail", "Files", "Studio"].iter().map(|k| k.to_string()).chain(keys.iter().map(|k| format!("module:{k}"))).collect::<Vec<_>>(), &s.programs);
+                r.d.set_folder(true);
+                r.d.set_bin(true);
+                r.d.set_background(apps.clone());
+                r.ms(900);
+                r
+            };
+            let mut save = |r: &mut Run, cx: &crate::pages::Cx, what: &str| {
+                for m in modules::ALL {
+                    let lies = r.d.is_long(m);
+                    r.d.set_face(m, modules::picture(m, cx, &th, &mut text, 2.0, lies, None).unwrap());
+                }
+                r.ms(300);
+                let (w, h) = r.d.window_size();
+                let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+                if th.style == Style::Glass {
+                    // (as it stands at the lower edge, in the middle)
+                    let part = Area { x: 0, y: pm.height() as i32 - 180, w: pm.width() as i32, h: 180 };
+                    let (sw, sh) = (part.w as u32 / 4, 45);
+                    let mut small = Pixmap::new(sw, sh).unwrap();
+                    let left = paper.width() as i32 / 2 - part.w / 2;
+                    for y in 0..sh {
+                        for x in 0..sw {
+                            let from = ((left + x as i32 * 4).clamp(0, paper.width() as i32 - 1) as u32, paper.height() - 180 + y * 4);
+                            let i = ((from.1 * paper.width() + from.0) * 4) as usize;
+                            small.data_mut()[((y * sw + x) * 4) as usize..][..4].copy_from_slice(&paper.data()[i..i + 4]);
+                        }
+                    }
+                    crate::glass::blur(&mut small, 5);
+                    let (over, share) = crate::glass::tint(&th);
+                    r.d.set_glass(crate::glass::pane(&crate::glass::Behind { part, picture: Arc::new(small) }, over, share).map(Arc::new));
+                    r.d.set_glass_at((part.x, part.y));
+                }
+                r.d.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th, true);
+                pm.save_png(dir.join(format!("{name}-{what}.png"))).unwrap();
+            };
+            let first = ["clock", "music", "battery", "weather", "water"];
+            let mut r = new(&first);
+            save(&mut r, &cx, "dock");
+            r.point(1);
+            save(&mut r, &cx, "name");
+            r.d.menu();
+            let l = Dock::line(r.d.panel().unwrap(), 1);
+            r.d.set_pointer(Some((l.x + 9.0, l.y + 9.0)), r.t);
+            save(&mut r, &cx, "menu");
+            let mut r = new(&["agenda", "tasks", "prayer", "sun", "system", "currency", "notes"]);
+            save(&mut r, &cx, "more");
+            let mut r = new(&first);
+            let last = r.d.entries.len() - 2;
+            r.point(last);
+            r.d.set_panel(Panel::Folder);
+            r.ms(100);
+            let c = Dock::cell(r.d.panel().unwrap(), 1);
+            r.d.set_pointer(Some((c.x + 9.0, c.y + 9.0)), r.t);
+            save(&mut r, &cx, "folder");
+            let mut r = new(&["mic", "pomodoro", "picker", "memo", "repeat", "wallpaper"]);
+            r.d.set_previews(true, 1500.0);
+            r.point(1);
+            r.ms(400);
+            r.d.set_titles(&[(2, "Holiday pictures".into()), (3, "Report".into())]);
+            let c = r.d.card(r.d.panel().unwrap(), 0);
+            r.d.set_pointer(Some((c.x + 30.0, c.y + 40.0)), r.t);
+            save(&mut r, &cx, "preview");
+            let mut r = new(&first);
+            r.d.set_place(Edge::Left, 1.0, Hide::Never, (1500.0, 900.0), SCREEN);
+            save(&mut r, &cx, "left");
+            r.d.set_pins(&["agenda", "tasks", "prayer", "sun", "system", "currency", "notes", "mic", "pomodoro", "repeat"].map(|k| format!("module:{k}")), &[]);
+            save(&mut r, &cx, "left-more");
+            save(&mut r, &crate::pages::Cx::new(Instant::now(), TIME), "left-empty");
         }
     }
 
@@ -3192,9 +3311,11 @@ mod tests {
                 r.d.set_apps(Vec::new());
                 for _ in 0..2 {
                     let (w, h) = r.d.window_size();
-                    let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
-                    r.d.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &Theme::dark(), true);
-                    assert!(text.cut.is_empty(), "{} {tab}: {:?}", l.code(), text.cut);
+                    for (name, th) in theme::all() {
+                        let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+                        r.d.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, true);
+                        assert!(text.cut.is_empty(), "{} {tab} {name}: {:?}", l.code(), text.cut);
+                    }
                     r.d.wheel(9.0);
                 }
             }
@@ -3759,7 +3880,7 @@ mod tests {
         s.programs.push(Program { key: "x".into(), name: "Without icon".into(), icon: None });
         s.windows.extend([win(1, "x", false), win(2, "x", true)]);
         let mut text = TextEngine::new();
-        for (name, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for (name, th) in theme::all() {
             let mut r = Run::new(s.clone());
             r.d.set_folder(true);
             r.d.set_background(s.programs.iter().cycle().take(6).cloned().collect());
@@ -3837,7 +3958,7 @@ mod tests {
                 r.d.set_pointer(Some(p), r.t);
                 r.ms(400);
                 if what == "glass-even" {
-                    let all: Vec<_> = s.programs.iter().filter_map(|p| Some((p.key.clone(), crate::icons::plate(p.icon.as_ref()?, name == "dark")))).collect();
+                    let all: Vec<_> = s.programs.iter().filter_map(|p| Some((p.key.clone(), crate::icons::plate(p.icon.as_ref()?, th.is_dark())))).collect();
                     r.d.set_looks(&all, true);
                 }
                 let (w, h) = r.d.window_size();
@@ -3855,8 +3976,8 @@ mod tests {
                 };
                 let part = Area { x: 0, y: ph as i32 - 110, w: pw as i32, h: 110 };
                 let b = crate::glass::Behind { part, picture: Arc::new(fill(pw.div_ceil(4), 28, 1.0 - 110.0 / ph as f32)) };
-                let over = ((th.bg_top.0 + th.bg_bottom.0) / 2.0, (th.bg_top.1 + th.bg_bottom.1) / 2.0, (th.bg_top.2 + th.bg_bottom.2) / 2.0);
-                r.d.set_glass(crate::glass::pane(&b, over, if name == "dark" { 0.52 } else { 0.58 }).map(Arc::new));
+                let (over, share) = crate::glass::tint(&th);
+                r.d.set_glass(crate::glass::pane(&b, over, share).map(Arc::new));
                 r.d.set_glass_at((part.x, part.y));
                 r.d.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut text), &th, true);
                 let mut back = fill(pw, ph, 0.0);

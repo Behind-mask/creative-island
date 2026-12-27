@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use tiny_skia::Pixmap;
+
 use crate::draw::{Align, Icon, Painter, Rgb};
 use crate::i18n::duration;
 use crate::lyrics::{Lyrics, State};
@@ -11,9 +13,9 @@ use crate::model::MediaInfo;
 use crate::pages::weather::sky;
 use crate::pages::{clock_time, day, Action, Cx};
 use crate::prayer;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{self, rgb, Theme};
 use crate::ui::widgets::line_height;
-use crate::ui::{Rect, Ui};
+use crate::ui::{theme::Style as Look, Rect, Ui};
 use crate::weather::{degrees, look};
 
 /// How the words of a song look.
@@ -41,6 +43,8 @@ impl Style {
 }
 
 const BACK: Rgb = (0.02, 0.02, 0.028);
+/// So much of its own colour lies over the wallpaper, in the glass theme: it is a dark room's clock.
+pub const SHARE: f32 = 0.84;
 /// How long a word or a line takes to come.
 const COMES: f64 = 0.24;
 /// Sheets of a poster.
@@ -106,10 +110,16 @@ fn come(pos: f64, at: f64) -> f32 {
     1.0 - (1.0 - k).powi(3)
 }
 
-pub fn draw(p: &mut Painter, cx: &Cx, style: Style, (w, h): (f32, f32)) {
-    p.clear((0.0, 0.0, w, h));
-    p.round_rect(0.0, 0.0, w, h, 0.0, BACK, 1.0);
-    let th = Theme::dark();
+/// Always dark, in the theme `look`; `behind`: the blurred wallpaper with a colour over it, for glass.
+pub fn draw(p: &mut Painter, look: Look, behind: Option<&Pixmap>, cx: &Cx, style: Style, (w, h): (f32, f32)) {
+    let th = Theme::of(look, true);
+    match behind.filter(|b| look == Look::Glass && b.data().len() == p.pm.data_mut().len()) {
+        Some(b) => _ = p.put_back(b.data()),
+        None => {
+            p.clear((0.0, 0.0, w, h));
+            p.round_rect(0.0, 0.0, w, h, 0.0, if look == Look::Matte { BACK } else { th.bg_top }, 1.0);
+        }
+    }
     let u = (w / FOR.0).min(h / FOR.1).max(0.3);
     let mut ui = Ui::<Action>::new(p, &th, 1.0, None);
     let ui = &mut ui;
@@ -127,7 +137,7 @@ pub fn draw(p: &mut Painter, cx: &Cx, style: Style, (w, h): (f32, f32)) {
         }
         (Some(m), Some((l, pos))) => {
             clock(ui, cx, edge, 82.0 * u, 50.0 * u, w * 0.4, Align::Left);
-            let room = 250.0 * u;
+            let room = if th.blocks.is_some() { 278.0 } else { 250.0 } * u;
             facts(ui, cx, w - edge - room, 58.0 * u, room, u);
             let area = Rect::new(edge, 190.0 * u, w - 2.0 * edge, h - 360.0 * u);
             if style == Style::Kinetic { kinetic(ui, l, pos, area, u) } else { stacked(ui, l, pos, area, u) }
@@ -136,7 +146,7 @@ pub fn draw(p: &mut Painter, cx: &Cx, style: Style, (w, h): (f32, f32)) {
         (media, _) => {
             let mid = h * if media.is_some() { 0.36 } else { 0.42 };
             clock(ui, cx, w / 2.0, mid, 170.0 * u, w - 2.0 * edge, Align::Center);
-            let room = 250.0 * u;
+            let room = if th.blocks.is_some() { 278.0 } else { 250.0 } * u;
             facts(ui, cx, (w - room) / 2.0, mid + 218.0 * u, room, u);
             if let Some(m) = media {
                 let long = (560.0 * u).min(w - 2.0 * edge);
@@ -146,11 +156,22 @@ pub fn draw(p: &mut Painter, cx: &Cx, style: Style, (w, h): (f32, f32)) {
     }
 }
 
-/// The time, its middle at `cy`, and the day below it.
+/// A few large, thin signs no wider than `w`, their middle at `cy`; as `Ui::label` has them, but in
+/// the light letters of the font, where it has some. Returns their size.
+#[allow(clippy::too_many_arguments)]
+pub fn thin(p: &mut Painter, s: &str, x: f32, cy: f32, size: f32, rgb: Rgb, a: f32, w: f32, align: Align) -> f32 {
+    p.thin(|p| {
+        let wide = p.text_width(s, size, false);
+        let size = if wide > w { size * w / wide * 0.99 } else { size };
+        p.text(s, x, cy - line_height(size) / 2.0, size, false, rgb, a, None, align);
+        size
+    })
+}
+
+/// The time, large and thin, its middle at `cy`, and the day below it.
 fn clock(ui: &mut Ui<Action>, cx: &Cx, x: f32, cy: f32, size: f32, w: f32, align: Align) {
     let (th, time) = (*ui.theme, clock_time(cx.time));
-    let size = ui.fitting(&time, size, true, w);
-    ui.label(&time, x, cy, size, true, th.text, None, align);
+    let size = thin(ui.p, &time, x, cy, size, th.text, ui.a, w, align);
     let small = (size * 0.17).max(13.0);
     let date = day(cx.time);
     let small = ui.fitting(&date, small, false, w);
@@ -162,18 +183,31 @@ fn facts(ui: &mut Ui<Action>, cx: &Cx, x: f32, y: f32, w: f32, u: f32) {
     let th = *ui.theme;
     let Some(home) = cx.places.home() else { return };
     let (mut cy, at, size) = (y, x + 48.0 * u, 15.0 * u);
+    // (each on a block, a little apart, in the colour theme)
+    let inner = if th.blocks.is_some() { 14.0 * u } else { 0.0 };
+    let (x, w, at) = (x + inner, w - 2.0 * inner, at + inner);
+    let step = if th.blocks.is_some() { 58.0 } else { 44.0 } * u;
+    let on = |ui: &mut Ui<Action>, cy: f32, b: Option<theme::Block>| match b {
+        Some(b) => {
+            ui.p.round_rect(x - inner, cy - 24.0 * u, w + 2.0 * inner, 48.0 * u, 16.0 * u, b.fill, ui.a);
+            (b.text, b.dim, b.text)
+        }
+        None => (th.text, th.dim, th.accents.prayer),
+    };
     if let Some(f) = cx.weather.at(home, cx.time) {
+        let (text, dim, _) = on(ui, cy, th.blocks.map(|b| b.water));
         sky(ui, f.code, f.light, x, cy - 15.0 * u, 30.0 * u);
-        let n = ui.label(&degrees(f.now), at, cy, size, true, th.text, None, Align::Left);
-        ui.label(look(f.code, f.light).1, at + n + 10.0 * u, cy, size * 0.86, false, th.dim, Some(w - 58.0 * u - n), Align::Left);
-        cy += 44.0 * u;
+        let n = ui.label(&degrees(f.now), at, cy, size, true, text, None, Align::Left);
+        ui.label(look(f.code, f.light).1, at + n + 10.0 * u, cy, size * 0.86, false, dim, Some(w - 58.0 * u - n), Align::Left);
+        cy += step;
     }
     if let Some(n) = cx.prayer.next(home, cx.time).filter(|_| cx.prayer.on()) {
-        ui.p.icon(Icon::Moon, x + 3.0 * u, cy - 12.0 * u, 24.0 * u, th.accents.prayer, ui.a);
+        let (text_rgb, dim, sign) = on(ui, cy, th.blocks.map(|b| b.prayer));
+        ui.p.icon(Icon::Moon, x + 3.0 * u, cy - 12.0 * u, 24.0 * u, sign, ui.a);
         let text = format!("{} {}", prayer::name(n.which), prayer::clock(home.minute(n.at)));
-        let wide = ui.label(&text, at, cy, size, true, th.text, Some(w - 48.0 * u), Align::Left);
+        let wide = ui.label(&text, at, cy, size, true, text_rgb, Some(w - 48.0 * u), Align::Left);
         let left = duration(minutes_to(cx, n.at) * 60.0);
-        ui.label(&left, at + wide + 10.0 * u, cy, size * 0.86, false, th.dim, Some((w - 58.0 * u - wide).max(1.0)), Align::Left);
+        ui.label(&left, at + wide + 10.0 * u, cy, size * 0.86, false, dim, Some((w - 58.0 * u - wide).max(1.0)), Align::Left);
     }
 }
 
@@ -192,9 +226,20 @@ fn song(ui: &mut Ui<Action>, cx: &Cx, m: &MediaInfo, r: Rect, u: f32) {
     let who = if m.artist.is_empty() { &m.app } else { &m.artist };
     ui.label(who, x, r.y + 36.0 * u, 11.5 * u, false, th.dim, Some(w), Align::Left);
     if m.length > 0.0 {
-        let (y, high) = (r.y + r.h - 7.0 * u, 4.0 * u);
-        ui.p.round_rect(x, y, w, high, high / 2.0, th.faint, ui.a);
-        ui.p.round_rect(x, y, (w * part(m, cx)).max(high), high, high / 2.0, th.accents.music, ui.a);
+        let done = part(m, cx);
+        if th.style == Look::Matte {
+            // fine ticks, as wherever this theme tells how full something is
+            let (y, high, apart) = (r.y + r.h - 9.0 * u, 8.0 * u, 7.0 * u);
+            let n = (w / apart).floor().max(1.0);
+            for i in 0..n as usize {
+                let c = if i as f32 / n <= done { th.accents.music } else { th.faint };
+                ui.p.round_rect(x + apart * i as f32, y, 2.0 * u, high, u, c, ui.a);
+            }
+        } else {
+            let (y, high) = (r.y + r.h - 6.0 * u, 3.0 * u);
+            ui.p.round_rect(x, y, w, high, high / 2.0, th.faint, ui.a);
+            ui.p.round_rect(x, y, (w * done).max(high), high, high / 2.0, th.accents.music, ui.a);
+        }
     }
 }
 
@@ -260,12 +305,23 @@ fn kinetic(ui: &mut Ui<Action>, l: &Lyrics, pos: f64, r: Rect, u: f32) {
     }
 }
 
+/// The sheet of a poster, how solid it is, and the ink: another colour for each line in the colour
+/// theme, one quiet sheet in the others.
+fn sheet(th: &Theme, line: usize) -> (Rgb, f32, Rgb) {
+    match th.style {
+        Look::Colour => (SHEETS[line % SHEETS.len()], 1.0, INK),
+        Look::Matte => (rgb(0xEDEBE6), 1.0, INK),
+        Look::Glass => (th.text, 0.10, th.text),
+    }
+}
+
 fn poster(ui: &mut Ui<Action>, l: &Lyrics, pos: f64, r: Rect, u: f32) {
     let i = l.line_at(pos);
-    ui.p.round_rect(r.x, r.y, r.w, r.h, 0.0, SHEETS[i.map_or(0, |i| i + 1) % SHEETS.len()], 1.0);
+    let (paper, solid, ink) = sheet(ui.theme, i.map_or(0, |i| i + 1));
+    ui.p.round_rect(r.x, r.y, r.w, r.h, 0.0, paper, solid);
     let words = i.map(|i| l.words_of(i)).unwrap_or_default();
     if words.is_empty() {
-        return pause(ui, r, INK, u);
+        return pause(ui, r, ink, u);
     }
     let loud: Vec<(f64, String)> = words.iter().map(|w| (w.0, w.1.to_uppercase())).collect();
     let back = words.iter().any(|w| rtl(w.1));
@@ -305,7 +361,7 @@ fn poster(ui: &mut Ui<Action>, l: &Lyrics, pos: f64, r: Rect, u: f32) {
         }
         let order: Vec<usize> = if back { (0..row.len()).rev().collect() } else { (0..row.len()).collect() };
         for j in order {
-            put(ui, &row[j].1, x, cy, size, INK, if row[j].0 <= pos { 1.0 } else { 0.28 });
+            put(ui, &row[j].1, x, cy, size, ink, if row[j].0 <= pos { 1.0 } else { 0.28 });
             x += wide[j] + space;
         }
         y += size * 1.42;
@@ -346,8 +402,6 @@ fn stacked(ui: &mut Ui<Action>, l: &Lyrics, pos: f64, r: Rect, u: f32) {
 
 #[cfg(test)]
 mod tests {
-    use tiny_skia::Pixmap;
-
     use std::time::Instant;
 
     use super::*;
@@ -384,28 +438,55 @@ mod tests {
         }
     }
 
+    /// Words can be read in every theme: over a white wallpaper, on the blocks and on the posters.
+    #[test]
+    fn can_be_read_in_every_theme() {
+        use crate::search::view::contrast;
+        let over = |a: Rgb, k: f32, b: Rgb| (a.0 * k + b.0 * (1.0 - k), a.1 * k + b.1 * (1.0 - k), a.2 * k + b.2 * (1.0 - k));
+        for look in Look::ALL {
+            let th = Theme::of(look, true);
+            let back = match look {
+                Look::Glass => over(crate::glass::tint(&th).0, SHARE, (1.0, 1.0, 1.0)),
+                Look::Matte => BACK,
+                Look::Colour => th.bg_top,
+            };
+            for c in [th.text, th.dim, th.accents.music, th.accents.prayer] {
+                assert!(contrast(c, back) >= 4.5, "{look:?}: {}", contrast(c, back));
+            }
+            for line in 0..SHEETS.len() {
+                let (paper, solid, ink) = sheet(&th, line);
+                assert!(contrast(ink, over(paper, solid, back)) >= 4.5, "{look:?} poster {line}: {}", contrast(ink, over(paper, solid, back)));
+            }
+        }
+    }
+
     /// UI_GALLERY=/some/folder cargo test standby_gallery -- --ignored
     #[test]
     #[ignore]
     fn standby_gallery() {
         let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
         let (now, mut text) = (Instant::now(), TextEngine::new());
-        let mut save = |name: &str, cx: &Cx, style: Style, (w, h): (u32, u32)| {
+        let mut save = |look: Look, name: &str, cx: &Cx, style: Style, (w, h): (u32, u32)| {
             let mut pm = Pixmap::new(w, h).unwrap();
+            let th = Theme { share: SHARE, ..Theme::of(look, true) };
+            let part = crate::capture::Area { x: 0, y: 0, w: w as i32, h: h as i32 };
+            let behind = crate::capture::select::frosted(&crate::settings_window::paper(&mut text, w, h, true), part, &th);
             let t = Instant::now();
-            draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), cx, style, (w as f32, h as f32));
+            draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), look, behind.as_ref(), cx, style, (w as f32, h as f32));
             println!("{name}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
-            image::save_buffer(dir.join(format!("standby-{name}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
+            image::save_buffer(dir.join(format!("standby-{look:?}-{name}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
         };
-        let mut quiet = crate::widgets::tests::busy(now, 1_798_230_600.0);
-        save("song", &quiet, Style::Kinetic, (1366, 768));
-        quiet.media = None;
-        save("quiet", &quiet, Style::Kinetic, (1366, 768));
-        save("upright", &quiet, Style::Kinetic, (768, 1366));
-        for (style, name) in [(Style::Kinetic, "kinetic"), (Style::Poster, "poster"), (Style::Stacked, "stacked")] {
-            save(name, &with_song(now, 70.5), style, (1366, 768));
-            save(&format!("{name}-long"), &with_song(now, 124.0), style, (1366, 768));
-            save(&format!("{name}-pause"), &with_song(now, 105.0), style, (1920, 1080));
+        for look in Look::ALL {
+            let mut quiet = crate::widgets::tests::busy(now, 1_798_230_600.0);
+            save(look, "song", &quiet, Style::Kinetic, (1366, 768));
+            quiet.media = None;
+            save(look, "quiet", &quiet, Style::Kinetic, (1366, 768));
+            save(look, "upright", &quiet, Style::Kinetic, (768, 1366));
+            for (style, name) in [(Style::Kinetic, "kinetic"), (Style::Poster, "poster"), (Style::Stacked, "stacked")] {
+                save(look, name, &with_song(now, 70.5), style, (1366, 768));
+                save(look, &format!("{name}-long"), &with_song(now, 124.0), style, (1366, 768));
+                save(look, &format!("{name}-pause"), &with_song(now, 105.0), style, (1920, 1080));
+            }
         }
     }
 }

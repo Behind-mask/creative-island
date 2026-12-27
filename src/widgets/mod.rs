@@ -31,18 +31,19 @@ use crate::dock::modules;
 use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::pages::{Action, Cx, PageId};
 use crate::ui::textfield::TextField;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{self, Theme};
 use crate::ui::{Hit, Rect, Ui};
 use layout::Spot;
 
 /// The corners of its plate (points).
 const ROUND: f32 = 22.0;
-/// So much of the plate is seen round the card on it.
-const RIM: f32 = 8.0;
-/// From the plate's edge to what is on it.
-const PAD: f32 = 18.0;
-/// The height of a line with a time below it (`entry`).
-const ENTRY: f32 = 42.0;
+/// The upper part of a large one.
+const HALF: f32 = 160.0;
+/// The handle in its corner is so far from the edge.
+const INSIDE: f32 = 5.0;
+/// From one line with a time below it to the next (`entries`), and how high its mark is.
+const ENTRY: f32 = 49.0;
+const MARK: f32 = 31.0;
 
 /// With the gap between two widgets, two small ones are as wide as a medium one, so that rows line up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,74 +152,65 @@ fn link(ui: &mut Ui<Action>, cx: &Cx, r: Rect, page: PageId) {
     }
 }
 
-/// Something with a time: `ENTRY` high.
-#[allow(clippy::too_many_arguments)]
-fn entry(ui: &mut Ui<Action>, x: f32, y: f32, w: f32, what: &str, when: &str, rgb: Rgb) {
-    let th = *ui.theme;
-    ui.p.round_rect(x, y + 6.0, 2.5, ENTRY - 14.0, 1.2, rgb, ui.a);
-    ui.label(what, x + 12.0, y + 13.0, 10.5, false, th.text, Some(w - 12.0), Align::Left);
-    let size = ui.fitting(when, 9.5, false, w - 13.0).max(6.0);
-    ui.label(when, x + 12.0, y + 29.0, size, false, th.dim, Some(w - 12.0), Align::Left);
-}
-
-/// Why there is nothing to see, on a card.
-pub fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
-    let grey = ui.theme.dim;
-    look::card(ui, look::whole(r), grey, 0.4);
-    nothing_in(ui, r, icon, text);
-}
-
-pub fn nothing_in(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
-    let (th, w) = (*ui.theme, r.w - 2.0 * PAD);
-    let lines = ui.p.wrapped(text, w, 4, 10.0);
-    let y = r.y + r.h / 2.0 - 20.0 - 7.0 * lines.len() as f32;
-    ui.p.icon(icon, r.x + r.w / 2.0 - 13.0, y, 26.0, th.dim, ui.a);
-    for (i, line) in lines.iter().enumerate() {
-        ui.label(line, r.x + r.w / 2.0, y + 42.0 + 17.0 * i as f32, 10.0, false, th.dim, Some(w), Align::Center);
+/// Things with a time, when and what: as many as there is room for above the lower edge of `r`, at
+/// most `most`. They begin at the top of these places.
+fn entries(ui: &mut Ui<Action>, r: Rect, all: &[(String, String)], most: usize, rgb: Rgb) {
+    let on = look::Part::plain(ui, r, rgb);
+    let (x, w) = (r.x + look::PAD, r.w - 2.0 * look::PAD);
+    if all.is_empty() {
+        ui.p.text_block(crate::i18n::t("calendar.nothing"), x, r.y + r.h - look::PAD - MARK - ENTRY * (most - 1) as f32, w, 2, 9.5, false, on.dim, ui.a);
+    }
+    for (i, (when, what)) in all.iter().take(most).enumerate() {
+        let y = r.y + r.h - look::PAD - MARK - ENTRY * (most - 1 - i) as f32;
+        ui.p.round_rect(x, y, 3.0, MARK, 1.5, on.mark, ui.a);
+        ui.label(what, x + 12.0, y + 7.5, 9.5, false, on.text, Some(w - 12.0), Align::Left);
+        let size = ui.fitting(when, 8.5, false, w - 13.0).max(6.0);
+        ui.label(when, x + 12.0, y + 24.0, size, false, on.dim, Some(w - 12.0), Align::Left);
     }
 }
 
-/// The plate's colour and its share over the wallpaper: more than that of the Dock, so that a
-/// widget stays calm on whatever picture there is.
-pub fn tint(th: &Theme) -> (Rgb, f32) {
-    let dark = th.bg_top.1 < 0.5;
-    if dark { ((0.055, 0.058, 0.070), 0.88) } else { ((0.93, 0.94, 0.965), 0.90) }
-}
-
-/// The hairline round a plate: the same on a widget that rests, on one that moves and in the
-/// gallery.
-fn rim(p: &mut Painter, th: &Theme, r: Rect, round: f32) {
-    p.rim(r.x, r.y, r.w, r.h, round, (1.0, 1.0, 1.0), if th.bg_top.1 < 0.5 { 0.20 } else { 0.85 });
+/// Why there is nothing to see.
+pub fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
+    let (dim, x, w) = (ui.theme.dim, r.x + look::PAD, (r.w - 2.0 * look::PAD).min(220.0));
+    ui.p.icon(icon, x, r.y + look::PAD, 22.0, dim, ui.a);
+    let lines = ui.p.wrapped(text, w, 4, 9.5);
+    for (i, line) in lines.iter().rev().enumerate() {
+        ui.label(line, x, r.y + r.h - look::LAST - 17.0 * i as f32, 9.5, false, dim, Some(w), Align::Left);
+    }
 }
 
 /// A widget on its plate at `r` (of `glass`: a picture, and the pixel where its corner is), and under the pointer the handle in its corner, when it `resizes`.
 /// Returns what can be clicked.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(p: &mut Painter, th: &Theme, cx: &Cx, w: &mut dyn Widget, r: Rect, size: Size, pointer: Option<(f32, f32)>, resizes: bool, glass: Option<(&Pixmap, (i32, i32))>) -> Vec<Hit<Action>> {
-    match glass {
-        Some(g) => p.plate_with(r.x, r.y, r.w, r.h, ROUND, g, (th.edge, th.edge_alpha.max(0.16))),
-        None => p.plate(r.x, r.y, r.w, r.h, ROUND, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha)),
-    }
+    theme::plate(p, th, (r.x, r.y, r.w, r.h), ROUND, glass);
     let mut ui = Ui::new(p, th, 1.0, pointer);
     w.draw(&mut ui, cx, r, size);
     let hits = ui.hits;
-    rim(p, th, r, ROUND);
     if resizes && pointer.is_some() {
-        handle(p, th, r, false);
+        handle(p, r, false);
     }
     hits
 }
 
-/// Along the plate's right lower corner. (`arc` counts from the top.)
-fn handle(p: &mut Painter, th: &Theme, r: Rect, held: bool) {
-    let (rgb, wide) = if held { (th.text, 4.0) } else { (th.dim, 3.0) };
-    p.arc(r.x + r.w - ROUND, r.y + r.h - ROUND, ROUND - RIM / 2.0, 100.0, 70.0, wide, rgb, 0.9);
+/// Along the plate's right lower corner, light or dark as it is seen on what is there. (`arc` counts
+/// from the top.)
+fn handle(p: &mut Painter, r: Rect, held: bool) {
+    let (x, y, round) = (r.x + r.w - ROUND, r.y + r.h - ROUND, ROUND - INSIDE);
+    let px = |v: f32| (v * p.scale) as u32;
+    let on = p.pm.as_ref().pixel(px(x + round * 0.7), px(y + round * 0.7)).map_or(0, |c| c.demultiply().green());
+    let c = if on > 140 { 0.0 } else { 1.0 };
+    p.arc(x, y, round, 100.0, 70.0, if held { 4.0 } else { 3.0 }, (c, c, c), if held { 0.9 } else { 0.6 });
 }
 
 /// What is on a widget of this size, without its plate: for while it moves.
 pub fn content(text: &mut TextEngine, th: &Theme, cx: &Cx, w: &mut dyn Widget, size: Size, scale: f32) -> Option<Pixmap> {
     let (wide, high) = (size.points().0 as f32, size.points().1 as f32);
     let mut pm = Pixmap::new((wide * scale).round() as u32, (high * scale).round() as u32)?;
+    if th.blocks.is_some() {
+        // (a block is painted on something solid only)
+        pm.fill(tiny_skia::Color::from_rgba(th.bg_top.0, th.bg_top.1, th.bg_top.2, 1.0)?);
+    }
     let mut p = Painter::new(pm.as_mut(), scale, text);
     w.draw(&mut Ui::new(&mut p, th, 1.0, None), cx, Rect::new(0.0, 0.0, wide, high), size);
     Some(pm)
@@ -230,12 +222,8 @@ pub fn shot(text: &mut TextEngine, th: &Theme, cx: &Cx, w: &mut dyn Widget, size
     let mut pm = Pixmap::new((wide * scale).round() as u32, (high * scale).round() as u32)?;
     let mut p = Painter::new(pm.as_mut(), scale, text);
     let r = Rect::new(0.0, 0.0, wide, high);
-    p.gradient_rect(0.0, 0.0, wide, high, ROUND, th.bg_top, th.bg_bottom, 1.0);
-    p.frame(0.7, 0.7, wide - 1.4, high - 1.4, ROUND - 0.7, 1.4, th.edge, th.edge_alpha.max(0.16));
-    p.push_clip(0.0, 0.0, wide, high, ROUND);
+    theme::plate(&mut p, th, (0.0, 0.0, wide, high), ROUND, None);
     w.draw(&mut Ui::new(&mut p, th, 1.0, None), cx, r, size);
-    p.pop_clip();
-    rim(&mut p, th, r, ROUND);
     Some(pm)
 }
 
@@ -259,10 +247,7 @@ pub fn draw_moving(p: &mut Painter, th: &Theme, m: &Moving) {
     let (s, k, r) = (p.scale, m.zoom, m.plate);
     let at = Rect::new(r.x + r.w * (1.0 - k) / 2.0, r.y + r.h * (1.0 - k) / 2.0, r.w * k, r.h * k);
     let round = ROUND * k;
-    match m.glass {
-        Some(g) => p.plate_with(at.x, at.y, at.w, at.h, round, g, (th.edge, th.edge_alpha.max(0.16))),
-        None => p.plate(at.x, at.y, at.w, at.h, round, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha)),
-    }
+    theme::plate(p, th, (at.x, at.y, at.w, at.h), round, m.glass);
     let shape = motion::Shape { x: at.x * s, y: at.y * s, w: at.w * s, h: at.h * s, r: round * s };
     if m.fills {
         // (as large as the plate, whatever that is just now)
@@ -279,10 +264,9 @@ pub fn draw_moving(p: &mut Painter, th: &Theme, m: &Moving) {
         let mixed = m.before.and_then(|(b, k)| motion::blend(b, m.content, k));
         motion::lay(&mut p.pm, mixed.as_ref().unwrap_or(m.content), (shape.x, shape.y), k, 1.0, shape);
     }
-    rim(p, th, at, round);
     if m.stretched {
         p.frame(at.x + 0.75, at.y + 0.75, at.w - 1.5, at.h - 1.5, round, 1.5, th.accents.control, 0.8 * m.lift.min(1.0));
-        handle(p, th, at, true);
+        handle(p, at, true);
     }
     if m.lift > 0.0 {
         motion::shade(&mut p.pm, motion::Shape { y: shape.y + 5.0 * s * m.lift, ..shape }, 20.0 * s, 0.42 * m.lift);
@@ -298,9 +282,11 @@ pub fn draw_landing(p: &mut Painter, th: &Theme, r: Rect, seen: f32) {
 
 /// A note while someone writes on it: the text is where it is on the widget.
 pub fn write_on(p: &mut Painter, th: &Theme, field: &mut TextField, r: Rect, now: std::time::Instant) {
-    p.plate(r.x, r.y, r.w, r.h, ROUND, (th.bg_top, th.bg_bottom), 0.97, (th.accents.control, 0.9));
+    theme::plate(p, th, (r.x, r.y, r.w, r.h), ROUND, None);
+    p.frame(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, ROUND - 0.75, 1.5, th.accents.control, 0.9);
     let mut ui = Ui::<Action>::new(p, th, 1.0, None);
-    field.draw(&mut ui, Rect::new(r.x + PAD - 12.0, r.y + PAD - 7.0, r.w - 2.0 * PAD + 24.0, r.h - 2.0 * PAD + 14.0), now);
+    let at = notes::mark(&mut ui, r);
+    field.draw(&mut ui, Rect::new(at.x - 12.0, at.y - 7.0, at.w + 24.0, at.h + 14.0), now);
 }
 
 pub struct Kind {
@@ -428,18 +414,18 @@ pub mod tests {
     fn the_handle_follows_its_corner() {
         let (now, mut text) = (Instant::now(), crate::draw::TextEngine::new());
         let cx = quiet(now, 1_798_230_600.0);
-        for size in kind("clock").unwrap().sizes {
+        for (size, (_, th)) in kind("clock").unwrap().sizes.iter().flat_map(|s| theme::all().into_iter().map(move |t| (s, t))) {
             let r = Rect::new(5.0, 5.0, size.points().0 as f32, size.points().1 as f32);
             let mut shot = |pointer| {
                 let mut pm = Pixmap::new(r.w as u32 + 10, r.h as u32 + 10).unwrap();
-                draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &Theme::dark(), &cx, (kind("clock").unwrap().make)().as_mut(), r, *size, pointer, true, None);
+                draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, &cx, (kind("clock").unwrap().make)().as_mut(), r, *size, pointer, true, None);
                 pm
             };
             let (with, without) = (shot(Some((6.0, 60.0))), shot(None));
             let (x, y, mut n) = (r.x + r.w - ROUND, r.y + r.h - ROUND, 0);
             for (i, (a, b)) in with.pixels().iter().zip(without.pixels()).enumerate().filter(|(_, (a, b))| a != b) {
                 let (dx, dy) = ((i as u32 % with.width()) as f32 + 0.5 - x, (i as u32 / with.width()) as f32 + 0.5 - y);
-                assert!(dx > -1.0 && dy > -1.0 && (dx.hypot(dy) - (ROUND - RIM / 2.0)).abs() < 3.0, "{size:?}: {dx}, {dy}: {a:?} {b:?}");
+                assert!(dx > -1.0 && dy > -1.0 && (dx.hypot(dy) - (ROUND - INSIDE)).abs() < 3.0, "{size:?}: {dx}, {dy}: {a:?} {b:?}");
                 n += 1;
             }
             assert!(n > 30, "{size:?}: {n}");
@@ -505,16 +491,17 @@ pub mod tests {
         let mut wrong = Vec::new();
         for l in Lang::ALL {
             i18n::choose(l.code());
-            for (name, cx) in [("busy", busy(now, time)), ("quiet", quiet(now, time))] {
+            // (dark and light have the same places)
+            for ((look, th), (name, cx)) in theme::all().into_iter().filter(|t| t.1.is_dark()).flat_map(|t| [(t, ("busy", busy(now, time))), (t, ("quiet", quiet(now, time)))]) {
                 for k in KINDS {
                     for size in k.sizes {
                         let r = Rect::new(5.0, 5.0, size.points().0 as f32, size.points().1 as f32);
                         let mut pm = Pixmap::new(r.w as u32 + 10, r.h as u32 + 10).unwrap();
                         text.cut.clear();
-                        let hits = draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &Theme::dark(), &cx, (k.make)().as_mut(), r, *size, None, true, None);
+                        let hits = draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, &cx, (k.make)().as_mut(), r, *size, None, true, None);
                         text.cut.retain(|c| !["Review of", "Finish the", "Sunset", "Kuala", "Birthday", "Water the", "harbour", "Call grandma"].iter().any(|t| c.starts_with(t)));
                         if !text.cut.is_empty() {
-                            wrong.push(format!("{} {} {size:?} {name}: {:?}", l.code(), k.key, text.cut));
+                            wrong.push(format!("{} {look} {} {size:?} {name}: {:?}", l.code(), k.key, text.cut));
                         }
                         for h in hits {
                             let (a, b) = (h.rect, r);
@@ -537,7 +524,7 @@ pub mod tests {
         let (now, time, mut text) = (Instant::now(), 1_798_230_600.0, TextEngine::new());
         let only = std::env::var("UI_KIND").ok();
         let save = |pm: &Pixmap, name: String| image::save_buffer(dir.join(name), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
-        for (look, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for (look, th) in theme::all() {
             for scale in [1.0f32, 2.0] {
                 for (name, cx) in [("busy", busy(now, time)), ("quiet", quiet(now, time))] {
                     for k in KINDS.iter().filter(|k| only.as_ref().is_none_or(|o| o == k.key)) {
@@ -551,9 +538,9 @@ pub mod tests {
                             let wide = paper.width() as usize;
                             for (i, c) in paper.data_mut().chunks_exact_mut(4).enumerate() {
                                 let (x, y) = ((i % wide * 60 / wide) as u8, (i / wide).min(60) as u8);
-                                c.copy_from_slice(&if look == "dark" { [24 + x, 40, 150 - y, 255] } else { [150 + x, 190, 240 - y / 2, 255] });
+                                c.copy_from_slice(&if th.is_dark() { [24 + x, 40, 150 - y, 255] } else { [150 + x, 190, 240 - y / 2, 255] });
                             }
-                            let (over, share) = tint(&th);
+                            let (over, share) = crate::glass::tint(&th);
                             let glass = crate::glass::pane(&crate::glass::Behind { part, picture: std::sync::Arc::new(paper) }, over, share);
                             let glass = glass.as_ref().filter(|_| name == "busy").map(|g| (g, (0, 0)));
                             let mut one = (k.make)();
@@ -576,6 +563,62 @@ pub mod tests {
         }
     }
 
+    /// All of them on one wallpaper, a picture for each theme:
+    /// UI_PAPER=/some/picture.jpg UI_GALLERY=/some/folder cargo test widget_wall -- --ignored
+    #[test]
+    #[ignore]
+    fn widget_wall() {
+        use crate::glass::{self, Behind};
+        use crate::shell::Area;
+        const SCALE: f32 = 1.5;
+        const ACROSS: usize = 12;
+        let (Some(dir), Some(photo)) = (std::env::var_os("UI_GALLERY").map(PathBuf::from), std::env::var_os("UI_PAPER")) else { return };
+        let (now, time, mut text) = (Instant::now(), 1_798_230_600.0, TextEngine::new());
+        let only = std::env::var("UI_KIND").ok();
+        let mut cx = busy(now, time);
+        modules::tests::fill(&mut cx);
+        // (each at the first free place)
+        let mut full: Vec<[bool; ACROSS]> = Vec::new();
+        let mut all = Vec::new();
+        for (k, size) in KINDS.iter().filter(|k| only.as_ref().is_none_or(|o| o.split(',').any(|o| o == k.key))).flat_map(|k| k.sizes.iter().map(move |s| (k, *s))) {
+            let (w, h) = ((size.points().0 / 160.0) as usize, (size.points().1 / 160.0) as usize);
+            let at = (0..).flat_map(|y| (0..=ACROSS - w).map(move |x| (x, y))).find(|(x, y)| (0..h).all(|j| (0..w).all(|i| full.get(y + j).is_none_or(|l| !l[x + i])))).unwrap();
+            full.resize(full.len().max(at.1 + h), [false; ACROSS]);
+            (0..h).for_each(|j| (0..w).for_each(|i| full[at.1 + j][at.0 + i] = true));
+            all.push((k, size, at));
+        }
+        let px = |v: f32| (v * SCALE).round() as i32;
+        let (w, h) = (px(176.0 * ACROSS as f32 + 16.0) as u32, px(176.0 * full.len() as f32 + 16.0) as u32);
+        let paper = crate::model::picture_of(&image::open(photo).unwrap().to_rgba8(), w, h).unwrap();
+        let small = image::imageops::thumbnail(&image::RgbaImage::from_raw(w, h, paper.data().to_vec()).unwrap(), w.div_ceil(4), h.div_ceil(4));
+        let mut soft = Pixmap::new(small.width(), small.height()).unwrap();
+        soft.data_mut().copy_from_slice(&small);
+        glass::blur(&mut soft, 5);
+        let behind = Behind { part: Area { x: 0, y: 0, w: w as i32, h: h as i32 }, picture: std::sync::Arc::new(soft) };
+        for (look, th) in theme::all() {
+            let mut wall = paper.clone();
+            for (k, size, (x, y)) in &all {
+                let (x, y) = (px(16.0 + 176.0 * *x as f32), px(16.0 + 176.0 * *y as f32));
+                let (w, h) = (size.points().0 as f32, size.points().1 as f32);
+                let (over, share) = glass::tint(&th);
+                let cut = behind.cut(Area { x, y, w: px(w), h: px(h) }).unwrap();
+                let pane = glass::pane(&cut, over, share).unwrap();
+                let mut one = (k.make)();
+                match k.key {
+                    "notes" => one.set("Milk, bread, eggs\n\nAsk about the key for the garden house\nThursday: pay the rent"),
+                    "photos" => _ = (one.set("x"), one.wants((8, 8)), one.give(Path::new("x"), (8, 8), &cx.media.as_ref().and_then(|m| m.art.as_deref().cloned()))),
+                    _ => {}
+                }
+                let around = 12;
+                let mut pm = Pixmap::new((px(w) + 2 * around) as u32, (px(h) + 2 * around) as u32).unwrap();
+                let at = around as f32 / SCALE;
+                draw(&mut Painter::new(pm.as_mut(), SCALE, &mut text), &th, &cx, one.as_mut(), Rect::new(at, at, w, h), *size, None, true, Some((&pane, (cut.part.x - x + around, cut.part.y - y + around))));
+                wall.draw_pixmap(x - around, y - around, pm.as_ref(), &Default::default(), Default::default(), None);
+            }
+            image::save_buffer(dir.join(format!("wall-{look}.png")), wall.data(), w, h, image::ColorType::Rgba8).unwrap();
+        }
+    }
+
     /// Some wallpaper, `SMALLER` times smaller, and the glass of it.
     fn paper(w: i32, h: i32, th: &Theme) -> Pixmap {
         let mut small = Pixmap::new(w as u32 / 4, h as u32 / 4).unwrap();
@@ -583,7 +626,7 @@ pub mod tests {
         for (i, c) in small.data_mut().chunks_exact_mut(4).enumerate() {
             c.copy_from_slice(&[(i % wide * 200 / wide) as u8 + 40, 120, 200 - (i / wide * 2).min(150) as u8, 255]);
         }
-        let (over, share) = tint(th);
+        let (over, share) = crate::glass::tint(th);
         crate::glass::pane(&crate::glass::Behind { part: crate::shell::Area { x: 0, y: 0, w, h }, picture: std::sync::Arc::new(small) }, over, share).unwrap()
     }
 
@@ -594,7 +637,7 @@ pub mod tests {
     fn widget_film() {
         use crate::draw::TextEngine;
         use motion::{Goal, Motion};
-        let (now, time, mut text, th, s) = (Instant::now(), 1_798_230_600.0, TextEngine::new(), Theme::dark(), 1.5f32);
+        let (now, time, mut text, th, s) = (Instant::now(), 1_798_230_600.0, TextEngine::new(), Theme::of(theme::Style::Glass, true), 1.5f32);
         let cx = busy(now, time);
         let shot = |text: &mut TextEngine, key: &str, size| content(text, &th, &cx, (kind(key).unwrap().make)().as_mut(), size, s).unwrap();
         let glass = paper(620, 620, &th);
@@ -631,7 +674,9 @@ pub mod tests {
         println!("its glass: {:?}", took(&mut || _ = paper(724, 724, &th)));
         println!("its content: {:?}", took(&mut || _ = content(&mut text, &th, &cx, (kind("weather").unwrap().make)().as_mut(), Size::Large, s)));
         let mut pm = Pixmap::new(520, 520).unwrap();
-        println!("the usual way: {:?}", took(&mut || _ = draw(&mut Painter::new(pm.as_mut(), s, &mut text), &th, &cx, (kind("weather").unwrap().make)().as_mut(), Rect::new(5.0, 5.0, 336.0, 336.0), Size::Large, None, true, Some((&glass, (0, 0))))));
+        for (name, th) in theme::all().into_iter().filter(|t| t.1.is_dark()) {
+            println!("the usual way, {name}: {:?}", took(&mut || _ = draw(&mut Painter::new(pm.as_mut(), s, &mut text), &th, &cx, (kind("weather").unwrap().make)().as_mut(), Rect::new(5.0, 5.0, 336.0, 336.0), Size::Large, None, true, Some((&glass, (0, 0))))));
+        }
         if let Some(dir) = std::env::var_os("UI_GALLERY").map(PathBuf::from) {
             for (i, f) in film.iter().enumerate() {
                 image::save_buffer(dir.join(format!("film-{i}.png")), f.data(), 620, 620, image::ColorType::Rgba8).unwrap();
