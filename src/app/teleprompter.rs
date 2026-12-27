@@ -12,6 +12,7 @@ use crate::platform;
 use crate::store::Store;
 use crate::surface::{Place, Surface};
 use crate::teleprompter::{Do, Prompter, SIZE};
+use crate::shell::Area;
 use crate::ui::theme;
 
 /// Below the notch (points).
@@ -32,6 +33,11 @@ pub struct Shows {
 fn place((x, y): (i32, i32), scale: f64) -> Place {
     let px = |v: f32| (v as f64 * scale).ceil() as u32;
     Place { x, y, w: px(SIZE.0), h: px(SIZE.1) }
+}
+
+fn area(at: (i32, i32), scale: f64) -> Area {
+    let p = place(at, scale);
+    Area { x: p.x, y: p.y, w: p.w as i32, h: p.h as i32 }
 }
 
 impl App {
@@ -69,7 +75,9 @@ impl App {
         s.keep_place();
         let id = s.id();
         self.surfaces.insert(id, s);
+        self.look_behind(el);
         self.teleprompter = Some(Shows { id, since: Instant::now(), prompter, at, drag: None, next: None });
+        self.teleprompter_looks(&theme::choose(&self.settings.style, &self.settings.theme, self.system_dark));
         if cfg!(windows) {
             self.paint_teleprompter();
         }
@@ -89,6 +97,15 @@ impl App {
             platform::release_keyboard(&s.window);
         }
         self.text.forget();
+    }
+
+    /// The theme, or what is behind it, is another one.
+    pub(super) fn teleprompter_looks(&mut self, th: &theme::Theme) {
+        let Some(t) = &mut self.teleprompter else { return };
+        let Some(s) = self.surfaces.get(&t.id) else { return };
+        t.prompter.set_glass(self.backdrop.pane(th, area(t.at, s.scale)));
+        t.prompter.dirty = true;
+        t.next = None;
     }
 
     fn paint_teleprompter(&mut self) {
@@ -142,6 +159,7 @@ impl App {
         let mut goes = None; // where the pointer or finger is on the screen, while it is held
         let mut done = None;
         let mut stays = true;
+        let had_drag = t.drag.is_some();
         match ev {
             WindowEvent::RedrawRequested => p.dirty = true,
             WindowEvent::Resized(_) => {
@@ -211,6 +229,11 @@ impl App {
             s.place(place(t.at, s.scale));
             let at = Some(t.at);
             t.prompter.file.change(now, |f| f.at = at);
+        }
+        // (where it was put down something else is behind it)
+        if had_drag && t.drag.is_none() {
+            let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+            t.prompter.set_glass(self.backdrop.pane(&th, area(t.at, s.scale)));
         }
         if let Some(what) = done {
             stays = t.prompter.act(what, now);

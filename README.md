@@ -371,8 +371,8 @@ and the Dock's tools.
 ### Standby
 
 **Standby** in the tray menu (or `--standby`, or a shortcut of your own) fills the screen with the time, the weather,
-the next prayer and the music. Any key, click or movement ends it. When there are lyrics (see above), they show in one
-of three styles, chosen in the Settings under **Stage and Standby**: word by word, as a poster, or as lines. Standby
+the next prayer and the music. It is always dark, in the theme you chose. Any key, click or movement ends it. When there are lyrics (see above), they show in one
+of three styles, chosen in the Settings under **Stage and Standby**: word by word, as a poster (in another colour for each line in the Colour theme), or as lines. Standby
 does not keep the screen awake and has nothing to do with the screen lock.
 
 ### Teleprompter
@@ -396,6 +396,10 @@ turn it off, when you quit, and also after a crash: a second, sleeping `creative
 **Settings…** opens a window with everything the app can be told: language, theme, how the pill
 opens and what it does when nothing is going on, the order of the pages, shortcuts, timers and
 calendars. Changes apply at once.
+
+Under **Appearance** you choose one of three themes for the whole app, each dark or light: **Glass** (your wallpaper
+shines through, nearly no colour), **Matte** (plain and solid, one touch of colour) and **Colour** (what matters stands
+on a block of colour).
 
 The app speaks English, Indonesian, Malay, Arabic, Russian, Spanish and Portuguese, and follows
 your system's language unless you choose one. Arabic is written from right to left; the layout
@@ -496,7 +500,7 @@ for a pair of eyes, and later for a slim pill that peeks out now and then; `idle
 in seconds. Over a full-screen program the pill is hidden, and with `glances` it shows the time,
 the battery or a running timer for a moment every ten minutes (not with `hidden`).
 
-`style` is `glass`, `matte` or `colour`. `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
+`style` is the theme of the whole app: `glass`, `matte` or `colour`; anything else is taken as `matte`. `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
 a turning record), `cover` or `cassette`. `lyrics` shows the song's words, and `lyrics_backup` lets it
 ask NetEase as well.
 

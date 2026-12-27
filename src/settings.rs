@@ -413,6 +413,18 @@ mod tests {
         assert!(!s.shortcuts.contains_key("start") && s.shortcuts["ask"] == "F9");
     }
 
+    /// The theme is kept in the file; what nobody knows is the usual one.
+    #[test]
+    fn the_theme_is_saved() {
+        use crate::ui::theme::Style;
+        for (style, is) in [("glass", Style::Glass), ("matte", Style::Matte), ("colour", Style::Colour), ("neon", Style::Matte), ("", Style::Matte)] {
+            let text = serde_json::to_string(&Settings { style: style.into(), ..Settings::default() }).unwrap();
+            let s = Settings::parse(&text).unwrap();
+            assert_eq!((s.style.as_str(), Style::of(&s.style)), (style, is));
+        }
+        assert_eq!(Style::of(&Settings::parse("{}").unwrap().style), Style::Matte);
+    }
+
     /// Two versions share the file: the older one keeps what only the newer one knows.
     #[test]
     fn keeps_what_it_does_not_know() {
