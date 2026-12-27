@@ -279,6 +279,11 @@ pub fn open(key: &str) {
     }
 }
 
+/// (it does not wait anyway)
+pub fn open_aside(key: &str) {
+    open(key);
+}
+
 pub fn title(id: u64) -> String {
     let text = || {
         let x = X::new()?;
