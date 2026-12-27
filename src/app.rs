@@ -89,6 +89,8 @@ pub struct App {
     backdrop: backdrop::Backdrop,
     /// The notch or the Dock has just been drawn while it moves.
     moves: bool,
+    /// How much we go before other programs just now.
+    haste: platform::Haste,
     media: Option<MediaInfo>,
     meetings: Vec<Meeting>,
     battery: battery::Watch,
@@ -253,6 +255,7 @@ impl App {
             search: search::Search::default(),
             backdrop: Default::default(),
             moves: false,
+            haste: platform::Haste::None,
             media: None,
             meetings: Vec::new(),
             battery: battery::Watch::default(),
@@ -1132,6 +1135,7 @@ impl App {
 
     /// Once a second: the settings file, full-screen programs, the screen layout, the battery.
     fn slow(&mut self, el: &ActiveEventLoop) {
+        (self.island.cx.calm, self.island.cx.frugal) = (!platform::animates(), platform::saves_power());
         if self.slow_count % BATTERY_EVERY == 0 {
             self.island.set_battery(sysinfo::battery());
         }
@@ -1225,6 +1229,14 @@ impl App {
         }
         if let Some(took) = took {
             self.count_frame(took);
+        }
+    }
+
+    /// Go before other programs while the pill moves or something on it glides, and only then.
+    fn hurry(&mut self, moves: bool, glides: bool) {
+        let much = if moves { platform::Haste::Full } else if glides { platform::Haste::Some } else { platform::Haste::None };
+        if std::mem::replace(&mut self.haste, much) != much {
+            platform::hurry(much);
         }
     }
 
@@ -1779,7 +1791,9 @@ impl ApplicationHandler<AppEvent> for App {
         }
         self.meter.listen(self.island.shows_bars());
         self.island.loud = self.meter.level();
+        self.island.rhythm = if self.island.keeps_time() { platform::rhythm() } else { None };
         let mut step = self.island.step(now);
+        self.hurry(step.moving, self.island.glides());
         platform::pill_tells(self.island.can_tell());
         let (areas, beside) = self.island.click_areas();
         if let Some(n) = self.notch_mut() {
@@ -1881,7 +1895,8 @@ impl ApplicationHandler<AppEvent> for App {
         self.follow_keyboard(now);
         let mut wake = step.wake.min(self.next_slow);
         platform::toast::pill_shows(self.island.shows_notes());
-        self.moves = step.moving && step.redraw;
+        // (with the screen's rhythm the time of its next picture is known, without waiting for it)
+        self.moves = step.moving && step.redraw && self.island.rhythm.is_none();
         for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_tools(el, now), self.run_note(now), self.run_stage(el, now), self.run_topbar(el, now), self.run_search(now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
             wake = wake.min(t);
         }

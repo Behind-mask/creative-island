@@ -403,6 +403,17 @@ fn mix(a: u32, b: u32, w: u32) -> u32 {
     low | high
 }
 
+/// A colour with room around its four parts, so that `between` can do all of them at once.
+fn wide(c: u32) -> u64 {
+    const HALF: u32 = 0x00FF_00FF;
+    (c & HALF) as u64 | ((c >> 8 & HALF) as u64) << 32
+}
+
+/// The same as `mix`, for wide ones.
+fn between(a: u64, b: u64, w: u64) -> u64 {
+    (a * (256 - w) + b * w) >> 8 & 0x00FF_00FF_00FF_00FF
+}
+
 fn paint(rgb: Rgb, a: f32) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color_rgba8(
@@ -611,10 +622,14 @@ impl<'a> Painter<'a> {
                     continue;
                 }
                 let i = (py * iw + px) as usize;
-                let (wx, wy) = ((sx as u32 >> 8) & 255, (sy as u32 >> 8) & 255);
-                let above = mix(from(i), from(i + 1), wx);
-                let below = mix(from(i + iw as usize), from(i + iw as usize + 1), wx);
-                let mut c = mix(above, below, wy);
+                let (wx, wy) = ((sx as u64 >> 8) & 255, (sy as u64 >> 8) & 255);
+                let four = [from(i), from(i + 1), from(i + iw as usize), from(i + iw as usize + 1)];
+                if four == [0; 4] {
+                    continue; // (most of the light on a record is none)
+                }
+                let four = four.map(self::wide);
+                let c = between(between(four[0], four[1], wx), between(four[2], four[3], wx), wy);
+                let mut c = c as u32 | ((c >> 32) as u32) << 8;
                 let at = ((y - self.origin.1) * pw + x - self.origin.0) as usize;
                 let a = clip.map_or(a, |m| a * m[at] as u32 / 255);
                 if a < 256 {
@@ -1482,6 +1497,60 @@ impl Painter<'_> {
         self.stroke(polyline_path(pts), width, rgb, a);
     }
 
+    /// The line that goes from `from` to `to` at the height `y` tells for each place (points), with round
+    /// ends. It looks like a `polyline`, but only the pixels along it are worked out, one column after
+    /// the other: a quarter of the time, for what moves all the time.
+    pub fn wavy(&mut self, from: f32, to: f32, width: f32, rgb: Rgb, a: f32, y: impl Fn(f32) -> f32) {
+        if !self.clips.is_empty() || self.pose.is_some() {
+            let n = ((to - from) / 1.5).ceil().max(1.0);
+            let pts: Vec<(f32, f32)> = (0..=n as usize).map(|i| from + (to - from) * i as f32 / n).map(|x| (x, y(x))).collect();
+            return self.polyline(&pts, width, rgb, a);
+        }
+        let (s, (ox, oy)) = (self.scale, self.origin);
+        let half = width * s / 2.0;
+        let (x0, x1) = (from * s - ox as f32, to * s - ox as f32);
+        let (pw, ph) = (self.pm.width() as usize, self.pm.height() as usize);
+        let inside = |v: f32, most: usize| (v.max(0.0) as usize).min(most);
+        let first = inside((x0 - half - 1.0).floor(), pw);
+        let columns = first..inside((x1 + half + 1.0).ceil(), pw).max(first);
+        // the line's height at the middle of each column, and of some more at both ends
+        const MORE: usize = 3;
+        let place = |x: f32| x.clamp(x0, x1.max(x0));
+        let line: Vec<f32> = (0..columns.len() + 2 * MORE)
+            .map(|i| place((columns.start + i) as f32 + 0.5 - MORE as f32))
+            .map(|x| y((x + ox as f32) / s) * s - oy as f32)
+            .collect();
+        let color = [rgb.0, rgb.1, rgb.2, 1.0].map(|v| v * 255.0);
+        let data = self.pm.data_mut();
+        for (i, px) in columns.enumerate() {
+            let (x, i) = (px as f32 + 0.5, i + MORE);
+            let steep = (line[i + 1] - line[i - 1]) / 2.0;
+            let long = 1.0 + steep * steep;
+            let far = (half + 1.0) * long.sqrt();
+            for py in inside((line[i] - far).floor(), ph)..inside((line[i] + far).ceil(), ph) {
+                // the nearest place on the line is a little to the side where it is steep, and at its ends
+                let y = py as f32 + 0.5;
+                let near = place(x + (y - line[i]) * steep / long);
+                let at = (near - x + i as f32).clamp(0.0, (line.len() - 2) as f32);
+                let (left, part) = (at as usize, at.fract());
+                let there = line[left] + (line[left + 1] - line[left]) * part;
+                let cover = (half + 0.5 - (near - x).hypot(there - y)).clamp(0.0, 1.0) * a;
+                if cover > 0.0 {
+                    let to = &mut data[(py * pw + px) * 4..][..4];
+                    for (d, c) in to.iter_mut().zip(color) {
+                        *d = (c * cover + *d as f32 * (1.0 - cover) + 0.5) as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether anything in this rectangle (points) would be on the part being painted.
+    pub fn shows(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+        let on = |from: f32, long: f32, start: i32, size: u32| (from + long) * self.scale > start as f32 && from * self.scale < (start + size as i32) as f32;
+        on(x, w, self.origin.0, self.pm.width()) && on(y, h, self.origin.1, self.pm.height())
+    }
+
     /// A filled shape with these corners.
     pub fn polygon(&mut self, pts: &[(f32, f32)], rgb: Rgb, a: f32) {
         self.fill(polyline_path(pts), rgb, a);
@@ -2006,6 +2075,53 @@ mod tests {
             assert!(at(50.0, 48.0)[2] > 250, "inner clip lies inside the outer one");
             assert_eq!(at(105.0, 72.0)[3], 255, "clip is gone again");
         });
+    }
+
+    #[test]
+    fn wide_colours_mix_the_same() {
+        for (a, b) in [(0xFF80_4001u32, 0x0012_FFFE), (u32::MAX, 0), (0x0102_0304, u32::MAX)] {
+            for w in 0..=256 {
+                let c = between(wide(a), wide(b), w as u64);
+                assert_eq!(c as u32 | ((c >> 32) as u32) << 8, mix(a, b, w));
+            }
+        }
+    }
+
+    /// The quick way to draw a wave looks like the slow one, whole or in parts, at any scale: it is about
+    /// as near to the true shape (the same, painted eight times as large).
+    #[test]
+    fn a_wavy_line_looks_like_a_polyline() {
+        const FINE: u32 = 8;
+        let mut text = TextEngine::new();
+        let y = |x: f32| 10.0 + 3.5 * ((x - 6.0).min(150.3 - x) / 10.0).clamp(0.0, 1.0) * (x / 27.0 * std::f32::consts::TAU).sin();
+        let points = |n: u32| (0..=n).map(|i| 6.0 + 144.3 * i as f32 / n as f32).map(|x| (x, y(x))).collect::<Vec<_>>();
+        let (pts, many) = (points(97), points(1500));
+        for s in [1.0f32, 1.25, 1.5, 2.0] {
+            let (w, h) = ((160.0 * s) as u32, (20.0 * s) as u32);
+            let mut paint = |k: u32, f: &dyn Fn(&mut Painter)| {
+                let mut pm = Pixmap::new(w * k, h * k).unwrap();
+                f(&mut Painter::new(pm.as_mut(), s * k as f32, &mut text));
+                pm
+            };
+            let a = paint(1, &|p| p.polyline(&pts, 3.0, WHITE, 1.0));
+            let b = paint(1, &|p| p.wavy(6.0, 150.3, 3.0, WHITE, 1.0, y));
+            let large = paint(FINE, &|p| p.polyline(&many, 3.0, WHITE, 1.0));
+            let (mut off, mut n) = ([0.0f32; 2], 0.0);
+            for (x, y) in (0..w).flat_map(|x| (0..h).map(move |y| (x, y))) {
+                let few = (0..FINE * FINE).map(|i| large.pixel(x * FINE + i % FINE, y * FINE + i / FINE).unwrap().alpha() as f32);
+                let is = few.sum::<f32>() / (FINE * FINE) as f32;
+                let [a, b] = [&a, &b].map(|p| (p.pixel(x, y).unwrap().alpha() as f32 - is).abs());
+                assert!(b < 48.0, "at {s}, {x} {y}: {b}");
+                off = [off[0] + a, off[1] + b];
+                n += (is > 0.0 && is < 255.0) as u32 as f32;
+            }
+            assert!(off[1] < 1.6 * off[0], "at {s}: {:?} on average", off.map(|v| v / n));
+            let mut part = Pixmap::new(40, 12).unwrap();
+            Painter::part(part.as_mut(), (31, 7), s, &mut text).wavy(6.0, 150.3, 3.0, WHITE, 1.0, y);
+            for (x, y) in (0..40).flat_map(|x| (0..12).map(move |y| (x, y))) {
+                assert_eq!(part.pixel(x, y), b.pixel(x + 31, y + 7));
+            }
+        }
     }
 
     #[test]

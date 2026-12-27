@@ -581,6 +581,7 @@ src/island.rs     the pill: what it shows, its animation, clicks (no system code
 src/draw.rs       shapes, icons and text (tiny-skia, cosmic-text)
 src/app.rs        the windows' events, the pointer, tray events, settings (winit)
 src/surface.rs    a window and the picture on it
+src/rhythm.rs     when the screen shows its next picture, so that what moves is even
 src/settings_window.rs   the Settings window
 src/i18n.rs, src/lang/   the texts in seven languages
 src/platform/     per system: see-through always-on-top window, click-through, pointer
@@ -636,7 +637,9 @@ is one core; the numbers go up and down with its clock speed, so these are the l
 | Music page as a cassette, with lyrics | 30–31 MB | 2.7–4.4 % | 45 MB, 3 % |
 
 So the memory at rest and the turning record are still above their goals; the closed pill and the cassette are around theirs.
-The Dock, the top bar and widgets take a little more. Windows has not been measured yet.
+The Dock, the top bar and widgets take a little more. On Windows only the notch's own drawing has been measured (28 December
+2026, Core i5-1335U, 1920 × 1200 at 150 %, 60 Hz), not the whole program: the wave on the Music page 2.6–3.5 % of a core at 60
+frames a second, the record with the wave 3.5–4.2 % and the cassette 1.6–2.3 % at 30, next to nothing when paused.
 
 `packaging/measure.py` measures it on your computer (Linux), with settings and a music player of its own; every build on
 GitHub does so, too.
