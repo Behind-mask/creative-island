@@ -428,6 +428,11 @@ impl Host {
         }
     }
 
+    /// Windows go: Windows may have put the desktop before the widgets, so look at once.
+    pub(super) fn is_uncovered(&mut self) {
+        self.kept = None;
+    }
+
     /// Draw all of them again: the theme or the language is another one.
     pub(super) fn all_dirty(&mut self) {
         self.all.iter_mut().for_each(|o| (o.dirty, o.before, o.shot) = (true, None, None));

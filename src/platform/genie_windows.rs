@@ -60,9 +60,9 @@ use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
+    GetCursorPos, SendMessageTimeoutW, HTMINBUTTON, SMTO_ABORTIFHUNG, WM_NCHITTEST, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, RegisterClassW,
     SetLayeredWindowAttributes, SetPropW, SetTimer, SetWindowPos, ShowWindowAsync, SystemParametersInfoW, UpdateLayeredWindowIndirect, ANIMATIONINFO,
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GetAncestor, GetClassNameW, GetForegroundWindow, GA_ROOTOWNER, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, SPI_GETANIMATION,
@@ -170,6 +170,14 @@ impl Calm {
 
     fn has(&self, id: u64) -> bool {
         self.windows.iter().any(|w| w.0 == id)
+    }
+
+    /// Some switch it on again themselves (Firefox and what is made of it, each time they come back or
+    /// leave the full screen), without a word: then both would be seen, one after the other.
+    fn again(&self, system: &impl System) {
+        for (id, _) in &self.windows {
+            system.animate(*id, false);
+        }
     }
 
     /// Also these, from now on. Never without a note: otherwise nobody could give it back.
@@ -389,7 +397,25 @@ impl Shot {
         let mut colours: Vec<[u8; 3]> = (1..24).flat_map(|y| (1..40).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect();
         colours.sort_unstable();
         let most = colours.chunk_by(|a, b| a == b).map(<[_]>::len).max().unwrap_or(0);
-        most * 100 >= colours.len() * 99
+        most * 100 >= colours.len() * 99 || !self.has_edges()
+    }
+
+    /// Something is drawn on it. What is behind a window that has not painted itself yet (Windows' own soft
+    /// picture of the wallpaper) has many colours, but nowhere two that differ side by side.
+    fn has_edges(&self) -> bool {
+        let Some(p) = self.picture() else { return false };
+        let (w, h, all) = (p.width() as usize, p.height() as usize, p.data());
+        // (not at the border, which every window has)
+        let (x0, y0) = (24.min(w / 8), 24.min(h / 8));
+        let (mut seen, mut sharp) = (0usize, 0usize);
+        for y in (y0..h - y0).step_by(3) {
+            for x in (x0 * 4..(w - x0).max(x0 + 2) * 4 - 8).step_by(8) {
+                let y = y * w * 4;
+                seen += 1;
+                sharp += (0..3).any(|c| all[y + x + c].abs_diff(all[y + x + 4 + c]) > 20) as usize;
+            }
+        }
+        sharp * 5000 > seen
     }
 
     fn picture(&self) -> Option<PixmapRef<'_>> {
@@ -663,9 +689,55 @@ fn trip(f: Flight, every: Duration) -> Trip {
 
 /// The thread that hears `soon`; 0: there is none.
 static HEARS: AtomicU32 = AtomicU32::new(0);
+/// Windows of ours are on the lid.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Something flies, before which our own windows are to be seen: a picture of them, live. One that is
+/// hidden now would become a grey sheet there, so that has to wait.
+pub fn busy() -> bool {
+    BUSY.load(Ordering::SeqCst)
+}
+
 const SOON: u32 = WM_APP + 1;
 const SWITCHES: u32 = WM_APP + 2;
 const SETTLE: u32 = WM_APP + 3;
+const HOVERS: u32 = WM_APP + 4;
+/// The pointer is on a window's button to minimise it: so often it is looked whether that is pressed (ms).
+const PRESSES: u32 = 8;
+/// ... as long as it stays so near (pixels), and for so long at most.
+const NEARBY: i32 = 24;
+const HOVERING: Duration = Duration::from_secs(20);
+
+/// The pointer is here. Returns whether it is where windows have their buttons: then it is worth looking
+/// again soon. (Windows says nothing before a window goes that is minimised with its own button. So the veil
+/// is there when that is pressed.)
+pub fn pointer_at(x: i32, y: i32) -> bool {
+    if HEARS.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    let front = unsafe { GetForegroundWindow() };
+    let Some(a) = visible(front).filter(|_| !front.is_invalid()) else { return false };
+    let point = unsafe { GetDpiForWindow(front) }.max(96) as i32;
+    let near = (a.x + a.w - 280 * point / 96..a.x + a.w).contains(&x) && (a.y..a.y + 56 * point / 96).contains(&y);
+    if near {
+        say(HOVERS);
+    }
+    near
+}
+
+fn pointer() -> (i32, i32) {
+    let mut p = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    (p.x, p.y)
+}
+
+/// Whether the button to minimise this window is here. A program that hangs is not waited for.
+fn is_minimise(h: HWND, (x, y): (i32, i32)) -> bool {
+    let mut what = 0;
+    let at = LPARAM(((y as u32) << 16 | x as u32 & 0xFFFF) as i32 as isize);
+    let said = unsafe { SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), at, SMTO_ABORTIFHUNG, 20, Some(&mut what)) };
+    said.0 != 0 && what as u32 == HTMINBUTTON
+}
 
 /// All windows may be put away in a moment: a key was pressed for that.
 pub fn soon() {
@@ -707,6 +779,7 @@ struct Worker {
     screens: Area,
     /// What of ours is before the pictures: the Dock and the pill, once more.
     lid: Pane,
+    lid_id: [u64; 1],
     lids: Vec<(u64, Area, Thumbnail)>,
     lid_at: Area,
     /// All that was to be seen when nothing moved, the lowest first; and those of it that are not always on
@@ -720,6 +793,8 @@ struct Worker {
     /// They may go in a moment: said then.
     holds: Option<Instant>,
     touchpad: Touchpad,
+    /// The pointer is on a button to minimise: the timer for that, where it was then, and since when.
+    hovers: Option<(usize, (i32, i32), Instant)>,
     veils: Vec<u64>,
     /// The window in front.
     front: u64,
@@ -813,6 +888,7 @@ impl Worker {
             veil,
             behind: Vec::new(),
             screens: Area::default(),
+            lid_id: [lid.0.0 as u64],
             lid,
             lids: Vec::new(),
             lid_at: Area::default(),
@@ -822,6 +898,7 @@ impl Worker {
             up: false,
             holds: None,
             touchpad,
+            hovers: None,
             veils: Vec::new(),
             front: unsafe { GetForegroundWindow() }.0 as u64,
             all_go: false,
@@ -873,6 +950,24 @@ impl Worker {
                     self.switch();
                 }
             }
+        }
+        if m.message == HOVERS && m.hwnd.is_invalid() && self.hovers.is_none() {
+            let at = pointer();
+            if is_minimise(unsafe { GetForegroundWindow() }, at) {
+                let tick = unsafe { SetTimer(None, 0, PRESSES, None) };
+                self.hovers = (tick != 0).then_some((tick, at, Instant::now()));
+            }
+        }
+        if let Some((tick, at, since)) = self.hovers.filter(|h| m.message == WM_TIMER && m.hwnd.is_invalid() && m.wParam.0 == h.0) {
+            let (now, down) = (pointer(), unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0);
+            if down {
+                self.hold_still(Some(Way::In));
+            }
+            if down || (now.0 - at.0).abs().max((now.1 - at.1).abs()) > NEARBY || since.elapsed() > HOVERING {
+                let _ = unsafe { KillTimer(None, tick) };
+                self.hovers = None;
+            }
+            return;
         }
         if let Some(down) = (m.message == WM_INPUT).then(|| self.touchpad.swiped(m.lParam)).flatten() {
             self.hold_still(Some(if down { Way::In } else { Way::Out }));
@@ -1041,6 +1136,8 @@ impl Worker {
         }
         // (that was only for the one of just now)
         self.switched = false;
+        // (who hears of it asks at once)
+        BUSY.store(!self.idle(), Ordering::SeqCst);
         self.report();
     }
 
@@ -1099,6 +1196,7 @@ impl Worker {
         if self.holds.is_some() || !self.idle() || !allowed() {
             return;
         }
+        self.calm.again(&Real);
         // (after a swipe Windows has something in front that nobody sees: then it is the one before all others)
         let front = unsafe { GetForegroundWindow() };
         let none = front.is_invalid() || is_called(front, &["ForegroundStaging"]);
@@ -1114,9 +1212,14 @@ impl Worker {
         }
         // (what is there now is on it. Before an empty desktop there is nothing new, and no time: with a key
         // they are back at once)
+        // (it may go while we look, or have gone already: then what we saw before is right. And both must
+        // have seen the same)
         if goes {
-            self.prepare();
-            self.look();
+            if !away(id) || !self.behind.iter().any(|b| b.0 == id) {
+                self.prepare();
+            }
+            self.seen = self.behind.iter().map(|b| (b.0, b.1)).collect();
+            self.used = id;
         }
         self.holds = Some(Instant::now());
         // (its picture at once: that takes a while)
@@ -1158,9 +1261,10 @@ impl Worker {
                 self.behind.retain(|b| !not.contains(&b.0));
                 self.raise(Some(all_screens()));
                 // (one may have been moved a moment ago)
-                let (corner, leaving) = (self.screens, &self.leaving);
+                // (when they are about to go, one may have gone already before we hear of it. It is needed as it was)
+                let (corner, leaving, go) = (self.screens, &self.leaving, self.holds.is_some());
                 self.behind.retain_mut(|(id, at, live)| {
-                    if leaving.contains(id) {
+                    if leaving.contains(id) || go && unsafe { IsIconic(handle(*id)) }.as_bool() {
                         return true;
                     }
                     let now = visible(handle(*id)).filter(|_| !away(*id));
@@ -1219,11 +1323,16 @@ impl Worker {
 
     /// The veil goes before all windows. (First of all the Dock's: otherwise it would be missing for a moment.)
     fn raise(&mut self, at: Option<Area>) {
+        BUSY.store(true, Ordering::SeqCst);
         self.put_lid();
-        let lid = [self.lid.0.0 as u64];
-        let after: &[u64] = if self.lids.is_empty() { &[] } else { &lid };
-        self.veil.show(after, at);
-        self.flying.iter().for_each(|f| f.show_behind(after));
+        self.veil.show(self.above_veil(), at);
+        self.flying.iter().for_each(|f| f.show_behind(self.above_veil()));
+    }
+
+    /// What the veil and the pictures are behind: the lid, if there is one. (Without a Dock it lies anywhere,
+    /// also behind the veil.)
+    fn above_veil(&self) -> &[u64] {
+        if self.lids.is_empty() { &[] } else { &self.lid_id }
     }
 
     /// The Dock and the pill are to be seen before the pictures.
@@ -1415,6 +1524,9 @@ impl Worker {
     /// Remember what is to be seen, as long as nothing moves.
     fn look(&mut self) {
         if self.idle() {
+            if !ENDS.load(Ordering::SeqCst) && allowed() {
+                self.calm.again(&Real);
+            }
             self.seen = behind(&[], &self.layout.over).into_iter().map(|(h, a)| (h.0 as u64, a)).collect();
             // (a question of a program belongs to its window; what belongs to none is in front of all)
             let front = unsafe { GetForegroundWindow() };
@@ -1725,7 +1837,7 @@ impl Worker {
         if !self.up {
             new.show_behind(&self.layout.over);
         } else {
-            new.show_behind(&[self.lid.0.0 as u64]);
+            new.show_behind(self.above_veil());
         }
         self.unveil(&new);
         let leaves = f.way == Way::In && !f.gone;
@@ -1816,10 +1928,10 @@ impl Worker {
         if self.waiting.iter().any(|(f, ..)| f.gone) {
             return;
         }
-        let lid = self.lid.0.0 as u64;
+        let lid = self.above_veil().to_vec();
         let all: Vec<Flying> = std::mem::take(&mut self.gathered).into_iter().filter(|(f, _)| self.can(*f)).map(|(f, mut new)| {
             new.trip = new.trip_of(f, self.every);
-            new.show_behind(&[lid]);
+            new.show_behind(&lid);
             self.unveil(&new);
             new
         }).collect();
@@ -1962,6 +2074,7 @@ impl Worker {
     /// Nothing is left half done.
     fn end(&mut self) {
         HEARS.store(0, Ordering::Relaxed);
+        BUSY.store(false, Ordering::SeqCst);
         super::keys::tell_genie(false);
         self.holds = None;
         self.misses(|_| true);

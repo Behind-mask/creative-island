@@ -68,6 +68,35 @@ fn every_window_gets_its_animation_back() {
     assert_eq!(f.calls.get(), calls + 2);
 }
 
+/// Firefox turns Windows' animation on again each time it comes back: it is off again before the next one.
+#[test]
+fn who_switches_it_on_again_is_calmed_again() {
+    let (d, s) = (TestDir::new("genie-again"), Fake::default());
+    let mut c = Calm::default();
+    c.follow([1, 5].into_iter(), &d.0.join("genie.txt"), &s).unwrap();
+    s.calm.borrow_mut().clear();
+    c.again(&s);
+    assert_eq!(*s.calm.borrow(), HashSet::from([1]), "not the one that refused");
+    c.end(&s);
+    assert!(s.calm.borrow().is_empty());
+}
+
+/// A window that has not painted itself shows Windows' soft picture of the wallpaper: many colours, but
+/// nothing drawn. One with a line of text on it is a window.
+#[test]
+fn an_unpainted_window_is_blank() {
+    let shot = |text: bool| {
+        let mut canvas = Canvas::new(640, 400).unwrap();
+        for (i, p) in canvas.bytes().chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i % 640, i / 640);
+            let ink = text && (100..112).contains(&y) && x > 60 && x < 500 && x % 7 < 2;
+            p.copy_from_slice(&if ink { [240, 240, 240, 255] } else { [120 + (x / 16) as u8, 130 + (y / 8) as u8, 140, 255] });
+        }
+        Shot { canvas, turned: None, edge: Edge::Bottom, look: Look::Card, at: Area { x: 0, y: 0, w: 640, h: 400 }, point: 1.0, taken: Instant::now(), room: None }
+    };
+    assert!(shot(false).is_blank() && !shot(true).is_blank());
+}
+
 #[test]
 fn nothing_is_calm_without_a_note() {
     let d = TestDir::new("genie-no-note");
