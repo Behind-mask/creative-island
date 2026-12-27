@@ -1482,6 +1482,62 @@ impl Painter<'_> {
         }
     }
 
+    /// A hairline of light along the inside of a plate's edge, a little brighter towards the upper
+    /// left, as on the edge of a glass.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rim(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, rgb: Rgb, a: f32) {
+        let half = 0.4;
+        let Some(path) = rounded(x + half, y + half, w - 2.0 * half, h - 2.0 * half, r - half) else { return };
+        let stop = |at: f32, k: f32| GradientStop::new(at, tiny_skia::Color::from_rgba(rgb.0, rgb.1, rgb.2, (a * k).clamp(0.0, 1.0)).expect("in range"));
+        let shader = LinearGradient::new(Point::from_xy(x, y), Point::from_xy(x + w * 0.4, y + h), vec![stop(0.0, 1.0), stop(0.5, 0.45), stop(1.0, 0.6)], SpreadMode::Pad, Transform::identity());
+        if let Some(shader) = shader {
+            let t = self.ts();
+            self.pm.stroke_path(&path, &Paint { shader, anti_alias: true, ..Paint::default() }, &Stroke { width: 2.0 * half, ..Stroke::default() }, t, self.clips.last());
+        }
+    }
+
+    /// A card with a hint of `light` in its lower part, `much` of it at the very edge, on `base` (as
+    /// solid as `solid` says at the top and at the bottom).
+    #[allow(clippy::too_many_arguments)]
+    pub fn lit(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, base: Rgb, solid: (f32, f32), light: Rgb, much: f32, a: f32) {
+        let s = self.scale;
+        let (x0, y0) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32);
+        let (w, h, r) = (w * s, h * s, (r * s).min(w * s / 2.0).min(h * s / 2.0));
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let (left, right) = ((x0.floor() as i32).clamp(0, pw), ((x0 + w).ceil() as i32).clamp(0, pw));
+        // how far up the light reaches
+        let reach = (h * 0.60).min(110.0 * s);
+        let data = self.pm.data_mut();
+        for py in (y0.floor() as i32).max(0)..((y0 + h).ceil() as i32).min(ph) {
+            let cy = py as f32 + 0.5 - y0;
+            let v = (cy / h).clamp(0.0, 1.0);
+            let qy = (cy - h / 2.0).abs() - h / 2.0 + r;
+            let up = (h - cy).max(0.0);
+            let k = (1.0 - up / reach).max(0.0).powi(2) * much;
+            let solid = solid.0 + (solid.1 - solid.0) * v;
+            let row = &mut data[(py * pw) as usize * 4..((py + 1) * pw) as usize * 4];
+            for px in left..right {
+                let qx = (px as f32 + 0.5 - x0 - w / 2.0).abs() - w / 2.0 + r;
+                let d = r - (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() - qx.max(qy).min(0.0);
+                let on = (d + 0.5).clamp(0.0, 1.0) * a;
+                if on <= 0.0 {
+                    continue;
+                }
+                let all = (solid + (1.0 - solid) * k) * on;
+                // (less than a step of colour, here a little more and there a little less: a dark
+                // colour that runs out slowly would have stripes)
+                let grain = (((px * 5 + py * 3) & 7) as f32 - 3.5) / 9.0;
+                let p = &mut row[px as usize * 4..px as usize * 4 + 4];
+                for (p, (b, l)) in p.iter_mut().zip([(base.0, light.0), (base.1, light.1), (base.2, light.2), (1.0, 1.0)]) {
+                    let c = b + (l - b) * k;
+                    let to = *p as f32 * (1.0 - all) + c * all * 255.0;
+                    *p = if b == 1.0 && l == 1.0 { to + 0.5 } else { to + 0.5 + grain } as u8;
+                }
+                p[3] = p[3].max(p[0]).max(p[1]).max(p[2]);
+            }
+        }
+    }
+
     /// A rounded rectangle going from `top` to `bottom`.
     #[allow(clippy::too_many_arguments)]
     pub fn gradient_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, top: Rgb, bottom: Rgb, a: f32) {

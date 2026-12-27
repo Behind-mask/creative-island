@@ -12,7 +12,7 @@ use crate::i18n::t;
 use crate::model::Tx;
 use crate::pages::{clock_time, Action, Cx};
 use crate::ui::{Rect, Ui};
-use crate::widgets::{Size, Widget};
+use crate::widgets::{look, Size, Widget};
 
 /// Samples in a second, two bytes each, one channel.
 const RATE: u32 = 44_100;
@@ -329,7 +329,8 @@ impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
         let (th, red, m) = (*ui.theme, ui.theme.accents.calendar, &cx.tools.memo);
         let (mx, my) = (r.x + PAD + 40.0, r.y + 62.0);
-        ui.ring(mx, my, 35.0, 4.0, if m.since.is_some() { 1.0 } else { 0.0 }, red);
+        look::card(ui, look::whole(r), red, 0.6);
+        look::halo(ui, (mx, my, 35.0), 3.0, if m.since.is_some() { 1.0 } else { 0.0 }, red);
         let (icon, label, act) = if m.since.is_some() { (Icon::Stop, t("stopwatch.stop"), Do::Stop) } else { (Icon::Mic, t("memo.record"), Do::Record) };
         ui.round_button(icon, mx, my, 56.0, Some(red), label, act_of(act));
         let below = m.since.map_or(label.to_string(), |s| mmss((cx.time - s).max(0.0).floor()));

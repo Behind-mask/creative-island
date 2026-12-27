@@ -2,7 +2,7 @@
 
 use chrono::Timelike;
 
-use super::{link, Size, Widget, PAD};
+use super::{link, look, Size, Widget, PAD};
 use crate::draw::Align;
 use crate::i18n::t;
 use crate::pages::{Action, Cx, PageId};
@@ -40,13 +40,13 @@ fn face(ui: &mut Ui<Action>, x: f32, y: f32, r: f32, minute: u32) {
     ui.p.circle(x, y, r, back, ui.a);
     for i in 0..12 {
         let (s, c) = (i as f32 * std::f32::consts::TAU / 12.0).sin_cos();
-        ui.p.circle(x + s * r * 0.84, y - c * r * 0.84, if i % 3 == 0 { 1.4 } else { 0.8 }, hands, 0.6 * ui.a);
+        ui.p.circle(x + s * r * 0.84, y - c * r * 0.84, if i % 3 == 0 { 1.2 } else { 0.6 }, hands, 0.45 * ui.a);
     }
-    for (turn, long, wide) in [(minute as f32 / 720.0, 0.5, 2.6), ((minute % 60) as f32 / 60.0, 0.74, 1.8)] {
+    for (turn, long, wide) in [(minute as f32 / 720.0, 0.5, 2.2), ((minute % 60) as f32 / 60.0, 0.74, 1.4)] {
         let (s, c) = (turn * std::f32::consts::TAU).sin_cos();
         ui.p.polyline(&[(x, y), (x + s * r * long, y - c * r * long)], wide, hands, ui.a);
     }
-    ui.p.circle(x, y, 2.4, th.accents.focus, ui.a);
+    ui.p.circle(x, y, 2.0, th.accents.shelf, ui.a);
 }
 
 fn count(size: Size) -> usize {
@@ -58,20 +58,21 @@ impl Widget for World {
         link(ui, cx, r, PageId::Weather);
         let th = *ui.theme;
         let all = cities(cx, count(size));
+        look::card(ui, look::whole(r), th.accents.shelf, 0.9);
         if size == Size::Small {
             for (i, (name, minute, ahead)) in all.into_iter().enumerate() {
-                let cy = r.y + 34.0 + 46.0 * i as f32;
-                ui.label(&name, r.x + PAD, cy - 9.0, 9.0, false, th.dim, Some(r.w - 2.0 * PAD), Align::Left);
-                ui.label(&time(minute, ahead), r.x + PAD, cy + 9.0, 13.5, true, th.text, Some(r.w - 2.0 * PAD), Align::Left);
+                let (x, cy, w) = (r.x + PAD + 2.0, r.y + 34.0 + 43.0 * i as f32, r.w - 2.0 * PAD - 4.0);
+                ui.label(&name, x, cy - 8.0, 8.5, false, th.dim, Some(w), Align::Left);
+                look::number(ui, &time(minute, ahead), x, cy + 9.0, 15.0, w, Align::Left);
             }
             return;
         }
-        let step = (r.w - 16.0) / all.len() as f32;
+        let step = (r.w - 32.0) / all.len() as f32;
         for (i, (name, minute, ahead)) in all.into_iter().enumerate() {
-            let x = r.x + 8.0 + step * (i as f32 + 0.5);
-            face(ui, x, r.y + 58.0, 32.0, minute);
-            ui.small(&name, x, r.y + 110.0, 9.5, th.text, step - 6.0);
-            ui.small(&time(minute, ahead), x, r.y + 130.0, 9.5, th.dim, step - 6.0);
+            let x = r.x + 16.0 + step * (i as f32 + 0.5);
+            face(ui, x, r.y + 55.0, 28.0, minute);
+            ui.small(&name, x, r.y + 103.0, 9.0, th.dim, step - 6.0);
+            ui.small(&time(minute, ahead), x, r.y + 123.0, 10.5, th.text, step - 6.0);
         }
     }
 

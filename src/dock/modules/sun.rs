@@ -8,7 +8,7 @@ use crate::i18n::t;
 use crate::pages::{Action, Cx};
 use crate::prayer::clock;
 use crate::ui::{Rect, Ui};
-use crate::widgets::{nothing, Size, Widget};
+use crate::widgets::{look, nothing, Size, Widget};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sun {
@@ -56,7 +56,7 @@ pub fn part(s: Sun, time: f64) -> Option<f32> {
 /// Its way over the horizon in a half circle around (x, y), and where it is now.
 pub fn way(ui: &mut Ui<Action>, (x, y, r): (f32, f32, f32), width: f32, part: Option<f32>) {
     let (th, gold) = (*ui.theme, ui.theme.accents.focus);
-    ui.p.arc(x, y, r, -90.0, 180.0, width, th.faint, ui.a);
+    ui.p.arc(x, y, r, -90.0, 180.0, width, th.text, 0.14 * ui.a);
     if let Some(v) = part {
         ui.p.arc(x, y, r, -90.0, 180.0 * v, width, gold, ui.a);
         let angle = std::f32::consts::PI * (1.0 - v);
@@ -71,35 +71,39 @@ impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         let th = *ui.theme;
         let (Some(city), Some(sun)) = (cx.places.home(), here(cx)) else { return nothing(ui, r, Icon::Sun, t("home.no_city")) };
-        let mid = r.x + r.w / 2.0;
+        let (c, gold) = (look::square(r), th.accents.focus);
+        look::card(ui, c, gold, 0.9);
+        let mid = c.x + c.w / 2.0;
+        let always = |up: bool| t(if up { "sun.never_sets" } else { "sun.never_rises" });
         if size == Size::Medium {
-            // (the way at the left, and beside it when)
-            way(ui, (r.x + 90.0, r.y + 104.0, 66.0), 6.0, part(sun, cx.time));
-            ui.p.round_rect(r.x + 16.0, r.y + 114.0, 148.0, 2.0, 1.0, th.dim, 0.6 * ui.a);
-            let (x, w) = (r.x + 184.0, r.w - 184.0 - 18.0);
-            let name = ui.readable(&city.name, 10.5, true, w);
-            ui.label(&city.name, x, r.y + 28.0, name, true, th.dim, Some(w), Align::Left);
+            // (the way on the card, and beside it when)
+            way(ui, (mid, c.y + 88.0, 50.0), 4.0, part(sun, cx.time));
+            ui.p.round_rect(mid - 60.0, c.y + 94.0, 120.0, 0.7, 0.3, th.text, 0.22 * ui.a);
+            let (x, w) = (c.x + c.w + 20.0, r.w - c.w - 8.0 - 20.0 - 16.0);
+            let name = ui.readable(&city.name, 10.0, false, w);
+            ui.label(&city.name, x, r.y + 29.0, name, false, th.dim, Some(w), Align::Left);
             match sun {
-                Sun::Always(up) => _ = ui.p.text_block(t(if up { "sun.never_sets" } else { "sun.never_rises" }), x, r.y + 56.0, w, 4, 10.0, false, th.text, ui.a),
+                Sun::Always(up) => _ = ui.p.text_block(always(up), x, r.y + 56.0, w, 4, 10.0, false, th.text, ui.a),
                 Sun::Rises { up, down } => {
-                    for (y, name, at) in [(r.y + 58.0, "sun.rise", up), (r.y + 104.0, "sun.set", down)] {
-                        ui.name(t(name), x, y, 9.0, th.dim, w);
-                        ui.label(&clock(city.minute(at)), x, y + 20.0, 15.0, true, th.text, Some(w), Align::Left);
+                    for (y, name, at) in [(r.y + 59.0, "sun.rise", up), (r.y + 106.0, "sun.set", down)] {
+                        let size = ui.fitting(t(name), 9.0, false, w);
+                        ui.label(t(name), x, y, size, false, th.dim, Some(w), Align::Left);
+                        look::number(ui, &clock(city.minute(at)), x - 0.5, y + 19.0, 19.0, w, Align::Left);
                     }
                 }
             }
             return;
         }
-        ui.small(&city.name, mid, r.y + 22.0, 10.5, th.text, r.w - 30.0);
-        way(ui, (mid, r.y + 98.0, 52.0), 4.0, part(sun, cx.time));
+        ui.small(&city.name, mid, c.y + 17.0, 10.0, th.dim, c.w - 26.0);
+        way(ui, (mid, c.y + 84.0, 46.0), 3.5, part(sun, cx.time));
         match sun {
             Sun::Always(up) => {
-                ui.p.text_block(t(if up { "sun.never_sets" } else { "sun.never_rises" }), r.x + 14.0, r.y + 112.0, r.w - 28.0, 2, 9.0, false, th.dim, ui.a);
+                ui.p.text_block(always(up), c.x + 10.0, c.y + 98.0, c.w - 20.0, 2, 9.0, false, th.text, ui.a);
             }
             Sun::Rises { up, down } => {
-                for (x, name, at) in [(r.x + 42.0, "sun.rise", up), (r.x + r.w - 42.0, "sun.set", down)] {
-                    ui.small(t(name), x, r.y + 118.0, 8.5, th.dim, 72.0);
-                    ui.label(&clock(city.minute(at)), x, r.y + 137.0, 12.0, true, th.text, None, Align::Center);
+                for (x, name, at) in [(c.x + 36.0, "sun.rise", up), (c.x + c.w - 36.0, "sun.set", down)] {
+                    ui.small(t(name), x, c.y + 103.0, 8.5, th.dim, 64.0);
+                    ui.label(&clock(city.minute(at)), x, c.y + 121.0, 12.5, false, th.text, None, Align::Center);
                 }
             }
         }

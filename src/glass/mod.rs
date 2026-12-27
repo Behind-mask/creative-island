@@ -202,7 +202,7 @@ fn shrink(data: &[u8], (w, h): (u32, u32), stride: usize, blue_first: bool) -> O
 
 /// Three box blurs each way, close to a real one. At the edges the picture goes on as in a
 /// mirror: so they get no darker, and no light is lost.
-fn blur(pm: &mut Pixmap, radius: usize) {
+pub fn blur(pm: &mut Pixmap, radius: usize) {
     let (w, h) = (pm.width() as usize, pm.height() as usize);
     // (in 256ths: rounding six times would show as steps)
     let mut all: Vec<[u32; 3]> = pm.data().chunks_exact(4).map(|c| [c[0], c[1], c[2]].map(|v| (v as u32) << 8)).collect();

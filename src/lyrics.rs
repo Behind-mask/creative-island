@@ -396,7 +396,7 @@ pub mod tests {
     fn asks_once_and_only_when_on() {
         let m = |title: &str, artist: &str| MediaInfo {
             title: title.into(), artist: artist.into(), app: "x".into(), playing: true, length: 200.0, position: 0.0,
-            position_at: std::time::Instant::now(), can_next: true, can_prev: true, can_seek: true, art: None,
+            position_at: std::time::Instant::now(), can_next: true, can_prev: true, can_seek: true, art: None, cover: None,
         };
         let (a, b, video) = (m("A", "x"), m("B", "x"), m("Clip", ""));
         let mut s = Shelf::default();

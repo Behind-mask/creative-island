@@ -8,7 +8,7 @@ use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
 use crate::ui::{Rect, Ui};
-use crate::widgets::{Size, Widget};
+use crate::widgets::{look, Size, Widget};
 
 pub type Colour = [u8; 3];
 
@@ -74,6 +74,7 @@ pub struct Card;
 impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
         let (th, (x, y, w)) = (*ui.theme, (r.x + PAD, r.y + PAD, r.w - 2.0 * PAD));
+        look::card(ui, look::whole(r), th.accents.control, 0.45);
         let all = &cx.tools.saved().colours;
         match all.first() {
             Some(&c) => {

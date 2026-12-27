@@ -9,7 +9,7 @@ use crate::draw::{mmss, Align, Icon};
 use crate::i18n::{duration, t, tf};
 use crate::pages::{Action, Cx};
 use crate::ui::{Rect, Ui};
-use crate::widgets::{Size, Widget};
+use crate::widgets::{look, Size, Widget};
 
 /// The lengths to choose from (minutes).
 const STEPS: [u32; 14] = [1, 2, 3, 5, 10, 15, 20, 25, 30, 45, 60, 90, 120, 180];
@@ -94,13 +94,14 @@ pub struct Card;
 impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
         let (th, c, s) = (*ui.theme, ui.theme.accents.focus, &cx.tools.saved().repeat);
-        let (mx, my, big) = (r.x + PAD + 52.0, r.y + r.h / 2.0, 48.0);
-        ui.ring(mx, my, big, 7.0, s.part(cx.time).unwrap_or(0.0), c);
+        let (mx, my, big) = (r.x + 80.0, r.y + r.h / 2.0, 48.0);
+        look::card(ui, look::square(r), c, 0.8);
+        look::halo(ui, (mx, my, big), 5.0, s.part(cx.time).unwrap_or(0.0), c);
         match s.left(cx.time) {
-            Some(left) => _ = ui.small(&mmss(left.ceil()), mx, my, 15.0, th.text, 2.0 * big - 20.0),
+            Some(left) => look::number(ui, &mmss(left.ceil()), mx, my, 25.0, 2.0 * big - 20.0, Align::Center),
             None => ui.p.icon(Icon::Again, mx - 13.0, my - 13.0, 26.0, c, ui.a),
         }
-        let (x, w) = (r.x + PAD + 122.0, r.w - 2.0 * PAD - 122.0);
+        let (x, w) = (r.x + 168.0, r.w - 168.0 - 16.0);
         ui.label(t("tool.repeat"), x + w / 2.0, r.y + PAD + 10.0, 10.5, true, th.text, Some(w), Align::Center);
         let other = |on: bool| if on { STEPS.iter().find(|m| **m > s.minutes) } else { STEPS.iter().rfind(|m| **m < s.minutes) }.map(|m| act_of(Do::Every(*m)));
         ui.stepper(x, r.y + PAD + 40.0, w, &duration(s.length()), (t("repeat.less"), other(false)), (t("repeat.more"), other(true)));
