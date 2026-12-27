@@ -1000,7 +1000,7 @@ impl App {
 
     pub(super) fn jumps_are(&mut self, key: &str, all: Vec<Jump>) {
         for one in self.dock.iter_mut().flat_map(|d| &mut d.all) {
-            one.dock.set_jumps(key, all.clone());
+            one.dock.set_jumps(key, all.clone(), &mut self.text);
         }
     }
 
