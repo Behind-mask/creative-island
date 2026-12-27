@@ -93,6 +93,7 @@ pub fn draw(ui: &mut Ui<Action>, cx: &Cx, s: &Result<Session, String>, area: Rec
 
     let names = [t("transfer.receive"), t("transfer.send")];
     let sw = names.iter().map(|n| ui.p.text_width(n, 9.0, true)).fold(60.0, f32::max) * 2.0 + 60.0;
+    ui.tone = Some(c);
     ui.segmented(Rect::new(rx, y + 34.0, sw.min(w), 30.0), &names, st.send as usize, |i| act(Do::Send(i == 1)));
 
     let y = y + 80.0;
@@ -112,7 +113,7 @@ pub fn draw(ui: &mut Ui<Action>, cx: &Cx, s: &Result<Session, String>, area: Rec
     let sheet = |p: &std::path::Path| p.starts_with(downloads());
     for (i, m) in st.moved.iter().rev().take(ROWS).enumerate() {
         let r = Rect::new(rx, y + 48.0 * i as f32, w, 42.0);
-        ui.p.round_rect(r.x, r.y, r.w, r.h, 12.0, th.control, 0.55 * ui.a);
+        ui.card(r, 12.0);
         let taken = sheet(&m.path);
         let (say, rgb) = match (&m.part, taken) {
             (Part::Moving(_), true) => ("transfer.receiving", th.dim),

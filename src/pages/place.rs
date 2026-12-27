@@ -144,7 +144,8 @@ impl Picker {
         for (i, p) in list.iter().skip(self.from).take(ROWS).enumerate() {
             let r = Rect::new(area.x + 4.0, area.y + 46.0 + 44.0 * i as f32, end - area.x - 4.0, 40.0);
             let cy = r.y + r.h / 2.0;
-            ui.p.round_rect(r.x, r.y, r.w, r.h, 12.0, if ui.hovered(r) { th.control_hover } else { th.control }, 0.6 * ui.a);
+            let over = ui.hovered(r);
+            ui.face(r, 12.0, over, 0.6);
             ui.click(r, &p.name, act(Do::Choose((*p).clone())));
             let home = cx.places.is_home(p);
             ui.of = p.name.clone();

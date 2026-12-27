@@ -457,7 +457,7 @@ fn tour(r: &mut Run, d: &TestDir, look: &mut dyn FnMut(&mut Run, &str)) {
 #[ignore]
 fn connected_gallery() {
     let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
-    for (tone, theme) in [("dark", Theme::dark()), ("light", Theme::light())] {
+    for (tone, theme) in crate::ui::theme::all() {
         let d = TestDir::new(&format!("connected-{tone}"));
         let mut r = Run::new(Island::new());
         r.open();

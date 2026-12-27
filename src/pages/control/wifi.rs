@@ -126,7 +126,10 @@ pub fn form(ui: &mut Ui<Action>, f: &mut Form, cx: &Cx, r: Rect) -> Rect {
     right -= w + 8.0;
     let hidden = f.field.hidden;
     let field = Rect::new(r.x, cy - 17.0, right - r.x - 40.0, 34.0);
-    ui.p.round_rect(field.x - 1.5, field.y - 1.5, field.w + 3.0, field.h + 3.0, 11.5, th.accents.control, ui.a * if f.field.focused { 0.9 } else { 0.0 });
+    if f.field.focused {
+        // (a line only: on glass the field is see-through)
+        ui.p.frame(field.x - 0.75, field.y - 0.75, field.w + 1.5, field.h + 1.5, 10.75, 1.5, th.accents.control, 0.9 * ui.a);
+    }
     f.field.draw(ui, field, cx.now);
     ui.icon_button(Icon::Eye(!hidden), right - 18.0, cy, 32.0, None, t(if hidden { "wifi.show" } else { "wifi.hide" }), Some(Action::Near(Step::See(hidden))));
     Rect::new(field.x - 2.0, field.y - 2.0, field.w + 4.0, field.h + 4.0)
