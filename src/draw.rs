@@ -9,7 +9,7 @@ use cosmic_text::{
     SwashCache, Weight, Wrap,
 };
 use tiny_skia::{
-    FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
+    BlendMode, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
     PathBuilder, Pattern, Pixmap, PixmapMut, Point, Rect, SpreadMode, Stroke, Transform,
 };
 
@@ -192,6 +192,10 @@ pub struct TextEngine {
     family: Option<String>,
     /// Lines laid out lately: most of them stay the same from frame to frame.
     lines: HashMap<LineKey, Buffer>,
+    /// What is not bold is thin from now on (`Painter::thin`).
+    thin: bool,
+    /// Whether the font has thin letters of its own. None: nobody has looked yet.
+    has_thin: Option<bool>,
     /// What is written from now on, for screen readers. None: nobody listens.
     pub said: Option<Vec<crate::ui::access::Said>>,
     /// Texts that did not fit and got a "…".
@@ -199,8 +203,8 @@ pub struct TextEngine {
     pub cut: Vec<String>,
 }
 
-/// Text, size in pixels, bold, width: numbers by their bits.
-type LineKey = (String, u32, bool, Option<u32>);
+/// Text, size in pixels, weight, width: numbers by their bits.
+type LineKey = (String, u32, u16, Option<u32>);
 const LINES_KEPT: usize = 256;
 
 impl TextEngine {
@@ -216,7 +220,7 @@ impl TextEngine {
                 f.families.iter().find(|(n, _)| n == w).map(|(n, _)| n.clone())
             })
         });
-        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), said: None, #[cfg(test)] cut: Vec::new() }
+        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), thin: false, has_thin: None, said: None, #[cfg(test)] cut: Vec::new() }
     }
 
     /// Let go of the letters and lines kept from earlier frames.
@@ -234,9 +238,30 @@ impl TextEngine {
         (&mut self.fonts, Attrs::new().family(fam))
     }
 
+    fn weight(&mut self, bold: bool) -> Weight {
+        match bold {
+            true => Weight::SEMIBOLD,
+            false if self.thin && self.has_thin() => Weight::LIGHT,
+            false => Weight::NORMAL,
+        }
+    }
+
+    /// Without thin letters in the font, those of any other one would be taken.
+    fn has_thin(&mut self) -> bool {
+        if self.has_thin.is_none() {
+            let family = self.family.clone().unwrap_or_default();
+            let mut buf = Buffer::new(&mut self.fonts, Metrics::new(16.0, 20.0));
+            buf.set_text("0123456789:.,-+%°", &Attrs::new().family(Family::Name(&family)).weight(Weight::LIGHT), Shaping::Advanced, None);
+            buf.shape_until_scroll(&mut self.fonts, false);
+            let own = |id| self.fonts.db().face(id).is_some_and(|f| f.families.iter().any(|(n, _)| *n == family));
+            self.has_thin = Some(buf.layout_runs().flat_map(|r| r.glyphs).all(|g| own(g.font_id)));
+        }
+        self.has_thin == Some(true)
+    }
+
     /// A line of text, laid out. Give it back with `keep`.
     fn buffer(&mut self, s: &str, px: f32, bold: bool, max_w: Option<f32>) -> (LineKey, Buffer) {
-        let key = (s.to_string(), px.to_bits(), bold, max_w.map(f32::to_bits));
+        let key = (s.to_string(), px.to_bits(), self.weight(bold).0, max_w.map(f32::to_bits));
         let buf = self.lines.remove(&key).unwrap_or_else(|| self.layout(s, px, bold, max_w, false));
         (key, buf)
     }
@@ -257,6 +282,7 @@ impl TextEngine {
                 self.cut.push(s.into());
             }
         }
+        let weight = self.weight(bold);
         let mut buf = Buffer::new(&mut self.fonts, Metrics::new(px, (px * 1.25).ceil()));
         buf.set_wrap(if wrap { Wrap::WordOrGlyph } else { Wrap::None });
         if max_w.is_some() && !wrap {
@@ -267,7 +293,7 @@ impl TextEngine {
             Some(f) => Family::Name(f.as_str()),
             None => Family::SansSerif,
         };
-        let attrs = Attrs::new().family(fam).weight(if bold { Weight::SEMIBOLD } else { Weight::NORMAL });
+        let attrs = Attrs::new().family(fam).weight(weight);
         let s = &*marked(s);
         // at the left also when it reads from right to left: the caller says where it goes
         buf.set_text(s, &attrs, Shaping::Advanced, Some(cosmic_text::Align::Left));
@@ -869,6 +895,15 @@ impl<'a> Painter<'a> {
                 }
             }
         });
+    }
+
+    /// Large numbers: what is written and measured in `f` and is not bold is thin, where the font
+    /// has such letters.
+    pub fn thin<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let was = std::mem::replace(&mut self.text.thin, true);
+        let r = f(self);
+        self.text.thin = was;
+        r
     }
 
     pub fn text_width(&mut self, s: &str, size: f32, bold: bool) -> f32 {
@@ -1496,45 +1531,13 @@ impl Painter<'_> {
         }
     }
 
-    /// A card with a hint of `light` in its lower part, `much` of it at the very edge, on `base` (as
-    /// solid as `solid` says at the top and at the bottom).
+    /// A part of a plate that is there already, in another colour. It keeps the plate's own soft edge:
+    /// nothing of the plate is seen round it.
     #[allow(clippy::too_many_arguments)]
-    pub fn lit(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, base: Rgb, solid: (f32, f32), light: Rgb, much: f32, a: f32) {
-        let s = self.scale;
-        let (x0, y0) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32);
-        let (w, h, r) = (w * s, h * s, (r * s).min(w * s / 2.0).min(h * s / 2.0));
-        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
-        let (left, right) = ((x0.floor() as i32).clamp(0, pw), ((x0 + w).ceil() as i32).clamp(0, pw));
-        // how far up the light reaches
-        let reach = (h * 0.60).min(110.0 * s);
-        let data = self.pm.data_mut();
-        for py in (y0.floor() as i32).max(0)..((y0 + h).ceil() as i32).min(ph) {
-            let cy = py as f32 + 0.5 - y0;
-            let v = (cy / h).clamp(0.0, 1.0);
-            let qy = (cy - h / 2.0).abs() - h / 2.0 + r;
-            let up = (h - cy).max(0.0);
-            let k = (1.0 - up / reach).max(0.0).powi(2) * much;
-            let solid = solid.0 + (solid.1 - solid.0) * v;
-            let row = &mut data[(py * pw) as usize * 4..((py + 1) * pw) as usize * 4];
-            for px in left..right {
-                let qx = (px as f32 + 0.5 - x0 - w / 2.0).abs() - w / 2.0 + r;
-                let d = r - (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() - qx.max(qy).min(0.0);
-                let on = (d + 0.5).clamp(0.0, 1.0) * a;
-                if on <= 0.0 {
-                    continue;
-                }
-                let all = (solid + (1.0 - solid) * k) * on;
-                // (less than a step of colour, here a little more and there a little less: a dark
-                // colour that runs out slowly would have stripes)
-                let grain = (((px * 5 + py * 3) & 7) as f32 - 3.5) / 9.0;
-                let p = &mut row[px as usize * 4..px as usize * 4 + 4];
-                for (p, (b, l)) in p.iter_mut().zip([(base.0, light.0), (base.1, light.1), (base.2, light.2), (1.0, 1.0)]) {
-                    let c = b + (l - b) * k;
-                    let to = *p as f32 * (1.0 - all) + c * all * 255.0;
-                    *p = if b == 1.0 && l == 1.0 { to + 0.5 } else { to + 0.5 + grain } as u8;
-                }
-                p[3] = p[3].max(p[0]).max(p[1]).max(p[2]);
-            }
+    pub fn patch(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, rgb: Rgb, a: f32) {
+        if let Some(path) = rounded(x, y, w, h, r) {
+            let t = self.ts();
+            self.pm.fill_path(&path, &Paint { blend_mode: BlendMode::SourceAtop, ..paint(rgb, a) }, FillRule::Winding, t, self.clips.last());
         }
     }
 
@@ -1737,6 +1740,42 @@ mod tests {
     use super::*;
 
     /// The plate of glass has the shape of the other one, and the picture where it belongs.
+    /// Thin numbers are of the same font as all others, or they are not thin.
+    #[test]
+    fn thin_numbers() {
+        let mut text = TextEngine::new();
+        let mut pm = Pixmap::new(200, 60).unwrap();
+        let ink = |text: &mut TextEngine, pm: &mut Pixmap, thin: bool| {
+            pm.fill(tiny_skia::Color::BLACK);
+            let mut p = Painter::new(pm.as_mut(), 1.0, text);
+            let write = |p: &mut Painter| p.text("12:34", 5.0, 0.0, 34.0, false, WHITE, 1.0, None, Align::Left);
+            let w = if thin { p.thin(write) } else { write(&mut p) };
+            (w, pm.pixels().iter().map(|p| p.red() as u64).sum::<u64>())
+        };
+        let usual = ink(&mut text, &mut pm, false);
+        let thin = ink(&mut text, &mut pm, true);
+        assert!(thin.1 > usual.1 / 3 && if text.has_thin() { thin.1 < usual.1 } else { thin == usual }, "{thin:?} {usual:?}");
+        assert_eq!(ink(&mut text, &mut pm, false), usual, "only in there");
+    }
+
+    /// A block on a plate has the plate's edge: just as solid, and all in its own colour.
+    #[test]
+    fn a_patch_keeps_the_edge() {
+        let paint = |patch: bool| {
+            let (mut pm, mut text) = (Pixmap::new(60, 60).unwrap(), TextEngine::new());
+            let mut p = Painter::new(pm.as_mut(), 1.0, &mut text);
+            p.plate(5.0, 5.0, 50.0, 50.0, 20.0, (BLACK, BLACK), 1.0, (WHITE, 0.0));
+            if patch {
+                p.patch(4.0, 4.0, 52.0, 52.0, 21.0, WHITE, 1.0);
+            }
+            pm
+        };
+        let (plain, pm) = (paint(false), paint(true));
+        for (a, b) in plain.pixels().iter().zip(pm.pixels()) {
+            assert!(a.alpha().abs_diff(b.alpha()) <= 1 && (a.alpha() < 80 || b.red() >= b.alpha() - 2), "{a:?} {b:?}");
+        }
+    }
+
     #[test]
     fn a_plate_with_a_picture() {
         let mut text = TextEngine::new();
