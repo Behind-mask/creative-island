@@ -109,6 +109,7 @@ struct Veil {
     seen: f32,
     drawn: f32,
     picture: Option<Pixmap>,
+    made: Option<Key>,
     /// It goes then; None: as long as something is held.
     until: Option<Instant>,
     stepped: Instant,
@@ -165,11 +166,14 @@ struct One {
     leaves: bool,
 }
 
+/// Which theme something was made for.
+type Key = (theme::Style, bool);
+
 struct Pane {
     picture: Pixmap,
     /// Where its corner is on the desktop (pixels).
     corner: (i32, i32),
-    made: (Area, bool),
+    made: (Area, Key),
 }
 
 /// A screen, seen by someone who looks at what is behind it.
@@ -310,7 +314,7 @@ impl Host {
         for o in self.all.iter_mut().filter(|o| !o.leaves) {
             let to = if o.id == d.id {
                 if o.screen != l.screen {
-                    (o.dirty, o.before) = (true, None); // (it may have another scale)
+                    (o.dirty, o.before, o.shot) = (true, None, None); // (it may have another scale)
                 }
                 (o.screen, o.size) = (l.screen, l.size);
                 l.at
@@ -418,7 +422,7 @@ impl Host {
 
     /// Draw all of them again: the theme or the language is another one.
     pub(super) fn all_dirty(&mut self) {
-        self.all.iter_mut().for_each(|o| (o.dirty, o.before) = (true, None));
+        self.all.iter_mut().for_each(|o| (o.dirty, o.before, o.shot) = (true, None, None));
     }
 }
 
@@ -501,7 +505,7 @@ impl App {
             }
         }
         if look {
-            h.look_behind(self.settings.widgets_glass && !glass::saving_power(), &self.tx);
+            h.look_behind(self.settings.widgets_glass && theme::Style::of(&self.settings.style) == theme::Style::Glass && !glass::saving_power(), &self.tx);
             self.island.cx.now = now;
             h.all.iter_mut().for_each(|o| o.widget.refresh(&mut self.island.cx));
             if h.all.iter().any(|o| o.widget.wants_pins()) && h.pins.as_ref() != Some(&self.settings.dock_pins) {
@@ -602,7 +606,7 @@ impl App {
                 Ok(mut w) => {
                     w.scale = s.scale;
                     w.keep_place();
-                    h.veil = Some(Veil { window: w.id(), screen, seen: 0.0, drawn: -1.0, picture: None, until, stepped: now, above: 0, blocks: false });
+                    h.veil = Some(Veil { window: w.id(), screen, seen: 0.0, drawn: -1.0, picture: None, made: None, until, stepped: now, above: 0, blocks: false });
                     self.surfaces.insert(w.id(), w);
                 }
                 Err(e) => eprintln!("creative-island: could not show the desktop: {e}"),
@@ -623,9 +627,10 @@ impl App {
             v.drawn = v.seen;
             let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             if let Some(s) = self.surfaces.get_mut(&v.window) {
-                if v.picture.is_none() {
+                if v.picture.is_none() || v.made != Some(theme.key()) {
                     // (behind the Dock it looks the same: made of the wallpaper)
-                    let (over, share) = crate::widgets::tint(&theme);
+                    let (over, share) = glass::tint(&theme);
+                    v.made = Some(theme.key());
                     let seen = h.screens.get(v.screen).and_then(|s| h.seen.iter().find(|o| o.part == s.all)).and_then(|o| o.behind.as_ref());
                     v.picture = seen.and_then(|b| glass::pane(b, over, share * 0.6));
                 }
@@ -1017,12 +1022,12 @@ impl App {
         s.keep_place();
         let r = Rect::new(pad as f32 / scale as f32, pad as f32 / scale as f32, w / scale as f32, high / scale as f32);
         s.click_areas(&[r], false);
-        let dark = theme.bg_top.1 < 0.5;
-        if o.pane.as_ref().is_none_or(|p| p.made.1 != dark || !covers(p.made.0, wider(at, pad.min(16)))) {
-            let ((over, share), made) = (crate::widgets::tint(&theme), wider(at, 110));
-            o.pane = o.behind.as_ref().and_then(|b| b.cut(made)).and_then(|b| Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made: (made, dark) }));
+        let (key, clear) = (theme.key(), theme.style == theme::Style::Glass);
+        if clear && o.pane.as_ref().is_none_or(|p| p.made.1 != key || !covers(p.made.0, wider(at, pad.min(16)))) {
+            let ((over, share), made) = (glass::tint(&theme), wider(at, 110));
+            o.pane = o.behind.as_ref().and_then(|b| b.cut(made)).and_then(|b| Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made: (made, key) }));
         }
-        let glass = o.pane.as_ref().map(|p| (&p.picture, (p.corner.0 - at.x + pad, p.corner.1 - at.y + pad)));
+        let glass = o.pane.as_ref().filter(|_| clear).map(|p| (&p.picture, (p.corner.0 - at.x + pad, p.corner.1 - at.y + pad)));
         let Some(shot) = &o.shot else { return };
         let look = Moving {
             plate: r, zoom: if o.stretched { 1.0 } else { o.motion.zoom() }, lift: o.motion.lift(), seen: o.motion.seen(), content: shot,
@@ -1209,14 +1214,14 @@ impl App {
         let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(s) = self.surfaces.get_mut(&o.window) else { return };
         let cx = &self.island.cx;
-        let made = (o.at, theme.bg_top.1 < 0.5);
-        if o.pane.as_ref().is_none_or(|p| p.made != made) {
-            let (over, share) = crate::widgets::tint(&theme);
+        let (made, clear) = ((o.at, theme.key()), theme.style == theme::Style::Glass);
+        if clear && o.pane.as_ref().is_none_or(|p| p.made != made) {
+            let (over, share) = glass::tint(&theme);
             o.pane = o.behind.as_ref().and_then(|b| b.cut(o.at)).and_then(|b| {
                 Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made })
             });
         }
-        let glass = o.pane.as_ref().map(|p| (&p.picture, (p.corner.0 - o.at.x + o.pad, p.corner.1 - o.at.y + o.pad)));
+        let glass = o.pane.as_ref().filter(|_| clear).map(|p| (&p.picture, (p.corner.0 - o.at.x + o.pad, p.corner.1 - o.at.y + o.pad)));
         let r = plate(o.at, o.pad, s.scale);
         let took = s.paint(true, &mut self.text, |p, _, (w, h)| {
             p.clear((0.0, 0.0, w, h));

@@ -1,11 +1,12 @@
 //! Programs that are pinned to the Dock, and behind them some things the app itself does.
 
-use super::{look, Do, Size, Widget};
+use super::{Do, Size, Widget};
 use crate::control;
 use crate::draw::Icon;
 use crate::i18n::{t, tf};
 use crate::pages::{Action, Cx, PageId};
 use crate::settings_window::Section;
+use crate::ui::theme::{Block, Blocks};
 use crate::ui::{Rect, Ui};
 
 const PICTURE: f32 = 34.0;
@@ -19,6 +20,19 @@ fn cells(size: Size) -> (usize, usize) {
         Size::Medium => (4, 2),
         Size::Tall => (2, 4),
         Size::Large => (4, 4),
+    }
+}
+
+/// In the colour theme each has the colour of its page.
+fn block(b: &Blocks, icon: Icon) -> Block {
+    match icon {
+        Icon::Alarm | Icon::Watch => b.focus,
+        Icon::Clipboard | Icon::Search => b.shelf,
+        Icon::Calendar => b.calendar,
+        Icon::Check => b.tasks,
+        Icon::Note => b.music,
+        Icon::Bell => b.prayer,
+        _ => b.control,
     }
 }
 
@@ -42,7 +56,6 @@ fn own(cx: &Cx) -> Vec<(Icon, String, Action)> {
 impl Widget for Shortcuts {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         let th = *ui.theme;
-        look::card(ui, look::whole(r), th.accents.control, 0.4);
         let (across, down) = cells(size);
         let (w, h) = ((r.w - 24.0) / across as f32, (r.h - 24.0) / down as f32);
         let pins = cx.pins.iter().map(|p| (Err(p.icon.clone()), p.name.clone(), Action::Widget(Do::Open(p.key.clone()))));
@@ -56,8 +69,10 @@ impl Widget for Shortcuts {
             match picture {
                 Err(Some(art)) => ui.p.sticker(art.at(PICTURE * ui.p.scale), x, y, PICTURE, ui.a),
                 other => {
-                    ui.p.round_rect(x, y, PICTURE, PICTURE, PICTURE / 2.0, th.text, 0.10 * ui.a);
-                    ui.p.icon(other.unwrap_or(Icon::Computer), x + 9.0, y + 9.0, 16.0, th.text, ui.a);
+                    let icon = other.unwrap_or(Icon::Computer);
+                    let on = th.blocks.map(|b| block(&b, icon));
+                    ui.p.circle(x + PICTURE / 2.0, y + PICTURE / 2.0, PICTURE / 2.0, on.map_or(th.text, |b| b.fill), ui.a * if on.is_some() { 1.0 } else { 0.10 });
+                    ui.p.icon(icon, x + 9.0, y + 9.0, 16.0, on.map_or(th.text, |b| b.text), ui.a);
                 }
             }
             // (a long name on two lines, where even small letters don't bring it onto one)

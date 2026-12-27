@@ -69,42 +69,44 @@ pub struct Card;
 
 impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
-        let th = *ui.theme;
         let (Some(city), Some(sun)) = (cx.places.home(), here(cx)) else { return nothing(ui, r, Icon::Sun, t("home.no_city")) };
-        let (c, gold) = (look::square(r), th.accents.focus);
-        look::card(ui, c, gold, 0.9);
-        let mid = c.x + c.w / 2.0;
-        let always = |up: bool| t(if up { "sun.never_sets" } else { "sun.never_rises" });
-        if size == Size::Medium {
-            // (the way on the card, and beside it when)
-            way(ui, (mid, c.y + 88.0, 50.0), 4.0, part(sun, cx.time));
-            ui.p.round_rect(mid - 60.0, c.y + 94.0, 120.0, 0.7, 0.3, th.text, 0.22 * ui.a);
-            let (x, w) = (c.x + c.w + 20.0, r.w - c.w - 8.0 - 20.0 - 16.0);
-            let name = ui.readable(&city.name, 10.0, false, w);
-            ui.label(&city.name, x, r.y + 29.0, name, false, th.dim, Some(w), Align::Left);
-            match sun {
-                Sun::Always(up) => _ = ui.p.text_block(always(up), x, r.y + 56.0, w, 4, 10.0, false, th.text, ui.a),
-                Sun::Rises { up, down } => {
-                    for (y, name, at) in [(r.y + 59.0, "sun.rise", up), (r.y + 106.0, "sun.set", down)] {
-                        let size = ui.fitting(t(name), 9.0, false, w);
-                        ui.label(t(name), x, y, size, false, th.dim, Some(w), Align::Left);
-                        look::number(ui, &clock(city.minute(at)), x - 0.5, y + 19.0, 19.0, w, Align::Left);
-                    }
+        let gold = ui.theme.accents.focus;
+        let on = look::Part::new(ui, look::square(r), |b| b.focus, gold);
+        let words = |up: bool| t(if up { "sun.rise" } else { "sun.set" });
+        // (after sunset it is about tomorrow)
+        let tomorrow = of(city.lat, city.lon, crate::days::plus(city.day(cx.time), 1));
+        let next = match (sun, tomorrow) {
+            (Sun::Rises { up, .. }, _) if cx.time < up => Some((true, up)),
+            (Sun::Rises { down, .. }, _) if cx.time < down => Some((false, down)),
+            (Sun::Rises { .. }, Sun::Rises { up, .. }) => Some((true, up)),
+            _ => None,
+        };
+        on.label(ui, next.map_or(&city.name, |n| words(n.0)), 26.0);
+        ui.p.icon(Icon::Sun, on.r.x + on.r.w - look::PAD - 18.0, r.y + look::LINE - 9.0, 18.0, if on.block { on.text } else { look::SUN }, ui.a);
+        let w = on.r.w - 2.0 * look::PAD;
+        match (sun, next) {
+            (Sun::Rises { up, down }, Some((rises, at))) => {
+                let other = format!("{} {}", words(!rises), clock(city.minute(if rises { down } else { up })));
+                let up = on.words(ui, "", &other);
+                on.number(ui, &clock(city.minute(at)), look::LARGE, look::OVER_WORDS + up);
+            }
+            (sun, _) => {
+                let lines = ui.p.wrapped(t(if sun == Sun::Always(true) { "sun.never_sets" } else { "sun.never_rises" }), w, 4, 10.5);
+                for (i, line) in lines.iter().rev().enumerate() {
+                    ui.label(line, on.r.x + look::PAD, r.y + r.h - look::LAST - 18.0 * i as f32, 10.5, false, on.text, Some(w), Align::Left);
                 }
             }
-            return;
         }
-        ui.small(&city.name, mid, c.y + 17.0, 10.0, th.dim, c.w - 26.0);
-        way(ui, (mid, c.y + 84.0, 46.0), 3.5, part(sun, cx.time));
-        match sun {
-            Sun::Always(up) => {
-                ui.p.text_block(always(up), c.x + 10.0, c.y + 98.0, c.w - 20.0, 2, 9.0, false, th.text, ui.a);
-            }
-            Sun::Rises { up, down } => {
-                for (x, name, at) in [(c.x + 36.0, "sun.rise", up), (c.x + c.w - 36.0, "sun.set", down)] {
-                    ui.small(t(name), x, c.y + 103.0, 8.5, th.dim, 64.0);
-                    ui.label(&clock(city.minute(at)), x, c.y + 121.0, 12.5, false, th.text, None, Align::Center);
-                }
+        if size == Size::Medium {
+            // (its way over the horizon)
+            let at = look::beside(r);
+            let on = look::Part::plain(ui, at, gold);
+            let (x, y, round) = (at.x + at.w / 2.0, r.y + 104.0, 60.0);
+            way(ui, (x, y, round), 3.0, part(sun, cx.time));
+            ui.p.round_rect(at.x + look::PAD, y + 6.0, at.w - 2.0 * look::PAD, 1.0, 0.5, on.text, 0.20 * ui.a);
+            if let Sun::Rises { up, down } = sun {
+                ui.label(&clock(city.minute(up)), at.x + look::PAD, r.y + r.h - look::LAST - 5.0, 9.5, false, on.dim, None, Align::Left);
+                ui.label(&clock(city.minute(down)), at.x + at.w - look::PAD, r.y + r.h - look::LAST - 5.0, 9.5, false, on.dim, None, Align::Right);
             }
         }
     }

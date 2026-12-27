@@ -1,13 +1,11 @@
 //! What there is to do; a click on a line ticks it off, one beside them opens the Tasks page.
 
-use super::{link, look, Size, Widget, PAD};
+use super::{link, look, Size, Widget};
 use crate::draw::Align;
 use crate::i18n::t;
 use crate::pages::tasks::tick_row;
 use crate::pages::{Action, Cx, PageId};
 use crate::ui::{Rect, Ui};
-
-const LINE: f32 = 29.0;
 
 pub struct Tasks;
 
@@ -24,44 +22,37 @@ impl Widget for Tasks {
         link(ui, cx, r, PageId::Tasks);
         let (th, green) = (*ui.theme, ui.theme.accents.tasks);
         let (done, all) = cx.tasks.count(cx.time);
-        let part = done as f32 / all.max(1) as f32;
-        let count = format!("{done}/{all}");
+        let (part, count, title) = (done as f32 / all.max(1) as f32, format!("{done}/{all}"), PageId::Tasks.title());
+        let list = cx.tasks.list(cx.time);
         if size == Size::Small {
-            let c = look::square(r);
-            look::card(ui, c, green, 0.9);
-            let (x, w) = (c.x + 13.0, c.w - 26.0);
-            let cw = ui.label(&count, x + w, c.y + 20.0, 10.0, false, th.dim, None, Align::Right);
-            ui.name(PageId::Tasks.title(), x, c.y + 20.0, 11.0, th.text, w - cw - 6.0);
-            look::number(ui, &(all - done).to_string(), x - 1.5, c.y + 58.0, 40.0, w, Align::Left);
-            look::level(ui, x, c.y + 91.0, w, part, green);
-            let next = cx.tasks.list(cx.time).into_iter().find(|t| t.done.is_none()).map(|t| t.text.clone());
-            let below = next.as_deref().unwrap_or(t("tasks.none"));
+            let on = look::Part::new(ui, r, |b| b.tasks, green);
+            let side = on.side(ui, &count);
+            on.label(ui, title, side);
+            let (x, w) = (r.x + look::PAD, r.w - 2.0 * look::PAD);
+            on.number(ui, &(all - done).to_string(), look::LARGE, 62.0);
+            on.full_at(ui, Rect::new(x, r.y + 107.0, w, 10.0), part);
+            let below = list.iter().find(|t| t.done.is_none()).map_or(t("tasks.none"), |t| &t.text);
             let size = ui.readable(below, 9.5, false, w);
-            ui.label(below, x, c.y + 117.0, size, false, th.text, Some(w), Align::Left);
+            ui.label(below, x, r.y + r.h - look::LAST, size, false, on.text, Some(w), Align::Left);
             return;
         }
-        let list = cx.tasks.list(cx.time);
-        let (x, y, w) = if size == Size::Medium {
-            let c = look::square(r);
-            look::card(ui, c, green, 0.8);
-            let (mx, my) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
-            look::halo(ui, (mx, my, 48.0), 5.0, part, green);
-            look::number(ui, &count, mx, my, 27.0, 74.0, Align::Center);
-            (r.x + 170.0, r.y + 36.0, r.w - 170.0 - 14.0)
+        let (at, first, step) = if size == Size::Medium {
+            look::gauge(ui, look::square(r), |b| b.tasks, green, (title, 0.0), &count, part);
+            (look::beside(r), look::LINE + 1.0, 36.6)
         } else {
-            look::card(ui, look::whole(r), green, 0.7);
-            let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
-            let cw = ui.label(&count, x + w, r.y + 29.0, 11.0, false, th.dim, None, Align::Right);
-            ui.label(PageId::Tasks.title(), x, r.y + 29.0, 12.0, true, th.text, Some(w - cw - 6.0), Align::Left);
-            (x, r.y + 62.0, w)
+            let on = look::Part::plain(ui, r, green);
+            let side = on.side(ui, &count);
+            on.label(ui, title, side);
+            (r, 62.0, 35.4)
         };
+        let (x, w) = (at.x + look::PAD, at.w - 2.0 * look::PAD);
         if list.is_empty() {
-            ui.p.text_block(t("tasks.none"), x, y - 8.0, w, 3, 10.0, false, th.dim, ui.a);
+            ui.p.text_block(t("tasks.none"), x, r.y + first - 8.0, w, 3, 9.5, false, th.dim, ui.a);
         }
         for (i, task) in list.into_iter().take(rows(size)).enumerate() {
-            let cy = y + LINE * i as f32;
-            tick_row(ui, task, x, cy, 10.0, w);
-            ui.click(Rect::new(x - 4.0, cy - LINE / 2.0, w + 8.0, LINE), &task.text, Action::TaskDone(task.id, task.done.is_none()));
+            let cy = r.y + first + step * i as f32;
+            tick_row(ui, task, x, cy, 9.5, w);
+            ui.click(Rect::new(x - 4.0, cy - step / 2.0, w + 8.0, step), &task.text, Action::TaskDone(task.id, task.done.is_none()));
         }
     }
 
