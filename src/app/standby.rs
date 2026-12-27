@@ -11,6 +11,8 @@ use super::{make_sure_of_keyboard, App};
 use crate::platform;
 use crate::standby::{self, Next, Style};
 use crate::surface::{Place, Surface};
+use crate::shell::Area;
+use crate::ui::theme::{self, Theme};
 use crate::ui::Rect;
 
 /// What opened it may still move the pointer or let go of a key.
@@ -22,6 +24,9 @@ const FRAME: Duration = Duration::from_millis(33);
 
 pub struct Standby {
     id: WindowId,
+    /// The screen it is on (pixels), and what is behind it when it is of glass.
+    at: Area,
+    behind: Option<super::backdrop::Pane>,
     since: Instant,
     from: Option<(f64, f64)>,
     /// It had the keyboard: when that goes elsewhere, something else is wanted.
@@ -61,12 +66,11 @@ impl App {
         s.keep_place();
         let id = s.id();
         self.surfaces.insert(id, s);
-        self.standby = Some(Standby { id, since: Instant::now(), from: None, had: false, looks: String::new(), drawn: None, moved: false });
+        self.look_behind(el);
+        self.standby = Some(Standby { id, at: Area { x: at.x, y: at.y, w: at.w as i32, h: at.h as i32 }, behind: None, since: Instant::now(), from: None, had: false, looks: String::new(), drawn: None, moved: false });
         self.island.fullscreen = true;
         self.island.touch();
-        if cfg!(windows) {
-            self.paint_standby();
-        }
+        self.standby_looks();
         if let Some(s) = self.surfaces.get_mut(&id) {
             s.show(true);
             s.click_areas(&[Rect::new(0.0, 0.0, at.w as f32 / s.scale as f32, at.h as f32 / s.scale as f32)], false);
@@ -86,12 +90,21 @@ impl App {
         self.text.forget();
     }
 
+    /// The theme, or what is behind it, is another one.
+    pub(super) fn standby_looks(&mut self) {
+        let Some(b) = &mut self.standby else { return };
+        let th = Theme { share: standby::SHARE, ..Theme::of(theme::Style::of(&self.settings.style), true) };
+        b.behind = self.backdrop.pane(&th, b.at);
+        self.paint_standby();
+    }
+
     fn paint_standby(&mut self) {
-        let Some(id) = self.standby.as_ref().map(|b| b.id) else { return };
+        let Some(b) = &self.standby else { return };
+        let (id, look) = (b.id, theme::Style::of(&self.settings.style));
         let (cx, style) = (&self.island.cx, Style::from_key(&self.settings.standby_lyrics));
         let Some(s) = self.surfaces.get_mut(&id) else { return };
         s.paint(true, &mut self.text, |p, _, size| {
-            standby::draw(p, cx, style, size);
+            standby::draw(p, look, b.behind.as_ref().map(|b| &*b.0), cx, style, size);
             (0.0, 0.0, size.0, size.1)
         });
     }

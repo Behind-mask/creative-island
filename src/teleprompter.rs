@@ -1,16 +1,18 @@
 //! Teleprompter: a text that scrolls by while someone reads it aloud. It lies at the top of the
 //! screen, near the camera. `app/teleprompter.rs` has its window.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use tiny_skia::Pixmap;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-use crate::draw::{pt, Rgb, Align, Icon, Painter, TextEngine};
+use crate::draw::{pt, Align, Icon, Painter, TextEngine};
 use crate::i18n::t;
 use crate::store::Store;
 use crate::ui::textfield::{Clip, TextField, Typed};
-use crate::ui::theme::Theme;
+use crate::ui::theme::{self, Style, Theme};
 use crate::ui::{hit_at, Hit, Rect, Ui};
 
 /// The window (points).
@@ -56,9 +58,9 @@ pub enum Do {
     Close,
 }
 
-/// What the plate depends on: colours, pixels in a point, speed, size; it plays, is at the beginning,
+/// What the plate depends on: the theme, pixels in a point, speed, size; it plays, is at the beginning,
 /// has a text; and what is under the pointer.
-type Back = (Rgb, f32, f32, f32, [bool; 3], Option<Rect>);
+type Back = ((Style, bool), f32, f32, f32, [bool; 3], Option<Rect>);
 
 pub struct Prompter {
     pub file: Store<Script>,
@@ -73,6 +75,8 @@ pub struct Prompter {
     made: Option<(f32, f32)>,
     /// The plate with the buttons, and what they looked like: it stays while the text runs.
     back: Option<(Back, Vec<u8>)>,
+    /// What is behind the window, blurred, and the pixel where that begins; only glass wants it.
+    glass: Option<(Arc<Pixmap>, (i32, i32))>,
     pointer: Option<(f32, f32)>,
     pressed: Option<Rect>,
     hits: Vec<Hit<Do>>,
@@ -80,6 +84,26 @@ pub struct Prompter {
     /// Pixels in a point, and what was drawn last.
     scale: f32,
     drawn: (i32, bool),
+}
+
+/// The theme for a sheet one writes on: one colour all over, so that the field on it has no box of its own.
+pub fn written_on(th: &Theme) -> Theme {
+    let c = crate::glass::tint(th).0;
+    let mut one = Theme { bg_top: c, bg_bottom: c, control: c, ..*th };
+    if th.style == Style::Glass {
+        // (what is marked there can be read)
+        one.accents.control = theme::rgb(if th.is_dark() { 0x94979D } else { 0x5A5E68 });
+    }
+    one
+}
+
+/// Such a sheet; solid also in the glass theme.
+fn write_plate(p: &mut Painter, th: &Theme, r: Rect, round: f32) {
+    let c = written_on(th).bg_top;
+    p.plate(r.x, r.y, r.w, r.h, round, (c, c), 1.0, (th.edge, if th.style == Style::Glass { 0.0 } else { th.edge_alpha }));
+    if th.style == Style::Glass {
+        theme::rim(p, th, (r.x, r.y, r.w, r.h), round);
+    }
 }
 
 fn line_high(size: f32) -> f32 {
@@ -96,7 +120,13 @@ impl Prompter {
         field.set_text(&file.get().text, e);
         let writes = file.get().text.trim().is_empty();
         field.focus(writes);
-        Prompter { file, field, writes, plays: false, gone: 0.0, last: None, lines: Vec::new(), made: None, back: None, pointer: None, pressed: None, hits: Vec::new(), dirty: true, scale: 1.0, drawn: (0, false) }
+        Prompter { file, field, writes, plays: false, gone: 0.0, last: None, lines: Vec::new(), made: None, back: None, glass: None, pointer: None, pressed: None, hits: Vec::new(), dirty: true, scale: 1.0, drawn: (0, false) }
+    }
+
+    pub fn set_glass(&mut self, g: Option<(Arc<Pixmap>, (i32, i32))>) {
+        if g.is_some() || self.glass.is_some() {
+            (self.glass, self.back, self.dirty) = (g, None, true);
+        }
     }
 
     /// The part of the window that is its own.
@@ -282,17 +312,22 @@ impl Prompter {
         let (r, room) = (Self::plate(), Self::room());
         let over = self.pointer.and_then(|(x, y)| hit_at(&self.hits, x, y)).map(|h| h.rect);
         let s = self.file.get();
-        let looks = (th.bg_top, p.scale, s.speed, s.size, [self.plays, self.gone > 0.0, s.text.trim().is_empty()], over);
+        let looks = (th.key(), p.scale, s.speed, s.size, [self.plays, self.gone > 0.0, s.text.trim().is_empty()], over);
         let kept = self.back.as_ref().filter(|b| !self.writes && b.0 == looks);
         if !kept.is_some_and(|b| p.put_back(&b.1)) {
             p.clear((0.0, 0.0, SIZE.0, SIZE.1));
-            p.plate(r.x, r.y, r.w, r.h, 24.0, (th.bg_top, th.bg_bottom), 0.93, (th.edge, th.edge_alpha));
+            if self.writes {
+                write_plate(p, th, r, 24.0);
+            } else {
+                theme::plate(p, th, (r.x, r.y, r.w, r.h), 24.0, self.glass.as_ref().map(|g| (&*g.0, g.1)));
+            }
             self.buttons(p, th, r);
             self.back = (!self.writes).then(|| (looks, p.copy()));
         }
         let size = self.size();
         if self.writes {
-            let mut ui = Ui::<Do>::new(p, th, 1.0, self.pointer);
+            let one = written_on(th);
+            let mut ui = Ui::<Do>::new(p, &one, 1.0, self.pointer);
             self.field.draw(&mut ui, Rect::new(r.x + 14.0, room.y, r.w - 28.0, room.h), now);
         } else {
             if self.made != Some((size, room.w)) {
@@ -326,18 +361,27 @@ impl Prompter {
         let (now, all) = (self.file.get(), !self.file.get().text.trim().is_empty());
         let play = if self.plays { (Icon::Pause, t("timer.pause")) } else { (Icon::Play, t("timer.start")) };
         let mid = r.x + r.w / 2.0;
-        ui.icon_button(play.0, mid, cy, 40.0, None, play.1, all.then_some(Do::Play));
+        // (what matters most stands on a block in the colour theme)
+        match th.blocks.map(|b| b.control).filter(|_| all) {
+            Some(b) => {
+                let r = Rect::new(mid - 20.0, cy - 20.0, 40.0, 40.0);
+                ui.p.circle(mid, cy, 20.0, b.fill, if ui.hovered(r) { 0.88 } else { 1.0 });
+                ui.p.icon(play.0, mid - 10.0, cy - 10.0, 20.0, b.text, 1.0);
+                ui.click(r, play.1, Do::Play);
+            }
+            None => ui.icon_button(play.0, mid, cy, 40.0, None, play.1, all.then_some(Do::Play)),
+        }
         ui.icon_button(Icon::Previous, mid - 48.0, cy, 32.0, None, t("teleprompter.again"), (self.gone > 0.0).then_some(Do::Again));
         ui.icon_button(if self.writes { Icon::Check } else { Icon::Pen }, mid + 48.0, cy, 32.0, None, t(if self.writes { "done" } else { "teleprompter.write" }), Some(Do::Write));
         let number = |ui: &mut Ui<Do>, x: f32, name: &str, value: String, (less, can_less): (Do, bool), (more, can_more): (Do, bool)| {
             ui.icon_button(Icon::ChevronLeft, x, cy, 28.0, None, &format!("{name} -"), can_less.then_some(less));
-            ui.small(&value, x + 52.0, cy - 7.0, 10.5, ui.theme.text, 68.0);
-            ui.small(name, x + 52.0, cy + 9.0, 8.0, ui.theme.dim, 70.0);
-            ui.icon_button(Icon::ChevronRight, x + 104.0, cy, 28.0, None, &format!("{name} +"), can_more.then_some(more));
+            ui.small(&value, x + 48.0, cy - 7.0, 10.5, ui.theme.text, 62.0);
+            ui.small(name, x + 48.0, cy + 9.0, 8.0, ui.theme.dim, 64.0);
+            ui.icon_button(Icon::ChevronRight, x + 96.0, cy, 28.0, None, &format!("{name} +"), can_more.then_some(more));
         };
         let (speed, size) = (now.speed.clamp(SPEEDS.0, SPEEDS.1), now.size.clamp(SIZES.0, SIZES.1));
         number(&mut ui, r.x + 34.0, t("teleprompter.speed"), format!("{}", speed.round()), (Do::Slower, speed > SPEEDS.0), (Do::Faster, speed < SPEEDS.1));
-        number(&mut ui, r.x + 184.0, t("teleprompter.size"), format!("{}", size.round()), (Do::Smaller, size > SIZES.0), (Do::Larger, size < SIZES.1));
+        number(&mut ui, r.x + 164.0, t("teleprompter.size"), format!("{}", size.round()), (Do::Smaller, size > SIZES.0), (Do::Larger, size < SIZES.1));
         ui.icon_button(Icon::Close, r.x + r.w - 34.0, cy, 32.0, None, t("teleprompter.close"), Some(Do::Close));
         self.hits = ui.hits;
     }
@@ -345,8 +389,6 @@ impl Prompter {
 
 #[cfg(test)]
 mod tests {
-    use tiny_skia::Pixmap;
-
     use super::*;
 
     struct NoClip;
@@ -417,23 +459,50 @@ mod tests {
         assert!(p.lines.len() > 6 && p.lines[1..].iter().any(String::is_empty), "{:?}", p.lines);
     }
 
+    #[test]
+    fn its_words_fit_in_every_language() {
+        let (t0, mut e) = (Instant::now(), TextEngine::new());
+        for l in crate::i18n::Lang::ALL {
+            crate::i18n::choose(l.code());
+            for (_, th) in theme::all() {
+                let mut p = Prompter::new(Store::default(), &mut e);
+                p.file.change(t0, |s| s.text = TEXT.into());
+                p.writing(false);
+                e.cut.clear();
+                let mut pm = Pixmap::new(SIZE.0 as u32, SIZE.1 as u32).unwrap();
+                p.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut e), &th, t0);
+                assert!(e.cut.is_empty(), "{}: {:?}", l.code(), e.cut);
+            }
+        }
+        crate::i18n::choose("en");
+    }
+
     /// UI_GALLERY=/some/folder cargo test teleprompter_gallery -- --ignored
     #[test]
     #[ignore]
     fn teleprompter_gallery() {
         let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
         let (t0, mut e) = (Instant::now(), TextEngine::new());
-        let mut p = Prompter::new(Store::default(), &mut e);
-        let mut save = |p: &mut Prompter, name: &str| {
-            let pm = paint(p, &mut e, t0);
-            image::save_buffer(dir.join(format!("teleprompter-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
-        };
-        save(&mut p, "new");
-        p.file.change(t0, |s| s.text = TEXT.into());
-        p.writing(false);
-        save(&mut p, "begins");
-        p.act(Do::Play, t0);
-        p.gone = 70.0;
-        save(&mut p, "runs");
+        for (look, th) in theme::all() {
+            let mut p = Prompter::new(Store::default(), &mut e);
+            let mut save = |p: &mut Prompter, name: &str| {
+                let (w, h) = (SIZE.0 as u32 * 2, SIZE.1 as u32 * 2);
+                let mut all = crate::settings_window::paper(&mut e, w, h, th.is_dark());
+                let part = crate::capture::Area { x: 0, y: 0, w: w as i32, h: h as i32 };
+                p.set_glass(crate::capture::select::frosted(&all, part, &th).map(|g| (Arc::new(g), (0, 0))));
+                let mut pm = Pixmap::new(w, h).unwrap();
+                p.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut e), &th, t0);
+                all.draw_pixmap(0, 0, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                all.save_png(dir.join(format!("teleprompter-{name}-{look}.png"))).unwrap();
+            };
+            p.file.change(t0, |s| s.text = TEXT.into());
+            p.field.set_text(TEXT, &mut TextEngine::new());
+            save(&mut p, "writes");
+            p.writing(false);
+            save(&mut p, "begins");
+            p.act(Do::Play, t0);
+            p.gone = 70.0;
+            save(&mut p, "runs");
+        }
     }
 }
