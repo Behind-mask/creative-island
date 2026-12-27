@@ -14,7 +14,7 @@ use crate::finance::Currency;
 use crate::i18n::{self, t, tf};
 use crate::pages::{Action, Cx};
 use crate::ui::{Is, Rect, Ui};
-use crate::widgets::{Size, Widget};
+use crate::widgets::{look, Size, Widget};
 
 const URL: &str = "https://api.frankfurter.dev/v1/latest";
 /// They are asked for again after so long (seconds); and when that did not work, after so long.
@@ -228,6 +228,7 @@ pub struct Card;
 impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
         let (th, accent) = (*ui.theme, ui.theme.accents.tasks);
+        look::card(ui, look::whole(r), accent, 0.45);
         let (x, y, w) = (r.x + PAD, r.y + PAD, r.w - 2.0 * PAD);
         let (c, choosing) = (&cx.tools.saved().currency, cx.tools.currency.choosing);
         let result = c.result();
@@ -242,8 +243,8 @@ impl Widget for Card {
             ui.button(chip, code, act_of(Do::Choose(from)));
             ui.about.clear();
             let room = w - 118.0;
-            let size = ui.fitting(&amount, 21.0, true, room).max(8.0);
-            ui.label(&amount, x + w, cy, size, true, if from { th.text } else { accent }, Some(room), Align::Right);
+            let size = ui.fitting(&amount, 25.0, false, room).max(8.0);
+            ui.label(&amount, x + w, cy, size, false, if from { th.text } else { accent }, Some(room), Align::Right);
         }
         ui.icon_button(Icon::Exchange, x + 92.0, y + 40.0, 30.0, None, t("currency.swap"), Some(act_of(Do::Swap)));
         let one = c.rates.convert(1.0, &c.from, c.to()).map(|v| format!("1 {} = {} {}", c.from, show(v, digits(c.to(), v).max(if v < 100.0 { 4 } else { 2 })), c.to()));

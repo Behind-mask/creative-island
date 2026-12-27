@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use tiny_skia::Pixmap;
 
 use crate::dock::modules;
-use crate::draw::{Align, Icon, Painter, TextEngine};
+use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::pages::{Action, Cx, PageId};
 use crate::ui::textfield::TextField;
 use crate::ui::theme::Theme;
@@ -37,6 +37,8 @@ use layout::Spot;
 
 /// The corners of its plate (points).
 const ROUND: f32 = 22.0;
+/// So much of the plate is seen round the card on it.
+const RIM: f32 = 8.0;
 /// From the plate's edge to what is on it.
 const PAD: f32 = 18.0;
 /// The height of a line with a time below it (`entry`).
@@ -150,16 +152,23 @@ fn link(ui: &mut Ui<Action>, cx: &Cx, r: Rect, page: PageId) {
 }
 
 /// Something with a time: `ENTRY` high.
-fn entry(ui: &mut Ui<Action>, x: f32, y: f32, w: f32, what: &str, when: &str) {
+#[allow(clippy::too_many_arguments)]
+fn entry(ui: &mut Ui<Action>, x: f32, y: f32, w: f32, what: &str, when: &str, rgb: Rgb) {
     let th = *ui.theme;
-    ui.p.round_rect(x, y + 4.0, 3.5, ENTRY - 10.0, 1.7, th.accents.calendar, ui.a);
-    ui.label(what, x + 12.0, y + 13.0, 10.5, true, th.text, Some(w - 12.0), Align::Left);
+    ui.p.round_rect(x, y + 6.0, 2.5, ENTRY - 14.0, 1.2, rgb, ui.a);
+    ui.label(what, x + 12.0, y + 13.0, 10.5, false, th.text, Some(w - 12.0), Align::Left);
     let size = ui.fitting(when, 9.5, false, w - 13.0).max(6.0);
     ui.label(when, x + 12.0, y + 29.0, size, false, th.dim, Some(w - 12.0), Align::Left);
 }
 
-/// Why there is nothing to see.
+/// Why there is nothing to see, on a card.
 pub fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
+    let grey = ui.theme.dim;
+    look::card(ui, look::whole(r), grey, 0.4);
+    nothing_in(ui, r, icon, text);
+}
+
+pub fn nothing_in(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
     let (th, w) = (*ui.theme, r.w - 2.0 * PAD);
     let lines = ui.p.wrapped(text, w, 4, 10.0);
     let y = r.y + r.h / 2.0 - 20.0 - 7.0 * lines.len() as f32;
@@ -167,6 +176,19 @@ pub fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
     for (i, line) in lines.iter().enumerate() {
         ui.label(line, r.x + r.w / 2.0, y + 42.0 + 17.0 * i as f32, 10.0, false, th.dim, Some(w), Align::Center);
     }
+}
+
+/// The plate's colour and its share over the wallpaper: more than that of the Dock, so that a
+/// widget stays calm on whatever picture there is.
+pub fn tint(th: &Theme) -> (Rgb, f32) {
+    let dark = th.bg_top.1 < 0.5;
+    if dark { ((0.055, 0.058, 0.070), 0.88) } else { ((0.93, 0.94, 0.965), 0.90) }
+}
+
+/// The hairline round a plate: the same on a widget that rests, on one that moves and in the
+/// gallery.
+fn rim(p: &mut Painter, th: &Theme, r: Rect, round: f32) {
+    p.rim(r.x, r.y, r.w, r.h, round, (1.0, 1.0, 1.0), if th.bg_top.1 < 0.5 { 0.20 } else { 0.85 });
 }
 
 /// A widget on its plate at `r` (of `glass`: a picture, and the pixel where its corner is), and under the pointer the handle in its corner, when it `resizes`.
@@ -180,6 +202,7 @@ pub fn draw(p: &mut Painter, th: &Theme, cx: &Cx, w: &mut dyn Widget, r: Rect, s
     let mut ui = Ui::new(p, th, 1.0, pointer);
     w.draw(&mut ui, cx, r, size);
     let hits = ui.hits;
+    rim(p, th, r, ROUND);
     if resizes && pointer.is_some() {
         handle(p, th, r, false);
     }
@@ -198,7 +221,7 @@ pub fn draw_keys(p: &mut Painter, th: &Theme, plate: Rect, at: Option<Rect>) {
 /// Along the plate's right lower corner. (`arc` counts from the top.)
 fn handle(p: &mut Painter, th: &Theme, r: Rect, held: bool) {
     let (rgb, wide) = if held { (th.text, 4.0) } else { (th.dim, 3.0) };
-    p.arc(r.x + r.w - ROUND, r.y + r.h - ROUND, ROUND - 7.0, 100.0, 70.0, wide, rgb, 0.9);
+    p.arc(r.x + r.w - ROUND, r.y + r.h - ROUND, ROUND - RIM / 2.0, 100.0, 70.0, wide, rgb, 0.9);
 }
 
 /// What is on a widget of this size, without its plate: for while it moves.
@@ -221,6 +244,7 @@ pub fn shot(text: &mut TextEngine, th: &Theme, cx: &Cx, w: &mut dyn Widget, size
     p.push_clip(0.0, 0.0, wide, high, ROUND);
     w.draw(&mut Ui::new(&mut p, th, 1.0, None), cx, r, size);
     p.pop_clip();
+    rim(&mut p, th, r, ROUND);
     Some(pm)
 }
 
@@ -264,6 +288,7 @@ pub fn draw_moving(p: &mut Painter, th: &Theme, m: &Moving) {
         let mixed = m.before.and_then(|(b, k)| motion::blend(b, m.content, k));
         motion::lay(&mut p.pm, mixed.as_ref().unwrap_or(m.content), (shape.x, shape.y), k, 1.0, shape);
     }
+    rim(p, th, at, round);
     if m.stretched {
         p.frame(at.x + 0.75, at.y + 0.75, at.w - 1.5, at.h - 1.5, round, 1.5, th.accents.control, 0.8 * m.lift.min(1.0));
         handle(p, th, at, true);
@@ -311,7 +336,7 @@ pub const KINDS: &[Kind] = &[
     Kind { key: "weather", title: "page.weather", sizes: &[S, M, L], make: || Box::new(weather::Weather) },
     Kind { key: "water", title: "page.water", sizes: &[S, M], make: || Box::new(water::Water) },
     Kind { key: "prayer", title: "page.prayer", sizes: &[S, M, T], make: || Box::new(prayer::Prayer) },
-    Kind { key: "music", title: "page.music", sizes: &[M, S, L], make: || Box::new(music::Music) },
+    Kind { key: "music", title: "page.music", sizes: &[M, S, L], make: || Box::<music::Music>::default() },
     Kind { key: "tasks", title: "page.tasks", sizes: &[M, S, T, L], make: || Box::new(tasks::Tasks) },
     Kind { key: "notes", title: "widget.notes", sizes: &[S, M, T, L], make: || Box::<notes::Notes>::default() },
     Kind { key: "photos", title: "widget.photos", sizes: &[S, M, T, L], make: || Box::<photos::Photos>::default() },
@@ -423,7 +448,7 @@ pub mod tests {
             let (x, y, mut n) = (r.x + r.w - ROUND, r.y + r.h - ROUND, 0);
             for (i, (a, b)) in with.pixels().iter().zip(without.pixels()).enumerate().filter(|(_, (a, b))| a != b) {
                 let (dx, dy) = ((i as u32 % with.width()) as f32 + 0.5 - x, (i as u32 / with.width()) as f32 + 0.5 - y);
-                assert!(dx > -1.0 && dy > -1.0 && (dx.hypot(dy) - (ROUND - 7.0)).abs() < 3.0, "{size:?}: {dx}, {dy}: {a:?} {b:?}");
+                assert!(dx > -1.0 && dy > -1.0 && (dx.hypot(dy) - (ROUND - RIM / 2.0)).abs() < 3.0, "{size:?}: {dx}, {dy}: {a:?} {b:?}");
                 n += 1;
             }
             assert!(n > 30, "{size:?}: {n}");
@@ -454,11 +479,20 @@ pub mod tests {
         cx.places.set_home(now, home.clone());
         cx.weather.answer(now, time, &home, Ok(weather::tests::sample(home.day(time))));
         prayer::tests::answered(&mut cx.prayer, now, &home, time, 3);
-        let mut art = Pixmap::new(128, 128).unwrap();
-        art.fill(tiny_skia::Color::from_rgba8(180, 90, 150, 255));
+        // (a sun over hills, bright above and dark below)
+        let mut art = Pixmap::new(400, 400).unwrap();
+        for (i, c) in art.data_mut().chunks_exact_mut(4).enumerate() {
+            let (x, y) = ((i % 400) as f32, (i / 400) as f32);
+            let k = y / 400.0;
+            let hill = 270.0 + 34.0 * (x / 52.0).sin();
+            let [r, g, b] = if y > hill + 60.0 { [38.0, 28.0, 60.0] } else if y > hill { [110.0, 50.0, 92.0] }
+                else if (x - 260.0).hypot(y - 170.0) < 70.0 { [255.0, 226.0, 160.0] } else { [120.0 + 130.0 * k, 130.0 - 10.0 * k, 190.0 - 90.0 * k] };
+            c.copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
+        }
+        let art = std::sync::Arc::new(art);
         cx.media = Some(model::MediaInfo {
             title: "Sunset over the harbour and the hills".into(), artist: "Band".into(), app: "x".into(), playing: true, length: 220.0, position: 70.0, position_at: now, can_next: true, can_prev: false, can_seek: true,
-            art: Some(std::sync::Arc::new(art)),
+            art: Some(art.clone()), cover: Some(art),
         });
         cx.battery = Some((0.64, true));
         (cx.load.processor, cx.load.memory) = (Some(0.23), Some(0.71));
@@ -542,17 +576,19 @@ pub mod tests {
     }
 
     /// Each kind in each size, and the menu: UI_GALLERY=/some/folder cargo test widget_gallery -- --ignored
+    /// (UI_KIND=music: only that one)
     #[test]
     #[ignore]
     fn widget_gallery() {
         use crate::draw::TextEngine;
         let Some(dir) = std::env::var_os("UI_GALLERY").map(PathBuf::from) else { return };
         let (now, time, mut text) = (Instant::now(), 1_798_230_600.0, TextEngine::new());
+        let only = std::env::var("UI_KIND").ok();
         let save = |pm: &Pixmap, name: String| image::save_buffer(dir.join(name), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
         for (look, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
             for scale in [1.0f32, 2.0] {
                 for (name, cx) in [("busy", busy(now, time)), ("quiet", quiet(now, time))] {
-                    for k in KINDS {
+                    for k in KINDS.iter().filter(|k| only.as_ref().is_none_or(|o| o == k.key)) {
                         for size in k.sizes {
                             let (w, h) = (size.points().0 as f32, size.points().1 as f32);
                             let mut pm = Pixmap::new(((w + 10.0) * scale) as u32, ((h + 10.0) * scale) as u32).unwrap();
@@ -562,9 +598,10 @@ pub mod tests {
                             let mut paper = Pixmap::new(pm.width().div_ceil(4), pm.height().div_ceil(4)).unwrap();
                             let wide = paper.width() as usize;
                             for (i, c) in paper.data_mut().chunks_exact_mut(4).enumerate() {
-                                c.copy_from_slice(&[(i % wide * 200 / wide) as u8 + 40, 120, 200 - (i / wide * 2).min(150) as u8, 255]);
+                                let (x, y) = ((i % wide * 60 / wide) as u8, (i / wide).min(60) as u8);
+                                c.copy_from_slice(&if look == "dark" { [24 + x, 40, 150 - y, 255] } else { [150 + x, 190, 240 - y / 2, 255] });
                             }
-                            let (over, share) = crate::glass::tint(&th);
+                            let (over, share) = tint(&th);
                             let glass = crate::glass::pane(&crate::glass::Behind { part, picture: std::sync::Arc::new(paper) }, over, share);
                             let glass = glass.as_ref().filter(|_| name == "busy").map(|g| (g, (0, 0)));
                             let mut one = (k.make)();
@@ -594,7 +631,7 @@ pub mod tests {
         for (i, c) in small.data_mut().chunks_exact_mut(4).enumerate() {
             c.copy_from_slice(&[(i % wide * 200 / wide) as u8 + 40, 120, 200 - (i / wide * 2).min(150) as u8, 255]);
         }
-        let (over, share) = crate::glass::tint(th);
+        let (over, share) = tint(th);
         crate::glass::pane(&crate::glass::Behind { part: crate::shell::Area { x: 0, y: 0, w, h }, picture: std::sync::Arc::new(small) }, over, share).unwrap()
     }
 

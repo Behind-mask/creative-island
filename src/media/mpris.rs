@@ -4,16 +4,14 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tiny_skia::Pixmap;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type as MsgType;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::MatchRule;
 
-use crate::model::{decode_art, seek_target, AppEvent, MediaCmd, MediaInfo, Tx, SEEK_CHECK};
+use crate::model::{decode_covers, Covers, seek_target, AppEvent, MediaCmd, MediaInfo, Tx, SEEK_CHECK};
 
 const MPRIS: &str = "org.mpris.MediaPlayer2";
 const MPATH: &str = "/org/mpris/MediaPlayer2";
@@ -24,7 +22,7 @@ enum Ev {
     Props(String, HashMap<String, OwnedValue>),
     Owner(String, String),
     Seeked(String, i64),
-    Art(String, Option<Arc<Pixmap>>),
+    Art(String, Option<Covers>),
     Cmd(MediaCmd),
 }
 
@@ -164,7 +162,7 @@ struct Mpris {
     tell: Tell,
     etx: Sender<Ev>,
     players: Vec<(String, Player)>, // well-known name -> player, in the order they came
-    art: HashMap<String, Option<Arc<Pixmap>>>,
+    art: HashMap<String, Option<Covers>>,
     position: (i64, Instant), // (µs, when read)
     last: Option<MediaInfo>,
     check: Option<Instant>, // when to look where a seek has led
@@ -358,7 +356,7 @@ impl Mpris {
             } else {
                 None
             };
-            let pm = bytes.and_then(|b| decode_art(&b));
+            let pm = bytes.and_then(|b| decode_covers(&b));
             let _ = etx.send(Ev::Art(url, pm));
         }).ok();
     }
@@ -369,6 +367,7 @@ impl Mpris {
         let artist = if p.artist.iter().any(|a| !a.is_empty()) { p.artist.join(", ") } else { p.album.clone() };
         let (pos_us, at) = self.position;
         let length = p.length_us as f64 / 1e6;
+        let covers = p.art_url.as_ref().and_then(|u| self.art.get(u)).and_then(|c| c.as_ref());
         Some(MediaInfo {
             title: p.title.clone(),
             artist,
@@ -380,7 +379,8 @@ impl Mpris {
             can_next: p.can_next,
             can_prev: p.can_prev,
             can_seek: p.can_seek && length > 0.0,
-            art: p.art_url.as_ref().and_then(|u| self.art.get(u).cloned().flatten()),
+            art: covers.map(|c| c.0.clone()),
+            cover: covers.map(|c| c.1.clone()),
         })
     }
 
@@ -422,7 +422,7 @@ fn percent_decode(s: &str) -> String {
 mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use zbus::blocking::connection::Builder;
     use zbus::zvariant::ObjectPath;

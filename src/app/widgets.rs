@@ -636,7 +636,7 @@ impl App {
             if let Some(s) = self.surfaces.get_mut(&v.window) {
                 if v.picture.is_none() {
                     // (behind the Dock it looks the same: made of the wallpaper)
-                    let (over, share) = glass::tint(&theme);
+                    let (over, share) = crate::widgets::tint(&theme);
                     let seen = h.screens.get(v.screen).and_then(|s| h.seen.iter().find(|o| o.part == s.all)).and_then(|o| o.behind.as_ref());
                     v.picture = seen.and_then(|b| glass::pane(b, over, share * 0.6));
                 }
@@ -1029,7 +1029,7 @@ impl App {
         s.click_areas(&[r], false);
         let dark = theme.bg_top.1 < 0.5;
         if o.pane.as_ref().is_none_or(|p| p.made.1 != dark || !covers(p.made.0, wider(at, pad.min(16)))) {
-            let ((over, share), made) = (glass::tint(&theme), wider(at, 110));
+            let ((over, share), made) = (crate::widgets::tint(&theme), wider(at, 110));
             o.pane = o.behind.as_ref().and_then(|b| b.cut(made)).and_then(|b| Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made: (made, dark) }));
         }
         let glass = o.pane.as_ref().map(|p| (&p.picture, (p.corner.0 - at.x + pad, p.corner.1 - at.y + pad)));
@@ -1223,7 +1223,7 @@ impl App {
         let cx = &self.island.cx;
         let made = (o.at, theme.bg_top.1 < 0.5);
         if o.pane.as_ref().is_none_or(|p| p.made != made) {
-            let (over, share) = glass::tint(&theme);
+            let (over, share) = crate::widgets::tint(&theme);
             o.pane = o.behind.as_ref().and_then(|b| b.cut(o.at)).and_then(|b| {
                 Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made })
             });

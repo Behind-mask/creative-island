@@ -4,7 +4,7 @@
 use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::{t, tf};
 use crate::pages::Action;
-use crate::ui::theme::rgb;
+use crate::ui::theme::{rgb, Theme};
 use crate::ui::{Rect, Ui};
 
 /// Rows of five dots, the left one is the highest bit.
@@ -65,6 +65,85 @@ pub fn heavy(ui: &mut Ui<Action>, s: &str, x: f32, cy: f32, size: f32, rgb: Rgb,
     ui.label(s, x + by / 2.0, cy, size, true, rgb, Some(w), align);
 }
 
+/// Light on something dark is stronger than colour on something bright.
+fn dark(ui: &Ui<Action>) -> bool {
+    ui.theme.bg_top.1 < 0.5
+}
+
+/// A bar with round ends.
+pub fn shine(ui: &mut Ui<Action>, r: Rect, rgb: Rgb) {
+    ui.p.round_rect(r.x, r.y, r.w, r.h, r.w.min(r.h) / 2.0, rgb, ui.a);
+}
+
+/// The card that is all of a widget.
+pub fn whole(r: Rect) -> Rect {
+    Rect::new(r.x + super::RIM, r.y + super::RIM, r.w - 2.0 * super::RIM, r.h - 2.0 * super::RIM)
+}
+
+/// The one at its left, as wide as it is high: all of a small one.
+pub fn square(r: Rect) -> Rect {
+    let c = whole(r);
+    Rect { w: c.w.min(c.h), h: c.w.min(c.h), ..c }
+}
+
+/// A button in the light: of the card's own colour, so that its words can be read there.
+pub fn pill(ui: &mut Ui<Action>, r: Rect, label: &str, act: Action) {
+    let (c, a) = if dark(ui) { (0.0, 0.42) } else { (1.0, 0.62) };
+    let a = if ui.hovered(r) { a + 0.22 } else { a };
+    ui.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, (c, c, c), a * ui.a);
+    let text = ui.theme.text;
+    ui.p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, r.h / 2.0, 0.7, text, 0.14 * ui.a);
+    ui.small(label, r.x + r.w / 2.0, r.y + r.h / 2.0, 10.0, text, r.w - 16.0);
+    ui.click(r, label, act);
+}
+
+/// A thin bar with what of it is full.
+pub fn level(ui: &mut Ui<Action>, x: f32, y: f32, w: f32, v: f32, rgb: Rgb) {
+    let text = ui.theme.text;
+    ui.p.round_rect(x, y, w, 4.0, 2.0, text, 0.10 * ui.a);
+    if v > 0.0 {
+        shine(ui, Rect::new(x, y, (w * v.min(1.0)).max(4.0), 4.0), rgb);
+    }
+}
+
+/// A dark colour as light on something white: as bright as it can be, with some white in it. As it
+/// is, it would only look dirty.
+pub fn pastel(c: Rgb, white: f32) -> Rgb {
+    let most = c.0.max(c.1).max(c.2).max(0.05);
+    let part = |v: f32| v / most + (1.0 - v / most) * white;
+    (part(c.0), part(c.1), part(c.2))
+}
+
+/// The card on a widget's plate, `RIM` inside of its edge: nearly black, white in the light look,
+/// with a hint of the widget's one colour in its lower part. `much`: 1, or less where something
+/// is written down there.
+pub fn card(ui: &mut Ui<Action>, r: Rect, rgb: Rgb, much: f32) {
+    let round = super::ROUND - super::RIM;
+    if dark(ui) {
+        ui.p.lit(r.x, r.y, r.w, r.h, round, (0.030, 0.032, 0.040), (0.92, 0.92), rgb, 0.13 * much, ui.a);
+    } else {
+        ui.p.lit(r.x, r.y, r.w, r.h, round, (1.0, 1.0, 1.0), (0.95, 0.95), pastel(rgb, 0.45), 0.18 * much, ui.a);
+    }
+}
+
+/// A large number, thin.
+pub fn number(ui: &mut Ui<Action>, s: &str, x: f32, cy: f32, size: f32, w: f32, align: Align) {
+    let size = ui.fitting(s, size, false, w);
+    let c = ui.theme.text;
+    ui.label(s, x, cy, size, false, c, Some(w + 2.0), align);
+}
+
+/// A thin ring, up to `v` (0 to 1).
+pub fn halo(ui: &mut Ui<Action>, (x, y, r): (f32, f32, f32), wide: f32, v: f32, rgb: Rgb) {
+    let v = v.clamp(0.0, 1.0);
+    let text = ui.theme.text;
+    ui.p.arc(x, y, r, 0.0, 360.0, wide, text, 0.09 * ui.a);
+    if v <= 0.0 {
+        return;
+    }
+    ui.p.arc(x, y, r, 0.0, 360.0 * v, wide, rgb, ui.a);
+}
+
 /// A bar of so many pieces, lit up to `v` (0 to 1).
 pub fn segments(ui: &mut Ui<Action>, r: Rect, n: usize, v: f32, rgb: Rgb) {
     let gap = (r.w / n as f32 * 0.22).min(3.0);
@@ -110,15 +189,34 @@ fn on(ui: &Ui<Action>, dark: u32, light: u32) -> Rgb {
 }
 
 pub fn processor(ui: &Ui<Action>) -> Rgb {
-    on(ui, 0x4FC3F7, 0x0A6FB5)
+    processor_of(ui.theme)
+}
+
+pub fn processor_of(th: &Theme) -> Rgb {
+    rgb(if th.bg_top.1 < 0.5 { 0x4FC3F7 } else { 0x0A6FB5 })
 }
 
 pub fn memory(ui: &Ui<Action>) -> Rgb {
     on(ui, 0x8B7CF8, 0x5B3FD6)
 }
 
-pub fn charge_colour(ui: &Ui<Action>, (level, charging): (f32, bool)) -> Rgb {
-    if level <= 0.2 && !charging { ui.theme.accents.calendar } else { on(ui, 0x47DC63, 0x177A45) }
+pub fn charge_colour(ui: &Ui<Action>, b: (f32, bool)) -> Rgb {
+    charge_of(ui.theme, b)
+}
+
+pub fn charge_of(th: &Theme, (level, charging): (f32, bool)) -> Rgb {
+    if level <= 0.2 && !charging { th.accents.calendar } else { rgb(if th.bg_top.1 < 0.5 { 0x47DC63 } else { 0x177A45 }) }
+}
+
+/// A share as a large number, with its sign small beside it, in the middle of `x` and `y`.
+pub fn share(ui: &mut Ui<Action>, v: f32, x: f32, y: f32, size: f32, rgb: Rgb) {
+    let number = ((v * 100.0).round() as i32).to_string();
+    let sign = size * 0.42;
+    let (wide, small) = (ui.p.text_width(&number, size, false), ui.p.text_width("%", sign, false));
+    let from = x - (wide + small + 1.0) / 2.0;
+    ui.label(&number, from, y, size, false, rgb, None, Align::Left);
+    let dim = ui.theme.dim;
+    ui.label("%", from + wide + 2.0, y + size * 0.15, sign, false, dim, None, Align::Left);
 }
 
 /// A battery in words.
@@ -184,6 +282,55 @@ pub fn key(ui: &mut Ui<Action>, icon: Icon, (x, y, d): (f32, f32, f32), main: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is on a card can be read, on the glass of the worst wallpaper: a white one in the dark
+    /// look, a black one in the light look.
+    #[test]
+    fn can_be_read_on_a_card() {
+        use crate::draw::{Painter, TextEngine};
+        let light = |c: Rgb| {
+            let l = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * l(c.0) + 0.7152 * l(c.1) + 0.0722 * l(c.2) + 0.05
+        };
+        let mut text = TextEngine::new();
+        for (th, paper) in [(Theme::dark(), 1.0), (Theme::light(), 0.0)] {
+            let (over, share) = super::super::tint(&th);
+            let glass = [over.0, over.1, over.2].map(|v| ((v * share + paper * (1.0 - share)) * 255.0) as u8);
+            let a = th.accents;
+            // (beside the card, on the plate)
+            let on = light((glass[0] as f32 / 255.0, glass[1] as f32 / 255.0, glass[2] as f32 / 255.0));
+            for c in [th.text, th.dim] {
+                assert!(light(c).max(on) / light(c).min(on) >= 4.5, "plate, {paper}: {}", light(c).max(on) / light(c).min(on));
+            }
+            // (with little light there may be words down to the edge)
+            for tint in [a.focus, a.control, a.calendar, a.tasks, th.dim] {
+                let mut pm = tiny_skia::Pixmap::new(40, 144).unwrap();
+                pm.fill(tiny_skia::Color::from_rgba8(glass[0], glass[1], glass[2], 255));
+                card(&mut Ui::new(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, 1.0, None), Rect::new(0.0, 0.0, 40.0, 144.0), tint, 0.45);
+                for (y, c) in [(134, th.text), (124, th.dim)] {
+                    let p = pm.pixel(20, y).unwrap();
+                    let on = light((p.red() as f32 / 255.0, p.green() as f32 / 255.0, p.blue() as f32 / 255.0));
+                    let c = light(c);
+                    assert!(c.max(on) / c.min(on) >= 4.5, "little light, {paper} {tint:?} at {y}: {}", c.max(on) / c.min(on));
+                }
+            }
+            for tint in [a.calendar, a.focus, a.water, a.prayer, a.tasks, a.shelf, a.control, processor_of(&th), charge_of(&th, (0.6, false))] {
+                let mut pm = tiny_skia::Pixmap::new(40, 144).unwrap();
+                pm.fill(tiny_skia::Color::from_rgba8(glass[0], glass[1], glass[2], 255));
+                card(&mut Ui::new(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, 1.0, None), Rect::new(0.0, 0.0, 40.0, 144.0), tint, 1.0);
+                // (the lowest letters end 17 above the edge)
+                for y in [3, 20, 72, 110, 118, 127] {
+                    let p = pm.pixel(20, y).unwrap();
+                    let on = light((p.red() as f32 / 255.0, p.green() as f32 / 255.0, p.blue() as f32 / 255.0));
+                    // (down in the light there is only the text's own colour)
+                    for c in if y > 100 { vec![th.text] } else { vec![th.text, th.dim, tint] } {
+                        let c = light(c);
+                        assert!(c.max(on) / c.min(on) >= 4.5, "{paper} {tint:?} at {y}: {}", c.max(on) / c.min(on));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn times_have_dots() {

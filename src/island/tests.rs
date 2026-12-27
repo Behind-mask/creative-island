@@ -131,7 +131,7 @@ pub(super) fn events(r: &mut Run, t: f64) {
 pub(super) fn media(playing: bool) -> MediaInfo {
     MediaInfo {
         title: "Sunset".into(), artist: "Band".into(), app: "x".into(), playing, length: 220.0, position: 70.0,
-        position_at: Instant::now(), can_next: true, can_prev: false, can_seek: true, art: None,
+        position_at: Instant::now(), can_next: true, can_prev: false, can_seek: true, art: None, cover: None,
     }
 }
 
@@ -2821,6 +2821,8 @@ fn every_list_fits(r: &mut Run, lang: &str) {
         r.i.cx.control.state.screens = (0..n).map(|i| crate::control::Screen { id: i, ..two[(i as usize).min(1)].clone() }).collect();
         r.i.touch();
         r.ms(50);
+        // (the name of one that was there a moment ago is not ours to shorten either)
+        r.text.cut.retain(|s| two.iter().all(|x| x.name != *s));
         fits(r, &format!("{n} screens"));
     }
     r.i.cx.control.state.screens = two;
