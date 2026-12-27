@@ -485,6 +485,9 @@ pub mod tests {
         });
         cx.battery = Some((0.64, true));
         (cx.load.processor, cx.load.memory) = (Some(0.23), Some(0.71));
+        let memo = |i: usize| modules::memo::Memo { path: format!("{i}.wav").into(), made: time - 80_000.0 * i as f64, seconds: 95.0 + 3000.0 * i as f64 };
+        cx.tools.memo.all = (0..3).map(memo).collect();
+        cx.tools.act(now, time - 40.0, &modules::tools::Do::Memo(modules::memo::Do::Play("0.wav".into())));
         cx
     }
 

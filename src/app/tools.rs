@@ -48,6 +48,12 @@ impl App {
                     Err(e) => self.announce(t("memo.failed"), &e, "info", ""),
                 },
                 Ask::StopRecording => self.stop_recording(),
+                Ask::Play(p, id) => {
+                    self.memo_sound = None; // (stops the one before)
+                    let tx = self.tx.clone();
+                    self.memo_sound = Some(crate::sound::Player::start(&p, move |r| _ = tx.send_event(AppEvent::Tool(News::Played(id, r)))));
+                }
+                Ask::StopPlaying => self.memo_sound = None,
                 Ask::Memos => beside(&self.tx, |tell| tell(News::Memos(memo::list(&memo::folder())))),
                 Ask::Open(p) => {
                     if p == memo::folder() {
@@ -107,7 +113,17 @@ impl App {
                     Err(e) => self.announce(t("memo.failed"), &e, "info", ""),
                 }
             }
-            News::Memos(all) => tools.memo.all = all,
+            News::Memos(all) => memo::found(tools, all),
+            News::Played(id, r) => {
+                // (another one may play by now)
+                if tools.memo.playing.as_ref().is_some_and(|p| p.id == id) {
+                    tools.memo.playing = None;
+                    self.memo_sound = None;
+                    if let Err(e) = r {
+                        self.announce(t("sound.failed"), &e, "info", "");
+                    }
+                }
+            }
             News::Paper(Ok(p)) => {
                 // (its folder is the one that is shown now)
                 let folder = p.parent().map(PathBuf::from);

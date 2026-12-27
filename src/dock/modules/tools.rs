@@ -33,6 +33,9 @@ pub enum Ask {
     Write(u64),
     Record,
     StopRecording,
+    /// Let this recording be heard; the number comes back with `News::Played`.
+    Play(PathBuf, u64),
+    StopPlaying,
     Memos,
     Open(PathBuf),
     /// The pictures in this folder; None: those that came with the system.
@@ -49,6 +52,8 @@ pub enum News {
     /// A recording is ready.
     Recorded(Result<PathBuf, String>),
     Memos(Vec<memo::Memo>),
+    /// The recording with this number is over, or why it could not be heard.
+    Played(u64, Result<(), String>),
     /// A picture was chosen: it and its folder.
     Paper(Result<PathBuf, String>),
     Papers(Option<PathBuf>, Vec<PathBuf>),
@@ -98,7 +103,7 @@ impl Tools {
         match d {
             Do::Picker(d) => picker::act(self, d),
             Do::Currency(d) => currency::act(self, now, d),
-            Do::Memo(d) => memo::act(self, d),
+            Do::Memo(d) => memo::act(self, time, d),
             Do::Repeat(d) => repeat::act(self, now, time, d),
             Do::Notes(d) => notes::act(self, now, d),
             Do::Wallpaper(d) => wallpaper::act(self, d),

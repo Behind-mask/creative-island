@@ -11,7 +11,7 @@ use crate::draw::{mmss, Align, Icon};
 use crate::i18n::t;
 use crate::model::Tx;
 use crate::pages::{clock_time, Action, Cx};
-use crate::ui::{Rect, Ui};
+use crate::ui::{Is, Rect, Ui};
 use crate::widgets::{look, Size, Widget};
 
 /// Samples in a second, two bytes each, one channel.
@@ -33,25 +33,72 @@ pub struct State {
     pub since: Option<f64>,
     /// The newest first.
     pub all: Vec<Memo>,
+    pub playing: Option<Playing>,
+    /// So many were played.
+    played: u64,
+}
+
+/// The one that is heard now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playing {
+    pub path: PathBuf,
+    /// Since then (Unix seconds).
+    pub since: f64,
+    /// Its number: the end of an earlier one is not its end.
+    pub id: u64,
+}
+
+impl State {
+    /// How long this one is heard already (seconds). None: it does not play.
+    fn heard(&self, memo: &Memo, time: f64) -> Option<f64> {
+        let p = self.playing.as_ref().filter(|p| p.path == memo.path)?;
+        Some((time - p.since).clamp(0.0, memo.seconds.max(0.0)))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     Record,
     Stop,
+    /// ... or stop it, if it plays.
     Play(PathBuf),
     Folder,
 }
 
-pub fn act(tools: &mut Tools, d: &Do) {
+pub fn act(tools: &mut Tools, time: f64, d: &Do) {
     let ask = match d {
-        Do::Record if tools.memo.since.is_none() => Ask::Record,
+        Do::Record if tools.memo.since.is_none() => {
+            // (or the microphone hears it)
+            stop_playing(tools);
+            Ask::Record
+        }
         Do::Record => return,
         Do::Stop => Ask::StopRecording,
-        Do::Play(p) => Ask::Open(p.clone()),
+        Do::Play(p) if tools.memo.playing.as_ref().is_some_and(|on| on.path == *p) => return stop_playing(tools),
+        Do::Play(p) => {
+            tools.memo.played += 1;
+            let id = tools.memo.played;
+            tools.memo.playing = Some(Playing { path: p.clone(), since: time, id });
+            Ask::Play(p.clone(), id)
+        }
         Do::Folder => Ask::Open(folder()),
     };
     tools.asks.push(ask);
+}
+
+pub fn stop_playing(tools: &mut Tools) {
+    if tools.memo.playing.take().is_some() {
+        tools.asks.push(Ask::StopPlaying);
+    }
+}
+
+/// These are there now.
+pub fn found(tools: &mut Tools, all: Vec<Memo>) {
+    // (what is no longer in the list could not be stopped)
+    if tools.memo.playing.as_ref().is_some_and(|p| all.iter().all(|m| m.path != p.path)) {
+        stop_playing(tools);
+    }
+    tools.memo.all = all;
 }
 
 pub fn folder() -> PathBuf {
@@ -350,23 +397,31 @@ impl Widget for Card {
             if ui.hovered(line) {
                 ui.p.round_rect(line.x, line.y, line.w, line.h, 8.0, th.control_hover, ui.a);
             }
-            ui.p.icon(Icon::Play, x, line.y + 9.0, 10.0, red, ui.a);
-            let long = mmss(memo.seconds.round());
+            let heard = m.heard(memo, cx.time);
+            ui.p.icon(if heard.is_some() { Icon::Stop } else { Icon::Play }, x, line.y + 9.0, 10.0, red, ui.a);
+            let long = mmss(heard.map_or(memo.seconds.round(), f64::floor));
             let room = w - 18.0 - ui.p.text_width(&long, 8.5, false) - 6.0;
             let full = format!("{day}, {}", clock_time(memo.made));
             // (where the day has no room, it is still said)
             let name = if ui.p.text_width(&full, 7.5, false) > room { clock_time(memo.made) } else { full.clone() };
             let size = ui.fitting(&name, 9.5, false, room);
             ui.label(&name, x + 18.0, line.y + 14.0, size, false, th.text, Some(room), Align::Left);
-            ui.label(&long, x + w, line.y + 14.0, 8.5, false, th.dim, None, Align::Right);
-            ui.click(line, &full, act_of(Do::Play(memo.path.clone())));
+            ui.label(&long, x + w, line.y + 14.0, 8.5, false, if heard.is_some() { th.text } else { th.dim }, None, Align::Right);
+            if let Some(s) = heard {
+                let part = (s / memo.seconds.max(0.1)) as f32;
+                ui.p.round_rect(x, line.y + 25.0, w, 2.0, 1.0, th.faint, ui.a);
+                ui.p.round_rect(x, line.y + 25.0, (w * part).max(2.0), 2.0, 1.0, red, ui.a);
+            }
+            // (a switch keeps its name while it plays, and so the keyboard stays on it)
+            ui.click_is(line, &full, Is::Switch(heard.is_some()), act_of(Do::Play(memo.path.clone())));
         }
         look::Part::plain(ui, r, red).button(ui, Rect::new(x, r.y + r.h - look::PAD - 30.0, w, 30.0), t("capture.folder"), act_of(Do::Folder));
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {
         let m = &cx.tools.memo;
-        format!("{:?} {:?} {}", m.since.map(|s| (cx.time - s).floor()), m.all, crate::days::date(cx.time))
+        let playing = m.playing.as_ref().map(|p| (&p.path, (cx.time - p.since).floor()));
+        format!("{:?} {playing:?} {:?} {}", m.since.map(|s| (cx.time - s).floor()), m.all, crate::days::date(cx.time))
     }
 
     fn refresh(&mut self, cx: &mut Cx) {
@@ -417,10 +472,36 @@ mod tests {
     #[test]
     fn only_one_at_a_time() {
         let mut t = Tools::default();
-        act(&mut t, &Do::Record);
+        act(&mut t, 0.0, &Do::Record);
         t.memo.since = Some(1.0);
-        act(&mut t, &Do::Record);
-        act(&mut t, &Do::Stop);
+        act(&mut t, 1.0, &Do::Record);
+        act(&mut t, 2.0, &Do::Stop);
         assert_eq!(t.asks, [Ask::Record, Ask::StopRecording]);
+    }
+
+    #[test]
+    fn it_plays_here() {
+        let mut t = Tools::default();
+        let memo = |p: &str| Memo { path: p.into(), made: 0.0, seconds: 10.0 };
+        let (a, b) = (memo("a.wav"), memo("b.wav"));
+        found(&mut t, vec![a.clone(), b.clone()]);
+        act(&mut t, 100.0, &Do::Play("a.wav".into()));
+        assert_eq!((t.memo.heard(&a, 104.0), t.memo.heard(&a, 200.0), t.memo.heard(&b, 104.0)), (Some(4.0), Some(10.0), None));
+        // Another one instead, then a click on it stops it.
+        act(&mut t, 105.0, &Do::Play("b.wav".into()));
+        assert_eq!((t.memo.heard(&a, 106.0), t.memo.heard(&b, 106.0)), (None, Some(1.0)));
+        act(&mut t, 107.0, &Do::Play("b.wav".into()));
+        assert_eq!(t.memo.playing, None);
+        assert_eq!(std::mem::take(&mut t.asks), [Ask::Play("a.wav".into(), 1), Ask::Play("b.wav".into(), 2), Ask::StopPlaying]);
+        // The microphone is not to hear it.
+        act(&mut t, 108.0, &Do::Play("a.wav".into()));
+        act(&mut t, 109.0, &Do::Record);
+        assert_eq!(std::mem::take(&mut t.asks), [Ask::Play("a.wav".into(), 3), Ask::StopPlaying, Ask::Record]);
+        // It goes on while it is in the list.
+        act(&mut t, 110.0, &Do::Play("a.wav".into()));
+        found(&mut t, vec![a]);
+        assert!(t.memo.playing.is_some());
+        found(&mut t, vec![b]);
+        assert_eq!((t.memo.playing.is_none(), t.asks.last()), (true, Some(&Ask::StopPlaying)));
     }
 }

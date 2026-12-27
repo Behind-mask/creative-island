@@ -114,6 +114,7 @@ pub struct App {
     pick_at: Option<Instant>, // ... is to be asked for a colour then
     writes: Option<writing::Writes>, // a note is open to write
     recorder: Option<crate::dock::modules::memo::Recorder>,
+    memo_sound: Option<crate::sound::Player>, // of the voice memo that plays
     settings_frame: Instant, // its next one, while the caret blinks
     autostart: bool,
     calendars: CalendarStatus,
@@ -275,6 +276,7 @@ impl App {
             pick_at: None,
             writes: None,
             recorder: None,
+            memo_sound: None,
             settings_frame: now,
             autostart: false,
             calendars: CalendarStatus::default(),
@@ -543,7 +545,10 @@ impl App {
     /// Play this file, or stop what is playing.
     fn play(&mut self, file: Option<&str>) {
         self.sound = None; // (stops it)
-        self.sound = file.map(|f| crate::sound::Player::start(f, self.tx.clone()));
+        self.sound = file.map(|f| {
+            let tx = self.tx.clone();
+            crate::sound::Player::start(f.as_ref(), move |r| _ = tx.send_event(AppEvent::SoundOver(r)))
+        });
         self.island.cx.prayer.sounding = self.sound.is_some();
         self.island.touch();
         self.refresh_settings_window();
@@ -1718,6 +1723,7 @@ impl ApplicationHandler<AppEvent> for App {
             platform::replace_level_popup(false);
             self.close_topbar();
             self.recorder = None; // (its file is finished first)
+            self.memo_sound = None;
             self.island.cx.keep();
             self.keep_widgets(true);
             self.close_teleprompter();
