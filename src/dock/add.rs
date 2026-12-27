@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
 use super::layout::under;
-use super::{modules, same, Act, Dock, Entry, Glide, Panel, BELOW, DRAG, HEIGHT, UNDER};
+use super::{modules, same, Act, Dock, Entry, Glide, Panel, BELOW, BIN, DRAG, FOLDER, HEIGHT, UNDER};
 use crate::draw::{Align, Icon, Painter};
 use crate::i18n::t;
 use crate::shell::Program;
-use crate::ui::{theme::Theme, Rect};
+use crate::ui::{theme::{self, Theme}, Is, Rect};
+use crate::widgets::menu::mark;
 use crate::widgets::{self, Kind};
 
 /// A small widget's picture (points): a medium one is as wide as two of them with the gap.
@@ -106,14 +107,14 @@ impl Offer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Way {
+pub(super) enum Way {
     Dock,
     Desktop,
 }
 
 /// What can be clicked.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Part {
+pub(super) enum Part {
     Tab(usize),
     /// A widget or program by its place in the list, or one of a widget's buttons.
     One(usize),
@@ -302,8 +303,14 @@ impl Dock {
         Some(Part::One(i))
     }
 
-    fn over(&self) -> Option<Part> {
-        let (x, y) = self.pointer.filter(|_| self.panel == Panel::Add && self.add.carried.is_none())?;
+    pub(super) fn over(&self) -> Option<Part> {
+        if self.panel != Panel::Add {
+            return None;
+        }
+        if let Some(n) = self.part_in_use().filter(|_| self.add.carried.is_none()) {
+            return Some(Dock::part_of(n));
+        }
+        let (x, y) = self.pointer.filter(|_| self.add.carried.is_none())?;
         let (x, y) = self.hand((x, y));
         self.part(self.panel()?, x, y)
     }
@@ -318,7 +325,50 @@ impl Dock {
         })
     }
 
-    fn part_of(n: usize) -> Part {
+    /// What can be pressed, for the keyboard and screen readers: its number, place, what it belongs
+    /// to, name and kind.
+    pub(super) fn add_controls(&self, r: Rect) -> Vec<(usize, Rect, String, String, Is)> {
+        let mut all: Vec<_> = TABS.iter().enumerate().map(|(i, (tab, name))| (i, Dock::tab_at(r, i), String::new(), t(name).to_string(), Is::Tab(*tab == self.add.tab))).collect();
+        let pinned = |key: &str| self.entries.iter().any(|e| e.pinned && e.has(key));
+        let cells = self.frames(r);
+        match self.add.tab {
+            Tab::Widgets => for (i, (o, c)) in Offer::all().zip(cells).enumerate() {
+                for (n, way) in [(11, Way::Dock), (12, Way::Desktop)] {
+                    let Some(b) = Dock::button_of(c, &o, way) else { continue };
+                    let name = match way {
+                        Way::Dock if o.module.is_some_and(|m| pinned(&m.pin())) => "dock.unpin",
+                        Way::Dock => "add.to_dock",
+                        Way::Desktop => "add.to_desktop",
+                    };
+                    all.push((n + 3 * i, b, o.name().into(), t(name).into(), Is::Button));
+                }
+            },
+            // (one that is ticked is in the Dock)
+            Tab::Apps => all.extend(self.add.apps.iter().flatten().zip(cells).enumerate().map(|(i, (p, c))| (10 + 3 * i, c, t("add.to_dock").to_string(), p.name.clone(), Is::Check(pinned(&p.key))))),
+        }
+        all
+    }
+
+    /// Why there is nothing in it.
+    pub(super) fn nothing_to_add(&self) -> &'static str {
+        if self.add.tab == Tab::Apps && self.add.apps.as_ref().is_some_and(Vec::is_empty) { t("dock.no_apps") } else { "" }
+    }
+
+    /// The part of the panel that scrolls.
+    pub(super) fn gallery_view(&self) -> Option<Rect> {
+        let r = self.panel().filter(|_| self.panel == Panel::Add)?;
+        Some(Rect::new(r.x + 1.0, r.y + HEAD, r.w - 2.0, self.view()))
+    }
+
+    /// Scroll so that all of this part is to be seen.
+    pub(super) fn scroll_to(&mut self, part: usize) {
+        let (Part::One(i) | Part::Button(i, _)) = Dock::part_of(part) else { return };
+        let Some(c) = self.panel().and_then(|r| Some(Rect { y: self.frames(r).get(i)?.y - r.y - HEAD + self.add.at.at, ..self.frames(r)[i] })) else { return };
+        self.add.to = self.add.to.clamp((c.y + c.h - self.view()).max(0.0).min(c.y), (c.y - TOP).max(0.0));
+        self.dirty = true;
+    }
+
+    pub(super) fn part_of(n: usize) -> Part {
         match n.checked_sub(10) {
             None => Part::Tab(n),
             Some(i) => match i % 3 {
@@ -448,7 +498,7 @@ impl Dock {
             }
         };
         let grip = ((from.0 - corner.0).clamp(0.0, size.0), (from.1 - corner.1).clamp(0.0, size.1));
-        self.add.carried = Some(Carried { program, kind, over: Over::Gallery, picture, size, grip, before: self.pins(), order: self.entries.iter().map(|e| e.program.key.clone()).collect() });
+        self.add.carried = Some(Carried { program, kind, over: Over::Gallery, picture, size, grip, before: self.pins(), order: self.keys_now() });
         (self.pressed, self.pointer, self.add.from, self.dirty) = (None, None, None, true);
         Some(())
     }
@@ -482,16 +532,15 @@ impl Dock {
                     e.program.key.clone()
                 }
                 None => {
-                    let last = self.entries.iter().position(Entry::is_fixed).unwrap_or(self.entries.len());
                     let (i, part) = under(&self.cells(), self.along);
                     let key = p.key.clone();
                     let mut new = Entry::new(p, 0, false);
                     new.pinned = true;
-                    self.entries.insert((i + (part > 0.5) as usize).min(last), new);
+                    self.entries.insert((i + (part > 0.5) as usize).min(self.entries.len()), new);
                     key
                 }
             };
-            (self.pressed, self.dragged) = (Some((key, self.along)), Some(c.before));
+            (self.pressed, self.dragged) = (Some((key, self.along)), Some((c.before, c.order)));
             self.set_over(Over::Dock);
         }
         self.dirty = true;
@@ -513,9 +562,10 @@ impl Dock {
                 e.going = !e.pinned && !e.is_fixed() && e.windows == 0;
             }
             (self.pressed, self.onto, self.joins, self.dirty) = (None, None, false, true);
-            // (what is new meanwhile comes after the others, but the bin stays at the end)
-            let place = |e: &Entry| (e.is_fixed(), c.order.iter().position(|k| *k == e.program.key).unwrap_or(usize::MAX));
-            self.rearrange(|all| all.sort_by_key(place));
+            // (what is new meanwhile comes after the others, but a bin at the end stays there)
+            let last = c.order.iter().rposition(|k| k != FOLDER && k != BIN).map_or(0, |i| i + 1);
+            let place = |e: &Entry| c.order.iter().position(|k| *k == e.program.key).map_or((last, false), |i| (i, true));
+            self.rearrange(|d| d.entries.sort_by_key(place));
         }
         self.pointer = None;
     }
@@ -543,14 +593,15 @@ impl Dock {
     // -- how it looks -------------------------------------------------------
 
     pub(super) fn draw_add(&self, p: &mut Painter, th: &Theme, r: Rect) -> Rect {
-        p.plate(r.x, r.y, r.w, r.h, 22.0, (th.bg_top, th.bg_bottom), 0.98, (th.edge, th.edge_alpha));
+        theme::plate(p, th, (r.x, r.y, r.w, r.h), 22.0, None);
         let over = self.over();
         for (i, (tab, name)) in TABS.into_iter().enumerate() {
             let (b, on) = (Dock::tab_at(r, i), tab == self.add.tab);
-            if on || over == Some(Part::Tab(i)) {
-                p.round_rect(b.x, b.y, b.w, b.h, 14.0, if on { th.control } else { th.control_hover }, if on { 1.0 } else { 0.5 });
+            let mut c = if on || over == Some(Part::Tab(i)) { th.text } else { th.dim };
+            if on {
+                c = mark(p, th, b, 14.0).0;
             }
-            line(p, t(name), b.x + b.w / 2.0, b.y + 14.0, 10.0, true, if on { th.text } else { th.dim }, b.w - 14.0, Align::Center);
+            line(p, t(name), b.x + b.w / 2.0, b.y + 14.0, 10.0, true, c, b.w - 14.0, Align::Center);
         }
         let left = r.x + PAD + 116.0 * TABS.len() as f32 + 6.0;
         line(p, t("add.drag"), r.x + r.w - PAD - 2.0, r.y + 26.0, 8.5, false, th.dim, r.x + r.w - PAD - left, Align::Right);
@@ -609,7 +660,7 @@ impl Dock {
             for way in [Way::Dock, Way::Desktop] {
                 let Some(b) = Dock::button_of(c, o, way) else { continue };
                 let lit = over == Some(Part::Button(i, way));
-                let (back, fg) = if lit { (th.accents.control, th.on_accent) } else { (th.control, th.text) };
+                let (back, fg) = if lit { chosen(th) } else { (th.control, th.text) };
                 p.round_rect(b.x, b.y, b.w, b.h, 9.0, back, 0.96);
                 let (mx, my) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
                 match way {
@@ -634,9 +685,7 @@ impl Dock {
     }
 
     fn draw_app(&self, p: &mut Painter, th: &Theme, one: &Program, c: Rect, here: bool, on: bool) {
-        if here {
-            p.round_rect(c.x + 2.0, c.y, c.w - 4.0, c.h - 2.0, 12.0, th.control_hover, 0.6);
-        }
+        let text = if here { mark(p, th, Rect::new(c.x + 2.0, c.y, c.w - 4.0, c.h - 2.0), 12.0).0 } else { th.text };
         let (x, y) = (c.x + (c.w - 44.0) / 2.0, c.y + 6.0);
         match self.icon_of(one) {
             Some(art) => p.sticker(art.at(44.0 * p.scale), x, y, 44.0, 1.0),
@@ -648,13 +697,19 @@ impl Dock {
         }
         let wide = c.w - 8.0;
         let size = (8.5 * (wide - 1.0) / p.text_width(&one.name, 8.5, false).max(1.0)).clamp(7.5, 8.5);
-        p.text(&one.name, c.x + c.w / 2.0, c.y + 54.0, size, false, th.text, 1.0, Some(wide), Align::Center);
+        p.text(&one.name, c.x + c.w / 2.0, c.y + 54.0, size, false, text, 1.0, Some(wide), Align::Center);
     }
 }
 
+/// A small sign of what is chosen, and what is on it.
+fn chosen(th: &Theme) -> (crate::draw::Rgb, crate::draw::Rgb) {
+    th.blocks.map_or((th.accents.control, th.on_accent), |b| (b.control.fill, b.control.text))
+}
+
 fn tick(p: &mut Painter, th: &Theme, x: f32, y: f32) {
-    p.circle(x, y, 8.0, th.accents.control, 1.0);
-    p.icon(Icon::Check, x - 5.0, y - 5.0, 10.0, th.on_accent, 1.0);
+    let (back, sign) = chosen(th);
+    p.circle(x, y, 8.0, back, 1.0);
+    p.icon(Icon::Check, x - 5.0, y - 5.0, 10.0, sign, 1.0);
 }
 
 /// One line of our own, around `cy`: smaller where it would not fit.

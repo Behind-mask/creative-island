@@ -1,6 +1,6 @@
 [package]
 name = "creative-island"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A pill at the top of the screen for music, timers, volume and meetings (Windows, Linux)"
 license = "MIT"
@@ -10,6 +10,8 @@ keywords = ["notch", "now-playing", "desktop", "timer", "tray"]
 categories = ["gui"]
 
 [dependencies]
+accesskit = "0.25.2"
+accesskit_winit = "0.34.3"
 arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 chrono-tz = { version = "0.10.4", default-features = false }
@@ -17,6 +19,7 @@ cosmic-text = "0.19.0"
 global-hotkey = "0.11.0"
 keyring = "4.2.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+resvg = { version = "0.48.1", default-features = false }
 rrule = { version = "0.14.0", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

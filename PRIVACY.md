@@ -1,6 +1,6 @@
 # Privacy policy
 
-*Last changed: 26 December 2026. It is about the program creative-island, from version 0.1.0 on.*
+*Last changed: 27 December 2026. It is about the program creative-island, from version 0.1.0 on.*
 
 **In short:** creative-island has no account, no advertising, no analytics and no tracking, and its makers run no
 server. What you write in it stays on your computer. A few features ask other services on the internet; this page says
@@ -40,7 +40,6 @@ with it is in their own privacy policies.
 | [e-Solat](https://www.e-solat.gov.my) (JAKIM) | which zone | for prayer times in Malaysia |
 | [Frankfurter](https://frankfurter.dev) | nothing but the question for today's exchange rates | with a currency widget, or when you search for an amount of money |
 | [LRCLIB](https://lrclib.net) | title, artist and length of the song that plays | only with **Show lyrics**, which is off at first |
-| [NetEase](https://music.163.com) (China) | title and artist of the song that plays | only with **Show lyrics**, when LRCLIB has no words; has its own switch |
 | Google Gemini, OpenAI, Anthropic (Claude) or OpenRouter: the one you choose | your question, your own key, the date and time with your time zone, your language, and up to six earlier questions and answers of the same conversation | only when you ask something in **Ask** that the program can't answer itself |
 | The server of a calendar | the link you entered | every 15 minutes, for each calendar link you added |
 | The server that has a song's cover | the address of the picture, which your music player names | on Linux, when a song with such a cover plays |

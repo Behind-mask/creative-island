@@ -62,7 +62,7 @@ pub fn listed() -> Vec<Listed> {
     system::listed()
 }
 
-/// The file with its picture (.png), if there is one.
+/// The file with its picture, if there is one: its own, else the one from the desktop's icon theme.
 #[cfg(unix)]
 pub fn icon(a: &App) -> Option<std::path::PathBuf> {
     system::icon(a)
@@ -215,15 +215,46 @@ mod system {
         if named.starts_with('/') {
             return Some(PathBuf::from(named)).filter(|p| p.is_file());
         }
-        let file = format!("{}.png", named.strip_suffix(".png").unwrap_or(named));
-        if file.contains('/') {
+        let name = [".png", ".svg"].iter().find_map(|e| named.strip_suffix(e)).unwrap_or(named);
+        if name.contains('/') {
             return None;
         }
-        // (the first that is large enough; pictures made of lines, .svg, are not read)
-        const SIZES: [u32; 9] = [128, 256, 96, 512, 64, 72, 48, 1024, 32];
         let all: Vec<PathBuf> = folders().iter().filter_map(|d| d.parent().map(Path::to_path_buf)).collect();
-        let themed = SIZES.iter().flat_map(|s| all.iter().map(move |d| d.join(format!("icons/hicolor/{s}x{s}/apps"))));
-        themed.chain(all.iter().map(|d| d.join("pixmaps"))).map(|d| d.join(&file)).find(|p| p.is_file())
+        own_icon(&all, name).or_else(|| {
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            let themes: Vec<PathBuf> = std::iter::once(home.join(".icons")).chain(all.iter().map(|d| d.join("icons"))).collect();
+            crate::icon_theme::icon(&themes, name)
+        })
+    }
+
+    /// What a program brings with it lies here, whatever the theme: the first that is large enough.
+    fn own_icon(all: &[PathBuf], name: &str) -> Option<PathBuf> {
+        const PLACES: [&str; 12] = [
+            "128x128/apps/.png", "256x256/apps/.png", "96x96/apps/.png", "512x512/apps/.png", "scalable/apps/.svg", "64x64/apps/.png", "72x72/apps/.png",
+            "48x48/apps/.png", "1024x1024/apps/.png", "32x32/apps/.png", "../../pixmaps/.png", "../../pixmaps/.svg",
+        ];
+        PLACES.iter().filter_map(|p| p.rsplit_once('/')).flat_map(|(dir, end)| {
+            all.iter().map(move |d| match dir.strip_prefix("../../") {
+                Some(beside) => d.join(beside),
+                None => d.join("icons/hicolor").join(dir),
+            }.join(format!("{name}{end}")))
+        }).find(|p| p.is_file())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_programs_own_icon() {
+        let base = std::env::temp_dir().join(format!("creative-island-own-icon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for f in ["a/icons/hicolor/scalable/apps/draw.svg", "b/icons/hicolor/48x48/apps/draw.png", "b/icons/hicolor/256x256/apps/play.png", "a/icons/hicolor/scalable/apps/play.svg", "a/pixmaps/old.svg"] {
+            std::fs::create_dir_all(base.join(f).parent().unwrap()).unwrap();
+            std::fs::write(base.join(f), "").unwrap();
+        }
+        let of = |n: &str| own_icon(&[base.join("a"), base.join("b")], n).map(|p| p.strip_prefix(&base).unwrap().to_string_lossy().into_owned());
+        assert_eq!(of("draw").as_deref(), Some("a/icons/hicolor/scalable/apps/draw.svg"), "better than a small one");
+        assert_eq!(of("play").as_deref(), Some("b/icons/hicolor/256x256/apps/play.png"));
+        assert_eq!((of("old").as_deref(), of("none")), (Some("a/pixmaps/old.svg"), None));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     pub fn by_id(id: &str) -> Option<App> {

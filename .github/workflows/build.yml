@@ -60,8 +60,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          # (libxkbcommon-x11: every desktop has it, this computer doesn't)
-          sudo apt-get install -qq --no-install-recommends xvfb xfwm4 dbus dbus-user-session python3-gi libxkbcommon-x11-0 >/dev/null
+          sudo apt-get install -qq --no-install-recommends xvfb xfwm4 dbus dbus-user-session python3-gi libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libx11-xcb1 >/dev/null
           set -o pipefail
           /usr/bin/python3 packaging/measure.py --check | tee -a "$GITHUB_STEP_SUMMARY"
 

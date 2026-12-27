@@ -324,7 +324,7 @@ pub struct Cx {
     pub cassette: bool,
     pub lyrics: crate::lyrics::Shelf,
     /// A question for the lyrics' services; the app takes it on.
-    pub lyrics_ask: Option<crate::lyrics::Ask>,
+    pub lyrics_ask: Option<crate::lyrics::Song>,
     pub talk: crate::ask::Talk,
     pub finance: crate::finance::Finance,
     pub shelf: crate::shelf::Shelf,
@@ -559,6 +559,11 @@ pub trait Page {
     /// A key before the focused field gets it. True: it was for the page.
     fn key(&mut self, _key: &Key, _m: ModifiersState, _cx: &mut Cx) -> bool {
         false
+    }
+
+    /// While the caret stays in the field, the keys are on this choice: what its controls belong to.
+    fn chooses(&self) -> Option<&'static str> {
+        None
     }
 
     /// Esc was pressed in the focused field.

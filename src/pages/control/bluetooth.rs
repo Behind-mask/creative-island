@@ -136,7 +136,7 @@ pub fn question(ui: &mut Ui<Action>, code: Option<&mut TextField>, cx: &Cx, r: R
     };
     // the digits apart, so that they are easy to compare
     let apart: String = shown.chars().flat_map(|c| [c, '\u{2009}']).collect();
-    ui.label(apart.trim_end(), r.x, r.y + 16.0, 20.0, true, th.text, None, Align::Left);
+    ui.label(apart.trim_end(), r.x, r.y + 16.0, 20.0, false, th.text, None, Align::Left);
     let left = buttons(ui, r.x + r.w, r.y + 34.0, yes);
     ui.p.text_block(t(what), r.x, r.y + 34.0, left - r.x - 4.0, 2, 9.0, false, th.dim, ui.a);
     None

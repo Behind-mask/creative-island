@@ -1,91 +1,277 @@
-//! What is playing, with its controls. A click opens the Music page.
+//! What is playing, on its cover, with its controls. A click opens the Music page.
 
 use std::sync::Arc;
 
-use super::{link, look, Size, Widget, PAD};
-use crate::draw::{Align, Icon};
+use tiny_skia::Pixmap;
+
+use super::{link, look, Size, Widget, ROUND};
+use crate::draw::{mmss, Align, Icon, Rgb};
 use crate::i18n::t;
 use crate::model::{MediaCmd, MediaInfo};
 use crate::pages::{Action, Cx, PageId};
 use crate::ui::{Rect, Ui};
 
-pub struct Music;
+/// A cover has its own colours, in the light look too: what is on it is white, on something dark.
+const WHITE: Rgb = (1.0, 1.0, 1.0);
+const BLACK: Rgb = (0.0, 0.0, 0.0);
+/// How dark the cover is made below white letters: they can be read on a white one as well.
+const SHADE: f32 = 0.60;
+
+#[derive(Default)]
+pub struct Music {
+    /// The cover as it is drawn: it is made once for each track and size, and then only copied.
+    ready: Option<Ready>,
+}
+
+struct Ready {
+    of: Option<Arc<Pixmap>>,
+    size: (Size, u32, u32),
+    picture: Pixmap,
+}
+
+/// From 0 at `from` to 1 at `to`, softly.
+fn ramp(v: f32, from: f32, to: f32) -> f32 {
+    let x = ((v - from) / (to - from)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The cover, `w` by `h` pixels: sharp where nothing is on it, blurred and darker below the letters
+/// and keys. A medium one has it on the left, and it runs out to the right.
+fn backdrop(cover: Option<&Pixmap>, size: Size, w: u32, h: u32) -> Option<Pixmap> {
+    let mut to = Pixmap::new(w, h)?;
+    let Some(cover) = cover else {
+        to.fill(tiny_skia::Color::from_rgba8(40, 41, 46, 255));
+        return Some(to);
+    };
+    // (what is see-through in it is as on black)
+    let mut whole = image::RgbaImage::from_raw(cover.width(), cover.height(), cover.data().to_vec())?;
+    whole.pixels_mut().for_each(|p| p.0[3] = 255);
+    let fit = |img: &image::RgbaImage, w, h| image::imageops::resize(img, w, h, image::imageops::FilterType::Triangle);
+    let sharp = fit(&whole, h, h);
+    let mut soft = Pixmap::new(48, 48)?;
+    soft.data_mut().copy_from_slice(&fit(&whole, 48, 48));
+    crate::glass::blur(&mut soft, 3);
+    let soft = fit(&image::RgbaImage::from_raw(48, 48, soft.data().to_vec())?, w, h);
+    for (i, c) in to.data_mut().chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let (u, v) = (x as f32 / h as f32, y as f32 / h as f32);
+        let (blurred, dark) = match size {
+            Size::Small => (ramp(v, 0.30, 0.48), SHADE * ramp(v, 0.24, 0.46)),
+            Size::Large => (ramp(v, 0.54, 0.74), SHADE * ramp(v, 0.48, 0.72)),
+            _ => (ramp(u, 0.66, 1.0), SHADE * ramp(u, 0.60, 1.0)),
+        };
+        let (a, b) = (sharp.get_pixel(x.min(h - 1), y).0, soft.get_pixel(x, y).0);
+        for n in 0..3 {
+            c[n] = ((a[n] as f32 * (1.0 - blurred) + b[n] as f32 * blurred) * (1.0 - dark) + 0.5) as u8;
+        }
+        c[3] = 255;
+    }
+    Some(to)
+}
 
 fn part(m: &MediaInfo, cx: &Cx) -> f32 {
     if m.length > 0.0 { (m.position_now(cx.now) / m.length).clamp(0.0, 1.0) as f32 } else { 0.0 }
 }
 
-fn cover(ui: &mut Ui<Action>, m: &MediaInfo, x: f32, y: f32, size: f32) {
-    let th = *ui.theme;
-    match &m.art {
-        Some(img) => {
-            ui.p.image(img, x, y, size, 12.0, ui.a);
-            if m.playing {
-                let k = (size / 42.0).min(2.2);
-                look::bars(ui, x + size - 2.0 * k, y + size - 3.0 * k, k);
-            }
+/// Whole seconds: played, and what is left.
+fn times(m: &MediaInfo, cx: &Cx) -> (f64, f64) {
+    let at = m.position_now(cx.now).floor();
+    (at, (m.length.floor() - at).max(0.0))
+}
+
+/// A round key, dark on the cover.
+fn key(ui: &mut Ui<Action>, icon: Icon, (x, y, d): (f32, f32, f32), label: &str, act: Option<Action>) {
+    let r = Rect::new(x - d / 2.0, y - d / 2.0, d, d);
+    let (c, a) = if act.is_some() && ui.hovered(r) { (WHITE, 0.26) } else { (BLACK, 0.34) };
+    ui.p.circle(x, y, d / 2.0, c, a * ui.a);
+    let a = ui.a * if act.is_some() { 1.0 } else { 0.35 };
+    match icon {
+        // (an arrow up to a line)
+        Icon::Previous | Icon::Next => {
+            let to = if icon == Icon::Next { 1.0 } else { -1.0 };
+            ui.p.polygon(&[(x - to * d * 0.17, y - d * 0.17), (x + to * d * 0.12, y), (x - to * d * 0.17, y + d * 0.17)], WHITE, a);
+            ui.p.round_rect(x + to * d * 0.165 - d * 0.025, y - d * 0.17, d * 0.05, d * 0.34, d * 0.025, WHITE, a);
         }
-        None => {
-            ui.p.round_rect(x, y, size, size, 12.0, th.control, ui.a);
-            ui.p.icon(Icon::Note, x + size * 0.3, y + size * 0.3, size * 0.4, th.dim, ui.a);
-        }
+        _ => ui.p.icon(icon, x - d * 0.25, y - d * 0.25, d * 0.5, WHITE, a),
+    }
+    if let Some(a) = act {
+        ui.click(r, label, a);
     }
 }
 
-fn keys(ui: &mut Ui<Action>, m: &MediaInfo, mid: f32, cy: f32, apart: f32) {
+fn keys(ui: &mut Ui<Action>, m: &MediaInfo, mid: f32, cy: f32, apart: f32, d: f32) {
     let play = if m.playing { (Icon::Pause, t("music.pause")) } else { (Icon::Play, t("music.play")) };
-    look::key(ui, Icon::Previous, (mid - apart, cy, 32.0), false, t("music.previous"), m.can_prev.then_some(Action::Media(MediaCmd::Previous)));
-    look::key(ui, play.0, (mid, cy, 42.0), true, play.1, Some(Action::Media(MediaCmd::PlayPause)));
-    look::key(ui, Icon::Next, (mid + apart, cy, 32.0), false, t("music.next"), m.can_next.then_some(Action::Media(MediaCmd::Next)));
+    key(ui, Icon::Previous, (mid - apart, cy, d), t("music.previous"), m.can_prev.then_some(Action::Media(MediaCmd::Previous)));
+    key(ui, play.0, (mid, cy, d * 1.15), play.1, Some(Action::Media(MediaCmd::PlayPause)));
+    key(ui, Icon::Next, (mid + apart, cy, d), t("music.next"), m.can_next.then_some(Action::Media(MediaCmd::Next)));
 }
 
 fn bar(ui: &mut Ui<Action>, m: &MediaInfo, cx: &Cx, x: f32, y: f32, w: f32) {
     if m.length > 0.0 {
-        let (th, c) = (*ui.theme, ui.theme.text);
-        ui.p.round_rect(x, y, w, 4.0, 2.0, th.faint, ui.a);
-        ui.p.round_rect(x, y, (w * part(m, cx)).max(4.0), 4.0, 2.0, c, ui.a);
+        ui.p.round_rect(x, y, w, 4.0, 2.0, WHITE, 0.28 * ui.a);
+        ui.p.round_rect(x, y, (w * part(m, cx)).max(4.0), 4.0, 2.0, WHITE, ui.a);
+    }
+}
+
+fn clock(ui: &mut Ui<Action>, m: &MediaInfo, cx: &Cx, x: f32, cy: f32, w: f32, size: f32) {
+    if m.length > 0.0 {
+        let (at, left) = times(m, cx);
+        ui.label(&mmss(at), x, cy, size, true, WHITE, None, Align::Left);
+        ui.label(&format!("-{}", mmss(left)), x + w, cy, size, true, WHITE, None, Align::Right);
+    }
+}
+
+/// What it is and who plays it, on a dark pill, with a round sign for whether it can be heard.
+fn pill(ui: &mut Ui<Action>, m: &MediaInfo, who: &str, x: f32, y: f32, most: f32) {
+    const H: f32 = 44.0;
+    const TEXT: f32 = H + 3.0;
+    let room = most - TEXT - 18.0;
+    let w = ui.p.text_width(&m.title, 10.5, true).max(ui.p.text_width(who, 9.0, false)).min(room).ceil() + 1.0;
+    ui.p.round_rect(x, y, TEXT + w + 17.0, H, H / 2.0, BLACK, 0.58 * ui.a);
+    let mid = (x + H / 2.0, y + H / 2.0);
+    ui.p.circle(mid.0, mid.1, H / 2.0 - 5.0, WHITE, 0.16 * ui.a);
+    if m.playing {
+        look::bars(ui, mid.0 + 9.4, mid.1 + 7.4, 1.75);
+    } else {
+        ui.p.icon(Icon::Note, mid.0 - 8.0, mid.1 - 8.0, 16.0, WHITE, ui.a);
+    }
+    ui.label(&m.title, x + TEXT, y + 14.5, 10.5, true, WHITE, Some(w), Align::Left);
+    ui.label(who, x + TEXT, y + 30.0, 9.0, false, (0.86, 0.86, 0.86), Some(w), Align::Left);
+}
+
+impl Music {
+    fn cover(&mut self, ui: &mut Ui<Action>, m: &MediaInfo, r: Rect, size: Size) {
+        let px = |v: f32| (v * ui.p.scale).round().max(1.0) as u32;
+        let of = m.cover.as_ref().or(m.art.as_ref());
+        let size = (size, px(r.w), px(r.h));
+        let same = |k: &Ready| k.size == size && k.of.as_ref().map(Arc::as_ptr) == of.map(Arc::as_ptr);
+        if !self.ready.as_ref().is_some_and(same) {
+            self.ready = backdrop(of.map(|a| &**a), size.0, size.1, size.2).map(|picture| Ready { of: of.cloned(), size, picture });
+        }
+        if let Some(k) = &self.ready {
+            ui.p.still(&k.picture, r.x, r.y, r.w, r.h, ROUND, ui.a);
+        }
+        if of.is_none() {
+            let (s, x, y) = match size.0 {
+                Size::Small => (32.0, r.w / 2.0, 34.0),
+                Size::Large => (84.0, r.w / 2.0, r.h * 0.45),
+                _ => (52.0, r.h / 2.0, r.h / 2.0),
+            };
+            ui.p.icon(Icon::Note, r.x + x - s / 2.0, r.y + y - s / 2.0, s, WHITE, 0.30 * ui.a);
+        }
     }
 }
 
 impl Widget for Music {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         link(ui, cx, r, PageId::Music);
-        let th = *ui.theme;
-        let Some(m) = &cx.media else { return super::nothing(ui, r, Icon::Note, t("music.none")) };
+        let Some(m) = &cx.media else {
+            self.ready = None;
+            return super::nothing(ui, r, Icon::Note, t("music.none"));
+        };
         let who = if m.artist.is_empty() { &m.app } else { &m.artist };
+        self.cover(ui, m, r, size);
+        let mid = r.x + r.w / 2.0;
+        let grey = (0.86, 0.86, 0.86);
         match size {
             Size::Small => {
-                cover(ui, m, r.x + 14.0, r.y + 14.0, 48.0);
-                let w = r.w - 14.0 - 48.0 - 10.0 - 12.0;
-                ui.p.text_block(&m.title, r.x + 72.0, r.y + 16.0, w, 3, 9.0, true, th.text, ui.a);
-                ui.label(who, r.x + 14.0, r.y + 80.0, 9.0, false, th.dim, Some(r.w - 28.0), Align::Left);
-                bar(ui, m, cx, r.x + 14.0, r.y + 96.0, r.w - 28.0);
-                keys(ui, m, r.x + 80.0, r.y + 127.0, 45.0);
+                let (x, w) = (r.x + look::PAD, r.w - 2.0 * look::PAD);
+                ui.label(&m.title, x, r.y + 84.0, 10.0, true, WHITE, Some(w), Align::Left);
+                ui.label(who, x, r.y + 99.0, 8.5, false, grey, Some(w), Align::Left);
+                bar(ui, m, cx, x, r.y + 110.0, w);
+                keys(ui, m, mid, r.y + 131.0, 42.0, 27.0);
             }
             Size::Large => {
-                cover(ui, m, r.x + (r.w - 176.0) / 2.0, r.y + 18.0, 176.0);
-                let (mid, w) = (r.x + r.w / 2.0, r.w - 2.0 * PAD);
-                ui.label(&m.title, mid, r.y + 216.0, 13.0, true, th.text, Some(w), Align::Center);
-                ui.label(who, mid, r.y + 239.0, 10.0, false, th.dim, Some(w), Align::Center);
-                bar(ui, m, cx, r.x + PAD, r.y + 260.0, w);
-                keys(ui, m, mid, r.y + 296.0, 60.0);
+                pill(ui, m, who, r.x + look::PAD, r.y + look::PAD, r.w - 2.0 * look::PAD);
+                let (x, w) = (r.x + 22.0, r.w - 44.0);
+                clock(ui, m, cx, x, r.y + 248.0, w, 10.0);
+                bar(ui, m, cx, x, r.y + 261.0, w);
+                keys(ui, m, mid, r.y + 297.0, 58.0, 40.0);
             }
             _ => {
-                cover(ui, m, r.x + 16.0, r.y + 16.0, 128.0);
-                let (x, w) = (r.x + 160.0, r.w - 160.0 - PAD);
-                ui.label(&m.title, x, r.y + 32.0, 12.0, true, th.text, Some(w), Align::Left);
-                ui.label(who, x, r.y + 54.0, 9.5, false, th.dim, Some(w), Align::Left);
-                bar(ui, m, cx, x, r.y + 76.0, w);
-                keys(ui, m, x + w / 2.0, r.y + 116.0, 48.0);
+                let (x, w) = (r.x + r.h + 14.0, r.w - r.h - 14.0 - look::PAD);
+                ui.label(&m.title, x, r.y + 28.0, 11.0, true, WHITE, Some(w), Align::Left);
+                ui.label(who, x, r.y + 46.0, 9.0, false, grey, Some(w), Align::Left);
+                clock(ui, m, cx, x, r.y + 73.0, w, 8.5);
+                bar(ui, m, cx, x, r.y + 84.0, w);
+                keys(ui, m, x + w / 2.0, r.y + 122.0, 50.0, 36.0);
             }
         }
     }
 
-    fn looks(&self, cx: &Cx, _: Size) -> String {
+    fn fills(&self) -> bool {
+        self.ready.is_some()
+    }
+
+    fn looks(&self, cx: &Cx, size: Size) -> String {
         cx.media.as_ref().map_or(String::new(), |m| {
-            // (the bar moves by a point or two each time)
             let art = m.art.as_ref().map(|a| Arc::as_ptr(a) as usize);
-            format!("{} {} {} {} {} {} {art:?} {}", m.title, m.artist, m.app, m.playing, m.can_next, m.can_prev, (part(m, cx) * 100.0) as i32)
+            // (a small one has no clock: its bar moves by a point or two each time)
+            let at = if size == Size::Small { (part(m, cx) * 100.0) as i32 } else { times(m, cx).0 as i32 };
+            format!("{} {} {} {} {} {} {art:?} {} {at}", m.title, m.artist, m.app, m.playing, m.can_next, m.can_prev, m.length as i32)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::Theme;
+    use crate::draw::{Painter, TextEngine};
+
+    /// White letters on a white cover: at least 4.5 to 1.
+    #[test]
+    fn can_be_read_on_white() {
+        let mut white = Pixmap::new(300, 300).unwrap();
+        white.fill(tiny_skia::Color::WHITE);
+        // (the first letters are here: across and down, in heights of the cover)
+        for (size, w, u, v) in [(Size::Small, 160, 0.1, 78.0 / 160.0), (Size::Medium, 336, 174.0 / 160.0, 0.1), (Size::Large, 336, 0.1, 241.0 / 336.0)] {
+            let h = if size == Size::Large { 336 } else { 160 };
+            let p = backdrop(Some(&white), size, w, h).unwrap();
+            let c = p.pixel((u * h as f32) as u32, (v * h as f32) as u32).unwrap().red() as f32 / 255.0;
+            let light = ((c + 0.055) / 1.055).powf(2.4);
+            assert!(1.05 / (light + 0.05) >= 4.5, "{size:?}: {c}");
+        }
+    }
+
+    #[test]
+    fn a_cover_is_made_once() {
+        let now = std::time::Instant::now();
+        let (mut cx, mut text, th) = (super::super::tests::busy(now, 1_798_230_600.0), TextEngine::new(), Theme::dark());
+        let mut w = Music::default();
+        let mut made = |w: &mut Music, cx: &Cx, size: Size| {
+            let mut pm = Pixmap::new(336, 336).unwrap();
+            let (wide, high) = size.points();
+            w.draw(&mut Ui::new(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, 1.0, None), cx, Rect::new(0.0, 0.0, wide as f32, high as f32), size);
+            w.ready.as_ref().map(|k| k.picture.data().as_ptr())
+        };
+        let first = made(&mut w, &cx, Size::Large);
+        assert!(first.is_some());
+        cx.now += std::time::Duration::from_secs(5);
+        assert_eq!(made(&mut w, &cx, Size::Large), first, "the clock alone");
+        made(&mut w, &cx, Size::Small);
+        assert_eq!(w.ready.as_ref().unwrap().size, (Size::Small, 160, 160));
+        let other = Arc::new(Pixmap::new(64, 64).unwrap());
+        cx.media.as_mut().unwrap().cover = Some(other.clone());
+        made(&mut w, &cx, Size::Small);
+        assert!(Arc::ptr_eq(w.ready.as_ref().unwrap().of.as_ref().unwrap(), &other));
+        cx.media = None;
+        assert_eq!(made(&mut w, &cx, Size::Small), None);
+    }
+
+    /// The clock moves once a second, and stands while nothing plays.
+    #[test]
+    fn looks_new_each_second() {
+        let now = std::time::Instant::now();
+        let mut cx = super::super::tests::busy(now, 1_798_230_600.0);
+        let w = Music::default();
+        let large = w.looks(&cx, Size::Large);
+        cx.now += std::time::Duration::from_secs(1);
+        assert_ne!(w.looks(&cx, Size::Large), large);
+        assert_eq!(times(cx.media.as_ref().unwrap(), &cx), (71.0, 149.0));
+        cx.media.as_mut().unwrap().playing = false;
+        let still = w.looks(&cx, Size::Large);
+        cx.now += std::time::Duration::from_secs(9);
+        assert_eq!(w.looks(&cx, Size::Large), still);
     }
 }

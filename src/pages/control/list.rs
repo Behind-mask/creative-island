@@ -108,6 +108,7 @@ pub fn draw(
     s.at = s.at.clamp(0.0, s.end);
     let w = if s.end > 0.0 { r.w - 10.0 } else { r.w };
     let before = ui.hits.len();
+    let said = ui.p.text.said.as_ref().map_or(0, Vec::len);
     ui.p.push_clip(r.x, r.y, r.w, r.h, 18.0);
     // (what is under the edge is not under the pointer)
     let pointer = ui.pointer;
@@ -117,7 +118,7 @@ pub fn draw(
         ui.label(g.caption, r.x + 14.0, y + 11.0, 9.0, true, th.dim, Some(w - 28.0), Align::Left);
         y += g.head();
         let h: f32 = g.rows.iter().map(|r| ROW + r.more).sum();
-        ui.p.round_rect(r.x, y, w, h, 18.0, th.control, 0.55 * ui.a);
+        ui.card(Rect::new(r.x, y, w, h), 18.0);
         for (i, one) in g.rows.iter().enumerate() {
             let place = Rect::new(r.x, y, w, ROW);
             if i > 0 {
@@ -136,6 +137,14 @@ pub fn draw(
     }
     ui.pointer = pointer;
     ui.p.pop_clip();
+    // (nor is it to be read out)
+    let sc = ui.p.scale;
+    for s in ui.p.text.said.iter_mut().flat_map(|all| all.iter_mut().skip(said)) {
+        let y = (s.rect.y + s.rect.h / 2.0) / sc;
+        if y < r.y || y > r.y + r.h {
+            s.text.clear();
+        }
+    }
     let mut hits = ui.hits.split_off(before);
     hits.retain_mut(|h| {
         let (top, end) = (h.rect.y.max(r.y), (h.rect.y + h.rect.h).min(r.y + r.h));
@@ -168,11 +177,11 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) 
     let cy = r.y + r.h / 2.0;
     if let Some(tap) = &row.tap {
         if ui.hovered(r) {
-            ui.p.round_rect(r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0, 14.0, th.control_hover, 0.7 * ui.a);
+            ui.face(Rect::new(r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0), 14.0, true, 0.7);
         }
         ui.click(r, &row.title, Action::Near(tap.clone()));
     }
-    let (back, fg): (Rgb, Rgb) = if row.on { (th.accents.control, th.on_accent) } else { (th.faint, th.text) };
+    let (back, fg): (Rgb, Rgb) = if row.on { ui.active(th.accents.control) } else { (th.faint, th.text) };
     ui.p.circle(r.x + 28.0, cy, 16.0, back, ui.a);
     ui.p.icon(row.icon, r.x + 20.0, cy - 8.0, 16.0, fg, ui.a);
     let mut right = r.x + r.w - 14.0;
@@ -180,11 +189,11 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) 
         const W: f32 = 230.0;
         let word = t(if l.muted { "music.unmute" } else { "music.mute" });
         let mute = sound::Do::MuteApp(l.id.clone(), !l.muted);
-        ui.click(Rect::new(r.x + 10.0, cy - 18.0, 36.0, 36.0), word, Action::Near(Step::Sound(mute)));
+        ui.of(&row.title, |ui| ui.click(Rect::new(r.x + 10.0, cy - 18.0, 36.0, 36.0), word, Action::Near(Step::Sound(mute))));
         let shown = if l.muted { 0.0 } else { l.value };
         ui.label(&super::percent(shown), right, cy, 9.5, false, th.dim, None, Align::Right);
         let id = l.id.clone();
-        ui.slider(Rect::new(right - 40.0 - W, cy - 8.0, W, 16.0), Axis::Horizontal, shown, None, th.level, &row.title, move |v| {
+        ui.slider(Rect::new(right - 40.0 - W, cy - 5.0, W, 10.0), Axis::Horizontal, shown, None, th.level, &row.title, move |v| {
             Action::Near(Step::Sound(sound::Do::App(id.clone(), v)))
         });
         right -= W + 56.0;
@@ -195,7 +204,7 @@ fn row(ui: &mut Ui<Action>, row: &Row, r: Rect, spin: &mut dyn FnMut(f32, f32)) 
     }
     if let Some((label, step)) = &row.button {
         let w = (ui.p.text_width(label, 9.5, true) + 28.0).max(84.0);
-        ui.tint_button(Rect::new(right - w, cy - 15.0, w, 30.0), label, th.accents.control, Action::Near(step.clone()));
+        ui.of(&row.title, |ui| ui.tint_button(Rect::new(right - w, cy - 15.0, w, 30.0), label, th.accents.control, Action::Near(step.clone())));
         right -= w + 12.0;
     }
     if row.lock {

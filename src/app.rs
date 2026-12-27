@@ -2,6 +2,8 @@
 //! the backends feeding the pill. Clicks pass through the window except on the pill itself:
 //! the pointer is looked at ~30 times a second while the pill is on screen.
 
+mod backdrop;
+mod by_keyboard;
 mod dock;
 mod stage;
 mod standby;
@@ -21,7 +23,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, StartCause, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::WindowId;
 
 use crate::capture::{self, loupe::Loupe, select::{Done, Select}, After, Over};
@@ -84,6 +86,7 @@ pub struct App {
     topbar: Option<topbar::Bar>,
     no_topbar: bool,
     search: search::Search,
+    backdrop: backdrop::Backdrop,
     /// The notch or the Dock has just been drawn while it moves.
     moves: bool,
     media: Option<MediaInfo>,
@@ -111,6 +114,7 @@ pub struct App {
     pick_at: Option<Instant>, // ... is to be asked for a colour then
     writes: Option<writing::Writes>, // a note is open to write
     recorder: Option<crate::dock::modules::memo::Recorder>,
+    memo_sound: Option<crate::sound::Player>, // of the voice memo that plays
     settings_frame: Instant, // its next one, while the caret blinks
     autostart: bool,
     calendars: CalendarStatus,
@@ -118,12 +122,14 @@ pub struct App {
     month: Option<chrono::NaiveDate>, // the one the calendars were asked for
     system_dark: Option<bool>, // how the desktop is
     watching_theme: bool,
-    keyboard: bool,             // we asked for it, for a field
+    keyboard: bool,             // we asked for it, for the notch
+    holder: by_keyboard::Holder, // ... and for a Dock or a widget
+    input_method: bool,         // ... and someone types there
     maybe_lost: Option<Instant>, // look then whether another window has it
     mods: ModifiersState,
     clipboard: Clipboard,
     clip_watch: Option<crate::clipboard::Watch>,
-    lyrics_tx: Option<Sender<crate::lyrics::Ask>>,
+    lyrics_tx: Option<Sender<crate::lyrics::Song>>,
     /// Whether there is a key for this service; None while that is being looked up.
     ask_key: Option<(&'static str, Option<crate::ask::Kept>)>,
     updates: crate::update::Updates,
@@ -245,6 +251,7 @@ impl App {
             topbar: None,
             no_topbar: false,
             search: search::Search::default(),
+            backdrop: Default::default(),
             moves: false,
             media: None,
             meetings: Vec::new(),
@@ -269,6 +276,7 @@ impl App {
             pick_at: None,
             writes: None,
             recorder: None,
+            memo_sound: None,
             settings_frame: now,
             autostart: false,
             calendars: CalendarStatus::default(),
@@ -277,6 +285,8 @@ impl App {
             system_dark: None,
             watching_theme: false,
             keyboard: false,
+            holder: Default::default(),
+            input_method: false,
             maybe_lost: None,
             mods: ModifiersState::empty(),
             clipboard: Clipboard(None),
@@ -323,6 +333,7 @@ impl App {
                 return;
             }
         };
+        surface.accessible(el, &self.tx);
         self.system_dark = platform::is_dark().or(surface.window.theme().map(|t| t == winit::window::Theme::Dark));
         surface.scale *= self.size();
         self.notch = Some(surface.id());
@@ -392,8 +403,8 @@ impl App {
         let cx = &mut self.island.cx;
         cx.vinyl = s.music_look != "cover";
         cx.cassette = s.music_look == "cassette";
-        (cx.lyrics.on, cx.lyrics.backup) = (s.lyrics, s.lyrics_backup);
-        if old.is_some_and(|o| (o.lyrics, o.lyrics_backup) != (s.lyrics, s.lyrics_backup)) {
+        cx.lyrics.on = s.lyrics;
+        if old.is_some_and(|o| o.lyrics != s.lyrics) {
             cx.lyrics.retry();
         }
         cx.finance.currency = crate::finance::Currency::choose(&s.currency);
@@ -409,7 +420,7 @@ impl App {
         cx.talk.choose(p, model.into());
         self.island.set_idle_times(s.idle.times());
         self.widgets.all_dirty();
-        self.island.set_theme(theme::choose(&s.theme, self.system_dark));
+        self.island.set_theme(theme::choose(&s.style, &s.theme, self.system_dark));
         if s.theme == "system" && !self.watching_theme {
             self.watching_theme = true;
             platform::watch_theme(self.tx.clone());
@@ -480,6 +491,9 @@ impl App {
                 self.announce(t("key.unavailable"), &why, "", "");
             }
         }
+        if old.is_some_and(|o| (&o.style, &o.theme) != (&self.settings.style, &self.settings.theme)) {
+            self.windows_again();
+        }
         self.refresh_settings_window();
     }
 
@@ -531,7 +545,10 @@ impl App {
     /// Play this file, or stop what is playing.
     fn play(&mut self, file: Option<&str>) {
         self.sound = None; // (stops it)
-        self.sound = file.map(|f| crate::sound::Player::start(f, self.tx.clone()));
+        self.sound = file.map(|f| {
+            let tx = self.tx.clone();
+            crate::sound::Player::start(f.as_ref(), move |r| _ = tx.send_event(AppEvent::SoundOver(r)))
+        });
         self.island.cx.prayer.sounding = self.sound.is_some();
         self.island.touch();
         self.refresh_settings_window();
@@ -662,7 +679,7 @@ impl App {
     }
 
     fn paint_select(&mut self, full: bool) {
-        let theme = theme::choose(&self.settings.theme, self.system_dark);
+        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some((id, sel)) = &mut self.select else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
         s.paint(full, &mut self.text, |p, full, _| sel.draw(p, &theme, full));
@@ -752,7 +769,7 @@ impl App {
             s.window.focus_window();
             return;
         }
-        match Surface::ordinary(el, t("settings.title"), settings_window::SIZE, settings_window::MIN_SIZE) {
+        match Surface::ordinary(el, t("settings.title"), settings_window::SIZE, settings_window::MIN_SIZE, &self.tx) {
             Ok(s) => {
                 self.autostart = sys::autostart_enabled();
                 self.settings_window = Some((s.id(), SettingsWindow::new()));
@@ -823,10 +840,15 @@ impl App {
         let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows(), &self.updates.state);
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
+        self.text.said = s.listened().then(Vec::new);
         s.paint(true, &mut self.text, |p, _, size| {
             w.draw(p, size, &shown, Instant::now());
             (0.0, 0.0, size.0, size.1)
         });
+        if let Some(said) = self.text.said.take() {
+            let scale = s.scale as f32;
+            s.tell(|| w.tree(&said, scale));
+        }
         // once it is on screen: opened from the tray or by a command, it might stay behind
         if std::mem::take(&mut w.fresh) {
             s.window.focus_window();
@@ -887,6 +909,10 @@ impl App {
             WindowEvent::Ime(Ime::Commit(t)) => w.input_method(&t, true, &mut self.text),
             _ => return,
         }
+        self.settings_ask(ask);
+    }
+
+    fn settings_ask(&mut self, ask: Option<Ask>) {
         match ask {
             Some(Ask::Save(new)) => self.change_settings(*new),
             Some(Ask::Autostart(on)) => self.set_autostart(on),
@@ -939,10 +965,53 @@ impl App {
         self.settings_window_changed();
     }
 
+    /// A screen reader looks at one of our windows, asks for something there, or is gone.
+    fn access(&mut self, e: accesskit_winit::Event) {
+        use accesskit_winit::WindowEvent::{AccessibilityDeactivated, ActionRequested, InitialTreeRequested};
+        let notch = Some(e.window_id) == self.notch;
+        if self.is_dock(e.window_id) {
+            return self.dock_access(e);
+        }
+        if self.is_widget(e.window_id) {
+            return self.widget_access(e);
+        }
+        let Some(s) = self.surfaces.get_mut(&e.window_id) else { return };
+        match e.window_event {
+            InitialTreeRequested => {
+                s.listen(true);
+                // (what is on it comes with the next picture)
+                s.tell(|| crate::ui::access::nothing(if notch { "creative-island" } else { t("settings.title") }));
+                if notch {
+                    self.island.listened = true;
+                    self.island.touch();
+                } else {
+                    self.refresh_settings_window();
+                }
+            }
+            AccessibilityDeactivated => {
+                s.listen(false);
+                if notch {
+                    self.island.listened = false;
+                }
+            }
+            ActionRequested(r) => {
+                let Some(wish) = crate::ui::access::Wish::of(&r) else { return };
+                if notch {
+                    let what = self.island.wish(r.target_node.0, wish, &mut self.text);
+                    return self.outcome(what);
+                }
+                let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows(), &self.updates.state);
+                let ask = self.settings_window.as_mut().and_then(|(_, w)| w.wish(r.target_node.0, wish, &shown, &mut self.text));
+                self.settings_ask(ask);
+            }
+        }
+    }
+
     fn desktop_is(&mut self, dark: bool) {
         self.system_dark = Some(dark);
         self.widgets.all_dirty();
-        self.island.set_theme(theme::choose(&self.settings.theme, self.system_dark));
+        self.island.set_theme(theme::choose(&self.settings.style, &self.settings.theme, self.system_dark));
+        self.windows_again();
         self.refresh_settings_window();
     }
 
@@ -953,20 +1022,22 @@ impl App {
             self.maybe_lost = None;
             if self.keyboard && !platform::has_keyboard(&w) {
                 self.keyboard = false;
-                w.set_ime_allowed(false);
                 platform::release_keyboard(&w); // only forgets who had it: we don't have it
                 self.island.lost_keyboard();
             }
         }
         let want = shown && self.island.wants_keyboard();
+        let writes = want && self.island.types();
+        if writes != self.input_method {
+            self.input_method = writes;
+            w.set_ime_allowed(writes);
+        }
         if want != self.keyboard {
             self.keyboard = want;
             if want {
                 platform::take_keyboard(&w);
-                w.set_ime_allowed(true);
                 self.maybe_lost = Some(now + FOCUS_SETTLES);
             } else {
-                w.set_ime_allowed(false);
                 platform::release_keyboard(&w);
             }
         }
@@ -1066,6 +1137,7 @@ impl App {
         }
         self.slow_count = self.slow_count.wrapping_add(1);
         self.run_updates();
+        self.look_behind(el);
         if self.slow_count == WARMS {
             self.prepare_search();
         }
@@ -1115,6 +1187,7 @@ impl App {
         if self.slow_count % 5 == 0 {
             self.place(el);
         }
+        self.surfaces.values_mut().for_each(|s| s.hide_late());
     }
 
     /// Where the pointer is.
@@ -1132,7 +1205,9 @@ impl App {
         let inside_window = local.filter(|(x, y)| (0.0..win.0).contains(x) && (0.0..win.1).contains(y));
         self.island.set_pointer(inside_window, now);
         self.island.look_toward(local);
-        !rests && (local.is_some_and(|(x, y)| self.island.near(x, y)) || at.is_some_and(|p| self.at_buttons(p)))
+        // (a window is about to be put away with its button)
+        let button = at.is_some_and(|(x, y)| platform::genie::pointer_at(x as i32, y as i32));
+        !rests && (local.is_some_and(|(x, y)| self.island.near(x, y)) || at.is_some_and(|p| self.at_buttons(p)) || button)
     }
 
     /// Paint and show the pill; `full`: send the whole window (it was just shown or exposed).
@@ -1143,6 +1218,11 @@ impl App {
             island.win = size;
             island.draw(p, full)
         });
+        if n.listened() {
+            if let Some(tree) = island.tree(n.scale as f32) {
+                n.tell(|| tree);
+            }
+        }
         if let Some(took) = took {
             self.count_frame(took);
         }
@@ -1288,6 +1368,10 @@ impl App {
                 self.maybe_lost = Some(Instant::now() + FOCUS_SETTLES);
             }
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed && self.keyboard => {
+                // (a button is pressed once, however long the key is down)
+                if event.repeat && matches!(event.logical_key, Key::Named(NamedKey::Enter | NamedKey::Space)) && !self.island.types() {
+                    return;
+                }
                 let key = latin_with(&event, self.mods);
                 let what = self.island.key(&key, event.text.as_deref(), self.mods, &mut self.clipboard, &mut self.text);
                 self.outcome(what);
@@ -1371,6 +1455,9 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::Focused(false) => self.mods = Default::default(),
             _ => {}
+        }
+        if let Some(s) = self.surfaces.get_mut(&id) {
+            s.heard(&ev);
         }
         if Some(id) == self.notch {
             self.notch_event(ev);
@@ -1474,7 +1561,11 @@ impl ApplicationHandler<AppEvent> for App {
                 self.topbar_shell_is(&s);
                 self.shell_is(s);
             }
-            AppEvent::Flies(f) => self.flies(f),
+            AppEvent::Flies(f) => {
+                self.widgets.is_uncovered();
+                self.surfaces.values_mut().for_each(|s| s.hide_late());
+                self.flies(f);
+            }
             AppEvent::Pinned(all) => {
                 self.island.cx.pins = all.clone();
                 self.pinned_are(all);
@@ -1503,6 +1594,7 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::NotOpened(why) => self.announce(t("drop.not_opened"), &why, "info", ""),
             AppEvent::Behind(part, b) => {
                 self.widgets.behind_is(part, &b);
+                self.backdrop_is(part, &b);
                 self.behind_is(part, b);
             }
             AppEvent::Tool(n) => self.tool_news(n),
@@ -1592,13 +1684,21 @@ impl ApplicationHandler<AppEvent> for App {
             }
             AppEvent::Hotkey(id) => match self.hotkeys.as_ref().and_then(|h| h.what(id)) {
                 Some(Shortcut::TogglePin) => self.command(Command::TogglePin, el),
-                Some(Shortcut::OpenNotch) => self.island.toggle_open(),
-                Some(Shortcut::Ask) => self.island.toggle_ask(),
+                Some(Shortcut::OpenNotch) => {
+                    self.island.toggle_open();
+                    self.island.take_keys();
+                }
+                Some(Shortcut::Ask) => {
+                    self.island.toggle_ask();
+                    self.island.take_keys();
+                }
                 Some(Shortcut::Capture) => self.command(Command::Capture, el),
                 Some(Shortcut::Standby) => self.command(Command::Standby, el),
                 Some(Shortcut::Teleprompter) => self.command(Command::Teleprompter, el),
                 Some(Shortcut::Stage) => self.command(Command::Stage, el),
                 Some(Shortcut::Search) => self.command(Command::Search, el),
+                Some(Shortcut::Dock) => self.toggle_dock_keys(el),
+                Some(Shortcut::Widgets) => self.toggle_widget_keys(),
                 None => {}
             },
             AppEvent::Caught(keys) => {
@@ -1608,7 +1708,11 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 self.settings_window_changed();
             }
-            AppEvent::ControlCenter => self.island.toggle_control(),
+            AppEvent::ControlCenter => {
+                self.island.toggle_control();
+                self.island.take_keys();
+            }
+            AppEvent::Access(e) => self.access(e),
             AppEvent::Keyboard(k) => self.island.keyboard(k),
             AppEvent::Command(c) => self.command(c, el),
         }
@@ -1619,6 +1723,7 @@ impl ApplicationHandler<AppEvent> for App {
             platform::replace_level_popup(false);
             self.close_topbar();
             self.recorder = None; // (its file is finished first)
+            self.memo_sound = None;
             self.island.cx.keep();
             self.keep_widgets(true);
             self.close_teleprompter();
@@ -1756,6 +1861,9 @@ impl ApplicationHandler<AppEvent> for App {
             }
             if let Some(n) = self.notch_mut() {
                 n.show(step.visible);
+                if !step.visible {
+                    n.tell(|| crate::ui::access::nothing("creative-island"));
+                }
             }
         } else if shown && (step.redraw || self.notch().is_some_and(|n| n.is_due())) {
             self.render(false);
@@ -1775,6 +1883,10 @@ impl ApplicationHandler<AppEvent> for App {
         platform::toast::pill_shows(self.island.shows_notes());
         self.moves = step.moving && step.redraw;
         for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_tools(el, now), self.run_note(now), self.run_stage(el, now), self.run_topbar(el, now), self.run_search(now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
+            wake = wake.min(t);
+        }
+        // (after all of them: who is to have it is known now)
+        if let Some(t) = self.follow_keys(now) {
             wake = wake.min(t);
         }
         if let Some(every) = self.settings_window.as_ref().and_then(|(_, w)| w.frame_every()) {
@@ -1805,7 +1917,7 @@ fn shown<'a>(
 ) -> Shown<'a> {
     Shown {
         settings,
-        theme: theme::choose(&settings.theme, dark),
+        theme: theme::choose(&settings.style, &settings.theme, dark),
         pages: island.all_pages(),
         autostart,
         pinned: island.pinned(),

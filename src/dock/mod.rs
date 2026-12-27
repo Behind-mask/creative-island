@@ -2,6 +2,7 @@
 //! happens, and has no clock or window of its own.
 
 pub mod add;
+mod by_keyboard;
 pub mod layout;
 pub mod modules;
 
@@ -17,7 +18,9 @@ use crate::i18n::t;
 use crate::jumps::{Jump, Kind};
 use crate::pages::Action;
 use crate::shell::{Area, Art, Do, Program, State};
-use crate::ui::{hit_at, spring, theme::Theme, Hit, Rect};
+use crate::ui::access::{Keys, Said};
+use crate::ui::{hit_at, spring, theme::{self, Style, Theme}, Hit, Rect};
+use crate::widgets::menu::{apart, mark};
 use layout::{spots, Cell, Edge, Spot, EDGE, GAP, GROWS, ICON};
 use modules::tile::HIGH;
 
@@ -67,10 +70,11 @@ const PAD: f32 = 10.0;
 /// From the open folder's lower edge to that of the window: an icon grows below it.
 const UNDER: f32 = 8.0 + ICON * GROWS + HEIGHT + BELOW;
 /// The menu of an icon: its width, and the height of a line.
-const MENU_W: f32 = 176.0;
+const MENU_W: f32 = 216.0;
 const LINE: f32 = 30.0;
-/// ... when it has names of documents; and so many of them at most, of each kind and in all.
-const MENU_WIDE: f32 = 236.0;
+/// ... when it has names of documents: as wide as the longest of them, between these; and so many
+/// of them at most, of each kind and in all.
+const MENU_WIDE: (f32, f32) = (236.0, 400.0);
 const JUMPS: (usize, usize) = (6, 12);
 const MENU_PAD: f32 = 6.0;
 /// The pointer moves this far before a held icon is dragged.
@@ -194,6 +198,8 @@ enum Panel {
 pub struct Drawn {
     pub picture: Pixmap,
     pub hits: Vec<Hit<Action>>,
+    /// What is written on it (pixels), for screen readers.
+    pub said: Vec<Said>,
 }
 
 /// Room for the card's soft edges.
@@ -304,6 +310,29 @@ impl Glide {
     }
 }
 
+/// The pins, and all that stood here.
+type Before = (Vec<String>, Vec<String>);
+
+/// So many places are remembered, those of programs that don't run included.
+const REMEMBERS: usize = 200;
+
+/// How all stand now, and in between those of the old order that are not here: each after the one
+/// it came after.
+fn merged(now: Vec<String>, old: &[String]) -> Vec<String> {
+    let mut all = now;
+    for (i, k) in old.iter().enumerate() {
+        if all.len() >= REMEMBERS {
+            break;
+        }
+        // (a group that is not here has other programs now, or none)
+        if !k.starts_with(GROUP) && !all.iter().any(|a| same(a, k)) {
+            let at = old[..i].iter().rev().find_map(|b| all.iter().position(|a| same(a, b))).map_or(0, |b| b + 1);
+            all.insert(at, k.clone());
+        }
+    }
+    all
+}
+
 /// One icon.
 struct Entry {
     program: Program,
@@ -348,7 +377,7 @@ impl Entry {
         self.program.key == BIN
     }
 
-    /// It has its place at the end, and is no program.
+    /// It is no program and is never pinned; it is at the end until it is moved.
     fn is_fixed(&self) -> bool {
         self.is_folder() || self.is_bin()
     }
@@ -410,6 +439,8 @@ pub struct Step {
 pub struct Dock {
     state: State,
     entries: Vec<Entry>,
+    /// How all stood when one was last moved, also those that are not here now. Empty: none ever was.
+    order: Vec<String>,
     /// Where the pointer is on the window (points).
     pointer: Option<(f32, f32)>,
     /// The program that is held down, and where along the Dock that was; and which button of a widget.
@@ -417,8 +448,8 @@ pub struct Dock {
     on_button: Option<usize>,
     /// The pointer is a finger.
     finger: bool,
-    /// It is being moved to another place; the pins as they were before.
-    dragged: Option<Vec<String>>,
+    /// It is being moved to another place; the pins and all keys as they were before.
+    dragged: Option<Before>,
     /// ... over this one, since when; and whether it was there long enough to join it.
     onto: Option<(String, Instant)>,
     joins: bool,
@@ -485,6 +516,8 @@ pub struct Dock {
     add: add::Add,
     /// What the program whose menu is open offers.
     jumps: Vec<Jump>,
+    /// ... and how wide its menu is with that.
+    menu_wide: f32,
     /// Where the open menu ends, from the middle of the Dock, when it became longer: what one was
     /// about to choose stays under the pointer. Where that can't be, clicks wait until it moves.
     menu_end: Option<f32>,
@@ -495,6 +528,9 @@ pub struct Dock {
     background: Option<Vec<Program>>,
     /// Where something was drawn the last time.
     drawn: Option<Rect>,
+    /// The keyboard, and the icon from which was opened what it is in.
+    keys: Keys,
+    opened: Option<String>,
 }
 
 impl Dock {
@@ -608,7 +644,8 @@ impl Dock {
 
     /// Show the windows of the icon the pointer rests on. Returns when to look again.
     fn look_after_previews(&mut self, now: Instant) -> Option<Instant> {
-        if self.files {
+        // (someone who uses the keyboard opens and closes it that way)
+        if self.files || self.keys.on {
             self.rests = None;
             return None;
         }
@@ -658,16 +695,67 @@ impl Dock {
                     Some(m) => (*m, e.starts) = (p.clone(), false),
                     None => (e.program, e.starts) = (p.clone(), false),
                 },
-                None => {
-                    // (the folder and the bin stay the last ones)
-                    let at = self.entries.iter().position(Entry::is_fixed).unwrap_or(self.entries.len());
-                    self.entries.insert(at, Entry::new(p.clone(), 0, false));
-                }
+                None => self.put(Entry::new(p.clone(), 0, false)),
             }
         }
         self.state = s;
         self.count();
         self.dirty = true;
+    }
+
+    /// One that is new goes where it stood before; otherwise to the end, but the folder and the bin
+    /// stay the last ones there.
+    fn put(&mut self, e: Entry) {
+        let at = |k: &str| self.entries.iter().position(|e| same(&e.program.key, k));
+        let was = self.order.iter().position(|k| same(k, &e.program.key));
+        let place = was.and_then(|i| {
+            let before = self.order[..i].iter().rev().find_map(|k| at(k)).map(|i| i + 1);
+            before.or_else(|| self.order[i + 1..].iter().find_map(|k| at(k)))
+        });
+        let place = place.unwrap_or_else(|| {
+            let last = |o: &Entry| if e.is_folder() { o.is_bin() } else { !e.is_bin() && o.is_fixed() };
+            self.entries.iter().rposition(|o| !last(o)).map_or(0, |i| i + 1)
+        });
+        self.entries.insert(place, e);
+    }
+
+    /// Those that are not pinned go to their places between the pinned ones.
+    fn put_all(&mut self, mut all: Vec<Entry>) {
+        all.sort_by_key(|e| self.order.iter().position(|k| same(k, &e.program.key)).unwrap_or(usize::MAX));
+        all.into_iter().for_each(|e| self.put(e));
+    }
+
+    /// How all stood when something was moved, here or on another screen.
+    pub fn set_order(&mut self, order: &[String]) {
+        // (not under someone's hand: it is asked again)
+        if self.order == order || self.dragged.is_some() {
+            return;
+        }
+        self.order = order.to_vec();
+        self.rearrange(|d| {
+            let (pinned, others) = std::mem::take(&mut d.entries).into_iter().partition(|e| e.pinned);
+            d.entries = pinned;
+            d.put_all(others);
+        });
+    }
+
+    /// See `Settings::dock_order`.
+    pub fn order(&self) -> &[String] {
+        &self.order
+    }
+
+    fn keys_now(&self) -> Vec<String> {
+        self.entries.iter().map(|e| e.program.key.clone()).collect()
+    }
+
+    /// Something was moved: remember how all stand now, if that is new.
+    fn moved(&mut self, before: Before) -> Option<Act> {
+        let now = self.keys_now();
+        if before == (self.pins(), now.clone()) {
+            return None;
+        }
+        self.order = merged(now, &self.order);
+        Some(Act::Pins)
     }
 
     /// Which entries have windows, and which of them is in use.
@@ -717,7 +805,7 @@ impl Dock {
         }
         // (groups that are no more, and programs that are in one now)
         old.retain(|e| !e.is_group() && !used.iter().any(|u| same(u, &e.program.key)));
-        self.entries.extend(old);
+        self.put_all(old);
         // (a program that was in a group comes back when it runs)
         self.resize(|d| d.take(d.state.clone()));
     }
@@ -735,17 +823,17 @@ impl Dock {
     fn take_place(&mut self, key: &str, of: &str) -> Option<()> {
         let place = |k: &str| self.entries.iter().position(|e| e.program.key == k);
         let (from, to) = (place(key)?, place(of)?);
-        self.rearrange(|all| {
-            let e = all.remove(from);
-            all.insert(to, e);
+        self.rearrange(|d| {
+            let e = d.entries.remove(from);
+            d.entries.insert(to, e);
         });
         Some(())
     }
 
     /// Change the icons' places: they glide there from where they are.
-    fn rearrange(&mut self, change: impl FnOnce(&mut Vec<Entry>)) {
+    fn rearrange(&mut self, change: impl FnOnce(&mut Dock)) {
         let before: Vec<(String, f32)> = self.entries.iter().zip(self.all().0).map(|(e, s)| (e.program.key.clone(), s.x)).collect();
-        change(&mut self.entries);
+        change(self);
         let after = self.all().0;
         for (e, s) in self.entries.iter_mut().zip(after) {
             if let Some((_, was)) = before.iter().find(|(k, _)| *k == e.program.key) {
@@ -760,7 +848,7 @@ impl Dock {
         let from = self.entries.iter().position(|e| e.program.key == key)?;
         self.entries.iter().position(|e| e.program.key == onto).filter(|to| *to != from)?;
         let one = self.entries[from].program.clone();
-        self.rearrange(|all| _ = all.remove(from));
+        self.rearrange(|d| _ = d.entries.remove(from));
         let to = self.entries.iter_mut().find(|e| e.program.key == onto)?;
         if to.is_group() {
             to.members.push(one);
@@ -813,7 +901,7 @@ impl Dock {
     pub fn set_folder(&mut self, on: bool) {
         match self.entries.iter_mut().find(|e| e.is_folder()) {
             Some(e) => e.going = !on,
-            None if on => self.entries.insert(self.entries.iter().position(Entry::is_bin).unwrap_or(self.entries.len()), Entry::new(Program { key: FOLDER.into(), name: t("dock.background").into(), icon: None }, 0, false)),
+            None if on => self.put(Entry::new(Program { key: FOLDER.into(), name: t("dock.background").into(), icon: None }, 0, false)),
             None => return,
         }
         if !on {
@@ -823,6 +911,11 @@ impl Dock {
 
     pub fn set_glass(&mut self, picture: Option<Arc<Pixmap>>) {
         self.glass = picture;
+        self.dirty = true;
+    }
+
+    /// The theme is another: all of it is to be drawn again.
+    pub fn repaint(&mut self) {
         self.dirty = true;
     }
 
@@ -849,7 +942,7 @@ impl Dock {
     pub fn set_bin(&mut self, on: bool) {
         match self.entries.iter_mut().find(|e| e.is_bin()) {
             Some(e) => e.going = !on,
-            None if on => self.entries.push(Entry::new(Program { key: BIN.into(), name: t("dock.bin").into(), icon: None }, 0, false)),
+            None if on => self.put(Entry::new(Program { key: BIN.into(), name: t("dock.bin").into(), icon: None }, 0, false)),
             None => return,
         }
         self.dirty = true;
@@ -930,7 +1023,7 @@ impl Dock {
     }
 
     /// What this program offers in its menu: as much as fits.
-    pub fn set_jumps(&mut self, key: &str, all: Vec<Jump>) {
+    pub fn set_jumps(&mut self, key: &str, all: Vec<Jump>, text: &mut TextEngine) {
         if self.panel != Panel::Menu(Some(key.into())) {
             return; // (another one was opened meanwhile)
         }
@@ -949,7 +1042,10 @@ impl Dock {
         let end = self.panel_place().map(|r| r.x + r.w - half);
         let under = |d: &Dock| d.pointer.and_then(|(x, y)| d.key_at(x, y));
         let before = under(self);
-        self.resize(|d| (d.jumps, d.menu_end) = (some, end));
+        let longest = some.iter().map(|j| text.width(&j.title, 9.5, false)).fold(0.0, f32::max);
+        let most = MENU_WIDE.1.min(self.room.0 - 40.0).max(MENU_WIDE.0);
+        let wide = (longest + 1.0 + 24.0 + 2.0 * MENU_PAD).ceil().clamp(MENU_WIDE.0, most);
+        self.resize(|d| (d.jumps, d.menu_end, d.menu_wide) = (some, end, wide));
         self.shifted = under(self) != before;
     }
 
@@ -1046,7 +1142,7 @@ impl Dock {
     fn panel_size(&self) -> (f32, f32) {
         match (&self.panel, self.inside()) {
             (Panel::None, _) => (0.0, 0.0),
-            (Panel::Menu(_), _) => (if self.jumps.is_empty() { MENU_W } else { MENU_WIDE }, self.items().len() as f32 * LINE + 2.0 * MENU_PAD),
+            (Panel::Menu(_), _) => (if self.jumps.is_empty() { MENU_W } else { self.menu_wide }, self.items().len() as f32 * LINE + 2.0 * MENU_PAD),
             (Panel::Preview(_), _) => {
                 let (n, w) = (self.cards.len() as f32, self.card_width());
                 (n * (w + AROUND) + AROUND, TITLE + 4.0 + (w - 8.0) * SHAPE + 2.0 * AROUND)
@@ -1255,7 +1351,7 @@ impl Dock {
         if self.panel_place()?.contains(x, y) {
             return None;
         }
-        let before = self.pins();
+        let before = (self.pins(), self.keys_now());
         self.take_out(&group, &key)?;
         self.set_panel(Panel::None);
         (self.pressed, self.dragged) = (Some((key, self.along)), Some(before));
@@ -1265,39 +1361,37 @@ impl Dock {
     /// Move the held icon to where the pointer is.
     fn drag(&mut self, now: Instant) {
         let Some((key, from)) = self.pressed.clone() else { return };
-        let Some(at) = self.entries.iter().position(|e| e.program.key == key && !e.is_fixed()) else { return };
+        let Some(at) = self.entries.iter().position(|e| e.program.key == key) else { return };
         if self.dragged.is_none() {
             // (a preview opens by itself: it makes way; what was opened with a click stays)
             if (self.along - from).abs() < DRAG || !matches!(self.panel, Panel::None | Panel::Preview(_)) {
                 return;
             }
             self.set_panel(Panel::None);
-            self.dragged = Some(self.pins());
+            self.dragged = Some((self.pins(), self.keys_now()));
         }
         // (what is under the pointer is what would be there at rest)
-        let last = self.entries.iter().filter(|e| !e.is_fixed()).count() - 1;
-        let (over, part) = match layout::under(&self.cells(), self.along) {
-            (i, _) if i > last => (last, 1.0),
-            u => u,
-        };
+        let (over, part) = layout::under(&self.cells(), self.along);
         // past the middle of another one it takes its place; over the middle it may join it
+        let fits = |e: &Entry| (e.is_program() || e.is_group()) && e.members.len() < COLUMNS * ROWS;
+        let can = over != at && self.entries[at].is_program() && fits(&self.entries[over]);
+        // (where it can't, half the way is enough, and a little less)
+        let beside = if can { BESIDE } else { 0.51 };
         let to = match over.cmp(&at) {
-            std::cmp::Ordering::Greater if part < 1.0 - BESIDE => over - 1,
-            std::cmp::Ordering::Less if part > BESIDE => over + 1,
+            std::cmp::Ordering::Greater if part < 1.0 - beside => over - 1,
+            std::cmp::Ordering::Less if part > beside => over + 1,
             _ => over,
         };
         let middle = over != to && (BESIDE..=1.0 - BESIDE).contains(&part);
-        let can = Entry::is_program;
-        let fits = |e: &Entry| (e.is_program() || e.is_group()) && e.members.len() < COLUMNS * ROWS;
-        let onto = (middle && can(&self.entries[at]) && fits(&self.entries[over])).then(|| self.entries[over].program.key.clone());
+        let onto = (middle && can).then(|| self.entries[over].program.key.clone());
         if self.onto.as_ref().map(|(k, _)| k) != onto.as_ref() {
             (self.onto, self.joins) = (onto.map(|k| (k, now)), false);
             self.dirty = true;
         }
         if to != at {
-            self.rearrange(|all| {
-                let e = all.remove(at);
-                all.insert(to, e);
+            self.rearrange(|d| {
+                let e = d.entries.remove(at);
+                d.entries.insert(to, e);
             });
         }
     }
@@ -1359,7 +1453,7 @@ impl Dock {
                 Some((onto, _)) => self.take_place(&was, &onto), // (only a moment over it)
                 None => None,
             };
-            return (before != self.pins()).then_some(Act::Pins);
+            return self.moved(before);
         }
         let (x, y) = self.pointer?;
         let same = self.key_at(x, y)? == was && self.button_at() == self.on_button;
@@ -1369,9 +1463,14 @@ impl Dock {
     /// The other button: the menu of what is there.
     pub fn menu(&mut self) -> Option<Act> {
         let (x, y) = self.pointer.filter(|(x, y)| self.part_at(*x, *y).is_none())?;
-        let e = self.icon_at(x, y).map(|i| &self.entries[i]).filter(|e| !e.is_fixed());
-        let (key, asks) = (e.map(|e| e.program.key.clone()), e.is_some_and(Entry::is_program));
         self.menu_at = self.along;
+        self.menu_of(self.icon_at(x, y).filter(|i| !self.entries[*i].is_fixed()))
+    }
+
+    /// Open or close the menu of this icon, or of the Dock itself.
+    fn menu_of(&mut self, i: Option<usize>) -> Option<Act> {
+        let e = i.map(|i| &self.entries[i]);
+        let (key, asks) = (e.map(|e| e.program.key.clone()), e.is_some_and(Entry::is_program));
         let new = Panel::Menu(key);
         self.set_panel(if self.panel == new { Panel::None } else { new });
         match &self.panel {
@@ -1389,38 +1488,52 @@ impl Dock {
 
     fn click(&mut self, x: f32, y: f32) -> Option<Act> {
         if let Some(i) = self.part_at(x, y) {
-            if matches!(self.panel, Panel::Preview(_)) {
-                let id = self.cards.get(i)?.id;
-                if self.on_cross(i, x, y) {
-                    return Some(Act::Close(vec![Do::Close(id)])); // (the others stay in sight)
-                }
-                self.set_panel(Panel::None);
-                return Some(Act::Window(self.turned(id).unwrap_or(Do::Show(id))));
-            }
-            if self.panel == Panel::Add {
-                return self.add_click(i);
-            }
-            if let Panel::Card(_) = self.panel {
-                let (r, (x, y)) = (self.panel()?, self.hand((x, y)));
-                let a = self.drawn_card.as_ref()?.hits.get(i)?.action(x - r.x + ROUND_CARD, y - r.y + ROUND_CARD);
-                if matches!(a, Action::GoTo(_)) {
-                    self.set_panel(Panel::None); // (the notch opens)
-                }
-                return Some(Act::Do(a));
-            }
-            return self.choose(i);
+            let r = self.panel()?;
+            let on_card = self.hand((x, y));
+            return self.use_part(i, self.on_cross(i, x, y), Some((on_card.0 - r.x + ROUND_CARD, on_card.1 - r.y + ROUND_CARD)));
         }
         let key = self.icon_at(x, y).map(|i| self.entries[i].program.key.clone())?;
+        if let Some(i) = self.button_at() {
+            let (_, (x, y)) = self.on_tile()?;
+            return Some(Act::Do(self.faces.get(&key)?.hits.get(i)?.action(x, y)));
+        }
+        self.use_icon(key)
+    }
+
+    /// A part of what is open above the Dock is pressed: `cross`: the one that closes a window;
+    /// `at`: where on a card, or None: in the middle.
+    fn use_part(&mut self, i: usize, cross: bool, at: Option<(f32, f32)>) -> Option<Act> {
+        if matches!(self.panel, Panel::Preview(_)) {
+            let id = self.cards.get(i)?.id;
+            if cross {
+                return Some(Act::Close(vec![Do::Close(id)])); // (the others stay in sight)
+            }
+            self.set_panel(Panel::None);
+            return Some(Act::Window(self.turned(id).unwrap_or(Do::Show(id))));
+        }
+        if self.panel == Panel::Add {
+            return self.add_click(i);
+        }
+        if let Panel::Card(_) = self.panel {
+            let h = self.drawn_card.as_ref()?.hits.get(i)?;
+            let (x, y) = at.unwrap_or((h.rect.x + h.rect.w / 2.0, h.rect.y + h.rect.h / 2.0));
+            let a = h.action(x, y);
+            if matches!(a, Action::GoTo(_)) {
+                self.set_panel(Panel::None); // (the notch opens)
+            }
+            return Some(Act::Do(a));
+        }
+        self.choose(i)
+    }
+
+    /// An icon is pressed, or a widget beside its own buttons.
+    fn use_icon(&mut self, key: String) -> Option<Act> {
         if key == BIN {
             self.set_panel(Panel::None);
             return Some(Act::Bin);
         }
         if modules::is_module(&key) {
             let m = modules::of(&key)?;
-            if let Some(i) = self.button_at() {
-                let (_, (x, y)) = self.on_tile()?;
-                return Some(Act::Do(self.faces.get(&key)?.hits.get(i)?.action(x, y)));
-            }
             let new = Panel::Card(key);
             let opens = m.card_size().is_some() && self.panel != new;
             self.set_panel(if opens { new } else { Panel::None });
@@ -1537,7 +1650,7 @@ impl Dock {
         }
         // (a little longer than the Dock itself: one looks for something in it)
         let lingers = if matches!(self.panel, Panel::Preview(_)) { LINGERS } else { 3 * STAYS };
-        if self.panel != Panel::None && self.carried().is_none() && self.pointer.is_none() && self.left.is_none_or(|l| now >= l + lingers) {
+        if self.panel != Panel::None && !self.keys.on && self.carried().is_none() && self.pointer.is_none() && self.left.is_none_or(|l| now >= l + lingers) {
             self.set_panel(Panel::None);
         }
         let look = self.look_after_previews(now);
@@ -1553,7 +1666,7 @@ impl Dock {
         }
         let joins = joins.filter(|t| now < *t);
         let flies = self.catch(now);
-        let shown = !self.full && !self.entries.is_empty() && (self.carried().is_some() || !self.covered || self.called || self.panel != Panel::None || self.pointer.is_some() || flies.is_some());
+        let shown = !self.full && !self.entries.is_empty() && (self.keys.on || self.carried().is_some() || !self.covered || self.called || self.panel != Panel::None || self.pointer.is_some() || flies.is_some());
         let grown = match () {
             _ if !shown || self.above => 0.0,
             // (a card flies to where an icon is now)
@@ -1630,6 +1743,7 @@ impl Dock {
             self.width = need;
             self.dirty = true;
         }
+        self.settle_keys();
         let next = self.next();
         if self.aims.map(|(d, _)| d) != next {
             self.aims = next.map(|d| (d, now));
@@ -1639,7 +1753,7 @@ impl Dock {
         let visible = self.away.at < 1.0;
         let redraw = (moving || std::mem::take(&mut self.dirty)) && visible;
         let stays = if self.panel != Panel::None { Some(lingers) } else { self.called.then_some(STAYS) };
-        let ends = stays.filter(|_| self.pointer.is_none()).and_then(|s| Some(self.left? + s));
+        let ends = stays.filter(|_| self.pointer.is_none() && !self.keys.on).and_then(|s| Some(self.left? + s));
         Step { redraw, visible, wake: if moving { Some(now + FRAME) } else { [ends, look, joins, aims, flies].into_iter().flatten().min() } }
     }
 
@@ -1803,14 +1917,7 @@ impl Dock {
         let (down, w) = (self.down(), b - a);
         let top = h - BELOW - HEIGHT + down;
         let r = on(a, top, w, HEIGHT);
-        match &self.glass {
-            Some(g) => p.plate_with(r.x, r.y, r.w, r.h, ROUND, (g, self.glass_at), (th.edge, th.edge_alpha.max(0.16))),
-            // (a little brighter than the widgets on it)
-            None => {
-                let up = |c: crate::draw::Rgb, k: f32| (c.0 + (th.control.0 - c.0) * k, c.1 + (th.control.1 - c.1) * k, c.2 + (th.control.2 - c.2) * k);
-                p.plate(r.x, r.y, r.w, r.h, ROUND, (up(th.bg_top, 0.75), up(th.bg_bottom, 0.2)), 0.94, (th.edge, th.edge_alpha.max(0.16)));
-            }
-        }
+        theme::plate(p, th, (r.x, r.y, r.w, r.h), ROUND, self.glass.as_deref().map(|g| (g, self.glass_at)));
         let foot = h - BELOW - DOTS - 5.0 + down;
         let into = self.target();
         for (e, s) in self.entries.iter().zip(&icons).filter(|(_, s)| s.size > 1.0) {
@@ -1831,7 +1938,7 @@ impl Dock {
             };
             if takes || self.joins && self.onto.as_ref().is_some_and(|(k, _)| *k == e.program.key) {
                 // (what is held goes into this one when it is let go)
-                p.round_rect(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, r.w * 0.28, th.accents.control, 0.55);
+                p.round_rect(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, r.w * 0.28, th.accents.control, if th.style == Style::Glass { 0.30 } else { 0.55 });
             }
             match self.icon_of(&e.program) {
                 _ if e.is_folder() => self.draw_small(p, th, r, seen, self.background.as_deref().unwrap_or_default(), 4),
@@ -1840,7 +1947,7 @@ impl Dock {
                 Some(art) if dark > 0.0 => p.sticker(&darker(art.at(size * p.scale), dark), r.x, r.y, size, seen),
                 Some(art) => p.sticker(art.at(size * p.scale), r.x, r.y, size, seen),
                 None => {
-                    p.round_rect(r.x, r.y, size, size, size * 0.24, th.control, seen);
+                    ground(p, th, r, size * 0.24, seen);
                     let first: String = e.program.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
                     let high = size * 0.36;
                     p.text(&first, r.x + size / 2.0, r.y + size / 2.0 - high * 0.8, high, true, th.text, seen, None, crate::draw::Align::Center);
@@ -1879,7 +1986,12 @@ impl Dock {
                 _ => self.draw_menu(p, th, r),
             }, 1.0 / z));
         } else if let Some(i) = self.pointer.filter(|_| self.dragged.is_none()).and_then(|(x, y)| self.icon_at(x, y)) {
-            also(scaled(self.draw_name(p, th, i, &icons[i], foot), 1.0 / z));
+            also(scaled(self.draw_name(p, th, i, &icons[i], foot, self.grown.at.clamp(0.0, 1.0)), 1.0 / z));
+        } else if let Some(i) = self.icon_in_use() {
+            also(scaled(self.draw_name(p, th, i, &icons[i], foot, 1.0), 1.0 / z));
+        }
+        if let Some(r) = self.draw_keys(p, th) {
+            also(scaled(r, 1.0 / z));
         }
         p.scale *= z;
         Some(at)
@@ -1902,7 +2014,7 @@ impl Dock {
                     p.picture(&f.picture, r.x, r.y, r.w, r.h, 0.0, seen);
                 }
             }
-            None => p.round_rect(r.x, r.y, r.w, r.h, modules::tile::ROUND, th.control, 0.6 * seen),
+            None => ground(p, th, r, modules::tile::ROUND, seen),
         }
         if e.held.at > 0.0 {
             p.round_rect(r.x, r.y, r.w, r.h, modules::tile::ROUND * k, (0.0, 0.0, 0.0), 0.5 * DARKENS * e.held.at.clamp(0.0, 1.0));
@@ -1911,7 +2023,7 @@ impl Dock {
 
     /// The icon of a folder or group: what is in it, small. `n`: how many there are at least.
     fn draw_small(&self, p: &mut Painter, th: &Theme, r: Rect, a: f32, all: &[Program], n: usize) {
-        p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, th.control, a);
+        ground(p, th, r, r.w * 0.24, a);
         let (one, gap) = (r.w * 0.32, r.w * 0.12);
         // (two stand in the middle)
         let down = if n <= 2 { (one + gap) / 2.0 } else { 0.0 };
@@ -1925,7 +2037,7 @@ impl Dock {
     }
 
     fn draw_folder(&self, p: &mut Painter, th: &Theme, f: Rect) -> Rect {
-        p.plate(f.x, f.y, f.w, f.h, 18.0, (th.bg_top, th.bg_bottom), 0.96, (th.edge, th.edge_alpha));
+        theme::plate(p, th, (f.x, f.y, f.w, f.h), 18.0, None);
         let mid = crate::draw::Align::Center;
         if self.inside() == 0 {
             let text = if self.background.is_some() { t("dock.no_background") } else { "…" };
@@ -1934,18 +2046,16 @@ impl Dock {
         let over = self.pointer.and_then(|(x, y)| self.part_at(x, y));
         for (i, one) in self.contents().iter().take(self.inside()).enumerate() {
             let c = Dock::cell(f, i);
-            if over == Some(i) {
-                p.round_rect(c.x + 2.0, c.y + 1.0, c.w - 4.0, c.h - 2.0, 12.0, th.control_hover, 0.7);
-            }
+            let (text, dim) = if over == Some(i) { mark(p, th, Rect::new(c.x + 2.0, c.y + 1.0, c.w - 4.0, c.h - 2.0), 10.0) } else { (th.text, th.dim) };
             let (x, y) = (c.x + (c.w - 38.0) / 2.0, c.y + 8.0);
             match self.icon_of(one) {
                 Some(art) => p.sticker(art.at(38.0 * p.scale), x, y, 38.0, 1.0),
                 None => p.round_rect(x, y, 38.0, 38.0, 9.0, th.control, 1.0),
             }
             if self.panel != Panel::Folder && self.state.windows.iter().any(|w| same(&w.program, &one.key)) {
-                p.circle(c.x + c.w / 2.0, c.y + 4.0, 1.8, th.dim, 1.0); // (it runs)
+                p.circle(c.x + c.w / 2.0, c.y + 4.0, 1.8, dim, 1.0); // (it runs)
             }
-            p.text(&one.name, c.x + c.w / 2.0, c.y + 51.0, 8.0, false, th.text, 1.0, Some(c.w - 10.0), mid);
+            p.text(&one.name, c.x + c.w / 2.0, c.y + 51.0, 8.0, false, text, 1.0, Some(c.w - 10.0), mid);
         }
         Rect::new(f.x - 5.0, f.y - 5.0, f.w + 10.0, f.h + 10.0)
     }
@@ -1960,14 +2070,14 @@ impl Dock {
                 let (w, h) = (c.picture.width() as f32 / p.scale, c.picture.height() as f32 / p.scale);
                 p.picture(&c.picture, whole(out.x), whole(out.y), w, h, 0.0, 1.0);
             }
-            None => p.plate(r.x, r.y, r.w, r.h, 22.0, (th.bg_top, th.bg_bottom), 0.92, (th.edge, th.edge_alpha)),
+            None => theme::plate(p, th, (r.x, r.y, r.w, r.h), 22.0, None),
         }
         Rect::new(out.x - 1.0, out.y - 1.0, out.w + 2.0, out.h + 2.0)
     }
 
     /// The windows of a program. The live pictures are laid over it by the system.
     fn draw_preview(&self, p: &mut Painter, th: &Theme, r: Rect) -> Rect {
-        p.plate(r.x, r.y, r.w, r.h, 16.0, (th.bg_top, th.bg_bottom), 0.97, (th.edge, th.edge_alpha));
+        theme::plate(p, th, (r.x, r.y, r.w, r.h), 16.0, None);
         let icon = match &self.panel {
             Panel::Preview(k) => self.entries.iter().find(|e| e.program.key == *k).and_then(|e| e.program.icon.as_ref()),
             _ => None,
@@ -1976,19 +2086,20 @@ impl Dock {
         for (i, card) in self.cards.iter().enumerate() {
             let c = self.card(r, i);
             let over = at.is_some_and(|(o, _)| o == i);
-            if over {
-                p.round_rect(c.x, c.y, c.w, c.h, 10.0, th.control_hover, 0.8);
-            }
+            let (text, dim) = if over { mark(p, th, c, 10.0) } else { (th.text, th.dim) };
             let room = c.w - 14.0 - if over { 22.0 } else { 0.0 };
-            p.text(&card.title, c.x + 7.0, c.y + 5.0, 8.5, false, th.text, 1.0, Some(room), crate::draw::Align::Left);
+            p.text(&card.title, c.x + 7.0, c.y + 5.0, 8.5, false, text, 1.0, Some(room), crate::draw::Align::Left);
             if over {
                 let x = Dock::cross(c);
                 let on = at.is_some_and(|(_, (px, py))| x.contains(px, py));
-                p.circle(x.x + 10.0, x.y + 10.0, 10.0, if on { th.accents.calendar } else { th.faint }, 1.0);
-                p.icon(crate::draw::Icon::Close, x.x + 5.0, x.y + 5.0, 10.0, if on { th.on_accent } else { th.text }, 1.0);
+                let (red, sign) = th.blocks.map_or((th.accents.calendar, th.on_accent), |b| (b.calendar.fill, b.calendar.text));
+                if on {
+                    p.circle(x.x + 10.0, x.y + 10.0, 9.0, red, 1.0);
+                }
+                p.icon(crate::draw::Icon::Close, x.x + 5.0, x.y + 5.0, 10.0, if on { sign } else { dim }, 1.0);
             }
             let b = self.picture(c);
-            p.round_rect(b.x, b.y, b.w, b.h, 6.0, th.control, if over { 0.4 } else { 0.7 });
+            p.round_rect(b.x, b.y, b.w, b.h, 6.0, if over { th.bg_top } else { th.control }, if over { 0.45 } else { 0.7 });
             if let Some(pic) = card.picture.as_ref().filter(|_| !card.minimised) {
                 // (on whole pixels: it has the right size already)
                 let (w, h) = (pic.width() as f32 / p.scale, pic.height() as f32 / p.scale);
@@ -2006,37 +2117,35 @@ impl Dock {
     }
 
     fn draw_menu(&self, p: &mut Painter, th: &Theme, m: Rect) -> Rect {
-        p.plate(m.x, m.y, m.w, m.h, 14.0, (th.bg_top, th.bg_bottom), 0.97, (th.edge, th.edge_alpha));
+        theme::plate(p, th, (m.x, m.y, m.w, m.h), 14.0, None);
         let over = self.pointer.and_then(|(x, y)| self.part_at(x, y));
         let items = self.items();
         for (i, item) in items.iter().enumerate() {
             let r = Dock::line(m, i);
-            if over == Some(i) {
-                p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control_hover, 0.8);
-            }
             if matches!(item, Item::Head(_)) {
                 p.text(item.label(&self.jumps), r.x + 12.0, r.y + 11.0, 8.0, true, th.dim, 1.0, Some(r.w - 24.0), crate::draw::Align::Left);
                 continue;
             }
             // (a line between what the program offers and what the Dock does)
             if i > 0 && matches!(items[i - 1], Item::Jump(_)) && !matches!(item, Item::Jump(_)) {
-                p.round_rect(r.x + 10.0, r.y - 0.5, r.w - 20.0, 1.0, 0.5, th.text, 0.12);
+                apart(p, th, r);
             }
-            p.text(item.label(&self.jumps), r.x + 12.0, r.y + 7.0, 9.5, false, th.text, 1.0, Some(r.w - 24.0), crate::draw::Align::Left);
+            let text = if over == Some(i) { mark(p, th, r, 8.0).0 } else { th.text };
+            p.text(item.label(&self.jumps), r.x + 12.0, r.y + 7.0, 9.5, false, text, 1.0, Some(r.w - 24.0), crate::draw::Align::Left);
         }
         Rect::new(m.x - 5.0, m.y - 5.0, m.w + 10.0, m.h + 10.0)
     }
 
-    fn draw_name(&self, p: &mut Painter, th: &Theme, i: usize, s: &Spot, foot: f32) -> Rect {
+    fn draw_name(&self, p: &mut Painter, th: &Theme, i: usize, s: &Spot, foot: f32, seen: f32) -> Rect {
         let (name, z) = (&self.entries[i].program.name, self.zoom);
-        let seen = self.grown.at.clamp(0.0, 1.0);
         let (w, h) = ((p.text_width(name, 9.5, true) + 22.0).min(NAME_W - 10.0), NAME - 2.0);
         let (along, up) = if self.edge.stands() { (h / z, w / z) } else { (w / z, h / z) };
         let x = (s.x - along / 2.0).clamp(0.0, (self.size().0 - along).max(0.0));
         let top = if self.entries[i].is_module() { self.tile_top() } else { foot - s.size };
         let r = scaled(self.edge.out(Rect::new(x, top - 8.0 - up, along, up), self.high()), z);
-        p.round_rect(r.x, r.y, r.w, r.h, 12.0, th.edge, th.edge_alpha * seen);
-        p.round_rect(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, 11.25, th.bg_bottom, 0.95 * seen);
+        // (as `theme::plate`, but it comes softly, and an icon that hops may be below it)
+        p.round_rect(r.x, r.y, r.w, r.h, 12.0, th.bg_top, seen * if th.style == Style::Glass { 0.95 } else { 1.0 });
+        p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, 11.6, 0.8, th.edge, th.edge_alpha * seen);
         p.text(name, r.x + r.w / 2.0, r.y + 4.0, 9.5, true, th.text, seen, Some(r.w - 16.0), crate::draw::Align::Center);
         Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0)
     }
@@ -2062,8 +2171,14 @@ fn darker(art: &Pixmap, by: f32) -> Pixmap {
     pm
 }
 
+/// What a folder, the bin and a program without an icon stand on.
+fn ground(p: &mut Painter, th: &Theme, r: Rect, round: f32, a: f32) {
+    let (c, solid) = if th.style == Style::Glass { (th.text, 0.12) } else { (th.control, 1.0) };
+    p.round_rect(r.x, r.y, r.w, r.h, round, c, solid * a);
+}
+
 fn draw_bin(p: &mut Painter, th: &Theme, r: Rect, a: f32) {
-    p.round_rect(r.x, r.y, r.w, r.h, r.w * 0.24, th.control, a);
+    ground(p, th, r, r.w * 0.24, a);
     // on a square of 16
     let k = r.w / 16.0;
     let mut part = |x: f32, y: f32, w: f32, h: f32, round: f32, colour, a: f32| p.round_rect(r.x + x * k, r.y + y * k, w * k, h * k, round * k, colour, a);
@@ -2081,13 +2196,13 @@ mod tests {
     use crate::shell::tests::{state, win};
     use tiny_skia::Pixmap;
 
-    struct Run {
-        d: Dock,
-        t: Instant,
+    pub(super) struct Run {
+        pub d: Dock,
+        pub t: Instant,
     }
 
     impl Run {
-        fn new(s: State) -> Run {
+        pub fn new(s: State) -> Run {
             let mut d = Dock::new();
             d.set(s);
             let mut r = Run { d, t: Instant::now() };
@@ -2096,7 +2211,7 @@ mod tests {
         }
 
         /// Returns the last step.
-        fn ms(&mut self, ms: u64) -> Step {
+        pub fn ms(&mut self, ms: u64) -> Step {
             let mut last = self.d.step(self.t);
             for _ in 0..ms / 10 {
                 self.t += Duration::from_millis(10);
@@ -2105,7 +2220,7 @@ mod tests {
             last
         }
 
-        fn point(&mut self, i: usize) -> (f32, f32) {
+        pub fn point(&mut self, i: usize) -> (f32, f32) {
             let cells = self.d.cells();
             let before: f32 = cells[..i].iter().map(|c| c.full() + GAP).sum();
             let at = (self.d.resting().x + EDGE + cells[i].full() / 2.0 + before, self.d.high() - BELOW - HEIGHT / 2.0);
@@ -2119,7 +2234,7 @@ mod tests {
         Some(Act::Window(d))
     }
 
-    fn three() -> State {
+    pub(super) fn three() -> State {
         state(vec![win(1, "a", false), win(2, "b", false), win(3, "c", true), win(4, "c", false)], Some(1))
     }
 
@@ -2152,10 +2267,11 @@ mod tests {
         // pressed and let go on the same one
         r.d.press();
         assert_eq!(r.d.release(), window(Do::Minimise(1)));
+        // ... and on another one: it was moved there, not clicked
         r.d.press();
         let other = middle(&r, 0.0);
         r.d.set_pointer(Some(other), r.t);
-        assert_eq!([r.d.release(), r.d.release()], [None::<Act>, None]);
+        assert_eq!([r.d.release(), r.d.release()], [Some(Act::Pins), None]);
         r.d.set_pointer(Some((2.0, 2.0)), r.t);
         assert!(r.ms(400).wake.is_none() && r.d.all().0.iter().all(|s| s.size == ICON));
     }
@@ -2668,6 +2784,20 @@ mod tests {
         assert_eq!(keys(&r), ["x", "a"]);
     }
 
+    /// On Linux the letters may be wider: a tenth of the room stays free.
+    #[test]
+    fn a_menu_has_room_for_wider_letters() {
+        let mut text = TextEngine::new();
+        for l in crate::i18n::Lang::ALL {
+            crate::i18n::choose(l.code());
+            for i in [Item::Open, Item::Again, Item::Pin, Item::Unpin, Item::Close, Item::Apart, Item::Page, Item::Add, Item::Tasks, Item::Settings] {
+                let (w, room) = (text.width(i.label(&[]), 9.5, false), MENU_W - 2.0 * MENU_PAD - 24.0);
+                assert!(1.1 * w <= room, "{} {}: {w} of {room}", l.code(), i.label(&[]));
+            }
+        }
+        crate::i18n::choose("en");
+    }
+
     #[test]
     fn the_menu_of_an_icon() {
         let mut r = Run::new(three()); // c (two windows), b, a
@@ -2856,8 +2986,8 @@ mod tests {
         let size = r.d.panel().map(|p| (p.w, p.h));
         assert_eq!(size, modules::of("module:water").unwrap().card_size());
         // something on it
-        let hit = |a| Hit { rect: Rect::new(20.0, 20.0, 40.0, 40.0), kind: crate::ui::HitKind::Click(a), label: "x".into() };
-        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::Drink)] });
+        let hit = |a| Hit::new(Rect::new(20.0, 20.0, 40.0, 40.0), crate::ui::HitKind::Click(a), "x");
+        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::Drink)], said: Vec::new() });
         let on = |r: &mut Run| {
             for _ in 0..3 {
                 let c = r.d.panel().unwrap();
@@ -2873,7 +3003,7 @@ mod tests {
         assert_eq!(click(&mut r, (c.x + c.w - 5.0, c.y + 5.0)), None);
         assert!(r.d.open_card().is_some(), "it stays");
         // its page: the notch opens, and this makes way
-        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::GoTo(crate::pages::PageId::Water))] });
+        r.d.set_card(Drawn { picture: Pixmap::new(8, 8).unwrap(), hits: vec![hit(Action::GoTo(crate::pages::PageId::Water))], said: Vec::new() });
         let p = on(&mut r);
         assert!(matches!(click(&mut r, p), Some(Act::Do(Action::GoTo(_)))));
         assert!(r.d.open_card().is_none());
@@ -3035,8 +3165,8 @@ mod tests {
         r.d.set_pins(&["module:music".to_string()], &[]);
         r.ms(600);
         let m = modules::of("module:music").unwrap();
-        let hit = Hit { rect: Rect::new(150.0, 14.0, 28.0, 28.0), kind: crate::ui::HitKind::Click(Action::Drink), label: "x".into() };
-        r.d.set_face(m, modules::Face { picture: Pixmap::new(250, 56).unwrap(), hits: vec![hit] });
+        let hit = Hit::new(Rect::new(150.0, 14.0, 28.0, 28.0), crate::ui::HitKind::Click(Action::Drink), "x");
+        r.d.set_face(m, modules::Face { picture: Pixmap::new(250, 56).unwrap(), hits: vec![hit], said: Vec::new(), about: String::new(), is: crate::ui::Is::Button });
         let left = r.d.icon_at_rest("module:music").unwrap().x + ICON / 2.0 - m.wide(true) / 2.0;
         let at = |x: f32| (left + x, r.d.high() - BELOW - HEIGHT / 2.0);
         let (on, beside) = (at(164.0), at(40.0));
@@ -3096,7 +3226,7 @@ mod tests {
         let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
         const TIME: f64 = 1_798_230_600.0;
         let mut text = TextEngine::new();
-        for (name, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for (name, th) in theme::all() {
             let mut busy = crate::widgets::tests::busy(Instant::now(), TIME);
             modules::tests::fill(&mut busy);
             for (full, cx) in [("busy", busy), ("empty", crate::pages::Cx::new(Instant::now(), TIME))] {
@@ -3141,6 +3271,108 @@ mod tests {
                     pm.save_png(dir.join(format!("card-{name}-{full}-{}.png", m.key))).unwrap();
                 }
             }
+        }
+    }
+
+    /// Something like icons, all made up.
+    fn icon(i: usize) -> Option<Arc<Art>> {
+        let c = [0x3B82F6u32, 0xF59E0B, 0x10B981, 0xEF4444, 0x8B5CF6, 0xF4F4F5][i % 6];
+        let (mut pm, mut text) = (Pixmap::new(96, 96)?, TextEngine::new());
+        let mut p = Painter::new(pm.as_mut(), 1.0, &mut text);
+        p.round_rect(4.0, 4.0, 88.0, 88.0, 22.0, theme::rgb(c), 1.0);
+        let sign = [crate::draw::Icon::Folder, crate::draw::Icon::Bell, crate::draw::Icon::Phone, crate::draw::Icon::Heart, crate::draw::Icon::Camera, crate::draw::Icon::Search][i % 6];
+        p.icon(sign, 24.0, 24.0, 48.0, if i % 6 == 5 { (0.2, 0.2, 0.2) } else { (1.0, 1.0, 1.0) }, 1.0);
+        Art::new(pm).map(Arc::new)
+    }
+
+    /// The parts of one picture for each theme, on a wallpaper (`PAPER`, a picture):
+    /// UI_GALLERY=/some/folder PAPER=/a/picture.png cargo test dock_overview -- --ignored
+    #[test]
+    #[ignore = "needs a folder"]
+    fn dock_overview() {
+        let (Some(dir), Some(paper)) = (std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from), std::env::var_os("PAPER")) else { return };
+        let paper = Pixmap::load_png(paper).unwrap();
+        const TIME: f64 = 1_798_230_600.0;
+        let mut text = TextEngine::new();
+        let mut cx = crate::widgets::tests::busy(Instant::now(), TIME);
+        modules::tests::fill(&mut cx);
+        cx.battery = Some((0.84, false));
+        let mut s = state(vec![win(1, "Mail", false), win(2, "Files", false), win(3, "Files", true), win(4, "Studio", false)], Some(2));
+        s.programs.iter_mut().enumerate().for_each(|(i, p)| (p.name, p.icon) = (p.key.clone(), icon(i)));
+        let apps: Vec<Program> = ["Camera", "Search", "Phone", "Notes"].iter().enumerate().map(|(i, k)| Program { key: k.to_string(), name: k.to_string(), icon: icon(i + 2) }).collect();
+        for (name, th) in theme::all() {
+            let new = |keys: &[&str]| {
+                let mut r = Run::new(s.clone());
+                r.d.set_place(Edge::Bottom, 1.0, Hide::Never, (1500.0, 900.0), SCREEN);
+                r.d.set_pins(&["Mail", "Files", "Studio"].iter().map(|k| k.to_string()).chain(keys.iter().map(|k| format!("module:{k}"))).collect::<Vec<_>>(), &s.programs);
+                r.d.set_folder(true);
+                r.d.set_bin(true);
+                r.d.set_background(apps.clone());
+                r.ms(900);
+                r
+            };
+            let mut save = |r: &mut Run, cx: &crate::pages::Cx, what: &str| {
+                for m in modules::ALL {
+                    let lies = r.d.is_long(m);
+                    r.d.set_face(m, modules::picture(m, cx, &th, &mut text, 2.0, lies, None).unwrap());
+                }
+                r.ms(300);
+                let (w, h) = r.d.window_size();
+                let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+                if th.style == Style::Glass {
+                    // (as it stands at the lower edge, in the middle)
+                    let part = Area { x: 0, y: pm.height() as i32 - 180, w: pm.width() as i32, h: 180 };
+                    let (sw, sh) = (part.w as u32 / 4, 45);
+                    let mut small = Pixmap::new(sw, sh).unwrap();
+                    let left = paper.width() as i32 / 2 - part.w / 2;
+                    for y in 0..sh {
+                        for x in 0..sw {
+                            let from = ((left + x as i32 * 4).clamp(0, paper.width() as i32 - 1) as u32, paper.height() - 180 + y * 4);
+                            let i = ((from.1 * paper.width() + from.0) * 4) as usize;
+                            small.data_mut()[((y * sw + x) * 4) as usize..][..4].copy_from_slice(&paper.data()[i..i + 4]);
+                        }
+                    }
+                    crate::glass::blur(&mut small, 5);
+                    let (over, share) = crate::glass::tint(&th);
+                    r.d.set_glass(crate::glass::pane(&crate::glass::Behind { part, picture: Arc::new(small) }, over, share).map(Arc::new));
+                    r.d.set_glass_at((part.x, part.y));
+                }
+                r.d.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th, true);
+                pm.save_png(dir.join(format!("{name}-{what}.png"))).unwrap();
+            };
+            let first = ["clock", "music", "battery", "weather", "water"];
+            let mut r = new(&first);
+            save(&mut r, &cx, "dock");
+            r.point(1);
+            save(&mut r, &cx, "name");
+            r.d.menu();
+            let l = Dock::line(r.d.panel().unwrap(), 1);
+            r.d.set_pointer(Some((l.x + 9.0, l.y + 9.0)), r.t);
+            save(&mut r, &cx, "menu");
+            let mut r = new(&["agenda", "tasks", "prayer", "sun", "system", "currency", "notes"]);
+            save(&mut r, &cx, "more");
+            let mut r = new(&first);
+            let last = r.d.entries.len() - 2;
+            r.point(last);
+            r.d.set_panel(Panel::Folder);
+            r.ms(100);
+            let c = Dock::cell(r.d.panel().unwrap(), 1);
+            r.d.set_pointer(Some((c.x + 9.0, c.y + 9.0)), r.t);
+            save(&mut r, &cx, "folder");
+            let mut r = new(&["mic", "pomodoro", "picker", "memo", "repeat", "wallpaper"]);
+            r.d.set_previews(true, 1500.0);
+            r.point(1);
+            r.ms(400);
+            r.d.set_titles(&[(2, "Holiday pictures".into()), (3, "Report".into())]);
+            let c = r.d.card(r.d.panel().unwrap(), 0);
+            r.d.set_pointer(Some((c.x + 30.0, c.y + 40.0)), r.t);
+            save(&mut r, &cx, "preview");
+            let mut r = new(&first);
+            r.d.set_place(Edge::Left, 1.0, Hide::Never, (1500.0, 900.0), SCREEN);
+            save(&mut r, &cx, "left");
+            r.d.set_pins(&["agenda", "tasks", "prayer", "sun", "system", "currency", "notes", "mic", "pomodoro", "repeat"].map(|k| format!("module:{k}")), &[]);
+            save(&mut r, &cx, "left-more");
+            save(&mut r, &crate::pages::Cx::new(Instant::now(), TIME), "left-empty");
         }
     }
 
@@ -3192,9 +3424,11 @@ mod tests {
                 r.d.set_apps(Vec::new());
                 for _ in 0..2 {
                     let (w, h) = r.d.window_size();
-                    let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
-                    r.d.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &Theme::dark(), true);
-                    assert!(text.cut.is_empty(), "{} {tab}: {:?}", l.code(), text.cut);
+                    for (name, th) in theme::all() {
+                        let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+                        r.d.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, true);
+                        assert!(text.cut.is_empty(), "{} {tab} {name}: {:?}", l.code(), text.cut);
+                    }
                     r.d.wheel(9.0);
                 }
             }
@@ -3221,8 +3455,9 @@ mod tests {
         assert_eq!((carry(&mut r, 1.0, 0.0, 400), pins(&r)), (Some(Act::Pins), "group:y|x|a".into()));
         assert_eq!(keys(&r), ["group:y|x|a", "c", "b"]);
         assert_eq!(r.d.entries[0].windows, 1, "the window of one of them");
-        // a group does not join another icon
-        assert_eq!((carry(&mut r, 0.0, 1.0, 400), pins(&r)), (None, "group:y|x|a".into()));
+        // a group does not join another icon: it takes its place, and goes back
+        assert_eq!((carry(&mut r, 0.0, 1.0, 400), keys(&r)), (Some(Act::Pins), vec!["c", "group:y|x|a", "b"]));
+        assert_eq!((carry(&mut r, 1.0, 0.0, 400), keys(&r)), (Some(Act::Pins), vec!["group:y|x|a", "c", "b"]));
         // it opens and closes with a click; what is inside starts or comes to the front
         let p = middle(&r, 0.0);
         let inside = |r: &mut Run, i: usize| {
@@ -3267,10 +3502,10 @@ mod tests {
         assert_eq!(choose(&mut new, 0, Item::Apart), Some(Act::Pins));
         new.ms(600);
         assert_eq!((keys(&new), pins(&new)), (vec!["y", "a", "x", "c", "b"], "y a x".into()));
-        // another screen's Dock hears of it: what ran in a group is still there
+        // another screen's Dock hears of it: what ran in a group is still there, where it was before that
         r.d.set_pins(&["x".to_string()], &known);
         r.ms(1000);
-        assert_eq!(keys(&r), ["x", "c", "b", "a"]);
+        assert_eq!(keys(&r), ["a", "x", "c", "b"]);
     }
 
     #[test]
@@ -3348,13 +3583,13 @@ mod tests {
         };
         assert_eq!(open(&mut r, 1.0), Some(Act::Jumps("b".into())));
         let own = r.d.items();
-        r.d.set_jumps("c", vec![Jump::test("Not this one", Kind::Task)]);
+        r.d.set_jumps("c", vec![Jump::test("Not this one", Kind::Task)], &mut TextEngine::new());
         assert_eq!(r.d.items(), own, "it came too late");
         let mut all: Vec<Jump> = (0..9).map(|i| Jump::test(&format!("{i}.txt"), Kind::Recent)).collect();
         all.push(Jump::test("New window", Kind::Task));
         let low = |r: &Run| r.d.panel().map(|p| r.d.window_size().1 - p.y - p.h).unwrap();
         let before = low(&r);
-        r.d.set_jumps("b", all.clone());
+        r.d.set_jumps("b", all.clone(), &mut TextEngine::new());
         assert!((low(&r) - before).abs() < 0.01, "it grows upwards");
         let items = r.d.items();
         assert_eq!(items[..2], [Item::Head(0), Item::Jump(0)]);
@@ -3384,7 +3619,7 @@ mod tests {
             r.d.set_pointer(Some((l.x + 9.0, l.y + 9.0)), r.t);
             r.ms(50);
             let (what, was) = (r.d.items()[2], r.d.pointer.unwrap());
-            r.d.set_jumps("b", all.clone());
+            r.d.set_jumps("b", all.clone(), &mut TextEngine::new());
             r.ms(300);
             let (x, y) = r.d.pointer.unwrap();
             assert_eq!(r.d.items()[r.d.part_at(x, y).unwrap()], what, "{edge:?} {was:?} {:?}", r.d.pointer);
@@ -3397,10 +3632,22 @@ mod tests {
             r.d.press();
             assert_eq!(r.d.release(), Some(Act::Jump(all[0].clone())));
         }
+        // a long name is there to its end, unless there is no end to it
+        let mut text = TextEngine::new();
+        let long = "caze-emailhandler-release [SSH: 192.168.100.117]";
+        for (name, whole) in [(long.to_string(), true), (long.repeat(4), false)] {
+            open(&mut r, 1.0);
+            r.d.set_jumps("b", vec![Jump::test(&name, Kind::Recent)], &mut text);
+            r.ms(300);
+            let m = r.d.panel().unwrap();
+            assert_eq!(text.width(&name, 9.5, false) <= Dock::line(m, 1).w - 24.0, whole);
+            assert!(m.w > MENU_W && m.w <= MENU_WIDE.1 && m.x >= 0.0 && m.x + m.w <= r.d.window_size().0, "{m:?}");
+            r.d.set_panel(Panel::None);
+        }
         // a small screen: as many as fit
         r.d.set_place(Edge::Bottom, 1.0, Hide::Smart, (1000.0, 500.0), SCREEN);
         open(&mut r, 1.0);
-        r.d.set_jumps("b", all);
+        r.d.set_jumps("b", all, &mut TextEngine::new());
         assert!(r.d.window_size().1 <= 500.0 && r.d.jumps.len() > 2, "{:?}", r.d.window_size());
     }
 
@@ -3425,8 +3672,10 @@ mod tests {
         assert_eq!(all, [None, to("c"), to("b"), to("a"), None, Some(Target::Bin)]);
         r.d.files_at(None, r.t);
         assert_eq!(r.d.target(), None);
-        // the bin opens with a click, and is not moved or pinned
-        assert_eq!((carry(&mut r, 5.0, 1.0, 400), keys(&r).last().copied()), (None, Some(BIN)));
+        // the bin can be moved like the others, but joins none of them
+        assert_eq!((carry(&mut r, 5.0, 1.0, 400), at(&r, BIN), r.d.entries.len()), (Some(Act::Pins), 1, 6));
+        assert_eq!((carry(&mut r, 1.0, 5.0, 400), at(&r, BIN)), (Some(Act::Pins), 5));
+        // it opens with a click, and is not pinned
         let p = middle(&r, 5.0);
         r.d.set_pointer(Some(p), r.t);
         r.ms(300);
@@ -3599,7 +3848,7 @@ mod tests {
             r.d.set_pointer(Some((x + 2.0 * (ICON + GAP) * i as f32 / 20.0, r.d.high() - BELOW - HEIGHT / 2.0)), r.t);
             r.ms(20);
         }
-        assert_eq!((r.d.release(), r.d.panel.clone(), keys(&r)), (None, Panel::None, vec!["b", "a", "c"]));
+        assert_eq!((r.d.release(), r.d.panel.clone(), keys(&r)), (Some(Act::Pins), Panel::None, vec!["b", "a", "c"]));
         // the pointer rests on the part of a grown icon that is above the Dock: its windows stay
         let mut r = Run::new(three());
         r.d.set_previews(true, 1280.0);
@@ -3649,16 +3898,79 @@ mod tests {
         };
         assert_eq!(step(&mut r, 0, 1), Some(Act::Pins));
         assert_eq!((keys(&r), r.d.pins()), (vec!["b", "a", "c", FOLDER], vec!["b".to_string(), "a".to_string()]));
-        // one that is not pinned: nothing to remember; and nothing goes behind the folder
-        assert_eq!(step(&mut r, 2, 0), None);
-        assert_eq!(keys(&r), ["c", "b", "a", FOLDER]);
-        step(&mut r, 0, 3);
+        // one that is not pinned, too; and the folder
+        assert_eq!(step(&mut r, 2, 0), Some(Act::Pins));
+        assert_eq!((keys(&r), r.d.order()), (vec!["c", "b", "a", FOLDER], &["c", "b", "a", FOLDER].map(String::from)[..]));
+        assert_eq!(step(&mut r, 0, 3), Some(Act::Pins));
+        assert_eq!(keys(&r), ["b", "a", FOLDER, "c"]);
+        assert_eq!(step(&mut r, 3, 2), Some(Act::Pins));
         assert_eq!(keys(&r), ["b", "a", "c", FOLDER]);
+        // there and back again: nothing new
+        let (x, y) = r.point(1);
+        r.d.press();
+        for to in [54.0, 0.0] {
+            r.d.set_pointer(Some((x + to, y)), r.t);
+            r.ms(20);
+        }
+        assert_eq!((r.d.release(), keys(&r)), (None, vec!["b", "a", "c", FOLDER]));
         // a little shaking is still a click
         let (x, y) = r.point(0);
         r.d.press();
         r.d.set_pointer(Some((x + 4.0, y)), r.t);
         assert_eq!(r.d.release(), window(Do::Show(2)));
+    }
+
+    /// Where something was put it is found again: after its program ended, after a restart, and on
+    /// another screen.
+    #[test]
+    fn icons_stay_where_they_were_put() {
+        let known = ["a", "b"].map(program);
+        let pins = ["a", "b"].map(String::from);
+        let new = |order: &[String]| {
+            let mut r = Run::new(three());
+            r.d.set_bin(true);
+            r.d.set_order(order);
+            r.d.set_pins(&pins, &known);
+            r.ms(600);
+            r
+        };
+        let mut r = new(&[]);
+        assert_eq!(keys(&r), ["a", "b", "c", BIN]);
+        carry(&mut r, 2.0, 1.0, 100);
+        assert_eq!(carry(&mut r, 3.0, 0.0, 100), Some(Act::Pins));
+        assert_eq!((keys(&r), r.d.pins()), (vec![BIN, "a", "c", "b"], pins.to_vec()));
+        let order = r.d.order().to_vec();
+        assert_eq!(keys(&new(&order)), [BIN, "a", "c", "b"]);
+        // a Dock that is there already hears of it
+        let mut other = new(&[]);
+        other.d.set_order(&order);
+        other.ms(600);
+        assert_eq!(keys(&other), [BIN, "a", "c", "b"]);
+        // its program ends, something else is moved, and it comes back; one that was never here is the last
+        r.d.set(State::default());
+        r.ms(600);
+        assert_eq!(keys(&r), [BIN, "a", "b"]);
+        assert_eq!(carry(&mut r, 0.0, 2.0, 100), Some(Act::Pins));
+        assert_eq!((keys(&r), r.d.order()), (vec!["a", "b", BIN], &["a", "c", "b", BIN].map(String::from)[..]));
+        r.d.set(state(vec![win(1, "z", false), win(2, "c", false)], None));
+        r.ms(600);
+        assert_eq!(keys(&r), ["a", "c", "b", "z", BIN]);
+        // the bin may be put away for a while
+        carry(&mut r, 4.0, 1.0, 100);
+        r.d.set_bin(false);
+        r.ms(2500);
+        r.d.set_bin(true);
+        r.ms(600);
+        assert_eq!(keys(&r), ["a", BIN, "c", "b", "z"]);
+    }
+
+    #[test]
+    fn what_is_not_here_keeps_its_place() {
+        let all = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert_eq!(merged(all("b a"), &[]), all("b a"));
+        assert_eq!(merged(all("c a"), &all("x a group:p|q y z c")), all("x c a y z"));
+        let many: Vec<String> = (0..500).map(|i| i.to_string()).collect();
+        assert_eq!(merged(all("a"), &many).len(), REMEMBERS);
     }
 
     #[test]
@@ -3759,7 +4071,7 @@ mod tests {
         s.programs.push(Program { key: "x".into(), name: "Without icon".into(), icon: None });
         s.windows.extend([win(1, "x", false), win(2, "x", true)]);
         let mut text = TextEngine::new();
-        for (name, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for (name, th) in theme::all() {
             let mut r = Run::new(s.clone());
             r.d.set_folder(true);
             r.d.set_background(s.programs.iter().cycle().take(6).cloned().collect());
@@ -3816,7 +4128,7 @@ mod tests {
                     r.ms(400);
                     let Some(Act::Jumps(key)) = r.d.menu() else { panic!() };
                     let one = |t: &str, k| Jump::test(t, k);
-                    r.d.set_jumps(&key, vec![one("Plans.docx", Kind::Pinned), one("A very long name of a document that does not fit.pdf", Kind::Recent), one("Budget.xlsx", Kind::Recent), one("New window", Kind::Task)]);
+                    r.d.set_jumps(&key, vec![one("Plans.docx", Kind::Pinned), one("A very long name of a document that does not fit.pdf", Kind::Recent), one("Budget.xlsx", Kind::Recent), one("New window", Kind::Task)], &mut TextEngine::new());
                 } else {
                     r.d.files_at(Some(p), r.t);
                     r.ms(400);
@@ -3837,7 +4149,7 @@ mod tests {
                 r.d.set_pointer(Some(p), r.t);
                 r.ms(400);
                 if what == "glass-even" {
-                    let all: Vec<_> = s.programs.iter().filter_map(|p| Some((p.key.clone(), crate::icons::plate(p.icon.as_ref()?, name == "dark")))).collect();
+                    let all: Vec<_> = s.programs.iter().filter_map(|p| Some((p.key.clone(), crate::icons::plate(p.icon.as_ref()?, th.is_dark())))).collect();
                     r.d.set_looks(&all, true);
                 }
                 let (w, h) = r.d.window_size();
@@ -3855,8 +4167,8 @@ mod tests {
                 };
                 let part = Area { x: 0, y: ph as i32 - 110, w: pw as i32, h: 110 };
                 let b = crate::glass::Behind { part, picture: Arc::new(fill(pw.div_ceil(4), 28, 1.0 - 110.0 / ph as f32)) };
-                let over = ((th.bg_top.0 + th.bg_bottom.0) / 2.0, (th.bg_top.1 + th.bg_bottom.1) / 2.0, (th.bg_top.2 + th.bg_bottom.2) / 2.0);
-                r.d.set_glass(crate::glass::pane(&b, over, if name == "dark" { 0.52 } else { 0.58 }).map(Arc::new));
+                let (over, share) = crate::glass::tint(&th);
+                r.d.set_glass(crate::glass::pane(&b, over, share).map(Arc::new));
                 r.d.set_glass_at((part.x, part.y));
                 r.d.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut text), &th, true);
                 let mut back = fill(pw, ph, 0.0);

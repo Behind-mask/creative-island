@@ -1,6 +1,6 @@
 //! The next prayer, how long until then, and the day's five times. A click opens the Prayer page.
 
-use super::{link, Size, Widget, PAD};
+use super::{link, look, Size, Widget};
 use crate::draw::{Align, Icon};
 use crate::i18n::{duration, t, tf};
 use crate::pages::{Action, Cx, PageId};
@@ -17,7 +17,7 @@ fn left(seconds: f64) -> f64 {
 impl Widget for Prayer {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         link(ui, cx, r, PageId::Prayer);
-        let (th, blue) = (*ui.theme, ui.theme.accents.prayer);
+        let blue = ui.theme.accents.prayer;
         let Some(city) = cx.places.home() else { return super::nothing(ui, r, Icon::Moon, t("home.no_city")) };
         if !cx.prayer.on() {
             return super::nothing(ui, r, Icon::Moon, &tf("prayer.begin", &[("city", &city.name)]));
@@ -25,20 +25,22 @@ impl Widget for Prayer {
         let Some(next) = cx.prayer.next(city, cx.time) else {
             return super::nothing(ui, r, Icon::Moon, cx.prayer.wrong.as_deref().unwrap_or(t("prayer.busy")));
         };
-        let (mx, my) = (r.x + 80.0, r.y + 80.0);
-        ui.ring(mx, my, 60.0, 6.0, ((cx.time - next.since) / (next.at - next.since).max(1.0)).clamp(0.0, 1.0) as f32, blue);
-        ui.small(name(next.which), mx, my - 24.0, 10.5, th.text, 84.0);
-        ui.label(&clock(city.minute(next.at)), mx, my, 18.0, true, blue, None, Align::Center);
-        ui.small(&duration(left(next.at - cx.time)), mx, my + 25.0, 9.0, th.dim, 78.0);
+        let on = look::Part::new(ui, look::square(r), |b| b.prayer, blue);
+        on.label(ui, name(next.which), 24.0);
+        ui.p.icon(Icon::Moon, on.r.x + on.r.w - look::PAD - 16.0, r.y + look::LINE - 8.0, 16.0, if on.block { on.text } else { on.mark }, ui.a);
+        let up = on.words(ui, "", &duration(left(next.at - cx.time)));
+        on.number(ui, &clock(city.minute(next.at)), look::LARGE, look::OVER_WORDS + up);
         let Some(times) = cx.prayer.times(city, city.day(cx.time)).filter(|_| size != Size::Small) else { return };
-        let (x, y, w) = if size == Size::Tall { (r.x + PAD, r.y + 176.0, r.w - 2.0 * PAD) } else { (r.x + 166.0, r.y + 28.0, r.w - 166.0 - PAD) };
-        let step = if size == Size::Tall { 30.0 } else { 26.0 };
+        let on = look::Part::plain(ui, r, blue);
+        let (x, y, step) = if size == Size::Tall { (r.x + look::PAD, r.y + 183.0, 33.0) } else { (r.x + r.h + look::PAD, r.y + look::LINE, 28.0) };
+        let w = r.x + r.w - look::PAD - x;
         let today = city.day(next.at) == city.day(cx.time);
         for (i, at) in times.into_iter().enumerate() {
-            let cy = y + step * i as f32;
-            let on = today && i == next.which;
-            let tw = ui.label(&clock(at), x + w, cy, 10.5, on, if on { blue } else { th.text }, None, Align::Right);
-            ui.label(name(i), x, cy, 10.5, on, if on { blue } else { th.dim }, Some(w - tw - 8.0), Align::Left);
+            let (cy, now) = (y + step * i as f32, today && i == next.which);
+            let c = if now { on.mark } else { on.dim };
+            let tw = ui.label(&clock(at), x + w, cy, 9.5, now, if now { c } else { on.text }, None, Align::Right);
+            let size = ui.fitting(name(i), 9.5, now, w - tw - 8.0);
+            ui.label(name(i), x, cy, size, now, c, Some(w - tw - 8.0), Align::Left);
         }
     }
 

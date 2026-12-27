@@ -7,8 +7,9 @@ use crate::draw::{mmss, Align, Icon};
 use crate::i18n::{duration, t, tf};
 use crate::note::STEPS;
 use crate::pick::What;
+use crate::ui::access::Is;
 use crate::ui::textfield::TextField;
-use crate::ui::theme::rgb;
+
 use crate::ui::{Rect, Ui};
 
 pub struct Reminder {
@@ -50,16 +51,25 @@ impl Page for Reminder {
 
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
         let (th, note) = (*ui.theme, &cx.note);
-        let (pink, r) = (rgb(0xD9487D), picture(area));
+        let (pink, r) = (th.accents.music, picture(area));
         match &note.picture {
             Some(img) => ui.p.picture(img, r.x, r.y, r.w, r.h, 22.0, ui.a),
             None => {
-                ui.p.gradient_rect(r.x, r.y, r.w, r.h, 22.0, rgb(0xFFB199), rgb(0xA78BFA), ui.a);
+                let heart = match ui.block(pink) {
+                    Some(b) => {
+                        ui.p.round_rect(r.x, r.y, r.w, r.h, 22.0, b.fill, ui.a);
+                        b.text
+                    }
+                    None => {
+                        ui.face(r, 22.0, false, 1.0);
+                        pink
+                    }
+                };
                 // it beats: twice, then a rest
                 let at = cx.time.rem_euclid(1.2) as f32;
                 let beat = |from: f32| (1.0 - ((at - from) / 0.14).abs()).max(0.0);
                 let s = 52.0 + 7.0 * beat(0.15) + 5.0 * beat(0.45);
-                ui.p.icon(Icon::Heart, r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0, s, (1.0, 1.0, 1.0), ui.a);
+                ui.p.icon(Icon::Heart, r.x + (r.w - s) / 2.0, r.y + (r.h - s) / 2.0, s, heart, ui.a);
             }
         }
         let (x, w) = (area.x + 14.0, 316.0);
@@ -74,7 +84,7 @@ impl Page for Reminder {
             ui.name(t("reminder.every"), x + 2.0, cy, 10.0, th.text, 140.0);
             let less = STEPS.iter().rev().find(|m| **m < every).map(|m| Action::Reminder(Do::Minutes(*m)));
             let more = STEPS.iter().find(|m| **m > every).map(|m| Action::Reminder(Do::Minutes(*m)));
-            ui.stepper(x + 146.0, cy, 170.0, &duration(every as f64 * 60.0), (t("less"), less), (t("more"), more));
+            ui.of(t("reminder.every"), |ui| ui.stepper(x + 146.0, cy, 170.0, &duration(every as f64 * 60.0), (t("less"), less), (t("more"), more)));
             let y = area.y + 104.0;
             ui.button(Rect::new(x, y, 150.0, 32.0), t("pick.picture"), Action::Pick(What::Picture));
             ui.tint_button(Rect::new(x + 166.0, y, 150.0, 32.0), t("done"), th.accents.music, Action::Reminder(Do::Done));
@@ -86,12 +96,13 @@ impl Page for Reminder {
             Some(at) => (mmss((at - cx.time).max(0.0) + 0.99), t("reminder.left")),
             None => ("0:00".into(), t("reminder.off")),
         };
-        let tw = ui.label(&time, x, cy, 26.0, true, th.text, None, Align::Left);
+        let tw = ui.label(&time, x, cy, 28.0, false, th.text, None, Align::Left);
         ui.label(side, x + tw + 12.0, cy + 6.0, 10.0, false, th.dim, Some(80.0), Align::Left);
         ui.label(&tf("reminder.repeats", &[("time", &duration(every as f64 * 60.0))]), x, area.y + 140.0, 9.5, false, th.dim, Some(w), Align::Left);
         ui.round_button(Icon::Sliders, x + 258.0, cy, 34.0, None, t("reminder.change"), Action::Reminder(Do::Edit));
         let on = note.on();
         ui.round_button(Icon::Bell, x + 300.0, cy, 34.0, if on { Some(pink) } else { None }, t("page.reminder"), Action::Reminder(Do::Turn(!on)));
+        ui.is(Is::Switch(on));
     }
 
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {

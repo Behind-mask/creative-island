@@ -23,8 +23,6 @@ pub struct Settings {
     pub music_look: String,
     /// Show the song's words. Its title and artist go to LRCLIB, while the Music page is open.
     pub lyrics: bool,
-    /// ... and to NetEase, when LRCLIB has none.
-    pub lyrics_backup: bool,
     /// What Home shows: "daily" or "work".
     pub home_layout: String,
     /// The Control Center's tiles in their order, with their size: "wifi 2x1". Empty: the usual ones.
@@ -72,6 +70,8 @@ pub struct Settings {
     pub idle: IdleTimes,
     /// Over a full-screen program: show the time, battery or timer for a moment now and then.
     pub glances: bool,
+    /// "glass", "matte" or "colour" (`ui::theme::Style`).
+    pub style: String,
     /// "dark", "light" or "system" (as the desktop is).
     pub theme: String,
     /// Gap in points between the top of the screen and the pill. 0: it hangs from the edge.
@@ -104,6 +104,9 @@ pub struct Settings {
     pub dock_previews: bool,
     /// The programs that are always in it, in their order. The Dock's menu changes them.
     pub dock_pins: Vec<String>,
+    /// How everything in it stood when something was last moved: these, programs that are not pinned,
+    /// the Recycle Bin and the folder. Empty: nothing was ever moved.
+    pub dock_order: Vec<String>,
     /// ... with a folder of those that run without a window (Windows).
     pub dock_background: bool,
     /// Show the widgets on the desktop. (Which there are, and where, is in the data folder.)
@@ -218,7 +221,6 @@ impl Default for Settings {
             show_media: true,
             music_look: "vinyl".into(),
             lyrics: false,
-            lyrics_backup: true,
             home_layout: "daily".into(),
             control_tiles: Vec::new(),
             control_win_a: true,
@@ -243,6 +245,7 @@ impl Default for Settings {
             idle_style: "clock".into(),
             idle: IdleTimes::default(),
             glances: true,
+            style: "matte".into(),
             theme: "dark".into(),
             top_gap: 0.0,
             notch_size: 100.0,
@@ -258,6 +261,7 @@ impl Default for Settings {
             dock_screens: "all".into(),
             dock_previews: true,
             dock_pins: Vec::new(),
+            dock_order: Vec::new(),
             dock_background: false,
             widgets: false,
             widgets_glass: true,
@@ -408,6 +412,18 @@ mod tests {
         let s = Settings::parse(r#"{"dock_pins": ["module:start", "file:a.exe", "module:clock", "module:start", "a group"], "shortcuts": {"start": "Ctrl+Alt+S", "ask": "F9"}, "start_side": "left"}"#).unwrap();
         assert_eq!(s.dock_pins, ["file:a.exe", "module:clock", "a group"]);
         assert!(!s.shortcuts.contains_key("start") && s.shortcuts["ask"] == "F9");
+    }
+
+    /// The theme is kept in the file; what nobody knows is the usual one.
+    #[test]
+    fn the_theme_is_saved() {
+        use crate::ui::theme::Style;
+        for (style, is) in [("glass", Style::Glass), ("matte", Style::Matte), ("colour", Style::Colour), ("neon", Style::Matte), ("", Style::Matte)] {
+            let text = serde_json::to_string(&Settings { style: style.into(), ..Settings::default() }).unwrap();
+            let s = Settings::parse(&text).unwrap();
+            assert_eq!((s.style.as_str(), Style::of(&s.style)), (style, is));
+        }
+        assert_eq!(Style::of(&Settings::parse("{}").unwrap().style), Style::Matte);
     }
 
     /// Two versions share the file: the older one keeps what only the newer one knows.

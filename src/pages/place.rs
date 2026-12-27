@@ -8,6 +8,7 @@ use crate::draw::{Align, Icon};
 use crate::i18n::{t, tf};
 use crate::online::Ask;
 use crate::place::{Place, Search};
+use crate::ui::access::Is;
 use crate::ui::textfield::TextField;
 use crate::ui::{Rect, Ui};
 
@@ -143,13 +144,17 @@ impl Picker {
         for (i, p) in list.iter().skip(self.from).take(ROWS).enumerate() {
             let r = Rect::new(area.x + 4.0, area.y + 46.0 + 44.0 * i as f32, end - area.x - 4.0, 40.0);
             let cy = r.y + r.h / 2.0;
-            ui.p.round_rect(r.x, r.y, r.w, r.h, 12.0, if ui.hovered(r) { th.control_hover } else { th.control }, 0.6 * ui.a);
+            let over = ui.hovered(r);
+            ui.face(r, 12.0, over, 0.6);
             ui.click(r, &p.name, act(Do::Choose((*p).clone())));
             let home = cx.places.is_home(p);
+            ui.of = p.name.clone();
             ui.icon_button(Icon::Location, r.x + 22.0, cy, 26.0, home.then_some(blue), t("place.home"), Some(act(Do::Home((*p).clone()))));
+            ui.is(Is::Switch(home));
             let star = cx.places.starred(p);
             let can = star || !cx.places.full();
             ui.icon_button(Icon::Star(star), r.x + r.w - 22.0, cy, 26.0, None, t(if star { "place.unstar" } else { "place.star" }), can.then(|| act(Do::Star((*p).clone()))));
+            ui.of.clear();
             let (x, room) = (r.x + 44.0, r.w - 90.0);
             let side = if home { t("place.yours") } else { "" };
             let sw = if home { ui.label(side, x + room, cy, 9.0, false, blue, None, Align::Right) + 12.0 } else { 0.0 };

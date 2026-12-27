@@ -60,7 +60,7 @@ impl Finance {
 
     fn list(&self, ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
         let th = *ui.theme;
-        ui.p.round_rect(r.x, r.y, r.w, r.h, 24.0, th.control, 0.55 * ui.a);
+        ui.p.round_rect(r.x, r.y + 2.0, 1.0, r.h - 4.0, 0.0, th.faint, ui.a);
         let (today, cur) = (days::date(cx.time), cx.finance.currency);
         let all = cx.finance.latest();
         if all.is_empty() {
@@ -76,7 +76,7 @@ impl Finance {
             let row = Rect::new(r.x + 8.0, cy - h / 2.0 + 2.0, r.w - 16.0, h - 4.0);
             let on = self.marked == Some(e.id);
             if on || ui.hovered(row) {
-                ui.p.round_rect(row.x, row.y, row.w, row.h, 12.0, th.control_hover, ui.a * if on { 0.9 } else { 0.5 });
+                ui.face(row, 12.0, true, if on { 0.9 } else { 0.5 });
             }
             let name = if e.note.is_empty() { e.category.title() } else { &e.note };
             ui.click(row, name, Action::Finance(Do::Mark(e.id)));
@@ -85,10 +85,10 @@ impl Finance {
                 Category::Savings => th.accents.control,
                 _ => th.accents.expense,
             };
-            ui.p.circle(r.x + 22.0, cy, 4.0, c, ui.a);
+            ui.p.circle(r.x + 22.0, cy - 7.0, 3.0, c, ui.a);
             let right = r.x + r.w - 18.0;
             let used = if on {
-                ui.round_button(Icon::Close, right - 10.0, cy, 26.0, Some(th.accents.calendar), t("tasks.delete"), Action::Finance(Do::Delete(e.id)));
+                ui.of(name, |ui| ui.round_button(Icon::Close, right - 10.0, cy, 26.0, Some(th.accents.calendar), t("tasks.delete"), Action::Finance(Do::Delete(e.id))));
                 34.0
             } else {
                 let text = if e.income { format!("+{}", cur.show(e.amount)) } else { cur.show(e.amount) };
@@ -132,23 +132,29 @@ impl Page for Finance {
         // what is left
         let (x, w) = (area.x + 6.0, 206.0);
         ui.click(Rect::new(x, area.y, w, 104.0), t("finance.log"), act(Do::Log));
-        let month = t(&format!("month.long.{}", today.month()));
-        ui.label(&format!("{} · {month}", t("finance.balance")), x, area.y + 12.0, 9.5, false, th.dim, Some(w), Align::Left);
-        let left = cur.show(m.balance());
-        let size = (20.0 * w / ui.p.text_width(&left, 20.0, true).max(w)).max(11.0);
-        ui.label(&left, x, area.y + 40.0, size, true, if m.balance() < 0 { orange } else { th.text }, Some(w), Align::Left);
-        let used = m.used().unwrap_or(if m.expense > 0 { 100 } else { 0 });
-        ui.p.round_rect(x, area.y + 64.0, w, 7.0, 3.5, th.faint, 0.7 * ui.a);
-        if used > 0 {
-            ui.p.round_rect(x, area.y + 64.0, (w * used.min(100) as f32 / 100.0).max(7.0), 7.0, 3.5, if used >= 100 { orange } else { green }, ui.a);
-        }
-        let count = tn("finance.entries", m.count as u64);
-        let cw = ui.label(&count, x + w, area.y + 88.0, 9.0, false, th.dim, Some(w * 0.55), Align::Right);
-        if m.used().is_some() {
-            ui.label(&tf("finance.used", &[("n", &used.to_string())]), x, area.y + 88.0, 9.0, false, th.dim, Some(w - cw - 8.0), Align::Left);
-        }
+        let main = if m.balance() < 0 { orange } else { green };
+        let has = ui.block(main).is_some();
+        ui.main(Rect::new(x - 6.0, area.y - 6.0, w + 8.0, 114.0), main, |ui| {
+            let (th, x, w) = if has { (*ui.theme, x + 8.0, w - 20.0) } else { (*ui.theme, x, w) };
+            let (green, orange) = (th.accents.income, th.accents.expense);
+            let month = t(&format!("month.long.{}", today.month()));
+            let title = format!("{} · {month}", t("finance.balance"));
+            let size = ui.fitting(&title, 9.5, false, w * 0.95);
+            ui.label(&title, x, area.y + 12.0, size, false, th.dim, Some(w), Align::Left);
+            let left = cur.show(m.balance());
+            let size = (22.0 * w / ui.p.text_width(&left, 22.0, false).max(w)).max(11.0);
+            ui.label(&left, x, area.y + 38.0, size, false, if m.balance() < 0 { orange } else { th.text }, Some(w), Align::Left);
+            let used = m.used().unwrap_or(if m.expense > 0 { 100 } else { 0 });
+            ui.meter(x, area.y + 66.0, w, used.min(100) as f32 / 100.0, if used >= 100 { orange } else { green });
+            let count = tn("finance.entries", m.count as u64);
+            let cw = ui.label(&count, x + w, area.y + 88.0, 9.0, false, th.dim, Some(w * 0.55), Align::Right);
+            if m.used().is_some() {
+                ui.label(&tf("finance.used", &[("n", &used.to_string())]), x, area.y + 88.0, 9.0, false, th.dim, Some(w - cw - 8.0), Align::Left);
+            }
+        });
         let y = area.y + 136.0;
-        let mut at = x + ui.pill_button(x, y, 34.0, Some(Icon::Plus), t("finance.log"), green, act(Do::Log)) + 8.0;
+        let from = if has { x - 6.0 } else { x };
+        let mut at = from + ui.pill_button(from, y, 34.0, Some(Icon::Plus), t("finance.log"), green, act(Do::Log)) + 8.0;
         if crate::speech::AVAILABLE {
             ui.round_button(Icon::Mic, at + 17.0, y + 17.0, 34.0, None, t("speech.speak"), act(Do::Speak));
             at += 42.0;
@@ -163,7 +169,7 @@ impl Page for Finance {
         let (tx, tw) = (x + w + 16.0, 118.0);
         for (i, (name, v, c)) in [("finance.income", m.income, green), ("finance.expense", m.expense, orange), ("finance.savings", m.savings, th.accents.control)].into_iter().enumerate() {
             let y = area.y + 2.0 + 43.0 * i as f32;
-            ui.p.round_rect(tx, y + 3.0, 3.5, 30.0, 1.7, c, ui.a);
+            ui.p.round_rect(tx, y + 3.0, 2.5, 30.0, 1.2, c, ui.a);
             ui.label(t(name), tx + 12.0, y + 9.0, 8.5, false, th.dim, Some(tw - 12.0), Align::Left);
             ui.name(&cur.show(v), tx + 12.0, y + 27.0, 10.5, th.text, tw - 12.0);
         }
@@ -218,6 +224,10 @@ impl Page for Finance {
     fn key(&mut self, key: &Key, m: ModifiersState, cx: &mut Cx) -> bool {
         cx.listening = false; // typing instead
         self.log.as_mut().is_some_and(|l| l.key(key, m, cx))
+    }
+
+    fn chooses(&self) -> Option<&'static str> {
+        self.log.as_ref().and_then(|l| l.chooses())
     }
 
     fn escaped(&mut self, cx: &mut Cx) -> Option<Outcome> {

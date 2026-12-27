@@ -2,7 +2,7 @@
 
 use chrono::Timelike;
 
-use super::{link, Size, Widget, PAD};
+use super::{link, look, Size, Widget};
 use crate::draw::Align;
 use crate::i18n::t;
 use crate::pages::{Action, Cx, PageId};
@@ -32,21 +32,15 @@ fn time(minute: u32, ahead: i64) -> String {
     format!("{}{more}", crate::days::hm(minute))
 }
 
+/// A small clock, bright by day and dark by night.
 fn face(ui: &mut Ui<Action>, x: f32, y: f32, r: f32, minute: u32) {
-    let th = *ui.theme;
-    // bright by day, dark by night
     let day = (6 * 60..18 * 60).contains(&minute);
-    let (back, hands) = if day { ((0.95, 0.95, 0.97), (0.08, 0.08, 0.1)) } else { ((0.17, 0.18, 0.22), (1.0, 1.0, 1.0)) };
+    let (back, hands) = if day { ((0.95, 0.95, 0.96), (0.08, 0.08, 0.1)) } else { ((0.20, 0.21, 0.24), (1.0, 1.0, 1.0)) };
     ui.p.circle(x, y, r, back, ui.a);
-    for i in 0..12 {
-        let (s, c) = (i as f32 * std::f32::consts::TAU / 12.0).sin_cos();
-        ui.p.circle(x + s * r * 0.84, y - c * r * 0.84, if i % 3 == 0 { 1.4 } else { 0.8 }, hands, 0.6 * ui.a);
-    }
-    for (turn, long, wide) in [(minute as f32 / 720.0, 0.5, 2.6), ((minute % 60) as f32 / 60.0, 0.74, 1.8)] {
+    for (turn, long, wide) in [(minute as f32 / 720.0, 0.48, 1.8), ((minute % 60) as f32 / 60.0, 0.72, 1.2)] {
         let (s, c) = (turn * std::f32::consts::TAU).sin_cos();
         ui.p.polyline(&[(x, y), (x + s * r * long, y - c * r * long)], wide, hands, ui.a);
     }
-    ui.p.circle(x, y, 2.4, th.accents.focus, ui.a);
 }
 
 fn count(size: Size) -> usize {
@@ -56,22 +50,36 @@ fn count(size: Size) -> usize {
 impl Widget for World {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         link(ui, cx, r, PageId::Weather);
-        let th = *ui.theme;
-        let all = cities(cx, count(size));
+        let accent = ui.theme.accents.shelf;
+        let mut all = cities(cx, count(size)).into_iter();
+        let on = look::Part::new(ui, look::square(r), |b| b.shelf, accent);
         if size == Size::Small {
-            for (i, (name, minute, ahead)) in all.into_iter().enumerate() {
-                let cy = r.y + 34.0 + 46.0 * i as f32;
-                ui.label(&name, r.x + PAD, cy - 9.0, 9.0, false, th.dim, Some(r.w - 2.0 * PAD), Align::Left);
-                ui.label(&time(minute, ahead), r.x + PAD, cy + 9.0, 13.5, true, th.text, Some(r.w - 2.0 * PAD), Align::Left);
+            let (x, w) = (r.x + look::PAD, r.w - 2.0 * look::PAD);
+            for (i, (name, minute, ahead)) in all.enumerate() {
+                let y = r.y + look::LINE + 46.0 * i as f32;
+                let size = ui.readable(&name, 8.5, false, w);
+                ui.label(&name, x, y - 3.0, size, false, on.dim, Some(w), Align::Left);
+                let long = look::figure(ui, &time(minute, 0), x, y + 25.0, 17.0, w - 30.0, (on.text, on.dim), Align::Left);
+                if ahead != 0 {
+                    ui.label(&format!("{ahead:+}"), x + long + 5.0, y + 20.0, 8.5, false, on.dim, None, Align::Left);
+                }
             }
             return;
         }
-        let step = (r.w - 16.0) / all.len() as f32;
-        for (i, (name, minute, ahead)) in all.into_iter().enumerate() {
-            let x = r.x + 8.0 + step * (i as f32 + 0.5);
-            face(ui, x, r.y + 58.0, 32.0, minute);
-            ui.small(&name, x, r.y + 110.0, 9.5, th.text, step - 6.0);
-            ui.small(&time(minute, ahead), x, r.y + 130.0, 9.5, th.dim, step - 6.0);
+        // (the first one large, the others beside it)
+        if let Some((name, minute, ahead)) = all.next() {
+            let side = if ahead != 0 { on.side(ui, &format!("{ahead:+}")) } else { 0.0 };
+            on.label(ui, &name, side);
+            on.number(ui, &time(minute, 0), look::LARGE, look::ALONE);
+        }
+        let at = look::beside(r);
+        let on = look::Part::plain(ui, at, accent);
+        for (i, (name, minute, ahead)) in all.enumerate() {
+            let (x, cy, w) = (at.x + look::PAD, r.y + 30.0 + 50.0 * i as f32, at.w - 2.0 * look::PAD - 38.0);
+            face(ui, x + 14.0, cy, 14.0, minute);
+            let size = ui.readable(&name, 9.5, false, w);
+            ui.label(&name, x + 38.0, cy - 8.0, size, false, on.text, Some(w), Align::Left);
+            ui.label(&time(minute, ahead), x + 38.0, cy + 8.5, 8.5, false, on.dim, None, Align::Left);
         }
     }
 

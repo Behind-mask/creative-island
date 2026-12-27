@@ -8,6 +8,8 @@ use cosmic_text::{Action, AttrsList, Buffer, Change, Cursor, Edit, Editor, Metri
 use unicode_segmentation::UnicodeSegmentation;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+use super::access::{Field, Written};
+use super::theme::Style;
 use super::widgets::line_height;
 use super::{Rect, Ui};
 use crate::draw::{marked, pt, Align, TextEngine};
@@ -512,13 +514,28 @@ impl TextField {
         if self.bare { 0.0 } else { PAD.0 }
     }
 
+    /// Note where it is, and for those who listen what is in it.
+    fn tell<A>(&self, ui: &mut Ui<A>, rect: Rect) {
+        let place = |c: Cursor| (c.line, c.index);
+        let written = ui.p.text.said.is_some().then(|| {
+            let caret = place(self.ed.cursor());
+            // (a word or a line that is selected has its caret at one end)
+            let anchor = self.ed.selection_bounds().map(|(a, b)| if place(a) == caret { place(b) } else { place(a) });
+            Written { text: self.text(), caret, anchor: anchor.unwrap_or(caret) }
+        });
+        ui.fields.push(Field {
+            rect, name: if ui.of.is_empty() { self.placeholder.clone() } else { ui.of.clone() }, focused: self.focused, multi: self.multi, hidden: self.hidden,
+            hits: ui.hits.len(), texts: ui.p.text.said.as_ref().map_or(0, Vec::len), written,
+        });
+    }
+
     pub fn draw<A>(&mut self, ui: &mut Ui<A>, r: Rect, now: Instant) {
         self.ready(ui.p.text);
+        self.tell(ui, r);
         let s = ui.p.scale;
         (self.rect, self.scale) = (r, s);
-        let t = *ui.theme;
         if !self.bare {
-            ui.p.round_rect(r.x, r.y, r.w, r.h, (r.h / 2.0).min(10.0), t.control, ui.a);
+            ui.face(r, (r.h / 2.0).min(10.0), false, 1.0);
         }
         let side = self.side();
         let (w, h) = (r.w - 2.0 * side, if self.multi { r.h - 2.0 * PAD.1 } else { line_height(self.size) });
@@ -566,7 +583,9 @@ impl TextField {
         if self.text().is_empty() {
             ui.p.text(&self.placeholder, x, y, self.size, false, t.dim, ui.a, Some(w), Align::Left);
         }
-        ui.p.editor(&mut self.ed, (x, y, w, h), self.scroll, t.text, t.accents.control, ui.a);
+        // (on glass that accent is nearly the text's own colour)
+        let marked = if t.style == Style::Glass { t.info } else { t.accents.control };
+        ui.p.editor(&mut self.ed, (x, y, w, h), self.scroll, t.text, marked, ui.a);
         if let Some(from) = composing {
             // a line under it
             let from = self.at(from);

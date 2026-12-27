@@ -12,8 +12,8 @@ use super::tools::{self, Ask, Tools};
 use crate::draw::Icon;
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
-use crate::ui::{Rect, Ui};
-use crate::widgets::{Size, Widget};
+use crate::ui::{Is, Rect, Ui};
+use crate::widgets::{look, Size, Widget};
 
 /// On one page of the card.
 const COLUMNS: usize = 3;
@@ -26,7 +26,7 @@ const MOST: usize = 500;
 const DEEP: usize = 4;
 /// So many small pictures are kept.
 const KEPT: usize = 5 * PAGE;
-const PAD: f32 = 18.0;
+const PAD: f32 = look::PAD;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -261,7 +261,7 @@ impl Widget for Card {
                 ui.p.frame(at.x, at.y, at.w, at.h, 9.0, 1.6, th.text, 0.7 * ui.a);
             }
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            ui.click(at, &name, act_of(Do::Set(path.clone())));
+            ui.click_is(at, &name, Is::Choice(cx.tools.saved().wallpaper.now.as_ref() == Some(path)), act_of(Do::Set(path.clone())));
         }
         let pages = w.pages();
         let turns = if pages > 1 { 112.0 } else { 0.0 };

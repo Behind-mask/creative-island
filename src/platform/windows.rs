@@ -54,6 +54,8 @@ const OURS: u32 = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
 static TYPING: AtomicBool = AtomicBool::new(false);
 /// Which window was in front before.
 static BEFORE: AtomicIsize = AtomicIsize::new(0);
+/// The window of ours that took it last. From one of ours to another, who had it before stays the same.
+static TAKEN: AtomicIsize = AtomicIsize::new(0);
 
 /// The parts of an ordinary window. winit leaves them on a window without a frame and only makes
 /// them take no room, so now and then Windows draws an old-fashioned frame over everything.
@@ -171,8 +173,15 @@ fn last_on_top() -> Option<HWND> {
     last
 }
 
-/// Put widgets back right above the desktop, when they are not there.
-pub fn keep_on_desktop(widgets: &[&Window]) {
+/// Whether the desktop itself is the window in front, as after Win+D.
+pub fn desktop_in_front() -> bool {
+    let mut name = [0u16; 16];
+    let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut name) } as usize;
+    matches!(String::from_utf16_lossy(&name[..n]).as_str(), "Progman" | "WorkerW")
+}
+
+/// Put widgets back right above the desktop, when they are not there. Returns whether it was before them.
+pub fn keep_on_desktop(widgets: &[&Window]) -> bool {
     unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
         unsafe {
             if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
@@ -185,7 +194,7 @@ pub fn keep_on_desktop(widgets: &[&Window]) {
     let mut all: Vec<HWND> = Vec::new();
     // (from the topmost to the lowest)
     if mine.is_empty() || unsafe { EnumWindows(Some(one), LPARAM(&mut all as *mut _ as isize)) }.is_err() {
-        return;
+        return false;
     }
     // (the window with the icons is in one of these; which of them, that changes)
     let desktop = |h: HWND| unsafe {
@@ -195,9 +204,9 @@ pub fn keep_on_desktop(widgets: &[&Window]) {
     };
     let who: Vec<Who> = all.iter().map(|h| if mine.contains(h) { Who::Widget } else if desktop(*h) { Who::Desktop } else { Who::Other }).collect();
     if !off_desktop(&who) {
-        return;
+        return false;
     }
-    let Some(desk) = who.iter().position(|w| *w == Who::Desktop) else { return };
+    let Some(desk) = who.iter().position(|w| *w == Who::Desktop) else { return false };
     // below the lowest one that is above the desktop; below one that is always on top would do, but
     // could make them so, too
     let above = (0..desk).rev().find(|i| who[*i] == Who::Other).map(|i| all[i]);
@@ -217,6 +226,7 @@ pub fn keep_on_desktop(widgets: &[&Window]) {
             }
         }
     }
+    who[desk..].contains(&Who::Widget)
 }
 
 /// Whether a button of the mouse is held down (either: they may be swapped).
@@ -273,6 +283,9 @@ pub fn cursor_position(_scale: f64) -> Option<(f64, f64)> {
 /// (only window managers on Linux tell them apart)
 pub fn as_panel(_: &Window) {}
 
+/// (there the desktop is shown above all windows instead, with its widgets: `unveil`)
+pub fn lift(_: &Window, _: bool) {}
+
 /// Above the others that are always on top.
 pub fn raise(window: &Window) {
     use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
@@ -286,10 +299,13 @@ pub fn take_keyboard(window: &Window) {
     unsafe {
         let before = GetForegroundWindow();
         if before != h {
-            BEFORE.store(before.0 as isize, Ordering::Relaxed);
+            if BEFORE.load(Ordering::Relaxed) == 0 || TAKEN.load(Ordering::Relaxed) != before.0 as isize {
+                BEFORE.store(before.0 as isize, Ordering::Relaxed);
+            }
+            TAKEN.store(h.0 as isize, Ordering::Relaxed);
         }
         TYPING.store(true, Ordering::Relaxed);
-        set_ex_style(window, Kind::Overlay, None);
+        set_ex_style(window, kind_of(h), None);
         let _ = SetForegroundWindow(h);
     }
 }
@@ -298,13 +314,24 @@ pub fn has_keyboard(window: &Window) -> bool {
     hwnd(window).is_some_and(|h| unsafe { GetForegroundWindow() } == h)
 }
 
+/// (a widget must not become one of those that are always on top)
+fn kind_of(h: HWND) -> Kind {
+    if on_top(h) { Kind::Overlay } else { Kind::Desktop }
+}
+
 pub fn release_keyboard(window: &Window) {
+    let Some(h) = hwnd(window) else { return };
+    // (another one of ours may have it by now, and gives it back then)
+    let taken = TAKEN.load(Ordering::Relaxed);
+    if taken != 0 && taken != h.0 as isize {
+        return;
+    }
     let before = HWND(BEFORE.swap(0, Ordering::Relaxed) as *mut _);
     if has_keyboard(window) && !before.is_invalid() {
         let _ = unsafe { SetForegroundWindow(before) };
     }
     TYPING.store(false, Ordering::Relaxed);
-    set_ex_style(window, Kind::Overlay, None);
+    set_ex_style(window, kind_of(h), None);
 }
 
 /// A full-screen program (a game, a video, a presentation) is in front.

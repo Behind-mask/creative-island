@@ -6,9 +6,10 @@ use crate::draw::Icon;
 use crate::i18n::{t, tf};
 use crate::pages::{Action, Cx, PageId};
 use crate::settings_window::Section;
+use crate::ui::theme::{Block, Blocks};
 use crate::ui::{Rect, Ui};
 
-const PICTURE: f32 = 36.0;
+const PICTURE: f32 = 34.0;
 
 pub struct Shortcuts;
 
@@ -19,6 +20,19 @@ fn cells(size: Size) -> (usize, usize) {
         Size::Medium => (4, 2),
         Size::Tall => (2, 4),
         Size::Large => (4, 4),
+    }
+}
+
+/// In the colour theme each has the colour of its page.
+fn block(b: &Blocks, icon: Icon) -> Block {
+    match icon {
+        Icon::Alarm | Icon::Watch => b.focus,
+        Icon::Clipboard | Icon::Search => b.shelf,
+        Icon::Calendar => b.calendar,
+        Icon::Check => b.tasks,
+        Icon::Note => b.music,
+        Icon::Bell => b.prayer,
+        _ => b.control,
     }
 }
 
@@ -43,20 +57,22 @@ impl Widget for Shortcuts {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         let th = *ui.theme;
         let (across, down) = cells(size);
-        let (w, h) = ((r.w - 16.0) / across as f32, (r.h - 16.0) / down as f32);
+        let (w, h) = ((r.w - 24.0) / across as f32, (r.h - 24.0) / down as f32);
         let pins = cx.pins.iter().map(|p| (Err(p.icon.clone()), p.name.clone(), Action::Widget(Do::Open(p.key.clone()))));
         let all = pins.chain(own(cx).into_iter().map(|(i, n, a)| (Ok(i), n, a)));
         for (i, (picture, name, act)) in all.take(across * down).enumerate() {
-            let cell = Rect::new(r.x + 8.0 + w * (i % across) as f32, r.y + 8.0 + h * (i / across) as f32, w, h);
+            let cell = Rect::new(r.x + 12.0 + w * (i % across) as f32, r.y + 12.0 + h * (i / across) as f32, w, h);
             if ui.hovered(cell) {
-                ui.p.round_rect(cell.x + 2.0, cell.y + 2.0, w - 4.0, h - 4.0, 12.0, th.control_hover, 0.55 * ui.a);
+                ui.p.round_rect(cell.x + 2.0, cell.y + 2.0, w - 4.0, h - 4.0, 12.0, th.text, 0.10 * ui.a);
             }
-            let (x, y) = (cell.x + (w - PICTURE) / 2.0, cell.y + 7.0);
+            let (x, y) = (cell.x + (w - PICTURE) / 2.0, cell.y + (h - PICTURE - 22.0) / 2.0);
             match picture {
                 Err(Some(art)) => ui.p.sticker(art.at(PICTURE * ui.p.scale), x, y, PICTURE, ui.a),
                 other => {
-                    ui.p.round_rect(x, y, PICTURE, PICTURE, 11.0, th.control, ui.a);
-                    ui.p.icon(other.unwrap_or(Icon::Computer), x + 9.0, y + 9.0, 18.0, th.text, ui.a);
+                    let icon = other.unwrap_or(Icon::Computer);
+                    let on = th.blocks.map(|b| block(&b, icon));
+                    ui.p.circle(x + PICTURE / 2.0, y + PICTURE / 2.0, PICTURE / 2.0, on.map_or(th.text, |b| b.fill), ui.a * if on.is_some() { 1.0 } else { 0.10 });
+                    ui.p.icon(icon, x + 9.0, y + 9.0, 16.0, on.map_or(th.text, |b| b.text), ui.a);
                 }
             }
             // (a long name on two lines, where even small letters don't bring it onto one)

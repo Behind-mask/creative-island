@@ -2,10 +2,8 @@
 //! Spotify, browsers, the Media Player app... Read twice a second on a thread of its own.
 
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tiny_skia::Pixmap;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -14,7 +12,7 @@ use windows::Media::Control::{
 use windows::Storage::Streams::DataReader;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-use crate::model::{decode_art, seek_target, AppEvent, MediaCmd, MediaInfo, Tx, SEEK_CHECK};
+use crate::model::{decode_covers, Covers, seek_target, AppEvent, MediaCmd, MediaInfo, Tx, SEEK_CHECK};
 
 pub fn start(tx: Tx) -> Option<Sender<MediaCmd>> {
     let (ctx, crx) = channel::<MediaCmd>();
@@ -32,7 +30,7 @@ pub fn start(tx: Tx) -> Option<Sender<MediaCmd>> {
                 }
             };
             let mut last: Option<MediaInfo> = None;
-            let mut art: (String, Option<Arc<Pixmap>>) = (String::new(), None);
+            let mut art: (String, Option<Covers>) = (String::new(), None);
             let mut check: Option<Instant> = None; // when to look where a seek has led
             loop {
                 match crx.recv_timeout(Duration::from_millis(500)) {
@@ -88,7 +86,7 @@ fn filetime_now() -> i64 {
     (unix.as_nanos() / 100) as i64 + 11_644_473_600 * 10_000_000
 }
 
-fn read(s: &Session, art: &mut (String, Option<Arc<Pixmap>>)) -> windows::core::Result<Option<MediaInfo>> {
+fn read(s: &Session, art: &mut (String, Option<Covers>)) -> windows::core::Result<Option<MediaInfo>> {
     let props = s.TryGetMediaPropertiesAsync()?.join()?;
     let title = props.Title()?.to_string_lossy();
     if title.is_empty() {
@@ -139,13 +137,14 @@ fn read(s: &Session, art: &mut (String, Option<Arc<Pixmap>>)) -> windows::core::
         can_next,
         can_prev,
         can_seek: can_seek && length > 0.0,
-        art: art.1.clone(),
+        art: art.1.as_ref().map(|c| c.0.clone()),
+        cover: art.1.as_ref().map(|c| c.1.clone()),
     }))
 }
 
 fn thumbnail(
     props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
-) -> windows::core::Result<Option<Arc<Pixmap>>> {
+) -> windows::core::Result<Option<Covers>> {
     let stream = props.Thumbnail()?.OpenReadAsync()?.join()?;
     let size = stream.Size()?.min(8_000_000) as u32;
     if size == 0 {
@@ -155,5 +154,5 @@ fn thumbnail(
     reader.LoadAsync(size)?.join()?;
     let mut buf = vec![0u8; size as usize];
     reader.ReadBytes(&mut buf)?;
-    Ok(decode_art(&buf))
+    Ok(decode_covers(&buf))
 }
