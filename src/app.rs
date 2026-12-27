@@ -1182,6 +1182,7 @@ impl App {
         if self.slow_count % 5 == 0 {
             self.place(el);
         }
+        self.surfaces.values_mut().for_each(|s| s.hide_late());
     }
 
     /// Where the pointer is.
@@ -1199,7 +1200,9 @@ impl App {
         let inside_window = local.filter(|(x, y)| (0.0..win.0).contains(x) && (0.0..win.1).contains(y));
         self.island.set_pointer(inside_window, now);
         self.island.look_toward(local);
-        !rests && (local.is_some_and(|(x, y)| self.island.near(x, y)) || at.is_some_and(|p| self.at_buttons(p)))
+        // (a window is about to be put away with its button)
+        let button = at.is_some_and(|(x, y)| platform::genie::pointer_at(x as i32, y as i32));
+        !rests && (local.is_some_and(|(x, y)| self.island.near(x, y)) || at.is_some_and(|p| self.at_buttons(p)) || button)
     }
 
     /// Paint and show the pill; `full`: send the whole window (it was just shown or exposed).
@@ -1553,7 +1556,11 @@ impl ApplicationHandler<AppEvent> for App {
                 self.topbar_shell_is(&s);
                 self.shell_is(s);
             }
-            AppEvent::Flies(f) => self.flies(f),
+            AppEvent::Flies(f) => {
+                self.widgets.is_uncovered();
+                self.surfaces.values_mut().for_each(|s| s.hide_late());
+                self.flies(f);
+            }
             AppEvent::Pinned(all) => {
                 self.island.cx.pins = all.clone();
                 self.pinned_are(all);

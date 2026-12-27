@@ -68,6 +68,82 @@ fn every_window_gets_its_animation_back() {
     assert_eq!(f.calls.get(), calls + 2);
 }
 
+/// Firefox turns Windows' animation on again each time it comes back: it is off again before the next one.
+#[test]
+fn who_switches_it_on_again_is_calmed_again() {
+    let (d, s) = (TestDir::new("genie-again"), Fake::default());
+    let mut c = Calm::default();
+    c.follow([1, 5].into_iter(), &d.0.join("genie.txt"), &s).unwrap();
+    s.calm.borrow_mut().clear();
+    c.again(&s);
+    assert_eq!(*s.calm.borrow(), HashSet::from([1]), "not the one that refused");
+    c.end(&s);
+    assert!(s.calm.borrow().is_empty());
+}
+
+/// A window that has not painted itself shows Windows' soft picture of the wallpaper: many colours, but
+/// nothing drawn. One with a line of text on it is a window.
+#[test]
+fn an_unpainted_window_is_blank() {
+    let shot = |text: bool| {
+        let mut canvas = Canvas::new(640, 400).unwrap();
+        for (i, p) in canvas.bytes().chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i % 640, i / 640);
+            let ink = text && (100..112).contains(&y) && x > 60 && x < 500 && x % 7 < 2;
+            p.copy_from_slice(&if ink { [240, 240, 240, 255] } else { [120 + (x / 16) as u8, 130 + (y / 8) as u8, 140, 255] });
+        }
+        Shot { canvas, turned: None, edge: Edge::Bottom, look: Look::Card, at: Area { x: 0, y: 0, w: 640, h: 400 }, point: 1.0, taken: Instant::now(), room: None }
+    };
+    assert!(shot(false).is_blank() && !shot(true).is_blank());
+}
+
+/// Only a press that begins on the button is one: not a drag across it, nor one that is held.
+#[test]
+fn a_press_on_the_button_counts_once_and_only_there() {
+    let t = Instant::now();
+    let hover = || Hover { tick: 1, window: HWND::default(), at: (100, 10), since: t, up: false };
+    let mut h = hover();
+    assert_eq!(h.next((100, 10), true, t), Hovers::On, "it was down when it came");
+    assert_eq!(h.next((102, 10), false, t), Hovers::On);
+    assert_eq!(h.next((102, 10), true, t), Hovers::Pressed);
+    let mut h = hover();
+    h.next((100, 10), false, t);
+    assert_eq!(h.next((100 + NEARBY + 1, 10), true, t), Hovers::Over { rests: false }, "pressed elsewhere");
+    assert_eq!(hover().next((100, 10), false, t + HOVERING * 2), Hovers::Over { rests: true });
+    // two windows, or two places on screens left of the first: not the same
+    let w = |n: usize| HWND(n as *mut _);
+    assert!(place(w(1), (5, 5)) != place(w(2), (5, 5)) && place(w(1), (-5, 5)) != place(w(1), (5, 5)));
+}
+
+/// What lies see-through over the whole screen (while it is recorded, for example) would be a solid sheet as a
+/// live picture. (Nothing is shown here: the windows stay hidden.)
+#[test]
+fn what_is_see_through_is_not_on_the_veil() {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE};
+    let make = |how: WINDOW_EX_STYLE| unsafe { CreateWindowExW(how, w!("Static"), None, WS_POPUP, 0, 0, 1900, 1100, None, None, None, None) }.unwrap();
+    let all = Area { x: 0, y: 0, w: 1900, h: 1100 };
+    let ghost = |h: HWND, at: Area| {
+        let is = is_ghost(h, at);
+        unsafe { DestroyWindow(h) }.unwrap();
+        is
+    };
+    let alpha = |h: HWND, a: u8| {
+        unsafe { SetLayeredWindowAttributes(h, COLORREF(0), a, LWA_ALPHA) }.unwrap();
+        h
+    };
+    assert!(!ghost(make(WS_EX_TOPMOST), all), "one of a program");
+    assert!(ghost(make(WS_EX_LAYERED | WS_EX_TOPMOST), all), "it was never given anything to show");
+    assert!(ghost(make(WS_EX_LAYERED | WS_EX_TRANSPARENT), all));
+    assert!(!ghost(make(WS_EX_LAYERED | WS_EX_TOPMOST), Area { w: 300, h: 400, ..all }), "a menu that paints itself");
+    assert!(!ghost(make(WS_EX_LAYERED), all), "a program that paints itself");
+    assert!(ghost(alpha(make(WS_EX_LAYERED), 0), all) && !ghost(alpha(make(WS_EX_LAYERED), 200), all));
+    let h = make(WS_EX_TOPMOST);
+    // (older systems don't know this)
+    if unsafe { SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) }.is_ok() {
+        assert!(ghost(h, all));
+    }
+}
+
 #[test]
 fn nothing_is_calm_without_a_note() {
     let d = TestDir::new("genie-no-note");
