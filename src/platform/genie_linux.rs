@@ -17,6 +17,8 @@ pub fn busy() -> bool {
     false
 }
 
+pub fn widgets_are_back() {}
+
 /// (nobody has to know beforehand)
 pub fn pointer_at(_: i32, _: i32) -> bool {
     false

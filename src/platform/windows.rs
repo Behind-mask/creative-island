@@ -173,8 +173,15 @@ fn last_on_top() -> Option<HWND> {
     last
 }
 
-/// Put widgets back right above the desktop, when they are not there.
-pub fn keep_on_desktop(widgets: &[&Window]) {
+/// Whether the desktop itself is the window in front, as after Win+D.
+pub fn desktop_in_front() -> bool {
+    let mut name = [0u16; 16];
+    let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut name) } as usize;
+    matches!(String::from_utf16_lossy(&name[..n]).as_str(), "Progman" | "WorkerW")
+}
+
+/// Put widgets back right above the desktop, when they are not there. Returns whether it was before them.
+pub fn keep_on_desktop(widgets: &[&Window]) -> bool {
     unsafe extern "system" fn one(h: HWND, to: LPARAM) -> BOOL {
         unsafe {
             if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
@@ -187,7 +194,7 @@ pub fn keep_on_desktop(widgets: &[&Window]) {
     let mut all: Vec<HWND> = Vec::new();
     // (from the topmost to the lowest)
     if mine.is_empty() || unsafe { EnumWindows(Some(one), LPARAM(&mut all as *mut _ as isize)) }.is_err() {
-        return;
+        return false;
     }
     // (the window with the icons is in one of these; which of them, that changes)
     let desktop = |h: HWND| unsafe {
@@ -197,9 +204,9 @@ pub fn keep_on_desktop(widgets: &[&Window]) {
     };
     let who: Vec<Who> = all.iter().map(|h| if mine.contains(h) { Who::Widget } else if desktop(*h) { Who::Desktop } else { Who::Other }).collect();
     if !off_desktop(&who) {
-        return;
+        return false;
     }
-    let Some(desk) = who.iter().position(|w| *w == Who::Desktop) else { return };
+    let Some(desk) = who.iter().position(|w| *w == Who::Desktop) else { return false };
     // below the lowest one that is above the desktop; below one that is always on top would do, but
     // could make them so, too
     let above = (0..desk).rev().find(|i| who[*i] == Who::Other).map(|i| all[i]);
@@ -219,6 +226,7 @@ pub fn keep_on_desktop(widgets: &[&Window]) {
             }
         }
     }
+    who[desk..].contains(&Who::Widget)
 }
 
 /// Whether a button of the mouse is held down (either: they may be swapped).
