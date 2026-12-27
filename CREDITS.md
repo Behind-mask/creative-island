@@ -12,7 +12,7 @@ creative-island itself is under the [MIT licence](LICENSE).
 | [Frankfurter](https://frankfurter.dev/) | exchange rates of central banks | see there |
 | [myQuran](https://api.myquran.com/), after Kemenag | prayer times in Indonesia | see there |
 | [e-Solat](https://www.e-solat.gov.my/), JAKIM | prayer times in Malaysia | see there |
-| [LRCLIB](https://lrclib.net/), [NetEase](https://music.163.com/) | lyrics, which belong to their authors | see there |
+| [LRCLIB](https://lrclib.net/) | lyrics, which belong to their authors | see there |
 
 ## Libraries
 

@@ -68,7 +68,7 @@ was tried on Windows. *Limits*: it differs, or something is missing; the README 
 | Home "Daily": music, 5-day strip with next event, weather, water with +200 ml; "Work" layout: clipboard and system stats; P wide layout | 02-08 | ✓ |
 | Music: cover, seekable wavy progress, controls, volume; vinyl look | 02-01 | ✓ |
 | Retro cassette: turning reels, colour from the cover, key-style buttons | 03-02 | ✓ |
-| Synced lyrics (LRCLIB, then NetEase; backup can be turned off) | 03-01 | ✓ |
+| Synced lyrics (LRCLIB; NetEase was taken out on 26 Dec 2026) | 03-01 | ✓ |
 | Focus: Timer, Pomodoro, Stopwatch; 5–60 min blocks; short 5, long 15, 4 per long break; done today | 02-02 | ✓ |
 | Water: ring with waves, % of goal, amount left, 7-day bars, +200 ml, active-hours reminders | 02-03 | ✓ |
 | Tasks: ring n/m, start and due time, reminders, Focus button on a task | 02-04 | ✓ |
@@ -196,7 +196,7 @@ Windows computer yet, only compiled for it.
 ### Phase 3: Connected features (after 2)
 | Plan | Wave | Files | What to do | Verify |
 |---|---|---|---|---|
-| 03-01 Lyrics | 1 | `lyrics.rs` | LRC and word timing; LRCLIB, then NetEase; off by default because titles leave the computer | Tests: parser, line at time t, backup off is respected |
+| 03-01 Lyrics | 1 | `lyrics.rs` | LRC and word timing; LRCLIB; off by default because titles leave the computer | Tests: parser, line at time t |
 | 03-02 Cassette | 2 | `pages/cassette.rs` | Reels, colour from cover, lyric lines, block progress | Snapshot at 0, 50, 100 % |
 | 03-03 Ask | 1 | `ask/*.rs`, `pages/ask.rs` | Four providers behind one trait, streamed; date and 6 pairs sent; suggestions as structured output, saved only on click. Read each provider's current docs first | Tests against a local fake server; key absent from process list and logs |
 | 03-04 Commands | 2 | `commands.rs` | Sum parser; open app, volume, timer, media; run before any provider, in 7 languages | Tests: precedence, division by zero, no network use |

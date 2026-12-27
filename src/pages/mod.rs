@@ -324,7 +324,7 @@ pub struct Cx {
     pub cassette: bool,
     pub lyrics: crate::lyrics::Shelf,
     /// A question for the lyrics' services; the app takes it on.
-    pub lyrics_ask: Option<crate::lyrics::Ask>,
+    pub lyrics_ask: Option<crate::lyrics::Song>,
     pub talk: crate::ask::Talk,
     pub finance: crate::finance::Finance,
     pub shelf: crate::shelf::Shelf,
