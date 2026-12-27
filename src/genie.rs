@@ -181,6 +181,7 @@ pub struct Next {
     pub over: bool,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl Trip {
     /// `gone`: the window has been put away already. Its first picture is one of `time` later:
     /// something moves at once.

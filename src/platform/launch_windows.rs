@@ -344,6 +344,8 @@ impl Worker {
         let busy = !self.idle();
         let Some(s) = &mut self.starts.one else { return };
         let behind = s.card.as_ref().zip(self.deck.as_ref()).and_then(|(c, d)| d.place(c).ok()).is_some_and(|p| covers(p, at));
+        // (one that is always on top is before the card: only the veil helps, which goes before it again)
+        let behind = behind && !is_on_top(id);
         if busy || !s.start.meets(behind, self.calm.has(id), now) {
             return self.start_gives_way();
         }
@@ -439,7 +441,7 @@ impl Worker {
         if let (Some(at), Some(d), Some(c)) = (at, &self.deck, &mut s.card) {
             let near = |a: i32, b: i32| (a - b).abs() <= 2;
             if !(near(at.x, s.to.x) && near(at.y, s.to.y) && near(at.w, s.to.w) && near(at.h, s.to.h)) {
-                let behind = d.place(c).is_ok_and(|p| covers(p, at));
+                let behind = d.place(c).is_ok_and(|p| covers(p, at)) && !s.window.is_some_and(is_on_top);
                 s.to = at;
                 let _ = d.send(c, at);
                 s.start.sent(behind, now);

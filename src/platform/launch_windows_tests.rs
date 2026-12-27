@@ -91,6 +91,7 @@ fn launch_child() {
                 let _ = unsafe { InvalidateRect(Some(last), None, true) };
             }
             "move" => _ = unsafe { SetWindowPos(last, None, all[0], all[1], all[2], all[3], SWP_NOACTIVATE | SWP_NOZORDER) },
+            "top" => _ = unsafe { SetWindowPos(last, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) },
             "hide" => _ = unsafe { ShowWindow(last, SW_HIDE) },
             "close" => _ = unsafe { DestroyWindow(last) },
             "small" => _ = unsafe { ShowWindow(last, SW_SHOWMINNOACTIVE) },
@@ -429,6 +430,9 @@ fn real_start_of_strange_programs() {
     let w = here("wait 200,dialog 500 350 400 250,show,wait 5000", Some(at), 2500);
     tell("a question", &w);
     assert!(w.over < 700.0 + w.told.len() as f64, "it is not covered");
+    let w = here(&format!("wait 800,make {} {} {} {},top,empty,show,wait 300,paint", WINDOW.x, WINDOW.y, WINDOW.w, WINDOW.h), Some(at), 3200);
+    tell("always on top, and empty for 300 ms", &w);
+    assert_eq!((w.ways(), w.order(0)), (vec![Way::Out], vec![Card, Window]));
     let w = here(&made("empty,", ",wait 350,paint"), Some(at), 3200);
     tell("empty for 350 ms", &w);
     assert_eq!(w.order(0), [Card, Window]);

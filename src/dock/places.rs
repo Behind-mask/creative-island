@@ -66,22 +66,21 @@ impl Places {
         }
         let runs = |key: &String| s.windows.iter().any(|w| w.program.eq_ignore_ascii_case(key));
         let gone: Vec<String> = self.open.keys().filter(|k| !runs(k) || !self.list.get().places.contains_key(*k)).cloned().collect();
-        self.write(&gone, Some(pins));
-        self.open.retain(|k, _| runs(k));
+        self.write(&gone, pins);
+        self.open.retain(|k, _| runs(k) && pins.iter().any(|p| p.eq_ignore_ascii_case(k)));
     }
 
     /// Write down where these are; and forget those that are not pinned any more.
-    fn write(&mut self, keys: &[String], pins: Option<&[String]>) {
+    fn write(&mut self, keys: &[String], pins: &[String]) {
+        let pinned = |k: &String| pins.iter().any(|p| p.eq_ignore_ascii_case(k));
         let new: Vec<(String, [i32; 4])> = keys.iter().filter_map(|k| self.open.get(k).map(|a| (k.clone(), [a.x, a.y, a.w, a.h])))
             .filter(|(k, a)| self.list.get().places.get(k) != Some(a)).collect();
-        if new.is_empty() {
+        if new.is_empty() && self.list.get().places.keys().all(pinned) {
             return;
         }
         self.list.change(Instant::now(), |l| {
             l.places.extend(new);
-            if let Some(pins) = pins {
-                l.places.retain(|k, _| pins.iter().any(|p| p.eq_ignore_ascii_case(k)));
-            }
+            l.places.retain(|k, _| pinned(k));
         });
         if let Err(e) = self.list.save() {
             eprintln!("creative-island: {e}");
@@ -93,7 +92,8 @@ impl Places {
 impl Drop for Places {
     fn drop(&mut self) {
         let all: Vec<String> = self.open.keys().cloned().collect();
-        self.write(&all, None);
+        let pins: Vec<String> = self.list.get().places.keys().chain(&all).cloned().collect();
+        self.write(&all, &pins);
     }
 }
 
@@ -152,8 +152,9 @@ mod tests {
         full.windows[0].full = true;
         p.look(&full, &pins, &[SCREEN]);
         assert_eq!(p.of("file:a", &[SCREEN]), Some(SCREEN));
-        // no longer pinned: forgotten with the next one that is written
-        p.look(&State::default(), &[], &[SCREEN]);
+        // no longer pinned: forgotten
+        p.look(&full, &[], &[SCREEN]);
+        assert_eq!(at(&d).of("file:a", &[SCREEN]), None);
         let mut other = one(Area { x: 1, y: 2, w: 800, h: 500 });
         other.windows[0].program = "file:c".into();
         p.look(&other, &["file:c".to_string()], &[SCREEN]);

@@ -232,7 +232,9 @@ one in use.
 - **App animation** (Windows, off unless you turn it on): windows fly into their icon when they are put away, and
   back out of it, as a **card** that grows out of the icon or as a **genie** that pours into it. Also when a swipe
   on the touchpad, Win+D or Alt+Tab brings them back. A Dock that is out of sight comes up for that. Another click
-  on the way turns the window around.
+  on the way turns the window around. With the card, a program you **start** grows out of its icon, too, at once and to
+  where its window was the last time. When it takes long, or that place is not known, the icon hops until the window
+  is there.
 - Icons **react**: they go down when you press them, duck when a window sets out, and swell when one lands.
 - **Settings…** is in the same menu. There you choose the **icon size**, the **screen edge** (bottom, left or
   right), on **which screens** it is, and when it **hides**: when a window covers it, always, or never. With
