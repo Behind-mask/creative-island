@@ -118,7 +118,7 @@ pub(super) fn events(r: &mut Run, t: f64) {
 pub(super) fn media(playing: bool) -> MediaInfo {
     MediaInfo {
         title: "Sunset".into(), artist: "Band".into(), app: "x".into(), playing, length: 220.0, position: 70.0,
-        position_at: Instant::now(), can_next: true, can_prev: false, can_seek: true, art: None,
+        position_at: Instant::now(), can_next: true, can_prev: false, can_seek: true, art: None, cover: None,
     }
 }
 

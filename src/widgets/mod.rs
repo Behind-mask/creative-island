@@ -302,7 +302,7 @@ pub const KINDS: &[Kind] = &[
     Kind { key: "weather", title: "page.weather", sizes: &[S, M, L], make: || Box::new(weather::Weather) },
     Kind { key: "water", title: "page.water", sizes: &[S, M], make: || Box::new(water::Water) },
     Kind { key: "prayer", title: "page.prayer", sizes: &[S, M, T], make: || Box::new(prayer::Prayer) },
-    Kind { key: "music", title: "page.music", sizes: &[M, S, L], make: || Box::new(music::Music) },
+    Kind { key: "music", title: "page.music", sizes: &[M, S, L], make: || Box::<music::Music>::default() },
     Kind { key: "tasks", title: "page.tasks", sizes: &[M, S, T, L], make: || Box::new(tasks::Tasks) },
     Kind { key: "notes", title: "widget.notes", sizes: &[S, M, T, L], make: || Box::<notes::Notes>::default() },
     Kind { key: "photos", title: "widget.photos", sizes: &[S, M, T, L], make: || Box::<photos::Photos>::default() },
@@ -445,11 +445,20 @@ pub mod tests {
         cx.places.set_home(now, home.clone());
         cx.weather.answer(now, time, &home, Ok(weather::tests::sample(home.day(time))));
         prayer::tests::answered(&mut cx.prayer, now, &home, time, 3);
-        let mut art = Pixmap::new(128, 128).unwrap();
-        art.fill(tiny_skia::Color::from_rgba8(180, 90, 150, 255));
+        // (a sun over hills, bright above and dark below)
+        let mut art = Pixmap::new(400, 400).unwrap();
+        for (i, c) in art.data_mut().chunks_exact_mut(4).enumerate() {
+            let (x, y) = ((i % 400) as f32, (i / 400) as f32);
+            let k = y / 400.0;
+            let hill = 270.0 + 34.0 * (x / 52.0).sin();
+            let [r, g, b] = if y > hill + 60.0 { [38.0, 28.0, 60.0] } else if y > hill { [110.0, 50.0, 92.0] }
+                else if (x - 260.0).hypot(y - 170.0) < 70.0 { [255.0, 226.0, 160.0] } else { [120.0 + 130.0 * k, 130.0 - 10.0 * k, 190.0 - 90.0 * k] };
+            c.copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
+        }
+        let art = std::sync::Arc::new(art);
         cx.media = Some(model::MediaInfo {
             title: "Sunset over the harbour and the hills".into(), artist: "Band".into(), app: "x".into(), playing: true, length: 220.0, position: 70.0, position_at: now, can_next: true, can_prev: false, can_seek: true,
-            art: Some(std::sync::Arc::new(art)),
+            art: Some(art.clone()), cover: Some(art),
         });
         cx.battery = Some((0.64, true));
         (cx.load.processor, cx.load.memory) = (Some(0.23), Some(0.71));
@@ -494,17 +503,19 @@ pub mod tests {
     }
 
     /// Each kind in each size, and the menu: UI_GALLERY=/some/folder cargo test widget_gallery -- --ignored
+    /// (UI_KIND=music: only that one)
     #[test]
     #[ignore]
     fn widget_gallery() {
         use crate::draw::TextEngine;
         let Some(dir) = std::env::var_os("UI_GALLERY").map(PathBuf::from) else { return };
         let (now, time, mut text) = (Instant::now(), 1_798_230_600.0, TextEngine::new());
+        let only = std::env::var("UI_KIND").ok();
         let save = |pm: &Pixmap, name: String| image::save_buffer(dir.join(name), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
         for (look, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
             for scale in [1.0f32, 2.0] {
                 for (name, cx) in [("busy", busy(now, time)), ("quiet", quiet(now, time))] {
-                    for k in KINDS {
+                    for k in KINDS.iter().filter(|k| only.as_ref().is_none_or(|o| o == k.key)) {
                         for size in k.sizes {
                             let (w, h) = (size.points().0 as f32, size.points().1 as f32);
                             let mut pm = Pixmap::new(((w + 10.0) * scale) as u32, ((h + 10.0) * scale) as u32).unwrap();
