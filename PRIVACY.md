@@ -1,6 +1,6 @@
 # Privacy policy
 
-*Last changed: 26 December 2026. It is about the program creative-island, from version 0.1.0 on.*
+*Last changed: 27 December 2026. It is about the program creative-island, from version 0.1.0 on.*
 
 **In short:** creative-island has no account, no advertising, no analytics and no tracking, and its makers run no
 server. What you write in it stays on your computer. A few features ask other services on the internet; this page says
