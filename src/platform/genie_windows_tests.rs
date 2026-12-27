@@ -97,6 +97,24 @@ fn an_unpainted_window_is_blank() {
     assert!(shot(false).is_blank() && !shot(true).is_blank());
 }
 
+/// Only a press that begins on the button is one: not a drag across it, nor one that is held.
+#[test]
+fn a_press_on_the_button_counts_once_and_only_there() {
+    let t = Instant::now();
+    let hover = || Hover { tick: 1, window: HWND::default(), at: (100, 10), since: t, up: false };
+    let mut h = hover();
+    assert_eq!(h.next((100, 10), true, t), Hovers::On, "it was down when it came");
+    assert_eq!(h.next((102, 10), false, t), Hovers::On);
+    assert_eq!(h.next((102, 10), true, t), Hovers::Pressed);
+    let mut h = hover();
+    h.next((100, 10), false, t);
+    assert_eq!(h.next((100 + NEARBY + 1, 10), true, t), Hovers::Over { rests: false }, "pressed elsewhere");
+    assert_eq!(hover().next((100, 10), false, t + HOVERING * 2), Hovers::Over { rests: true });
+    // two windows, or two places on screens left of the first: not the same
+    let w = |n: usize| HWND(n as *mut _);
+    assert!(place(w(1), (5, 5)) != place(w(2), (5, 5)) && place(w(1), (-5, 5)) != place(w(1), (5, 5)));
+}
+
 #[test]
 fn nothing_is_calm_without_a_note() {
     let d = TestDir::new("genie-no-note");

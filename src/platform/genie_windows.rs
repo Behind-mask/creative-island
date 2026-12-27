@@ -37,10 +37,11 @@
 //! further behind, the window would be before that, and so always on top itself from then on.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -60,9 +61,9 @@ use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, SendMessageTimeoutW, HTMINBUTTON, SMTO_ABORTIFHUNG, WM_NCHITTEST, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
+    GetCursorPos, SendMessageTimeoutW, HTMINBUTTON, SM_SWAPBUTTON, SMTO_ABORTIFHUNG, WM_NCHITTEST, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, RegisterClassW,
     SetLayeredWindowAttributes, SetPropW, SetTimer, SetWindowPos, ShowWindowAsync, SystemParametersInfoW, UpdateLayeredWindowIndirect, ANIMATIONINFO,
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GetAncestor, GetClassNameW, GetForegroundWindow, GA_ROOTOWNER, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, SPI_GETANIMATION,
@@ -175,7 +176,7 @@ impl Calm {
     /// Some switch it on again themselves (Firefox and what is made of it, each time they come back or
     /// leave the full screen), without a word: then both would be seen, one after the other.
     fn again(&self, system: &impl System) {
-        for (id, _) in &self.windows {
+        for (id, _) in self.windows.iter().filter(|w| system.owner(w.0) == Some(w.1)) {
             system.animate(*id, false);
         }
     }
@@ -389,15 +390,20 @@ struct Shot {
 }
 
 impl Shot {
-    /// Nearly all of it has one colour.
+    /// Nothing is drawn on it yet.
     fn is_blank(&self) -> bool {
+        self.is_flat() || !self.has_edges()
+    }
+
+    /// Nearly all of it has one colour.
+    fn is_flat(&self) -> bool {
         let Some(p) = self.picture() else { return true };
         let (w, h, all) = (p.width() as usize, p.height() as usize, p.data());
         let at = |x: usize, y: usize| { let i = (y * h / 24 * w + x * w / 40) * 4; [all[i], all[i + 1], all[i + 2]] };
         let mut colours: Vec<[u8; 3]> = (1..24).flat_map(|y| (1..40).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect();
         colours.sort_unstable();
         let most = colours.chunk_by(|a, b| a == b).map(<[_]>::len).max().unwrap_or(0);
-        most * 100 >= colours.len() * 99 || !self.has_edges()
+        most * 100 >= colours.len() * 99
     }
 
     /// Something is drawn on it. What is behind a window that has not painted itself yet (Windows' own soft
@@ -429,6 +435,9 @@ enum Ask {
     Stop,
 }
 
+/// Windows that looked soft all over when they were last seen (a dark film): so they may when they are back.
+static SOFT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
 /// The second thread: takes pictures, one after the other.
 fn take(me: usize, inbox: Receiver<Ask>, stage: Pane, orders: Post<Order>) {
     super::urgent();
@@ -443,7 +452,14 @@ fn take(me: usize, inbox: Receiver<Ask>, stage: Pane, orders: Post<Order>) {
                     // (one that is back is perhaps not in its place yet, or has not painted itself: nobody sees
                     // it, so there is time)
                     let begun = Instant::now();
-                    while back && begun.elapsed() < PAINTED && shot.as_ref().is_none_or(Shot::is_blank) {
+                    let mut all = SOFT.lock().unwrap_or_else(|e| e.into_inner());
+                    let soft = all.contains(&id);
+                    if let Some(s) = shot.as_ref().filter(|_| !back) {
+                        if s.has_edges() { all.remove(&id) } else { all.insert(id) };
+                    }
+                    drop(all);
+                    let blank = |s: &Shot| if soft { s.is_flat() } else { s.is_blank() };
+                    while back && begun.elapsed() < PAINTED && shot.as_ref().is_none_or(blank) {
                         std::thread::sleep(Duration::from_millis(8));
                         shot = live.as_ref().and_then(|l| shoot(&stage, l, id, seen, edge, look));
                     }
@@ -719,10 +735,54 @@ pub fn pointer_at(x: i32, y: i32) -> bool {
     let Some(a) = visible(front).filter(|_| !front.is_invalid()) else { return false };
     let point = unsafe { GetDpiForWindow(front) }.max(96) as i32;
     let near = (a.x + a.w - 280 * point / 96..a.x + a.w).contains(&x) && (a.y..a.y + 56 * point / 96).contains(&y);
-    if near {
+    if near && ASKED.load(Ordering::Relaxed) != place(front, pointer()) {
         say(HOVERS);
     }
     near
+}
+
+/// Here it was looked already, and there is nothing to wait for: not again before something changes.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+
+fn place(front: HWND, (x, y): (i32, i32)) -> u64 {
+    (front.0 as u64) << 32 | (x as u64 & 0xFFFF) << 16 | y as u64 & 0xFFFF
+}
+
+/// The button people click with: they may have exchanged them.
+fn is_pressed() -> bool {
+    let key = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+    unsafe { GetAsyncKeyState(key.0 as i32) < 0 }
+}
+
+/// The pointer is on the button to minimise this window.
+struct Hover {
+    tick: usize,
+    window: HWND,
+    at: (i32, i32),
+    since: Instant,
+    /// The mouse's button was up here once: a press that began elsewhere does not count.
+    up: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Hovers {
+    On,
+    Pressed,
+    /// `rests`: it has been there for too long.
+    Over { rests: bool },
+}
+
+impl Hover {
+    fn next(&mut self, now: (i32, i32), down: bool, t: Instant) -> Hovers {
+        if (now.0 - self.at.0).abs().max((now.1 - self.at.1).abs()) > NEARBY {
+            return Hovers::Over { rests: false };
+        }
+        if down {
+            return if self.up { Hovers::Pressed } else { Hovers::On };
+        }
+        self.up = true;
+        if t.saturating_duration_since(self.since) > HOVERING { Hovers::Over { rests: true } } else { Hovers::On }
+    }
 }
 
 fn pointer() -> (i32, i32) {
@@ -793,8 +853,9 @@ struct Worker {
     /// They may go in a moment: said then.
     holds: Option<Instant>,
     touchpad: Touchpad,
-    /// The pointer is on a button to minimise: the timer for that, where it was then, and since when.
-    hovers: Option<(usize, (i32, i32), Instant)>,
+    hovers: Option<Hover>,
+    /// It is held for one window only: its own button was pressed.
+    one_goes: bool,
     veils: Vec<u64>,
     /// The window in front.
     front: u64,
@@ -899,6 +960,7 @@ impl Worker {
             holds: None,
             touchpad,
             hovers: None,
+            one_goes: false,
             veils: Vec::new(),
             front: unsafe { GetForegroundWindow() }.0 as u64,
             all_go: false,
@@ -951,21 +1013,31 @@ impl Worker {
                 }
             }
         }
-        if m.message == HOVERS && m.hwnd.is_invalid() && self.hovers.is_none() {
-            let at = pointer();
-            if is_minimise(unsafe { GetForegroundWindow() }, at) {
+        // (not while something flies: that would have to wait for the other program. It is asked again soon)
+        if m.message == HOVERS && m.hwnd.is_invalid() && self.hovers.is_none() && self.idle() && self.holds.is_none() {
+            let (window, at) = (unsafe { GetForegroundWindow() }, pointer());
+            if self.calm.has(window.0 as u64) && is_minimise(window, at) {
                 let tick = unsafe { SetTimer(None, 0, PRESSES, None) };
-                self.hovers = (tick != 0).then_some((tick, at, Instant::now()));
+                self.hovers = (tick != 0).then(|| Hover { tick, window, at, since: Instant::now(), up: false });
+            } else {
+                ASKED.store(place(window, at), Ordering::Relaxed);
             }
         }
-        if let Some((tick, at, since)) = self.hovers.filter(|h| m.message == WM_TIMER && m.hwnd.is_invalid() && m.wParam.0 == h.0) {
-            let (now, down) = (pointer(), unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0);
-            if down {
-                self.hold_still(Some(Way::In));
-            }
-            if down || (now.0 - at.0).abs().max((now.1 - at.1).abs()) > NEARBY || since.elapsed() > HOVERING {
-                let _ = unsafe { KillTimer(None, tick) };
+        if let Some(h) = self.hovers.as_mut().filter(|h| m.message == WM_TIMER && m.hwnd.is_invalid() && m.wParam.0 == h.tick) {
+            let (now, window) = (pointer(), h.window);
+            let what = h.next(now, is_pressed(), Instant::now());
+            if what != Hovers::On {
+                let _ = unsafe { KillTimer(None, h.tick) };
                 self.hovers = None;
+            }
+            match what {
+                // (it may be on the button beside it by now)
+                Hovers::Pressed if self.idle() && self.holds.is_none() && unsafe { GetForegroundWindow() } == window && is_minimise(window, now) => {
+                    self.hold_still(Some(Way::In));
+                    self.one_goes = self.holds.is_some();
+                }
+                Hovers::Over { rests: true } => ASKED.store(place(window, now), Ordering::Relaxed),
+                _ => {}
             }
             return;
         }
@@ -1054,7 +1126,7 @@ impl Worker {
             let theirs = self.calm.has(*id) && !self.ours.iter().any(|o| (o.0, o.1) == (*id, Way::In)) && allowed();
             if theirs && self.flying.is_empty() && self.seen.iter().any(|s| s.0 == *id) {
                 if self.leaving.is_empty() {
-                    self.all_go = self.holds.is_some();
+                    self.all_go = self.holds.is_some() && !self.one_goes;
                 }
                 self.leaving.push(*id);
                 // (someone pressed its button, or there is no other: no more will come)
@@ -1174,6 +1246,7 @@ impl Worker {
         let now = Instant::now();
         (self.switches, self.switched) = (Some(now), false);
         self.holds = Some(now.checked_sub(HOLDS - PASSES).unwrap_or(now));
+        self.one_goes = false;
         unsafe { SetTimer(None, 0, PASSES.as_millis() as u32 + 10, None) };
         self.cover();
     }
@@ -1193,10 +1266,11 @@ impl Worker {
     /// happen, if that is known. (Not when something of Windows is in front: that may be about to go instead,
     /// and is not on the veil.)
     fn hold_still(&mut self, way: Option<Way>) {
+        self.one_goes = false;
         if self.holds.is_some() || !self.idle() || !allowed() {
             return;
         }
-        self.calm.again(&Real);
+        self.calm_again();
         // (after a swipe Windows has something in front that nobody sees: then it is the one before all others)
         let front = unsafe { GetForegroundWindow() };
         let none = front.is_invalid() || is_called(front, &["ForegroundStaging"]);
@@ -1521,11 +1595,21 @@ impl Worker {
         }
     }
 
+    fn calm_again(&mut self) {
+        if !ENDS.load(Ordering::SeqCst) {
+            self.calm.again(&Real);
+            // (the app may have ended meanwhile, and the note is gone by then)
+            if ENDS.load(Ordering::SeqCst) {
+                self.calm.end(&Real);
+            }
+        }
+    }
+
     /// Remember what is to be seen, as long as nothing moves.
     fn look(&mut self) {
         if self.idle() {
-            if !ENDS.load(Ordering::SeqCst) && allowed() {
-                self.calm.again(&Real);
+            if allowed() {
+                self.calm_again();
             }
             self.seen = behind(&[], &self.layout.over).into_iter().map(|(h, a)| (h.0 as u64, a)).collect();
             // (a question of a program belongs to its window; what belongs to none is in front of all)
