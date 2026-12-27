@@ -941,7 +941,6 @@
   "lyrics.failed": "Текст сейчас недоступен",
   "option.lyrics": "Показывать текст песен",
   "option.lyrics_hint": "Название и исполнитель уходят в LRCLIB, пока открыта страница «Музыка» или Standby",
-  "option.lyrics_backup": "Спрашивать NetEase, если в LRCLIB нет",
   "option.clipboard_history": "История буфера обмена",
   "currency": "Валюта",
   "currency.auto": "Авто: {code}",

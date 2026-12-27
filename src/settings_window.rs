@@ -565,7 +565,6 @@ impl SettingsWindow {
                     ("music_look.cassette", Act::Change(|s| s.music_look = "cassette".into())),
                 ], match shown.settings.music_look.as_str() { "cover" => 1, "cassette" => 2, _ => 0 });
                 rows.switch("option.lyrics", Some("option.lyrics_hint"), shown.settings.lyrics, Act::Flip(|s| &mut s.lyrics));
-                rows.switch("option.lyrics_backup", None, shown.settings.lyrics_backup, Act::Flip(|s| &mut s.lyrics_backup));
                 rows.switch("option.show_volume", None, shown.settings.show_volume, Act::Flip(|s| &mut s.show_volume));
                 rows.switch("option.show_brightness", None, shown.settings.show_brightness, Act::Flip(|s| &mut s.show_brightness));
                 if cfg!(windows) {

@@ -941,7 +941,6 @@
   "lyrics.failed": "Lirik sedang tidak tersedia",
   "option.lyrics": "Tampilkan lirik",
   "option.lyrics_hint": "Judul dan artis lagu dikirim ke LRCLIB, saat halaman Musik atau Standby terbuka",
-  "option.lyrics_backup": "Tanya NetEase bila LRCLIB tidak punya",
   "option.clipboard_history": "Riwayat papan klip",
   "currency": "Mata uang",
   "currency.auto": "Otomatis: {code}",

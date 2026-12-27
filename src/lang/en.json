@@ -941,7 +941,6 @@
   "lyrics.failed": "The lyrics are not available now",
   "option.lyrics": "Show lyrics",
   "option.lyrics_hint": "Title and artist of the song go to LRCLIB, while the Music page or Standby is open",
-  "option.lyrics_backup": "Ask NetEase when LRCLIB has none",
   "option.clipboard_history": "Clipboard history",
   "currency": "Currency",
   "currency.auto": "Auto: {code}",
