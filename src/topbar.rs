@@ -8,8 +8,9 @@ use crate::draw::{Align, Icon, Painter, TextEngine};
 use crate::i18n::{t, tf};
 use crate::shell::Program;
 use crate::sysinfo::Link;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{self, Style, Theme};
 use crate::ui::{hit_at, Hit, Rect, Ui};
+use crate::widgets::menu::{apart as part, mark};
 
 /// Its height (points).
 pub const HIGH: f32 = 28.0;
@@ -60,23 +61,31 @@ pub fn speed(bytes: f64) -> String {
     format!("{v} {unit}")
 }
 
+/// The bar's own colour in the glass theme: nothing is blurred behind it, but letters must be
+/// readable on any wallpaper.
+const GLASS: f32 = 0.86;
+
 /// `middle`: this much belongs to the notch.
 pub fn draw(p: &mut Painter, th: &Theme, f: &Facts, w: f32, middle: f32, pointer: Option<(f32, f32)>, open: bool) -> Vec<Hit<Press>> {
     p.clear((0.0, 0.0, w, HIGH));
-    p.round_rect(0.0, 0.0, w, HIGH, 0.0, th.bg_top, 0.94);
-    p.round_rect(0.0, HIGH - 1.0, w, 1.0, 0.0, th.text, 0.10);
+    p.round_rect(0.0, 0.0, w, HIGH, 0.0, th.bg_top, if th.style == Style::Glass { GLASS } else { 1.0 });
+    p.round_rect(0.0, HIGH - 1.0, w, 1.0, 0.0, th.edge, th.edge_alpha);
     let (th, mid) = (*th, HIGH / 2.0);
     let mut ui = Ui::new(p, &th, 1.0, pointer);
     let over = |ui: &mut Ui<Press>, r: Rect, on: bool, label: &str, act: Press| {
-        if on || ui.hovered(r) {
-            ui.p.round_rect(r.x, 3.0, r.w, HIGH - 6.0, 7.0, th.text, if on { 0.18 } else { 0.10 });
+        let at = Rect::new(r.x, 3.0, r.w, HIGH - 6.0);
+        if on {
+            mark(ui.p, &th, at, 7.0);
+        } else if ui.hovered(r) {
+            ui.p.round_rect(at.x, at.y, at.w, at.h, 7.0, th.text, 0.08);
         }
         ui.click(r, label, act);
     };
     // our own sign: the notch itself
     over(&mut ui, Rect::new(6.0, 0.0, 34.0, HIGH), open, t("top.menu"), Press::Menu);
-    ui.p.round_rect(14.0, mid - 4.0, 18.0, 8.0, 4.0, th.accents.control, 1.0);
-    ui.p.circle(28.0, mid, 2.0, (1.0, 1.0, 1.0), 0.9);
+    let (pill, dot) = th.blocks.filter(|_| open).map_or((th.accents.control, th.on_accent), |b| (b.control.text, b.control.fill));
+    ui.p.round_rect(14.0, mid - 4.0, 18.0, 8.0, 4.0, pill, 1.0);
+    ui.p.circle(28.0, mid, 2.0, dot, 1.0);
     let (left, right) = ((w - middle) / 2.0, (w + middle) / 2.0);
     let name = if f.app.is_empty() { t("top.desktop") } else { &f.app };
     ui.name(name, 48.0, mid, 11.0, th.text, left - 48.0 - 8.0);
@@ -118,14 +127,14 @@ pub fn draw(p: &mut Painter, th: &Theme, f: &Facts, w: f32, middle: f32, pointer
             for (i, v) in [down, up].into_iter().enumerate() {
                 let x = x + 8.0 + (slot + 6.0) * i as f32;
                 // an arrow, down or up
-                let (tip, c) = (if i == 0 { 3.5 } else { -3.5 }, if i == 0 { th.accents.tasks } else { th.accents.control });
-                ui.p.polyline(&[(x + 3.0, mid - tip), (x + 3.0, mid + tip)], 1.4, c, 1.0);
-                ui.p.polyline(&[(x, mid + tip * 0.2), (x + 3.0, mid + tip), (x + 6.0, mid + tip * 0.2)], 1.4, c, 1.0);
+                let tip = if i == 0 { 3.5 } else { -3.5 };
+                ui.p.polyline(&[(x + 3.0, mid - tip), (x + 3.0, mid + tip)], 1.4, th.dim, 1.0);
+                ui.p.polyline(&[(x, mid + tip * 0.2), (x + 3.0, mid + tip), (x + 6.0, mid + tip * 0.2)], 1.4, th.dim, 1.0);
                 ui.label(&speed(v), x + slot, mid, 10.0, false, th.text, None, Align::Right);
             }
         }
     }
-    for (name, v, c) in [("top.memory", f.load.1, th.accents.focus), ("top.processor", f.load.0, th.accents.control)] {
+    for (name, v) in [("top.memory", f.load.1), ("top.processor", f.load.0)] {
         let Some(v) = v else { continue };
         let name = t(name);
         let own = wide(&mut ui, name, false) + wide(&mut ui, "100 %", false) + 22.0;
@@ -133,7 +142,7 @@ pub fn draw(p: &mut Painter, th: &Theme, f: &Facts, w: f32, middle: f32, pointer
             x -= own;
             over(&mut ui, Rect::new(x, 0.0, own, HIGH), false, name, Press::Load);
             ui.label(name, x + 8.0, mid, 10.0, false, th.dim, None, Align::Left);
-            ui.label(&format!("{v} %"), x + own - 8.0, mid, 10.0, false, if v >= 90 { c } else { th.text }, None, Align::Right);
+            ui.label(&format!("{v} %"), x + own - 8.0, mid, 10.0, false, if v >= 90 { th.accents.calendar } else { th.text }, None, Align::Right);
         }
     }
     ui.hits
@@ -276,25 +285,32 @@ impl Menu {
         self.dirty = false;
         let ((w, h), m) = (self.size(), self.plate());
         p.clear((0.0, 0.0, w, h));
-        p.plate(m.x, m.y, m.w, m.h, 14.0, (th.bg_top, th.bg_bottom), 0.98, (th.edge, th.edge_alpha));
-        let mut ui = Ui::new(p, th, 1.0, self.pointer);
+        theme::plate(p, th, (m.x, m.y, m.w, m.h), 14.0, None);
+        // (what ends something is a red block where there are blocks)
+        let mut own = *th;
+        if let Some(b) = th.blocks {
+            (own.accents.calendar, own.on_accent) = (b.calendar.fill, b.calendar.text);
+        }
+        // (a plain button would hardly be seen on bright glass)
+        if th.style == Style::Glass {
+            (own.control, own.control_hover) = (th.control_hover, th.faint);
+        }
+        let mut ui = Ui::new(p, &own, 1.0, self.pointer);
         let row = |i: usize| Rect::new(m.x + PAD, m.y + PAD + LINE * i as f32, m.w - 2.0 * PAD, LINE);
         let over = |ui: &mut Ui<Pick>, r: Rect| {
-            if ui.hovered(r) {
-                ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control_hover, 0.8);
-            }
+            if ui.hovered(r) { mark(ui.p, th, r, 8.0) } else { (th.text, th.dim) }
         };
         match self.page.clone() {
             Page::System => for (i, (icon, label, pick, apart)) in self.lines().into_iter().enumerate() {
                 let r = row(i);
-                over(&mut ui, r);
                 if apart {
-                    ui.p.round_rect(r.x + 10.0, r.y - 0.5, r.w - 20.0, 1.0, 0.5, th.text, 0.12);
+                    part(ui.p, th, r);
                 }
+                let (text, dim) = over(&mut ui, r);
                 if let Some(icon) = icon {
-                    ui.p.icon(icon, r.x + 9.0, r.y + LINE / 2.0 - 7.0, 14.0, th.dim, 1.0);
+                    ui.p.icon(icon, r.x + 9.0, r.y + LINE / 2.0 - 7.0, 14.0, dim, 1.0);
                 }
-                ui.label(&label, r.x + 33.0, r.y + LINE / 2.0, 10.0, false, th.text, Some(r.w - 41.0), Align::Left);
+                ui.label(&label, r.x + 33.0, r.y + LINE / 2.0, 10.0, false, text, Some(r.w - 41.0), Align::Left);
                 ui.click(r, &label, pick);
             },
             Page::Kill => {
@@ -307,13 +323,13 @@ impl Menu {
                 }
                 for (i, a) in self.programs.iter().take(MOST).enumerate() {
                     let r = row(i + 1);
-                    over(&mut ui, r);
+                    let (text, _) = over(&mut ui, r);
                     let cy = r.y + LINE / 2.0;
                     match &a.icon {
                         Some(art) => ui.p.image(art.at(18.0 * ui.p.scale), r.x + 8.0, cy - 9.0, 18.0, 4.0, 1.0),
-                        None => ui.p.round_rect(r.x + 8.0, cy - 9.0, 18.0, 18.0, 5.0, th.control, 1.0),
+                        None => ui.p.round_rect(r.x + 8.0, cy - 9.0, 18.0, 18.0, 5.0, own.control_hover, 1.0),
                     }
-                    ui.name(&a.name, r.x + 33.0, cy, 10.0, th.text, r.w - 41.0);
+                    ui.name(&a.name, r.x + 33.0, cy, 10.0, text, r.w - 41.0);
                     ui.click(r, &a.name, Pick::Go(Page::Sure(Sure::Kill(a.key.clone(), a.name.clone()))));
                 }
             }
@@ -328,7 +344,7 @@ impl Menu {
                 let (no, b) = (92.0, w - 100.0);
                 let y = m.y + m.h - 44.0;
                 ui.button(Rect::new(x, y, no, 30.0), t("timer.cancel"), Pick::Cancel);
-                ui.filled_button(Rect::new(x + no + 8.0, y, b, 30.0), yes, th.accents.calendar, Some(Pick::Do(act)));
+                ui.filled_button(Rect::new(x + no + 8.0, y, b, 30.0), yes, own.accents.calendar, Some(Pick::Do(act)));
             }
         }
         self.hits = ui.hits;
@@ -391,6 +407,36 @@ mod tests {
         ["Files", "Text Editor", "Firefox"].map(|n| Program { key: n.to_lowercase(), name: n.into(), icon: None }).into()
     }
 
+    /// Everything on the bar, in each theme; on glass over a white and a black wallpaper.
+    #[test]
+    fn the_bar_can_be_read() {
+        use crate::widgets::menu::contrast;
+        for (name, th) in theme::all() {
+            let k = if th.style == Style::Glass { GLASS } else { 1.0 };
+            for paper in [0.0, 1.0] {
+                let on = |v: f32| v * k + paper * (1.0 - k);
+                let under = (on(th.bg_top.0), on(th.bg_top.1), on(th.bg_top.2));
+                for c in [th.text, th.dim, th.accents.calendar] {
+                    assert!(contrast(c, under) >= 4.5, "{name} {paper}: {}", contrast(c, under));
+                }
+            }
+        }
+    }
+
+    /// On Linux the letters may be wider: a tenth of the room stays free.
+    #[test]
+    fn there_is_room_for_wider_letters() {
+        let mut text = TextEngine::new();
+        for l in Lang::ALL {
+            i18n::choose(l.code());
+            let m = Menu::new(programs(), true, Instant::now());
+            for (_, label, ..) in m.lines() {
+                assert!(1.1 * text.width(&label, 10.0, false) <= WIDE - 2.0 * PAD - 41.0, "{}: {label}", l.code());
+            }
+        }
+        i18n::choose("en");
+    }
+
     /// Click the line that does this.
     fn click(m: &mut Menu, text: &mut TextEngine, what: &Pick) -> Option<Option<Act>> {
         let (w, h) = m.size();
@@ -437,13 +483,17 @@ mod tests {
     fn topbar_gallery() {
         let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
         let mut text = TextEngine::new();
-        for (name, th) in [("dark", Theme::dark()), ("light", Theme::light())] {
+        for (name, th) in theme::all() {
             shot(&sample(), 1366.0, NOTCH, &th, &mut text).0.save_png(dir.join(format!("bar-{name}.png"))).unwrap();
+            let mut pm = Pixmap::new(1366 * 2, HIGH as u32 * 2).unwrap();
+            draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th, &Facts { load: (Some(34), Some(93)), battery: Some((15, false)), ..sample() }, 1366.0, NOTCH, Some((1300.0, 10.0)), true);
+            pm.save_png(dir.join(format!("bar-{name}-open.png"))).unwrap();
             for (page, what) in [("system", Page::System), ("kill", Page::Kill), ("sure", Page::Sure(Sure::End(End::Off))), ("end", Page::Sure(Sure::Kill("a".into(), "Firefox".into())))] {
                 let mut m = Menu::new(programs(), true, Instant::now());
                 m.page = what;
                 let (w, h) = m.size();
                 let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+                m.pointer = Some((60.0, AROUND + PAD + 1.5 * LINE));
                 m.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th);
                 pm.save_png(dir.join(format!("top-{name}-{page}.png"))).unwrap();
             }

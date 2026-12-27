@@ -101,7 +101,8 @@ pub struct Staged {
     /// There is news of the windows.
     news: bool,
     stacks: Vec<Stack>,
-    dark: Option<bool>,
+    /// The theme it was drawn in.
+    look: Option<(theme::Style, bool)>,
     dirty: bool,
     drawn: Option<Instant>,
     pressed: Option<String>,
@@ -142,7 +143,7 @@ impl App {
         self.surfaces.insert(window, s);
         self.stage = Some(Staged {
             stage: Stage::new(list), mover, guard, _watch: Watch::start(self.tx.clone()), window, reserved: None, pictures: Vec::new(), looks: HashMap::new(),
-            screens: Vec::new(), main: None, room: None, looked: None, again: None, news: false, stacks: Vec::new(), dark: None, dirty: true, drawn: None, pressed: None,
+            screens: Vec::new(), main: None, room: None, looked: None, again: None, news: false, stacks: Vec::new(), look: None, dirty: true, drawn: None, pressed: None,
         });
         Ok(())
     }
@@ -198,9 +199,9 @@ impl App {
             (d.stacks, d.dirty) = (stacks, true);
         }
         let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
-        let dark = Some(theme.bg_top.1 < 0.5);
-        d.dirty |= dark != d.dark;
-        d.dark = dark;
+        let look = Some(theme.key());
+        d.dirty |= look != d.look;
+        d.look = look;
         let show = !d.stacks.is_empty() && !d.stage.covered(&room) && self.standby.is_none();
         let s = self.surfaces.get_mut(&d.window)?;
         s.scale = scale;
