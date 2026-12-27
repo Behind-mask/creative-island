@@ -1,8 +1,11 @@
 //! What a right-click on a program's icon offers besides its windows: documents it had open, and
 //! things it can do at once.
 //!   Windows: the program's jump list, as the task bar shows it
-//!   Linux:   the actions of its .desktop file, and the desktop's list of recent files
+//!   Linux:   the actions of its .desktop file, and the desktop's list of recent files; the list of
+//!            its own for VS Code and the like
 
+#[cfg(any(unix, test))]
+mod editors;
 #[cfg(any(unix, test))]
 mod linux;
 #[cfg(windows)]
