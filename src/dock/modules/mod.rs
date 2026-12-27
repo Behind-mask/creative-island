@@ -567,6 +567,7 @@ pub mod tests {
             for d in [Do::Repeat(repeat::Do::Start), Do::Notes(notes::Do::Delete), Do::Currency(currency::Do::Choose(true))] {
                 doing.tools.act(now, TIME, &d);
             }
+            doing.tools.act(now, TIME - 60.0, &Do::Memo(memo::Do::Play("a.wav".into())));
             doing.tools.memo.since = Some(TIME - 4000.0);
             for cx in [Cx::new(now, TIME), tools_in_use(now), doing] {
                 for m in ALL {
