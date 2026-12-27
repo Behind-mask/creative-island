@@ -209,7 +209,8 @@ one in use.
   edge of the screen to have it back.
 - **Groups**: hold an icon over another one for a moment and let go. A click shows what is in the group; pull
   a program off it to take it out, or choose **Take apart** in the group's menu.
-- The menu of an icon also has the program's **recent files and tasks**, as the task bar shows them.
+- The menu of an icon also has the program's **recent files and tasks**, as the task bar shows them. On Linux,
+  VS Code and the editors made from it show their recent folders, those on other computers (SSH) too.
 - **Drop files** on an icon to open them with that program. With **Recycle Bin** turned on in the settings, the bin
   is at the end of the Dock until you drag it elsewhere: drop files on it, or click it to see what is in it.
 - **Right-click › Add widgets…** opens the gallery. It shows each widget as it will look. Drag one onto the Dock, or
