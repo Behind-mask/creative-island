@@ -225,7 +225,8 @@ one in use.
   another picture for the desktop.
 - The Dock is a plate of **glass** with your wallpaper behind it. While Windows saves power, or its transparency
   effects are off, it is a plain colour.
-- **Icons**: the programs' own, all in the same shape, or your own pictures from a folder.
+- **Icons**: the programs' own, all in the same shape, or your own pictures (.png, .jpg, .webp, .svg) from a
+  folder. On Linux a program without a picture of its own gets the one from your icon theme.
 - **App animation** (Windows, off unless you turn it on): windows fly into their icon when they are put away, and
   back out of it, as a **card** that grows out of the icon or as a **genie** that pours into it. Also when a swipe
   on the touchpad, Win+D or Alt+Tab brings them back. A Dock that is out of sight comes up for that. Another click
