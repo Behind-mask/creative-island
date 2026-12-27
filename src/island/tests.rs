@@ -3035,6 +3035,19 @@ fn frames_of(r: &mut Run, ms: u64) -> Vec<(Instant, f32)> {
     all
 }
 
+/// Whenever it is looked, no more than the times come to the wave.
+#[test]
+fn only_the_times_come_to_the_wave() {
+    for late in (0..1000).step_by(90) {
+        let mut r = playing();
+        r.t += Duration::from_millis(late);
+        frames_of(&mut r, 100);
+        let all = frames_of(&mut r, 2000);
+        let more = all.iter().filter(|f| f.1 >= 7000.0).count();
+        assert!((3..=6).contains(&more) && all.iter().all(|f| f.1 < 12_000.0), "{late} ms later: {more}");
+    }
+}
+
 #[test]
 fn the_wave_glides_with_the_screen() {
     let mut r = playing();
@@ -3044,8 +3057,9 @@ fn the_wave_glides_with_the_screen() {
     for w in all.windows(2) {
         assert!((w[1].0 - w[0].0).abs_diff(Duration::from_micros(16_667)) < Duration::from_micros(50), "evenly");
     }
+    // (the time that has gone and the one that is left change at moments of their own: three times each at most)
     let bar = all.iter().filter(|f| f.1 < 7000.0).count();
-    assert!(bar >= all.len() - 4 && all.iter().all(|f| f.1 < 12_000.0), "only the bar, and each second its times: {bar}");
+    assert!(bar >= all.len() - 6 && all.iter().all(|f| f.1 < 12_000.0), "only the bar, and each second its times: {bar}");
     // the record has every other picture; both have fewer when the battery is to last
     r.i.cx.vinyl = true;
     r.i.touch();
