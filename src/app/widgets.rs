@@ -57,6 +57,9 @@ const HELD: Duration = Duration::from_millis(500);
 /// The desktop is shown for so long when a widget was put there, and after it was let go there.
 const SHOWS: Duration = Duration::from_millis(1900);
 const LANDS: Duration = Duration::from_millis(1100);
+/// Windows says that the desktop is in front some 50 ms before it is: so long, and so often, it is looked for.
+const UNCOVERS: Duration = Duration::from_millis(400);
+const LOOKS: Duration = Duration::from_millis(8);
 /// How quickly the windows go out of sight for that (a part of the way in a second).
 const VEILS: f32 = 6.0;
 
@@ -69,6 +72,8 @@ pub(super) struct Host {
     screens: Vec<Screen>,
     looked: Option<Instant>,
     kept: Option<Instant>,
+    /// Windows went just now, and the desktop may come before the widgets.
+    uncovered: Option<Instant>,
     /// The list or the screens are not what the windows show.
     changed: bool,
     held: Option<Held>,
@@ -437,7 +442,7 @@ impl Host {
 
     /// Windows go: Windows may have put the desktop before the widgets, so look at once.
     pub(super) fn is_uncovered(&mut self) {
-        self.kept = None;
+        (self.kept, self.uncovered) = (None, Some(Instant::now()));
     }
 
     /// Draw all of them again: the theme or the language is another one.
@@ -491,6 +496,9 @@ impl App {
                 self.surfaces.remove(&v.window);
             }
             (h.held, h.looked, h.wants_menu, h.stepped, h.begun) = (None, None, None, None, false);
+            if h.uncovered.take().is_some() {
+                platform::genie::widgets_are_back();
+            }
             (h.keys, h.lifted, h.menu_by_keys) = (None, None, false);
             h.failed &= self.settings.widgets;
             None
@@ -565,7 +573,9 @@ impl App {
         }
         self.animate(el, h, now, &mut wake);
         self.run_veil(el, h, now, &mut wake);
-        let keeps = cfg!(windows) && h.veil.is_none() && h.kept.is_none_or(|t| now >= t + KEEP);
+        h.uncovered = h.uncovered.filter(|t| now < *t + UNCOVERS && platform::desktop_in_front());
+        let every = if h.uncovered.is_some() { LOOKS } else { KEEP };
+        let keeps = cfg!(windows) && h.veil.is_none() && h.kept.is_none_or(|t| now >= t + every);
         if keeps || h.top.is_some() {
             // (the one that is held above the others, and the outline below them)
             let top = h.top.take().or(h.carried().map(|d| d.id));
@@ -574,12 +584,17 @@ impl App {
             let all: Vec<_> = order.iter().filter_map(|w| Some(&*self.surfaces.get(w)?.window)).collect();
             if keeps {
                 h.kept = Some(now);
-                platform::keep_on_desktop(&all);
+                // (without any there is nothing to wait for)
+                if platform::keep_on_desktop(&all) || h.uncovered.is_some() && all.is_empty() {
+                    h.uncovered = None;
+                    platform::genie::widgets_are_back();
+                }
             }
             if top.is_some() && h.veil.is_none() {
                 platform::stack(&all);
             }
         }
+        wake.extend(h.uncovered.map(|_| now + LOOKS));
         if let Some((id, at)) = h.wants_menu.take() {
             self.open_menu(el, h, id, at, now);
         }

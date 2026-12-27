@@ -308,7 +308,13 @@ pub fn screen_name(m: &winit::monitor::MonitorHandle) -> String {
 pub fn stack(_: &[&Window]) {}
 
 /// The window manager keeps widgets where they belong.
-pub fn keep_on_desktop(_: &[&Window]) {}
+pub fn keep_on_desktop(_: &[&Window]) -> bool {
+    false
+}
+
+pub fn desktop_in_front() -> bool {
+    false
+}
 
 /// Who had the keyboard before us.
 static BEFORE: Mutex<Option<XWindow>> = Mutex::new(None);

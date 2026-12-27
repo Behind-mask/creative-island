@@ -36,12 +36,12 @@
 //! Windows puts a window that comes back directly behind the Dock; if anything that is always on top were
 //! further behind, the window would be before that, and so always on top itself from then on.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -51,7 +51,7 @@ use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT,
 use windows::Win32::Graphics::Dwm::{
     DwmFlush, DwmGetCompositionTimingInfo, DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmSetWindowAttribute,
     DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWMWA_CLOAK, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TRANSITIONS_FORCEDISABLED,
-    DWMWINDOWATTRIBUTE, DWM_THUMBNAIL_PROPERTIES, DWM_TIMING_INFO, DWMWA_CLOAKED, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
+    DWMWINDOWATTRIBUTE, DWM_THUMBNAIL_PROPERTIES, DWM_TIMING_INFO, DWMWA_CLOAKED, DWM_CLOAKED_SHELL, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
 };
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromRect, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
@@ -66,7 +66,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, SendMessageTimeoutW, HTMINBUTTON, SM_SWAPBUTTON, SMTO_ABORTIFHUNG, WM_NCHITTEST, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, RegisterClassW,
     SetLayeredWindowAttributes, SetPropW, SetTimer, SetWindowPos, ShowWindowAsync, SystemParametersInfoW, UpdateLayeredWindowIndirect, ANIMATIONINFO,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GetAncestor, GetClassNameW, GetForegroundWindow, GA_ROOTOWNER, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, SPI_GETANIMATION,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GetAncestor, GetClassNameW, GetForegroundWindow, GA_ROOTOWNER, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, SPI_GETANIMATION,
     SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WM_APP, WM_INPUT, WM_QUIT, WM_TIMER,
     WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -110,10 +110,16 @@ const HOLDS: Duration = Duration::from_millis(550);
 const PASSES: Duration = Duration::from_millis(150);
 /// Windows puts away one after the other when all are to go: so long after the last one no more come.
 const GOES: Duration = Duration::from_millis(65);
-/// When all go Windows brings the desktop to the front, before the widgets: so long that may take, and so long
-/// the widgets need until they are back.
+/// So long after a swipe the veil still helps, when something was in its way at first.
+const LANDS: Duration = Duration::from_millis(120);
+/// When all go Windows brings the desktop to the front, before the widgets: so long at most until they are
+/// back, and so long until that is on the screen.
 const DESKTOP: Duration = Duration::from_millis(350);
-const WIDGETS: Duration = Duration::from_millis(45);
+const WIDGETS: Duration = Duration::from_millis(35);
+/// A key waits so long at most until the veil is there. (Windows waits for us for 300 ms and more.)
+const KEY: Duration = Duration::from_millis(60);
+/// When Windows shows another of its desktops it is looked so soon what is there (ms).
+const MOVES: u32 = 40;
 /// So long after a window has come Windows may still put it elsewhere.
 const SETTLES: Duration = Duration::from_millis(700);
 /// More pixels than this are too much to paint (three large screens).
@@ -513,6 +519,8 @@ fn shoot(stage: &Pane, live: &Thumbnail, id: u64, seen: Option<Area>, edge: Edge
 thread_local! {
     /// Windows that were just minimised, or brought back, or are about to be, by whomever.
     static WENT: RefCell<Vec<(u64, News)>> = const { RefCell::new(Vec::new()) };
+    /// Windows shows another desktop of its own.
+    static MOVED: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -525,6 +533,9 @@ enum News {
 }
 
 unsafe extern "system" fn heard(_: HWINEVENTHOOK, what: u32, h: HWND, object: i32, child: i32, _: u32, _: u32) {
+    if [EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED].contains(&what) && object == OBJID_WINDOW.0 && child == 0 && !is_ours(h) && !MOVED.replace(true) {
+        let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0)) };
+    }
     let news = match what {
         EVENT_SYSTEM_MINIMIZESTART => Some(News::Went),
         EVENT_SYSTEM_MINIMIZEEND => Some(News::Back),
@@ -721,6 +732,7 @@ pub fn busy() -> bool {
 const SOON: u32 = WM_APP + 1;
 const SWITCHES: u32 = WM_APP + 2;
 const SETTLE: u32 = WM_APP + 3;
+const BACK: u32 = WM_APP + 5;
 const HOVERS: u32 = WM_APP + 4;
 /// The pointer is on a window's button to minimise it: so often it is looked whether that is pressed (ms).
 const PRESSES: u32 = 8;
@@ -803,10 +815,20 @@ fn is_minimise(h: HWND, (x, y): (i32, i32)) -> bool {
     said.0 != 0 && what as u32 == HTMINBUTTON
 }
 
-/// All windows may be put away in a moment: a key was pressed for that.
+/// All windows may be put away in a moment: a key was pressed for that. Windows gets the key once the veil is
+/// on the screen: a window that goes in the same moment is empty on it for a picture or two, and that is a flash.
 pub fn soon() {
-    say(SOON);
+    let (there, told) = &KEYED;
+    *there.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    // (they come back to an empty desktop: that is not to wait)
+    if say(SOON) && !super::desktop_in_front() {
+        let there = there.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = told.wait_timeout_while(there, KEY, |there| !*there);
+    }
 }
+
+/// Whether the veil is there for the last key, or is not needed.
+static KEYED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 /// Another window comes to the front in a moment.
 pub fn switches() {
@@ -818,11 +840,15 @@ pub fn settle() {
     say(SETTLE);
 }
 
-fn say(what: u32) {
+/// The desktop was before the widgets, and they are before it again.
+pub fn widgets_are_back() {
+    say(BACK);
+}
+
+/// Returns whether somebody hears it.
+fn say(what: u32) -> bool {
     let to = HEARS.load(Ordering::Relaxed);
-    if to != 0 {
-        let _ = unsafe { PostThreadMessageW(to, what, WPARAM(0), LPARAM(0)) };
-    }
+    to != 0 && unsafe { PostThreadMessageW(to, what, WPARAM(0), LPARAM(0)) }.is_ok()
 }
 
 struct Worker {
@@ -834,7 +860,7 @@ struct Worker {
     takers: Vec<JoinHandle<()>>,
     tell: Tell,
     note: PathBuf,
-    _hooks: [Hook; 2],
+    _hooks: [Hook; 3],
     /// What goes before windows that are back too soon, and the live pictures on it; and those that are
     /// about to come back.
     veil: Pane,
@@ -862,7 +888,7 @@ struct Worker {
     one_goes: bool,
     /// All went and one of them flies: the veil stays behind it until the widgets are back on the desktop.
     bares: Option<Instant>,
-    /// The desktop came to the front.
+    /// The widgets are back before the desktop.
     desktop: Option<Instant>,
     veils: Vec<u64>,
     /// The window in front.
@@ -903,6 +929,8 @@ struct Worker {
     ready: Option<Flying>,
     expected: Option<Flight>,
     next: Option<Flight>,
+    /// What was about to happen while something still flew, and since when that is known.
+    asked: Option<(Way, Instant)>,
     /// The last one of which there was no picture, and when: not again and again.
     failed: Option<(Flight, Instant)>,
     /// What the Dock was told that flies.
@@ -931,7 +959,7 @@ impl Worker {
     fn new(inbox: Receiver<Order>, me: Post<Order>, note: PathBuf, tell: Tell) -> Option<Worker> {
         let hook = |from, to| Hook(unsafe { SetWinEventHook(from, to, None, Some(heard), 0, 0, WINEVENT_OUTOFCONTEXT) });
         super::keys::tell_genie(true);
-        let hooks = [hook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND), hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND)];
+        let hooks = [hook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED), hook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND), hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND)];
         let taker = |i| {
             let me = me.clone();
             thread("genie pictures", |inbox, _| Some((inbox, Pane::stage()?)), move |(inbox, stage)| take(i, inbox, stage, me)).ok()
@@ -993,6 +1021,7 @@ impl Worker {
             gathered: Vec::new(),
             joined: Instant::now(),
             ready: None,
+            asked: None,
             expected: None,
             next: None,
             failed: None,
@@ -1010,6 +1039,15 @@ impl Worker {
         self.stops |= m.message == WM_QUIT;
         if m.message == SOON && m.hwnd.is_invalid() {
             self.hold_still(None);
+            if self.holds.is_some() && self.up && !super::desktop_in_front() {
+                let _ = unsafe { DwmFlush() };
+            }
+            *KEYED.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            KEYED.1.notify_all();
+        }
+        if m.message == BACK && m.hwnd.is_invalid() {
+            self.desktop = Some(Instant::now());
+            unsafe { SetTimer(None, 0, WIDGETS.as_millis() as u32 + 1, None) };
         }
         if m.hwnd.is_invalid() && [SWITCHES, SETTLE].contains(&m.message) {
             self.finish();
@@ -1158,8 +1196,7 @@ impl Worker {
         for (id, _) in all.iter().filter(|n| n.1 == News::Front && (self.switches.is_none() || !is_called(handle(n.0), &SWITCHER))) {
             let desktop = is_called(handle(*id), &["Progman", "WorkerW"]);
             if desktop {
-                self.desktop = Some(Instant::now());
-                (self.tell)(self.told.clone()); // (the widgets are put back then)
+                (self.tell)(self.told.clone()); // (the widgets are put back then, see `widgets_are_back`)
             } else {
                 self.bares = None;
             }
@@ -1223,6 +1260,14 @@ impl Worker {
             self.prepare();
             self.look();
         }
+        // (a swipe while the last one was landing)
+        if self.idle() && let Some((way, _)) = self.asked.take().filter(|a| a.1.elapsed() < LANDS) {
+            self.hold_still(Some(way));
+        }
+        // (what is on the veil has to be there before it is needed)
+        if MOVED.take() {
+            self.look_again(MOVES);
+        }
         // (that was only for the one of just now)
         self.switched = false;
         // (who hears of it asks at once)
@@ -1285,8 +1330,11 @@ impl Worker {
     fn hold_still(&mut self, way: Option<Way>) {
         self.one_goes = false;
         if self.holds.is_some() || !self.idle() || !allowed() {
+            // (the last one is about to land: then this comes right after it)
+            self.asked = way.filter(|_| !self.idle()).map(|w| (w, Instant::now()));
             return;
         }
+        self.asked = None;
         self.calm_again();
         // (after a swipe Windows has something in front that nobody sees: then it is the one before all others)
         let front = unsafe { GetForegroundWindow() };
@@ -1681,6 +1729,11 @@ impl Worker {
         self.icon_of(f.id).filter(|_| self.can(f))
     }
 
+    /// The same for one that was to go, and has gone before we heard of it.
+    fn icon_gone(&self, f: Flight) -> Option<Area> {
+        self.icon_of(f.id).filter(|_| self.calm.has(f.id) && allowed() && away(f.id))
+    }
+
     fn icon_of(&self, id: u64) -> Option<Area> {
         let rests = self.layout.spots.iter().find(|s| s.id == id).map(|s| s.icon)?;
         // (a painted one flies to where it rests, as it always did)
@@ -1704,7 +1757,9 @@ impl Worker {
 
     /// Take its picture now, so that it can fly at once.
     fn expect(&mut self, f: Flight) {
-        let icon = self.icon(f);
+        // (a key may have put it away already, and it is still on the veil)
+        let gone = || (f.way == Way::In && self.holds.is_some()).then(|| self.icon_gone(f)).flatten();
+        let icon = self.icon(f).or_else(gone);
         let ready = self.ready.as_ref().is_some_and(|r| icon.is_some_and(|i| r.fits(f, i, self.layout.edge)));
         let failed = self.failed.is_some_and(|(o, t)| (o.id, o.way) == (f.id, f.way) && t.elapsed() < FRESH);
         if ready || failed || self.expected == Some(f) {
@@ -1829,8 +1884,10 @@ impl Worker {
         }
         // (one that has set out goes where it was said to: the layout may have changed since)
         // (one that was expected back may be there by now, behind the veil)
-        let back = || (f.way == Way::Out && self.up && !away(f.id)).then(|| self.icon_of(f.id)).flatten();
-        let icon = waits.map_or_else(|| self.icon(f).or_else(back), |(_, icon, _)| self.can(f).then_some(icon));
+        let back = || (self.up && !away(f.id)).then(|| self.icon_of(f.id)).flatten();
+        // (and one that was expected to go may have gone by now, before we heard of it)
+        let already = || if f.way == Way::In { self.icon_gone(f) } else { back() };
+        let icon = waits.map_or_else(|| self.icon(f).or_else(already), |(_, icon, _)| self.can(f).then_some(icon));
         let new = shot.zip(icon).and_then(|(shot, icon)| {
             self.every = period();
             let mut shot = shot;
@@ -2016,7 +2073,9 @@ impl Worker {
         let unheard = || self.left.elapsed() < GOES * 2 && self.in_front().is_some_and(|id| !all.iter().any(|f| f.id == id));
         let more_go = !self.leaving.is_empty() && if self.all_go { some_stay() || unheard() } else { self.left.elapsed() < GOES };
         // (while Windows brings them back the screen itself is held up)
-        if all.iter().any(|f| f.way == Way::Out) && self.joined.elapsed() < GATHERS || more_go {
+        // (and when there is no other on this desktop nobody has to be waited for)
+        let others = || self.layout.spots.iter().any(|s| self.calm.has(s.id) && !all.iter().any(|f| f.id == s.id) && !is_elsewhere(s.id));
+        if all.iter().any(|f| f.way == Way::Out) && self.joined.elapsed() < GATHERS && others() || more_go {
             unsafe { SetTimer(None, 0, 10, None) };
             return;
         }
@@ -2280,6 +2339,19 @@ fn is_parked(at: Area) -> bool {
 /// Whether it is minimised, or has hidden itself.
 fn away(id: u64) -> bool {
     unsafe { IsIconic(handle(id)).as_bool() || !IsWindowVisible(handle(id)).as_bool() }
+}
+
+/// Whether it is on another desktop of Windows.
+fn is_elsewhere(id: u64) -> bool {
+    let mut cloaked = 0u32;
+    let known = unsafe { DwmGetWindowAttribute(handle(id), DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4) }.is_ok();
+    known && cloaked & DWM_CLOAKED_SHELL != 0
+}
+
+fn is_ours(h: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    pid == std::process::id()
 }
 
 /// Its frame, without the shadow.

@@ -1039,3 +1039,26 @@ fn real_card_from_behind() {
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(shown(), 0);
 }
+
+/// It goes while its picture is taken, before we hear of it: that picture is the one that flies, and it is
+/// not taken a second time.
+#[test]
+#[ignore = "shows windows"]
+fn real_genie_gone_before_its_picture() {
+    let (o, d) = (Other::new(), TestDir::new("genie-gone"));
+    let f = Flown::new(d.0.join("genie.txt"));
+    f.g.set(o.layout());
+    std::thread::sleep(Duration::from_millis(200));
+    for wait in [0, 10, 20, 30, 45, 60] {
+        let before = SHOTS.load(Ordering::SeqCst);
+        f.g.expect(o.id, Way::In);
+        std::thread::sleep(Duration::from_millis(wait));
+        let _ = unsafe { ShowWindowAsync(handle(o.id), SW_SHOWMINNOACTIVE) };
+        assert_eq!(f.told.recv_timeout(Duration::from_secs(2)).unwrap(), one(o.id, Way::In));
+        assert_eq!(SHOTS.load(Ordering::SeqCst) - before, 1, "{wait} ms");
+        f.over();
+        f.g.show(o.id);
+        f.over();
+        std::thread::sleep(Duration::from_millis(900));
+    }
+}
