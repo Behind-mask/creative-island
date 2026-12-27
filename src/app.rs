@@ -123,7 +123,7 @@ pub struct App {
     mods: ModifiersState,
     clipboard: Clipboard,
     clip_watch: Option<crate::clipboard::Watch>,
-    lyrics_tx: Option<Sender<crate::lyrics::Ask>>,
+    lyrics_tx: Option<Sender<crate::lyrics::Song>>,
     /// Whether there is a key for this service; None while that is being looked up.
     ask_key: Option<(&'static str, Option<crate::ask::Kept>)>,
     updates: crate::update::Updates,
@@ -392,8 +392,8 @@ impl App {
         let cx = &mut self.island.cx;
         cx.vinyl = s.music_look != "cover";
         cx.cassette = s.music_look == "cassette";
-        (cx.lyrics.on, cx.lyrics.backup) = (s.lyrics, s.lyrics_backup);
-        if old.is_some_and(|o| (o.lyrics, o.lyrics_backup) != (s.lyrics, s.lyrics_backup)) {
+        cx.lyrics.on = s.lyrics;
+        if old.is_some_and(|o| o.lyrics != s.lyrics) {
             cx.lyrics.retry();
         }
         cx.finance.currency = crate::finance::Currency::choose(&s.currency);

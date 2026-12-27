@@ -930,7 +930,6 @@
   "lyrics.failed": "A letra não está disponível agora",
   "option.lyrics": "Mostrar a letra",
   "option.lyrics_hint": "O título e o artista vão para o LRCLIB, com a página de música ou o Standby abertos",
-  "option.lyrics_backup": "Perguntar ao NetEase se o LRCLIB não tiver",
   "option.clipboard_history": "Histórico da área de transferência",
   "currency": "Moeda",
   "currency.auto": "Auto: {code}",

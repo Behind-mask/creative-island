@@ -14,7 +14,7 @@ fn sing(r: &mut Run) {
     r.ms(100);
     r.i.asks();
     let ask = r.i.cx.lyrics_ask.take().expect("the song's words are asked for");
-    r.i.cx.lyrics.answer(crate::lyrics::Answer(ask.song, Ok(Some(crate::lyrics::tests::sample()))));
+    r.i.cx.lyrics.answer(crate::lyrics::Answer(ask, Ok(Some(crate::lyrics::tests::sample()))));
     r.i.touch();
 }
 

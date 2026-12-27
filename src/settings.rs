@@ -23,8 +23,6 @@ pub struct Settings {
     pub music_look: String,
     /// Show the song's words. Its title and artist go to LRCLIB, while the Music page is open.
     pub lyrics: bool,
-    /// ... and to NetEase, when LRCLIB has none.
-    pub lyrics_backup: bool,
     /// What Home shows: "daily" or "work".
     pub home_layout: String,
     /// The Control Center's tiles in their order, with their size: "wifi 2x1". Empty: the usual ones.
@@ -218,7 +216,6 @@ impl Default for Settings {
             show_media: true,
             music_look: "vinyl".into(),
             lyrics: false,
-            lyrics_backup: true,
             home_layout: "daily".into(),
             control_tiles: Vec::new(),
             control_win_a: true,

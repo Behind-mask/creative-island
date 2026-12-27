@@ -352,7 +352,7 @@ mod tests {
 
     use super::*;
     use crate::draw::TextEngine;
-    use crate::lyrics::{Answer, Ask};
+    use crate::lyrics::Answer;
 
     /// 25 Dec 2026, a song at this second.
     fn with_song(now: Instant, pos: f64) -> Cx {
@@ -362,7 +362,7 @@ mod tests {
         if let Some(m) = &mut cx.media {
             m.position = pos;
         }
-        let Some(Ask { song, .. }) = cx.lyrics.due(cx.media.as_ref()) else { panic!("asks for the words") };
+        let Some(song) = cx.lyrics.due(cx.media.as_ref()) else { panic!("asks for the words") };
         let text = "[00:10.00]The first line\n[01:08.00]<01:08.00>Every <01:09.00>word <01:10.00>comes <01:11.00>in time\n[01:40.00]\n[02:00.00]And this is a much longer line, as some songs have them, with many words\n[02:20.00]The last one";
         cx.lyrics.answer(Answer(song, Ok(Lyrics::parse(text))));
         cx

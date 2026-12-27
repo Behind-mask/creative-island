@@ -1,6 +1,6 @@
-//! The words of the song that plays, line by line in time. They come from LRCLIB and, when it has
-//! none, from NetEase. That tells both which song it is, so nothing is asked before someone turns
-//! lyrics on, and only for the song on the open Music page.
+//! The words of the song that plays, line by line in time. They come from LRCLIB. That tells
+//! it which song it is, so nothing is asked before someone turns lyrics on, and only for the song on
+//! the open Music page.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Sender};
@@ -12,7 +12,6 @@ use crate::model::{AppEvent, MediaInfo, Tx};
 use crate::net::{encode_query, Request};
 
 const LRCLIB: &str = "https://lrclib.net";
-const NETEASE: &str = "https://music.163.com";
 /// The same song: at most so many seconds longer or shorter.
 const CLOSE: f64 = 3.0;
 const KEPT: usize = 20;
@@ -162,45 +161,27 @@ fn song(m: &MediaInfo) -> Option<Song> {
     (!s.title.is_empty() && !s.artist.is_empty()).then_some(s)
 }
 
-pub struct Ask {
-    pub song: Song,
-    /// Ask NetEase, too, when LRCLIB has nothing.
-    pub backup: bool,
-}
-
 #[derive(Debug)]
 pub struct Answer(pub Song, pub Result<Option<Lyrics>, String>);
 
-pub fn start(tx: Tx) -> Sender<Ask> {
-    let (send, recv) = channel::<Ask>();
+pub fn start(tx: Tx) -> Sender<Song> {
+    let (send, recv) = channel::<Song>();
     std::thread::Builder::new()
         .name("lyrics".into())
         .spawn(move || {
-            while let Ok(mut ask) = recv.recv() {
+            while let Ok(mut song) = recv.recv() {
                 // someone skips through songs: only the last one counts
                 while let Ok(later) = recv.try_recv() {
-                    ask = later;
+                    song = later;
                 }
-                let found = find(&ask, LRCLIB, NETEASE);
-                if tx.send_event(AppEvent::Lyrics(Answer(ask.song, found))).is_err() {
+                let found = from_lrclib(&song, LRCLIB);
+                if tx.send_event(AppEvent::Lyrics(Answer(song, found))).is_err() {
                     return;
                 }
             }
         })
         .expect("lyrics thread");
     send
-}
-
-fn find(ask: &Ask, lrclib: &str, netease: &str) -> Result<Option<Lyrics>, String> {
-    let first = from_lrclib(&ask.song, lrclib);
-    if !ask.backup || matches!(first, Ok(Some(_))) {
-        return first;
-    }
-    match from_netease(&ask.song, netease) {
-        Ok(Some(l)) => Ok(Some(l)),
-        // (when the first one could not be reached, say so)
-        _ => first,
-    }
 }
 
 fn json(r: Request) -> Result<Option<Value>, String> {
@@ -229,42 +210,6 @@ fn from_lrclib(s: &Song, base: &str) -> Result<Option<Lyrics>, String> {
     Ok(all.as_array().into_iter().flatten().filter(fits).find_map(read))
 }
 
-/// Only letters and digits, small: for comparing names.
-fn plain(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-}
-
-fn from_netease(s: &Song, base: &str) -> Result<Option<Lyrics>, String> {
-    // it answers only what looks like its own page
-    let get = |url: String| json(Request::get(&url).header("Referer", "https://music.163.com/").header("User-Agent", "Mozilla/5.0"));
-    let q = encode_query(&[("s", &format!("{} {}", s.title, s.artist)), ("type", "1"), ("limit", "10")]);
-    let found = get(format!("{base}/api/search/get?{q}"))?.unwrap_or_default();
-    let title = plain(&s.title);
-    let fits = |v: &&Value| {
-        let (name, long) = (plain(v["name"].as_str().unwrap_or("")), v["duration"].as_f64().unwrap_or(0.0) / 1000.0);
-        let named = !name.is_empty() && (name.contains(&title) || title.contains(&name));
-        named && (s.length <= 0.0 || (long - s.length).abs() <= CLOSE)
-    };
-    let Some(id) = found["result"]["songs"].as_array().into_iter().flatten().find(fits).and_then(|v| v["id"].as_u64()) else {
-        return Ok(None);
-    };
-    let q = encode_query(&[("id", &id.to_string()), ("lv", "1"), ("kv", "1"), ("tv", "-1")]);
-    let text = get(format!("{base}/api/song/lyric?{q}"))?.unwrap_or_default();
-    Ok(text["lrc"]["lyric"].as_str().and_then(|l| Lyrics::parse(&without_credits(l))))
-}
-
-/// NetEase begins with who wrote the song: "[00:00.000] 作词 : Someone".
-fn without_credits(lrc: &str) -> String {
-    let credit = |l: &&str| {
-        let text = l.rsplit(']').next().unwrap_or("");
-        text.split_once([':', '：']).is_some_and(|(who, _)| {
-            let who = who.trim();
-            who.chars().count() <= 12 && who.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
-        })
-    };
-    lrc.lines().filter(|l| !credit(l)).collect::<Vec<_>>().join("\n")
-}
-
 // -- what the page shows ------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
@@ -278,7 +223,6 @@ pub enum State {
 #[derive(Default)]
 pub struct Shelf {
     pub on: bool,
-    pub backup: bool,
     songs: VecDeque<(Song, State)>, // the latest first
 }
 
@@ -289,14 +233,14 @@ impl Shelf {
     }
 
     /// The question for this song, if it has not been asked yet.
-    pub fn due(&mut self, m: Option<&MediaInfo>) -> Option<Ask> {
+    pub fn due(&mut self, m: Option<&MediaInfo>) -> Option<Song> {
         let s = song(m?).filter(|_| self.on)?;
         if self.songs.iter().any(|(o, _)| s.is(o)) {
             return None;
         }
         self.songs.push_front((s.clone(), State::Busy));
         self.songs.truncate(KEPT);
-        Some(Ask { song: s, backup: self.backup })
+        Some(s)
     }
 
     pub fn answer(&mut self, Answer(song, found): Answer) {
@@ -358,38 +302,21 @@ pub mod tests {
     }
 
     #[test]
-    fn the_backup_only_when_it_may() {
-        let (first, asked) = server(|_, s| reply(s, "404 Not Found", "{}"));
-        let (second, also) = server(|req, s| {
-            if req.contains("/lyric?") {
-                assert!(req.contains("id=7&"), "{req}");
-                reply(s, "200 OK", r#"{"lrc":{"lyric":"[00:00.000] 作词 : Someone\n[00:05.00]Hello: you"}}"#)
-            } else {
-                assert!(req.contains("Referer: https://music.163.com/"));
-                reply(s, "200 OK", r#"{"result":{"songs":[{"id":1,"name":"Other","duration":200000},{"id":2,"name":"Rain & Sun","duration":90000},{"id":7,"name":"Rain & Sun (Live)","duration":201000}]}}"#)
-            }
-        });
-        assert_eq!(find(&Ask { song: song(), backup: false }, &first, &second), Ok(None));
-        assert_eq!(also.try_iter().count(), 0, "it was not asked");
-        let l = find(&Ask { song: song(), backup: true }, &first, &second).unwrap().unwrap();
-        assert_eq!((l.lines.len(), l.lines[0].text.as_str()), (1, "Hello: you"));
-        assert_eq!(also.try_iter().count(), 2);
-        let all: Vec<String> = asked.try_iter().collect();
-        assert!(all[0].starts_with("GET /api/get?artist_name=%C3%81na&track_name=Rain%20%26%20Sun&duration=200 "), "{}", all[0]);
-    }
-
-    #[test]
     fn the_right_one_of_several() {
-        let (url, _g) = server(|req, s| {
+        let (url, asked) = server(|req, s| {
             if req.starts_with("GET /api/get") {
                 return reply(s, "200 OK", r#"{"syncedLyrics":null,"plainLyrics":"x"}"#);
             }
             reply(s, "200 OK", r#"[{"duration":90,"syncedLyrics":"[00:01.00]short"},{"duration":201.5,"syncedLyrics":null},{"duration":202,"syncedLyrics":"[00:01.00]right"}]"#)
         });
-        let l = find(&Ask { song: song(), backup: false }, &url, "").unwrap().unwrap();
+        let l = from_lrclib(&song(), &url).unwrap().unwrap();
         assert_eq!(l.lines[0].text, "right");
+        let first = asked.try_iter().next().unwrap();
+        assert!(first.starts_with("GET /api/get?artist_name=%C3%81na&track_name=Rain%20%26%20Sun&duration=200 "), "{first}");
+        let (none, _g) = server(|_, s| reply(s, "404 Not Found", "{}"));
+        assert_eq!(from_lrclib(&song(), &none), Ok(None));
         let (bad, _g) = server(|_, s| reply(s, "500 Oops", ""));
-        assert!(find(&Ask { song: song(), backup: true }, &bad, &bad).is_err());
+        assert!(from_lrclib(&song(), &bad).is_err());
     }
 
     #[test]
@@ -406,11 +333,11 @@ pub mod tests {
         let first = s.due(Some(&a)).unwrap();
         assert!(s.due(Some(&a)).is_none() && s.of(&a) == Some(&State::Busy));
         s.due(Some(&b)).unwrap();
-        s.answer(Answer(first.song.clone(), Ok(None)));
+        s.answer(Answer(first.clone(), Ok(None)));
         assert!(s.of(&a) == Some(&State::None) && s.of(&b).is_none());
         s.retry();
         assert!(s.due(Some(&a)).is_some());
-        s.answer(Answer(first.song, Ok(Some(sample()))));
+        s.answer(Answer(first, Ok(Some(sample()))));
         assert!(matches!(s.of(&a), Some(State::Found(_))));
         s.on = false;
         assert!(s.of(&a).is_none());

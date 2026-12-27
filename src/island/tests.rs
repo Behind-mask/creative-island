@@ -2803,6 +2803,7 @@ fn every_list_fits(r: &mut Run, lang: &str) {
     fits(r, "edit");
     click(r, t("control.done"));
     r.ms(700);
+    fits(r, "done"); // (before the screens go, whose names may be cut)
     let two = r.i.cx.control.state.screens.clone();
     for n in 0..5 {
         r.i.cx.control.state.screens = (0..n).map(|i| crate::control::Screen { id: i, ..two[(i as usize).min(1)].clone() }).collect();

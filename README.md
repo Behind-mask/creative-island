@@ -280,7 +280,6 @@ Off at first, because the song's name has to leave your computer for them. Turn 
 | Service | What it gets | When |
 |---|---|---|
 | [LRCLIB](https://lrclib.net) | title, artist and length of the song that plays | once per song |
-| [NetEase](https://music.163.com) | title and artist | only when LRCLIB has none or can't be reached; can be turned off |
 
 ### Ask
 
@@ -418,7 +417,6 @@ The window keeps the settings in a small text file, which you can also edit by h
   "show_media": true,
   "music_look": "vinyl",
   "lyrics": false,
-  "lyrics_backup": true,
   "show_volume": true,
   "show_brightness": true,
   "show_keys": true,
@@ -496,8 +494,7 @@ in seconds. Over a full-screen program the pill is hidden, and with `glances` it
 the battery or a running timer for a moment every ten minutes (not with `hidden`).
 
 `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
-a turning record), `cover` or `cassette`. `lyrics` shows the song's words, and `lyrics_backup` lets it
-ask NetEase as well.
+a turning record), `cover` or `cassette`. `lyrics` shows the song's words.
 
 `ask_provider` is `gemini`, `openai`, `claude` or `openrouter`. `ask_models` chooses other models than the
 usual ones, for example `{ "claude": "claude-sonnet-5-6" }`. `currency` is `auto` or a code such as `EUR`.

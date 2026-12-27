@@ -930,7 +930,6 @@
   "lyrics.failed": "Lirik tidak tersedia sekarang",
   "option.lyrics": "Tunjukkan lirik",
   "option.lyrics_hint": "Tajuk dan artis lagu dihantar ke LRCLIB, semasa halaman Muzik atau Standby dibuka",
-  "option.lyrics_backup": "Tanya NetEase jika LRCLIB tiada",
   "option.clipboard_history": "Sejarah papan klip",
   "currency": "Mata wang",
   "currency.auto": "Automatik: {code}",
