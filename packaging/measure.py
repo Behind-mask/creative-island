@@ -77,8 +77,11 @@ def inside(program, plays, opens, seconds, folder):
     app = subprocess.Popen([program], stdout=subprocess.DEVNULL, stderr=open(folder + "/log", "w"))
     time.sleep(3)
     if opens:
-        subprocess.run([program, "--pin"], check=True)
+        subprocess.run([program, "--pin"])
     time.sleep(SETTLE)
+    if app.poll() is not None:
+        with open(folder + "/log") as f:
+            sys.exit(f"creative-island ended by itself ({app.returncode}):\n{f.read()}")
     if shot := os.environ.get("MEASURE_PICTURES"):
         subprocess.run(["scrot", "-o", f"{shot}/{os.path.basename(folder)}.png"])
     before, t0 = used(app.pid), time.monotonic()
@@ -122,8 +125,10 @@ def measure(i, program, seconds):
             cmd = ["unshare", "-rn", "sh", "-c", 'ip link set lo up; exec "$@"', "sh"] + cmd
         try:
             time.sleep(1)
-            out = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=seconds + 60, start_new_session=True).stdout
-            return json.loads(out.strip().splitlines()[-1])
+            out = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=seconds + 60, start_new_session=True)
+            if out.returncode or not out.stdout.strip():
+                sys.exit(f"{STATES[i][0]}: not measured\n{out.stderr}")
+            return json.loads(out.stdout.strip().splitlines()[-1])
         finally:
             screen.send_signal(signal.SIGTERM)
             screen.wait()

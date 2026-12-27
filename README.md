@@ -223,7 +223,7 @@ one in use.
   in a Dock at the side. The sun's times are worked out on your computer, from the city you chose.
 - **Tools** are widgets too. **Colour picker**: point at anything on the screen and click; its HEX is copied. **Currency**
   with the central banks' rates. **Voice memo** records into *Voice memos* in your music folder (on Linux it needs `parec`
-  or `arecord`). **Repeat timer** rings every so many minutes until you stop it. **Notes**, and **Wallpaper** to choose
+  or `arecord`); click a recording to hear it right there, and again to stop. **Repeat timer** rings every so many minutes until you stop it. **Notes**, and **Wallpaper** to choose
   another picture for the desktop.
 - The Dock is a plate of **glass** with your wallpaper behind it. While Windows saves power, or its transparency
   effects are off, it is a plain colour.

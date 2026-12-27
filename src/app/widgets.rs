@@ -1342,6 +1342,8 @@ impl App {
             Action::Widget(a) => self.widget_do(h, id, a, now),
             a => self.do_from_widget(a, keys),
         }
+        // (what came of it is seen at once, not up to a second later)
+        h.one(id).into_iter().for_each(|o| o.wake = Some(0.0));
     }
 
     fn widget_do(&mut self, h: &mut Host, id: u32, what: Do, now: Instant) {
