@@ -46,8 +46,19 @@ pub fn ask(key: &str) -> Vec<super::Jump> {
     let files = recent(&list, Some(&names(&text, key))).into_iter().filter(there).take(MOST);
     let title = |p: &PathBuf| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
     let documents = files.map(|p| Jump { title: title(&p), kind: Kind::Recent, what: What::Document(key.into(), p) });
+    let documents = of_editor(&text).unwrap_or_else(|| documents.collect());
     let tasks = actions(&text, crate::i18n::current().code()).into_iter().map(|(title, words)| Jump { title, kind: Kind::Task, what: What::Words(words) });
-    documents.chain(tasks).collect()
+    documents.into_iter().chain(tasks).collect()
+}
+
+/// The folders and files in the list of an editor that keeps its own. None: it does not.
+#[cfg(unix)]
+fn of_editor(text: &str) -> Option<Vec<super::Jump>> {
+    let start = exec(value(text, "Exec")?, &|_| Vec::new());
+    let all = super::editors::recent(start.first()?.rsplit('/').next()?)?;
+    let there = |e: &super::editors::Entry| e.file.as_ref().is_none_or(|p| is_remote(p) || p.exists());
+    let jump = |e: super::editors::Entry| super::Jump { title: e.title, kind: super::Kind::Recent, what: What::Words(start.iter().cloned().chain(e.words).collect()) };
+    Some(all.into_iter().filter(there).take(MOST).map(jump).collect())
 }
 
 #[cfg(unix)]
@@ -120,8 +131,19 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 }
 
 /// The file an address stands for; None for what is not on this computer.
-fn path(address: &str) -> Option<PathBuf> {
-    let (rest, mut out) = (address.strip_prefix("file://")?.as_bytes(), Vec::new());
+pub(super) fn path(address: &str) -> Option<PathBuf> {
+    let out = unquote(address.strip_prefix("file://")?);
+    let ok = out.first() == Some(&b'/') && !out.contains(&0);
+    #[cfg(unix)]
+    let file = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(out);
+    #[cfg(windows)]
+    let file = String::from_utf8_lossy(&out).into_owned();
+    ok.then(|| file.into())
+}
+
+/// The bytes of a part of an address: %20 is a space.
+pub(super) fn unquote(part: &str) -> Vec<u8> {
+    let (rest, mut out) = (part.as_bytes(), Vec::new());
     let mut i = 0;
     while i < rest.len() {
         let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16));
@@ -136,12 +158,7 @@ fn path(address: &str) -> Option<PathBuf> {
             }
         }
     }
-    let ok = out.first() == Some(&b'/') && !out.contains(&0);
-    #[cfg(unix)]
-    let file = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(out);
-    #[cfg(windows)]
-    let file = String::from_utf8_lossy(&out).into_owned();
-    ok.then(|| file.into())
+    out
 }
 
 #[cfg(test)]
