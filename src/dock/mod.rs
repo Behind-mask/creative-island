@@ -72,8 +72,9 @@ const UNDER: f32 = 8.0 + ICON * GROWS + HEIGHT + BELOW;
 /// The menu of an icon: its width, and the height of a line.
 const MENU_W: f32 = 216.0;
 const LINE: f32 = 30.0;
-/// ... when it has names of documents; and so many of them at most, of each kind and in all.
-const MENU_WIDE: f32 = 236.0;
+/// ... when it has names of documents: as wide as the longest of them, between these; and so many
+/// of them at most, of each kind and in all.
+const MENU_WIDE: (f32, f32) = (236.0, 400.0);
 const JUMPS: (usize, usize) = (6, 12);
 const MENU_PAD: f32 = 6.0;
 /// The pointer moves this far before a held icon is dragged.
@@ -515,6 +516,8 @@ pub struct Dock {
     add: add::Add,
     /// What the program whose menu is open offers.
     jumps: Vec<Jump>,
+    /// ... and how wide its menu is with that.
+    menu_wide: f32,
     /// Where the open menu ends, from the middle of the Dock, when it became longer: what one was
     /// about to choose stays under the pointer. Where that can't be, clicks wait until it moves.
     menu_end: Option<f32>,
@@ -1020,7 +1023,7 @@ impl Dock {
     }
 
     /// What this program offers in its menu: as much as fits.
-    pub fn set_jumps(&mut self, key: &str, all: Vec<Jump>) {
+    pub fn set_jumps(&mut self, key: &str, all: Vec<Jump>, text: &mut TextEngine) {
         if self.panel != Panel::Menu(Some(key.into())) {
             return; // (another one was opened meanwhile)
         }
@@ -1039,7 +1042,10 @@ impl Dock {
         let end = self.panel_place().map(|r| r.x + r.w - half);
         let under = |d: &Dock| d.pointer.and_then(|(x, y)| d.key_at(x, y));
         let before = under(self);
-        self.resize(|d| (d.jumps, d.menu_end) = (some, end));
+        let longest = some.iter().map(|j| text.width(&j.title, 9.5, false)).fold(0.0, f32::max);
+        let most = MENU_WIDE.1.min(self.room.0 - 40.0).max(MENU_WIDE.0);
+        let wide = (longest + 1.0 + 24.0 + 2.0 * MENU_PAD).ceil().clamp(MENU_WIDE.0, most);
+        self.resize(|d| (d.jumps, d.menu_end, d.menu_wide) = (some, end, wide));
         self.shifted = under(self) != before;
     }
 
@@ -1136,7 +1142,7 @@ impl Dock {
     fn panel_size(&self) -> (f32, f32) {
         match (&self.panel, self.inside()) {
             (Panel::None, _) => (0.0, 0.0),
-            (Panel::Menu(_), _) => (if self.jumps.is_empty() { MENU_W } else { MENU_WIDE }, self.items().len() as f32 * LINE + 2.0 * MENU_PAD),
+            (Panel::Menu(_), _) => (if self.jumps.is_empty() { MENU_W } else { self.menu_wide }, self.items().len() as f32 * LINE + 2.0 * MENU_PAD),
             (Panel::Preview(_), _) => {
                 let (n, w) = (self.cards.len() as f32, self.card_width());
                 (n * (w + AROUND) + AROUND, TITLE + 4.0 + (w - 8.0) * SHAPE + 2.0 * AROUND)
@@ -3577,13 +3583,13 @@ mod tests {
         };
         assert_eq!(open(&mut r, 1.0), Some(Act::Jumps("b".into())));
         let own = r.d.items();
-        r.d.set_jumps("c", vec![Jump::test("Not this one", Kind::Task)]);
+        r.d.set_jumps("c", vec![Jump::test("Not this one", Kind::Task)], &mut TextEngine::new());
         assert_eq!(r.d.items(), own, "it came too late");
         let mut all: Vec<Jump> = (0..9).map(|i| Jump::test(&format!("{i}.txt"), Kind::Recent)).collect();
         all.push(Jump::test("New window", Kind::Task));
         let low = |r: &Run| r.d.panel().map(|p| r.d.window_size().1 - p.y - p.h).unwrap();
         let before = low(&r);
-        r.d.set_jumps("b", all.clone());
+        r.d.set_jumps("b", all.clone(), &mut TextEngine::new());
         assert!((low(&r) - before).abs() < 0.01, "it grows upwards");
         let items = r.d.items();
         assert_eq!(items[..2], [Item::Head(0), Item::Jump(0)]);
@@ -3613,7 +3619,7 @@ mod tests {
             r.d.set_pointer(Some((l.x + 9.0, l.y + 9.0)), r.t);
             r.ms(50);
             let (what, was) = (r.d.items()[2], r.d.pointer.unwrap());
-            r.d.set_jumps("b", all.clone());
+            r.d.set_jumps("b", all.clone(), &mut TextEngine::new());
             r.ms(300);
             let (x, y) = r.d.pointer.unwrap();
             assert_eq!(r.d.items()[r.d.part_at(x, y).unwrap()], what, "{edge:?} {was:?} {:?}", r.d.pointer);
@@ -3626,10 +3632,22 @@ mod tests {
             r.d.press();
             assert_eq!(r.d.release(), Some(Act::Jump(all[0].clone())));
         }
+        // a long name is there to its end, unless there is no end to it
+        let mut text = TextEngine::new();
+        let long = "caze-emailhandler-release [SSH: 192.168.100.117]";
+        for (name, whole) in [(long.to_string(), true), (long.repeat(4), false)] {
+            open(&mut r, 1.0);
+            r.d.set_jumps("b", vec![Jump::test(&name, Kind::Recent)], &mut text);
+            r.ms(300);
+            let m = r.d.panel().unwrap();
+            assert_eq!(text.width(&name, 9.5, false) <= Dock::line(m, 1).w - 24.0, whole);
+            assert!(m.w > MENU_W && m.w <= MENU_WIDE.1 && m.x >= 0.0 && m.x + m.w <= r.d.window_size().0, "{m:?}");
+            r.d.set_panel(Panel::None);
+        }
         // a small screen: as many as fit
         r.d.set_place(Edge::Bottom, 1.0, Hide::Smart, (1000.0, 500.0), SCREEN);
         open(&mut r, 1.0);
-        r.d.set_jumps("b", all);
+        r.d.set_jumps("b", all, &mut TextEngine::new());
         assert!(r.d.window_size().1 <= 500.0 && r.d.jumps.len() > 2, "{:?}", r.d.window_size());
     }
 
@@ -4110,7 +4128,7 @@ mod tests {
                     r.ms(400);
                     let Some(Act::Jumps(key)) = r.d.menu() else { panic!() };
                     let one = |t: &str, k| Jump::test(t, k);
-                    r.d.set_jumps(&key, vec![one("Plans.docx", Kind::Pinned), one("A very long name of a document that does not fit.pdf", Kind::Recent), one("Budget.xlsx", Kind::Recent), one("New window", Kind::Task)]);
+                    r.d.set_jumps(&key, vec![one("Plans.docx", Kind::Pinned), one("A very long name of a document that does not fit.pdf", Kind::Recent), one("Budget.xlsx", Kind::Recent), one("New window", Kind::Task)], &mut TextEngine::new());
                 } else {
                     r.d.files_at(Some(p), r.t);
                     r.ms(400);
