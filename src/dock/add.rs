@@ -113,7 +113,7 @@ enum Way {
 
 /// What can be clicked.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Part {
+pub(super) enum Part {
     Tab(usize),
     /// A widget or program by its place in the list, or one of a widget's buttons.
     One(usize),
@@ -302,11 +302,11 @@ impl Dock {
         Some(Part::One(i))
     }
 
-    fn over(&self) -> Option<Part> {
+    pub(super) fn over(&self) -> Option<Part> {
         if self.panel != Panel::Add {
             return None;
         }
-        if let (None, Some(n)) = (self.pointer, self.part_in_use()) {
+        if let Some(n) = self.part_in_use().filter(|_| self.add.carried.is_none()) {
             return Some(Dock::part_of(n));
         }
         let (x, y) = self.pointer.filter(|_| self.add.carried.is_none())?;
@@ -367,7 +367,7 @@ impl Dock {
         self.dirty = true;
     }
 
-    fn part_of(n: usize) -> Part {
+    pub(super) fn part_of(n: usize) -> Part {
         match n.checked_sub(10) {
             None => Part::Tab(n),
             Some(i) => match i % 3 {

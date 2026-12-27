@@ -568,6 +568,8 @@ mod tests {
             seen.insert(r.d.keys.at.unwrap().id);
             if r.d.part_in_use().is_some_and(|n| n >= 10) {
                 let (v, b) = (r.d.gallery_view().unwrap(), r.d.keys.at.unwrap().rect);
+                r.d.set_pointer(Some((v.x + 30.0, v.y + 30.0)), r.t);
+                assert!(r.d.over() == r.d.part_in_use().map(Dock::part_of), "its buttons are shown, not those under the pointer");
                 assert!(b.y >= v.y - 0.5 && b.y + b.h <= v.y + v.h + 0.5, "{} is in sight: {b:?} in {v:?}", at(&r));
             }
         }

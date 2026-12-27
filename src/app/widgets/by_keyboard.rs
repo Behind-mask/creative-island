@@ -31,8 +31,20 @@ impl One {
 
     /// What is on it, for screen readers. `size`: its window's (pixels).
     pub(super) fn tree(&self, said: &[Said], scale: f32, size: (f32, f32), keys: Option<Keys>) -> accesskit::TreeUpdate {
-        access::tree(&Scene { window: t(self.kind.title), title: "", news: false, hits: &self.hits, fields: &[], head: 0, said, scale, size, at: keys.and_then(|k| k.at).map(|s| s.id) })
+        access::tree(&Scene { window: &name(t(self.kind.title), self.hits.is_empty(), said), title: "", news: false, hits: &self.hits, fields: &[], head: 0, said, scale, size, at: keys.and_then(|k| k.at).map(|s| s.id) })
     }
+}
+
+/// A widget's name. Where there is nothing to press, the keyboard is on the widget itself: then it
+/// says what it shows, too.
+fn name(title: &str, bare: bool, said: &[Said]) -> String {
+    let mut all = vec![title];
+    for s in said.iter().filter(|_| bare) {
+        if !all.contains(&s.text.as_str()) {
+            all.push(&s.text);
+        }
+    }
+    all.join(", ")
 }
 
 /// What a click opens somewhere else: the keyboard goes there.
@@ -340,6 +352,13 @@ mod tests {
         assert_eq!((beside(&order, Some(3), false), beside(&order, Some(4), false)), (Some(1), Some(3)));
         assert_eq!(beside(&order, Some(3), true), Some(4));
         assert_eq!((beside(&[], None, false), beside(&[], None, true), beside(&[7], Some(7), false)), (None, None, Some(7)));
+    }
+
+    #[test]
+    fn a_widget_without_buttons_says_what_it_shows() {
+        let said = ["Battery", "64%", "Charging"].map(|s| Said { rect: crate::ui::Rect::new(0.0, 0.0, 1.0, 1.0), text: s.into() });
+        assert_eq!(name("Battery", true, &said), "Battery, 64%, Charging");
+        assert_eq!(name("Clock", false, &said), "Clock");
     }
 
     #[test]

@@ -37,10 +37,10 @@ outside has tested it.
   back.
 - **The keyboard stays with the program you are in** until you press one of these shortcuts, or a screen reader goes to
   the Dock or a widget. The pointer never takes it there, except to write a note.
-- **Screen readers in the Settings, the notch, the Dock and the widgets**: every control there has a name, what it is (button, switch, check
-  box, choice, tab, slider, text field), its state or value, and can be pressed or set from the screen reader; text is
-  typed as usual. The other texts can be read, too. Messages and levels that appear in the notch are read out. See below
-  for what was tried.
+- **Screen readers in the Settings, the notch, the Dock and the widgets**: every control there has a name, what it is
+  (button, switch, check box, choice, tab, slider, text field), its state or value, and can be pressed or set from the
+  screen reader; text is typed as usual. The other texts can be read, too. Messages and levels that appear in the notch
+  are read out. See below for what was tried.
 - **Search by keyboard**, all of it. Shortcuts for the rest can be chosen in **Settings → Shortcuts**.
 - **Opening by click** instead of by resting the pointer: **Settings → Appearance**.
 - **The page on the phone** has names for all its controls, tells screen readers what happens, and works with a
@@ -64,10 +64,13 @@ outside has tested it.
 
 - **Orca 50.3 on Linux (X11)**: tried on 27 December 2026, by reading what Orca was about to say: the pages Focus and
   Water, the first section of the Settings, and a message. A form was filled in and a task ticked off through the same
-  system interface that Orca uses. The other pages are covered by tests of what is told, not by listening. No one who
-  needs a screen reader every day has tried it yet.
-- **Narrator and NVDA on Windows**: **not tried**. The program tells Windows the same things, through the same library
-  ([AccessKit](https://accesskit.dev/)), but nobody has listened to it yet. Please tell us how it goes.
+  system interface that Orca uses. In the same way, the same day: the icons of the Dock, one of its menus, a widget's
+  card, a program's windows and the gallery, and the widgets clock, water and battery with their menu; water was added
+  from outside while another program kept the keyboard. The other pages, cards and widgets are covered by tests of what
+  is told, not by listening. No one who needs a screen reader every day has tried it yet.
+- **Narrator and NVDA on Windows**: **not tried**, and neither are the Dock and the widgets by keyboard there. The
+  program tells Windows the same things, through the same library ([AccessKit](https://accesskit.dev/)), but nobody has
+  listened to it yet. Please tell us how it goes.
 
 As long as no screen reader runs, none of this is gathered. Being ready for one takes about 1 MB of memory.
 
