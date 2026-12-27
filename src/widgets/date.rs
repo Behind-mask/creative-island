@@ -183,8 +183,13 @@ impl Widget for Agenda {
         link(ui, cx, r, PageId::Calendar);
         let (th, d) = (*ui.theme, days::date(cx.time));
         let title = format!("{} {}", weekday(d), d.day());
-        ui.label(&title, r.x + PAD, r.y + 24.0, 12.0, true, th.accents.calendar, Some(r.w - 2.0 * PAD), Align::Left);
-        list(ui, cx, Rect::new(r.x + PAD, r.y + 44.0, r.w - 2.0 * PAD, r.h - 44.0 - 10.0), th.accents.calendar);
+        look::card(ui, look::whole(r), th.accents.calendar, 0.7);
+        ui.label(&title, r.x + PAD + 2.0, r.y + 28.0, 12.0, true, th.text, Some(r.w - 2.0 * PAD), Align::Left);
+        list(ui, cx, Rect::new(r.x + PAD + 2.0, r.y + 46.0, r.w - 2.0 * PAD - 2.0, r.h - 46.0 - 14.0), th.accents.calendar);
+    }
+
+    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
+        Some(th.accents.calendar)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

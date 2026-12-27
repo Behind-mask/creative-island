@@ -7,8 +7,9 @@ use super::tools::{self, Ask, Tools};
 use crate::draw::{Align, Icon, Rgb};
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
+use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
-use crate::widgets::{Size, Widget};
+use crate::widgets::{look, Size, Widget};
 
 pub type Colour = [u8; 3];
 
@@ -74,6 +75,7 @@ pub struct Card;
 impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
         let (th, (x, y, w)) = (*ui.theme, (r.x + PAD, r.y + PAD, r.w - 2.0 * PAD));
+        look::card(ui, look::whole(r), th.accents.control, 0.45);
         let all = &cx.tools.saved().colours;
         match all.first() {
             Some(&c) => {
@@ -107,6 +109,10 @@ impl Widget for Card {
         }
         let wide = if all.is_empty() { w } else { w - 23.0 * MOST as f32 - 6.0 };
         ui.filled_button(Rect::new(x + w - wide, cy - 15.0, wide, 30.0), t("picker.pick"), th.accents.control, Some(act_of(Do::Pick)));
+    }
+
+    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
+        Some(th.accents.control)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

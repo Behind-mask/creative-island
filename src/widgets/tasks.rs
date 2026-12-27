@@ -1,10 +1,11 @@
 //! What there is to do; a click on a line ticks it off, one beside them opens the Tasks page.
 
 use super::{link, look, Size, Widget, PAD};
-use crate::draw::Align;
+use crate::draw::{Align, Rgb};
 use crate::i18n::t;
 use crate::pages::tasks::tick_row;
 use crate::pages::{Action, Cx, PageId};
+use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 const LINE: f32 = 29.0;
@@ -15,7 +16,7 @@ fn rows(size: Size) -> usize {
     match size {
         Size::Small => 0,
         Size::Medium => 4,
-        _ => 9,
+        _ => 8,
     }
 }
 
@@ -27,28 +28,33 @@ impl Widget for Tasks {
         let part = done as f32 / all.max(1) as f32;
         let count = format!("{done}/{all}");
         if size == Size::Small {
-            let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
-            ui.name(PageId::Tasks.title(), x, r.y + 29.0, 11.0, green, w);
-            let open = (all - done).to_string();
-            let wide = ui.label(&open, x, r.y + 64.0, 30.0, true, th.text, Some(w), Align::Left);
-            ui.label(&count, x + wide + 8.0, r.y + 71.0, 10.5, false, th.dim, Some((w - wide - 8.0).max(1.0)), Align::Left);
-            look::segments(ui, Rect::new(x, r.y + 94.0, w, 9.0), all.clamp(1, 10), part, green);
+            let c = look::square(r);
+            look::card(ui, c, green, 0.9);
+            let (x, w) = (c.x + 13.0, c.w - 26.0);
+            let cw = ui.label(&count, x + w, c.y + 20.0, 10.0, false, th.dim, None, Align::Right);
+            ui.name(PageId::Tasks.title(), x, c.y + 20.0, 11.0, th.text, w - cw - 6.0);
+            look::number(ui, &(all - done).to_string(), x - 1.5, c.y + 58.0, 40.0, w, Align::Left);
+            look::level(ui, x, c.y + 91.0, w, part, green);
             let next = cx.tasks.list(cx.time).into_iter().find(|t| t.done.is_none()).map(|t| t.text.clone());
             let below = next.as_deref().unwrap_or(t("tasks.none"));
             let size = ui.readable(below, 9.5, false, w);
-            ui.label(below, x, r.y + 127.0, size, false, th.dim, Some(w), Align::Left);
+            ui.label(below, x, c.y + 117.0, size, false, th.text, Some(w), Align::Left);
             return;
         }
         let list = cx.tasks.list(cx.time);
         let (x, y, w) = if size == Size::Medium {
-            let (mx, my) = (r.x + 66.0, r.y + 80.0);
-            ui.ring(mx, my, 40.0, 7.0, part, green);
-            ui.small(&count, mx, my, 14.0, th.text, 58.0);
-            (r.x + 128.0, r.y + 36.0, r.w - 128.0 - PAD)
+            let c = look::square(r);
+            look::card(ui, c, green, 0.8);
+            let (mx, my) = (c.x + c.w / 2.0, c.y + c.h / 2.0);
+            look::halo(ui, (mx, my, 48.0), 5.0, part, green);
+            look::number(ui, &count, mx, my, 27.0, 74.0, Align::Center);
+            (r.x + 170.0, r.y + 36.0, r.w - 170.0 - 14.0)
         } else {
-            let cw = ui.label(&count, r.x + r.w - PAD, r.y + 24.0, 11.0, true, green, None, Align::Right);
-            ui.label(PageId::Tasks.title(), r.x + PAD, r.y + 24.0, 12.0, true, th.text, Some(r.w - 2.0 * PAD - cw - 6.0), Align::Left);
-            (r.x + PAD, r.y + 58.0, r.w - 2.0 * PAD)
+            look::card(ui, look::whole(r), green, 0.7);
+            let (x, w) = (r.x + PAD + 3.0, r.w - 2.0 * PAD - 6.0);
+            let cw = ui.label(&count, x + w, r.y + 29.0, 11.0, false, th.dim, None, Align::Right);
+            ui.label(PageId::Tasks.title(), x, r.y + 29.0, 12.0, true, th.text, Some(w - cw - 6.0), Align::Left);
+            (x, r.y + 62.0, w)
         };
         if list.is_empty() {
             ui.p.text_block(t("tasks.none"), x, y - 8.0, w, 3, 10.0, false, th.dim, ui.a);
@@ -60,8 +66,12 @@ impl Widget for Tasks {
         }
     }
 
+    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
+        Some(th.accents.tasks)
+    }
+
     fn looks(&self, cx: &Cx, size: Size) -> String {
-        let list: Vec<_> = cx.tasks.list(cx.time).into_iter().take(rows(size).max(9)).map(|t| (&t.text, t.done.is_some())).collect();
+        let list: Vec<_> = cx.tasks.list(cx.time).into_iter().take(rows(size).max(8)).map(|t| (&t.text, t.done.is_some())).collect();
         format!("{:?} {list:?}", cx.tasks.count(cx.time))
     }
 }

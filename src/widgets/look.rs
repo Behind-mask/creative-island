@@ -80,6 +80,45 @@ pub fn shine(ui: &mut Ui<Action>, r: Rect, rgb: Rgb) {
     ui.p.round_rect(r.x, r.y, r.w, r.h, r.w.min(r.h) / 2.0, rgb, ui.a);
 }
 
+/// The card that is all of a widget.
+pub fn whole(r: Rect) -> Rect {
+    Rect::new(r.x + super::RIM, r.y + super::RIM, r.w - 2.0 * super::RIM, r.h - 2.0 * super::RIM)
+}
+
+/// The one at its left, as wide as it is high: all of a small one.
+pub fn square(r: Rect) -> Rect {
+    let c = whole(r);
+    Rect { w: c.w.min(c.h), h: c.w.min(c.h), ..c }
+}
+
+/// A button in the light: of the card's own colour, so that its words can be read there.
+pub fn pill(ui: &mut Ui<Action>, r: Rect, label: &str, act: Action) {
+    let (c, a) = if dark(ui) { (0.0, 0.42) } else { (1.0, 0.62) };
+    let a = if ui.hovered(r) { a + 0.22 } else { a };
+    ui.p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, (c, c, c), a * ui.a);
+    let text = ui.theme.text;
+    ui.p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, r.h / 2.0, 0.7, text, 0.14 * ui.a);
+    ui.small(label, r.x + r.w / 2.0, r.y + r.h / 2.0, 10.0, text, r.w - 16.0);
+    ui.click(r, label, act);
+}
+
+/// A thin bar with what of it is full.
+pub fn level(ui: &mut Ui<Action>, x: f32, y: f32, w: f32, v: f32, rgb: Rgb) {
+    let text = ui.theme.text;
+    ui.p.round_rect(x, y, w, 4.0, 2.0, text, 0.10 * ui.a);
+    if v > 0.0 {
+        shine(ui, Rect::new(x, y, (w * v.min(1.0)).max(4.0), 4.0), rgb);
+    }
+}
+
+/// A dark colour as light on something white: as bright as it can be, with some white in it. As it
+/// is, it would only look dirty.
+pub fn pastel(c: Rgb, white: f32) -> Rgb {
+    let most = c.0.max(c.1).max(c.2).max(0.05);
+    let part = |v: f32| v / most + (1.0 - v / most) * white;
+    (part(c.0), part(c.1), part(c.2))
+}
+
 /// The card on a widget's plate, `RIM` inside of its edge: black above (white in the light look),
 /// and light in the widget's one colour rises from its lower edge. `much`: 1, or less where
 /// something is written down there.
@@ -89,7 +128,7 @@ pub fn card(ui: &mut Ui<Action>, r: Rect, rgb: Rgb, much: f32) {
         ui.p.lit(r.x, r.y, r.w, r.h, round, (0.018, 0.020, 0.030), (0.97, 0.88), rgb, much, ui.a);
         ui.p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, round - 0.4, 0.7, (1.0, 1.0, 1.0), 0.06 * ui.a);
     } else {
-        let pale = (rgb.0 + (1.0 - rgb.0) * 0.42, rgb.1 + (1.0 - rgb.1) * 0.42, rgb.2 + (1.0 - rgb.2) * 0.42);
+        let pale = pastel(rgb, 0.42);
         ui.p.lit(r.x, r.y, r.w, r.h, round, (1.0, 1.0, 1.0), (0.97, 0.94), pale, 0.62 * much, ui.a);
     }
 }
@@ -161,7 +200,11 @@ fn on(ui: &Ui<Action>, dark: u32, light: u32) -> Rgb {
 }
 
 pub fn processor(ui: &Ui<Action>) -> Rgb {
-    on(ui, 0x4FC3F7, 0x0A6FB5)
+    processor_of(ui.theme)
+}
+
+pub fn processor_of(th: &Theme) -> Rgb {
+    rgb(if th.bg_top.1 < 0.5 { 0x4FC3F7 } else { 0x0A6FB5 })
 }
 
 pub fn memory(ui: &Ui<Action>) -> Rgb {
@@ -257,7 +300,25 @@ mod tests {
         for (th, paper) in [(Theme::dark(), 1.0), (Theme::light(), 0.0)] {
             let (over, share) = super::super::tint(&th);
             let glass = [over.0, over.1, over.2].map(|v| ((v * share + paper * (1.0 - share)) * 255.0) as u8);
-            for tint in [th.accents.calendar, charge_of(&th, (0.6, false)), charge_of(&th, (0.1, false))] {
+            let a = th.accents;
+            // (beside the card, on the plate)
+            let on = light((glass[0] as f32 / 255.0, glass[1] as f32 / 255.0, glass[2] as f32 / 255.0));
+            for c in [th.text, th.dim] {
+                assert!(light(c).max(on) / light(c).min(on) >= 4.5, "plate, {paper}: {}", light(c).max(on) / light(c).min(on));
+            }
+            // (with little light there may be words down to the edge)
+            for tint in [a.focus, a.control, a.calendar, a.tasks, th.dim] {
+                let mut pm = tiny_skia::Pixmap::new(40, 144).unwrap();
+                pm.fill(tiny_skia::Color::from_rgba8(glass[0], glass[1], glass[2], 255));
+                card(&mut Ui::new(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, 1.0, None), Rect::new(0.0, 0.0, 40.0, 144.0), tint, 0.45);
+                for (y, c) in [(134, th.text), (124, th.dim)] {
+                    let p = pm.pixel(20, y).unwrap();
+                    let on = light((p.red() as f32 / 255.0, p.green() as f32 / 255.0, p.blue() as f32 / 255.0));
+                    let c = light(c);
+                    assert!(c.max(on) / c.min(on) >= 4.5, "little light, {paper} {tint:?} at {y}: {}", c.max(on) / c.min(on));
+                }
+            }
+            for tint in [a.calendar, a.focus, a.water, a.prayer, a.tasks, a.shelf, a.control, processor_of(&th), charge_of(&th, (0.6, false))] {
                 let mut pm = tiny_skia::Pixmap::new(40, 144).unwrap();
                 pm.fill(tiny_skia::Color::from_rgba8(glass[0], glass[1], glass[2], 255));
                 card(&mut Ui::new(&mut Painter::new(pm.as_mut(), 1.0, &mut text), &th, 1.0, None), Rect::new(0.0, 0.0, 40.0, 144.0), tint, 1.0);

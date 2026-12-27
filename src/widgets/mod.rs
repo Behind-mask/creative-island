@@ -168,8 +168,14 @@ fn entry(ui: &mut Ui<Action>, x: f32, y: f32, w: f32, what: &str, when: &str, rg
     ui.label(when, x + 12.0, y + 29.0, size, false, th.dim, Some(w - 12.0), Align::Left);
 }
 
-/// Why there is nothing to see.
+/// Why there is nothing to see, on a card.
 pub fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
+    let grey = ui.theme.dim;
+    look::card(ui, look::whole(r), grey, 0.4);
+    nothing_in(ui, r, icon, text);
+}
+
+pub fn nothing_in(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
     let (th, w) = (*ui.theme, r.w - 2.0 * PAD);
     let lines = ui.p.wrapped(text, w, 4, 10.0);
     let y = r.y + r.h / 2.0 - 20.0 - 7.0 * lines.len() as f32;
@@ -183,7 +189,7 @@ pub fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
 /// widget stays calm on whatever picture there is.
 pub fn tint(th: &Theme) -> (Rgb, f32) {
     let dark = th.bg_top.1 < 0.5;
-    if dark { ((0.085, 0.095, 0.13), 0.76) } else { ((0.93, 0.94, 0.965), 0.74) }
+    if dark { ((0.085, 0.095, 0.13), 0.86) } else { ((0.93, 0.94, 0.965), 0.90) }
 }
 
 /// The light along the edge of a plate: the same on a widget that rests, on one that moves and in
@@ -197,10 +203,7 @@ fn rim(p: &mut Painter, th: &Theme, r: Rect, round: f32, glow: Option<Rgb>) {
         (false, false) => (0.90, 0.30),
     };
     // (on something bright a colour is no light, but dirt: much white goes into it)
-    let glow = glow.map(|c| {
-        let k = if dark { 0.0 } else { 0.62 };
-        (c.0 + (1.0 - c.0) * k, c.1 + (1.0 - c.1) * k, c.2 + (1.0 - c.2) * k)
-    });
+    let glow = glow.map(|c| if dark { c } else { look::pastel(c, 0.62) });
     p.rim(r.x, r.y, r.w, r.h, round, REACH * round / ROUND, glow.unwrap_or((1.0, 1.0, 1.0)), (line, soft));
 }
 

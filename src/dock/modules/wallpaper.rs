@@ -9,11 +9,12 @@ use serde::{Deserialize, Serialize};
 use tiny_skia::Pixmap;
 
 use super::tools::{self, Ask, Tools};
-use crate::draw::Icon;
+use crate::draw::{Icon, Rgb};
 use crate::i18n::t;
 use crate::pages::{Action, Cx};
+use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
-use crate::widgets::{Size, Widget};
+use crate::widgets::{look, Size, Widget};
 
 /// On one page of the card.
 const COLUMNS: usize = 3;
@@ -238,11 +239,12 @@ impl Widget for Card {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, _: Size) {
         let (th, accent, w) = (*ui.theme, ui.theme.accents.control, &cx.tools.wallpaper);
         let (x, y, wide, foot) = (r.x + PAD, r.y + PAD, r.w - 2.0 * PAD, r.y + r.h - PAD - 14.0);
+        look::card(ui, look::whole(r), accent, 0.4);
         let gap = 8.0;
         let cw = (wide - gap * (COLUMNS - 1) as f32) / COLUMNS as f32;
         let ch = (foot - 24.0 - y - gap * (ROWS - 1) as f32) / ROWS as f32;
         if w.all.as_ref().is_some_and(Vec::is_empty) {
-            crate::widgets::nothing(ui, Rect::new(r.x, r.y, r.w, r.h - 40.0), Icon::Picture, t("wallpaper.none"));
+            crate::widgets::nothing_in(ui, Rect::new(r.x, r.y, r.w, r.h - 40.0), Icon::Picture, t("wallpaper.none"));
         }
         for (i, path) in w.shown().enumerate() {
             let at = Rect::new(x + (cw + gap) * (i % COLUMNS) as f32, y + (ch + gap) * (i / COLUMNS) as f32, cw, ch);
@@ -269,6 +271,10 @@ impl Widget for Card {
             ui.stepper(x, foot, turns - 8.0, &format!("{} / {pages}", w.page + 1), (t("notes.before"), Some(act_of(Do::Turn(-1)))), (t("notes.next"), Some(act_of(Do::Turn(1)))));
         }
         ui.button(Rect::new(x + turns, foot - 14.0, wide - turns, 28.0), t("wallpaper.other"), Action::Pick(crate::pick::What::Wallpaper));
+    }
+
+    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
+        Some(th.accents.control)
     }
 
     fn looks(&self, cx: &Cx, _: Size) -> String {

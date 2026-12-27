@@ -2,9 +2,10 @@
 
 use super::{entry, link, look, Size, Widget, ENTRY, PAD};
 use crate::days;
-use crate::draw::Align;
+use crate::draw::{Align, Rgb};
 use crate::i18n::t;
 use crate::pages::{clock_time, day, Action, Cx, PageId};
+use crate::ui::theme::Theme;
 use crate::ui::{Rect, Ui};
 
 pub struct Clock;
@@ -30,27 +31,25 @@ impl Widget for Clock {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect, size: Size) {
         let th = *ui.theme;
         link(ui, cx, area, PageId::Calendar);
-        // (the clock itself is as large as a small widget; in a large one it has the upper half)
-        let (w, h) = (Size::Small.points().0 as f32, Size::Small.points().1 as f32);
-        let left = Rect::new(area.x, area.y, if size == Size::Large { area.w } else { w }, h);
-        let mid = left.x + left.w / 2.0;
-        let time = clock_time(cx.time);
-        let long = look::columns(&time).unwrap_or(25.0);
-        let apart = (left.w - 2.0 * PAD) / long;
-        let y = left.y + h * 0.46 - look::ROWS * apart / 2.0;
-        if !look::dots(ui, &time, left.x + PAD, y, apart, th.text) {
-            let large = ui.fitting(&time, 40.0, true, left.w - 2.0 * PAD);
-            ui.label(&time, mid, left.y + h * 0.44, large, true, th.text, None, Align::Center);
-        }
-        let below = if size == Size::Large { left.y + h * 0.90 } else { left.y + h * 0.77 };
-        ui.small(&day(cx.time), mid, below, 10.0, th.dim, left.w - 2.0 * PAD);
+        let (c, amber) = (if size == Size::Large { look::whole(area) } else { look::square(area) }, th.accents.focus);
+        look::card(ui, c, amber, 1.0);
+        let (x, w) = (c.x + 13.0, c.w - 26.0);
+        let (time, day) = (clock_time(cx.time), day(cx.time));
+        // (a large one has the time in its upper part, and below a line what comes next)
+        let (mid, below) = if size == Size::Large { (57.0, 117.0) } else { (62.0, 121.0) };
+        look::number(ui, &time, x - 1.5, c.y + mid, if size == Size::Large { 70.0 } else { 46.0 }, w, Align::Left);
+        let small = ui.fitting(&day, 10.5, true, w);
+        ui.label(&day, x, c.y + below, small, true, th.text, Some(w), Align::Left);
         let n = rows(size);
         if n == 0 {
             return;
         }
-        let list = match size {
-            Size::Large => Rect::new(area.x + PAD, area.y + h + 4.0, area.w - 2.0 * PAD, area.h - h - PAD - 4.0),
-            _ => Rect::new(area.x + w, area.y + PAD, area.w - w - PAD, area.h - 2.0 * PAD),
+        let list = if size == Size::Large {
+            ui.p.round_rect(x, c.y + 142.0, w, 0.7, 0.3, th.text, 0.12 * ui.a);
+            Rect::new(x, c.y + 148.0, w, 3.0 * ENTRY)
+        } else {
+            let x = c.x + c.w + 18.0;
+            Rect::new(x, area.y + PAD, area.x + area.w - x - 14.0, area.h - 2.0 * PAD)
         };
         let all = next(cx);
         if all.is_empty() {
@@ -59,8 +58,12 @@ impl Widget for Clock {
         let shown = all.len().min(n);
         let top = if size == Size::Large { list.y + 4.0 } else { list.y + (list.h - ENTRY * shown as f32) / 2.0 };
         for (i, (at, title)) in all.iter().take(n).enumerate() {
-            entry(ui, list.x, top + ENTRY * i as f32, list.w, title, &clock_time(*at), ui.theme.accents.calendar);
+            entry(ui, list.x, top + ENTRY * i as f32, list.w, title, &clock_time(*at), amber);
         }
+    }
+
+    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
+        Some(th.accents.focus)
     }
 
     fn looks(&self, cx: &Cx, size: Size) -> String {

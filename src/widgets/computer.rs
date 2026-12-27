@@ -59,39 +59,38 @@ impl Widget for System {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, size: Size) {
         ui.click(r, t("top.tasks"), Action::TaskManager);
         let (cpu, memory) = (("CPU", cx.load.processor, look::processor(ui)), ("RAM", cx.load.memory, look::memory(ui)));
+        let th = *ui.theme;
+        look::card(ui, look::whole(r), cpu.2, 0.8);
         if size == Size::Small {
             for (i, (name, v, c)) in [cpu, memory].into_iter().enumerate() {
-                let (x, y, w) = (r.x + PAD, r.y + 39.0 + 60.0 * i as f32, r.w - 2.0 * PAD);
-                let th = *ui.theme;
-                ui.p.circle(x + 4.0, y, 4.0, c, ui.a);
-                ui.label(name, x + 14.0, y, 10.5, false, th.dim, Some(50.0), Align::Left);
-                ui.label(&percent(v), x + w, y, 15.0, true, th.text, Some(w - 54.0), Align::Right);
-                look::segments(ui, Rect::new(x, y + 17.0, w, 9.0), 10, v.unwrap_or(0.0), c);
+                let (x, y, w) = (r.x + PAD + 3.0, r.y + 40.0 + 54.0 * i as f32, r.w - 2.0 * PAD - 6.0);
+                ui.label(name, x, y + 1.0, 10.0, false, th.dim, Some(46.0), Align::Left);
+                look::number(ui, &percent(v), x + w, y, 19.0, w - 46.0, Align::Right);
+                look::level(ui, x, y + 18.0, w, v.unwrap_or(0.0), c);
             }
             return;
         }
         let mut all = vec![cpu, memory];
         all.extend(cx.battery.map(|b| (t("home.battery"), Some(b.0), look::charge_colour(ui, b))));
-        // (side by side, with a line between two)
-        let (th, gap, n) = (*ui.theme, 32.0, all.len() as f32);
-        let w = (r.w - 2.0 * (PAD + 2.0) - gap * (n - 1.0)) / n;
+        let (gap, n) = (28.0, all.len() as f32);
+        let w = (r.w - 2.0 * (PAD + 6.0) - gap * (n - 1.0)) / n;
         for (i, (name, v, c)) in all.into_iter().enumerate() {
-            let x = r.x + PAD + 2.0 + (w + gap) * i as f32;
-            if i > 0 {
-                ui.p.round_rect(x - gap / 2.0 - 0.5, r.y + 42.0, 1.0, r.h - 84.0, 0.5, th.text, 0.10 * ui.a);
-            }
-            ui.p.circle(x + 3.5, r.y + 46.0, 3.5, c, ui.a);
-            let size = ui.fitting(name, 9.0, false, w - 13.0);
-            ui.label(name, x + 13.0, r.y + 46.0, size, false, th.dim, Some(w - 13.0), Align::Left);
+            let x = r.x + PAD + 6.0 + (w + gap) * i as f32;
+            let size = ui.fitting(name, 9.5, false, w);
+            ui.label(name, x, r.y + 42.0, size, false, th.dim, Some(w), Align::Left);
             // (the number large, its sign small beside it)
             let number = v.map_or("–".into(), |v| ((v * 100.0).round() as i32).to_string());
-            look::heavy(ui, &number, x, r.y + 78.0, 25.0, th.text, w, Align::Left);
+            ui.label(&number, x - 1.0, r.y + 76.0, 32.0, false, th.text, None, Align::Left);
             if v.is_some() {
-                let wide = ui.p.text_width(&number, 25.0, true);
-                ui.label("%", x + wide + 3.0, r.y + 83.0, 11.0, true, th.dim, None, Align::Left);
+                let wide = ui.p.text_width(&number, 32.0, false);
+                ui.label("%", x + wide + 2.0, r.y + 81.0, 12.0, false, th.dim, None, Align::Left);
             }
-            look::segments(ui, Rect::new(x, r.y + 107.0, w, 7.0), 7, v.unwrap_or(0.0), c);
+            look::level(ui, x, r.y + 110.0, w, v.unwrap_or(0.0), c);
         }
+    }
+
+    fn glow(&self, _: &Cx, th: &Theme) -> Option<Rgb> {
+        Some(look::processor_of(th))
     }
 
     fn looks(&self, cx: &Cx, size: Size) -> String {
