@@ -290,6 +290,7 @@ pub enum Outcome {
     Start(crate::apps::App),
     /// Into the clipboard.
     Copy(String),
+    CopyPicture(std::sync::Arc<crate::clipboard::Picture>),
     /// Open a file or folder with the program for it.
     OpenPath(PathBuf),
     /// These files are dragged to another program.
