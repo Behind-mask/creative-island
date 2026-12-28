@@ -215,6 +215,7 @@ fn arrows_choose_and_set() {
     tab_to(&mut r, "Progress");
     let Some(Outcome::Media(MediaCmd::Seek(to))) = key(&mut r, NamedKey::ArrowRight) else { panic!("{:?}", r.told) };
     assert!((to - 77.0).abs() < 1.0, "{to}");
+    on(&mut r, PageId::Control);
     tab_to(&mut r, "Volume");
     let Some(Outcome::Volume(v)) = key(&mut r, NamedKey::ArrowUp) else { panic!() };
     assert_eq!(v.level.map(f64::round), Some(45.0));

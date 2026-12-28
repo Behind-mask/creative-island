@@ -55,6 +55,9 @@ pub enum Icon {
     Pause,
     Next,
     Previous,
+    /// Two arrows each, as on a player.
+    Forward,
+    Backward,
     Note,
     Alarm,
     Calendar,
@@ -739,7 +742,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let s = self.scale;
-        let g = Through { sheet, at: (at.0 - self.origin.0, at.1 - self.origin.1), much: (1.0, 1.0) };
+        let g = Through { sheet, at: (at.0 - self.origin.0, at.1 - self.origin.1), much: (1.0, 1.0), next: None };
         let (x0, y0, r) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32, r.min(w / 2.0).min(h / 2.0) * s);
         let look = NotchLook { glass: Some(g), top: BLACK, bottom: BLACK, edge: WHITE, edge_a: 0.0, shadow: 0.0, a: 1.0 };
         let n = Notch { x0, x1: x0 + w * s, y0, y1: y0 + h * s, top_r: r, r, s, look };
@@ -1077,6 +1080,14 @@ impl<'a> Painter<'a> {
             Icon::Previous => {
                 self.fill(poly(&[(14.5, 2.5), (5.5, 8.0), (14.5, 13.5)]), rgb, a);
                 self.fill(rounded(x + 1.9 * k, y + 2.5 * k, 2.6 * k, 11.0 * k, 0.8 * k), rgb, a);
+            }
+            Icon::Forward => {
+                self.fill(poly(&[(0.2, 2.9), (8.4, 8.0), (0.2, 13.1)]), rgb, a);
+                self.fill(poly(&[(7.8, 2.9), (16.0, 8.0), (7.8, 13.1)]), rgb, a);
+            }
+            Icon::Backward => {
+                self.fill(poly(&[(15.8, 2.9), (7.6, 8.0), (15.8, 13.1)]), rgb, a);
+                self.fill(poly(&[(8.2, 2.9), (0.0, 8.0), (8.2, 13.1)]), rgb, a);
             }
             Icon::Note => {
                 let (cx, cy) = p(5.5, 12.0);
@@ -1503,6 +1514,8 @@ pub struct Through<'a> {
     pub at: (i32, i32),
     /// How much of it is seen, at the top and at the bottom; the rest is the notch's own colour.
     pub much: (f32, f32),
+    /// Another one that takes its place, just as large, and how far that has come (0 to 1).
+    pub next: Option<(&'a Sheet, f32)>,
 }
 
 impl Through<'_> {
@@ -1623,6 +1636,10 @@ impl Notch<'_> {
 
     /// What is seen through it at the middle of a pixel.
     fn seen(&self, g: &Through, px: f32, py: f32) -> [u8; 3] {
+        if let Some((sheet, k)) = g.next {
+            let (a, b) = (self.seen(&Through { next: None, ..*g }, px, py), self.seen(&Through { next: None, sheet, ..*g }, px, py));
+            return std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * k + 0.5) as u8);
+        }
         let (x, y) = (px.floor() as i32, py.floor() as i32);
         let c = &g.row(&g.sheet.soft, y)[g.column(x)..];
         let soft = [c[0], c[1], c[2]];
@@ -1674,6 +1691,18 @@ impl Notch<'_> {
 
     /// What is seen through it from pixel `a` to `b` of a row, all of them `straight`.
     fn row<'b>(&self, g: &Through<'b>, y: i32, a: usize, b: usize, room: &'b mut Vec<u8>) -> &'b [u8] {
+        if let Some((sheet, k)) = g.next {
+            let (mut one, mut two) = (Vec::new(), Vec::new());
+            let one = self.row(&Through { next: None, ..*g }, y, a, b, &mut one);
+            let two = self.row(&Through { next: None, sheet, ..*g }, y, a, b, &mut two);
+            let k = (k.clamp(0.0, 1.0) * 256.0) as u16;
+            room.resize(one.len(), 0);
+            // (in 16 bits many are done at once: 255 times 256 just fits)
+            for ((to, a), b) in room.iter_mut().zip(one).zip(two) {
+                *to = ((*a as u16 * (256 - k) + *b as u16 * k + 128) >> 8) as u8;
+            }
+            return room;
+        }
         let (first, wide) = (a as i32 - g.at.0, g.sheet.soft.width() as i32);
         let inside = first >= 0 && first + (b - a) as i32 <= wide;
         let soft = g.row(&g.sheet.soft, y);
@@ -2573,8 +2602,9 @@ mod tests {
             let mut sharp = wall.clone();
             sharp.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c[0] = (i / 400 * 3 % 256) as u8);
             let sheet = Sheet { soft: wall.into(), sharp: Some(sharp.into()) };
-            for a in [1.0, 0.6] {
-                let look = NotchLook { glass: Some(Through { sheet: &sheet, at: (-3, -2), much: (0.4, 0.9) }), top: BLACK, bottom: RED, edge: WHITE, edge_a: 0.4, shadow: 1.0, a };
+            let other = Sheet { soft: sheet.sharp.clone().unwrap(), sharp: Some(sheet.soft.clone()) };
+            for (a, next) in [(1.0, None), (0.6, None), (1.0, Some((&other, 0.3))), (0.6, Some((&other, 0.8)))] {
+                let look = NotchLook { glass: Some(Through { sheet: &sheet, at: (-3, -2), much: (0.4, 0.9), next }), top: BLACK, bottom: RED, edge: WHITE, edge_a: 0.4, shadow: 1.0, a };
                 let mut pm = Pixmap::new((130.0 * scale) as u32, (90.0 * scale) as u32).unwrap();
                 Painter::new(pm.as_mut(), scale, &mut text).notch_shape(10.0, 0.0, 110.0, 70.0, 0.0, 20.0, look, NotchPart::All);
                 let n = Notch { x0: 10.0 * scale, x1: 120.0 * scale, y0: 0.0, y1: 70.0 * scale, top_r: 0.0, r: 20.0 * scale, s: scale, look };

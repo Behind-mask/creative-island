@@ -244,6 +244,7 @@ pub struct Island {
     /// The blurred wallpaper with the theme's colour over it, and the pixel of the screen where its
     /// corner is. None: not of glass, or nobody knows what is there.
     glass: Option<Glass>,
+    dye: Dye,
     /// The pixel of the screen where the window's corner is.
     corner: (i32, i32),
     /// How dark its shadow is: more over what is full of things, less over a plain light one.
@@ -312,6 +313,57 @@ pub struct Island {
 }
 
 pub type Glass = (std::sync::Arc<crate::glass::Sheet>, (i32, i32));
+
+/// The notch's glass takes on the colours of a cover, or lets them go, in so many seconds.
+const DYES: f32 = 0.24;
+/// A song's cover may come a little after its name: so long the last one's colours stay.
+const COVER_COMES: Duration = Duration::from_millis(700);
+
+/// A cover whose colours are in the glass.
+struct Cover {
+    art: std::sync::Arc<Pixmap>,
+    /// The size of the notch they are spread over (points).
+    size: (f32, f32),
+    colours: Option<((Style, bool), crate::glass::cover::Colours)>,
+    /// The glass with them in it: made of this one, for this part of it.
+    made: Option<(std::sync::Arc<crate::glass::Sheet>, [i32; 4], std::sync::Arc<crate::glass::Sheet>)>,
+}
+
+impl Cover {
+    /// Made once for a cover, and again when something else is behind it.
+    fn sheet(&mut self, (plain, at): &Glass, corner: (i32, i32), win: f32, scale: f32, t: &Theme) -> std::sync::Arc<crate::glass::Sheet> {
+        let (w, h) = (self.size.0 * scale, self.size.1 * scale);
+        let part = [((win * scale - w) / 2.0) as i32 - (at.0 - corner.0), corner.1 - at.1, w as i32, h as i32];
+        if self.colours.as_ref().is_none_or(|c| c.0 != t.key()) {
+            self.colours = crate::glass::cover::Colours::of(&self.art, t).map(|c| (t.key(), c));
+            self.made = None;
+        }
+        if let Some((_, _, s)) = self.made.as_ref().filter(|(of, p, _)| std::sync::Arc::ptr_eq(of, plain) && *p == part) {
+            return s.clone();
+        }
+        let Some((_, c)) = &self.colours else { return plain.clone() };
+        let s = std::sync::Arc::new(c.on(plain, (part[0] as f32, part[1] as f32, part[2] as f32, part[3] as f32)));
+        self.made = Some((plain.clone(), part, s.clone()));
+        s
+    }
+}
+
+/// The cover in the glass now, and the one before while that goes. None: plain glass.
+#[derive(Default)]
+struct Dye {
+    from: Option<Cover>,
+    to: Option<Cover>,
+    /// How far it has got from the one to the other; what is left is 0 when nothing changes.
+    left: f32,
+    /// The page has had no cover since.
+    none: Option<Instant>,
+}
+
+/// What is seen through the notch: perhaps another one is taking its place.
+struct Seen {
+    glass: Glass,
+    next: Option<(std::sync::Arc<crate::glass::Sheet>, f32)>,
+}
 
 /// How dark a shadow over this must be to be seen: 0.7 over a plain light place, up to 1.8 where there is much.
 fn busy(of: &Pixmap) -> f32 {
@@ -521,7 +573,7 @@ impl Island {
             speed: [0.0; 4],
             moving: false,
             still: None,
-            glass: None, corner: (0, 0), shade: 1.0, spot: (0.0, 0.0, 0.0), spot_next: now, push: None,
+            glass: None, dye: Dye::default(), corner: (0, 0), shade: 1.0, spot: (0.0, 0.0, 0.0), spot_next: now, push: None,
             tabs: Vec::new(),
             opening: false, keep_old: false, old: None,
             changed: true,
@@ -1415,7 +1467,7 @@ impl Island {
             // (while the slider is held it is ahead of the system)
             self.cx.volume = Some(((level / 100.0) as f32, muted));
         }
-        if self.expanded && matches!(self.page, PageId::Music | PageId::Control) {
+        if self.expanded && self.page == PageId::Control {
             self.dirty = true;
         } else if news {
             self.level("volume", level, muted);
@@ -1747,6 +1799,7 @@ impl Island {
         self.cx.full = self.fullscreen;
         self.cx.side = self.rim(self.current()).side;
         self.cx.tabs = self.has_tabs();
+        self.cx.glass = self.theme.style == Style::Glass;
         let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.cx.dropping || self.types() || (self.keys && self.at.is_some()) || (self.expanded && self.current().holds(&self.cx));
         if self.expanded && (stays || self.mode != Some(Mode::Open)) {
             self.leave_since = None; // or a level or message is in its place: wait for it to end
@@ -1872,6 +1925,9 @@ impl Island {
             }
         }
         let light = self.light_goes_on(now);
+        if self.dyes(now, dt) {
+            (self.dirty, moving) = (true, true);
+        }
         if let Some(o) = &mut self.old {
             o.a -= dt / if o.way == 0.0 { 0.10 } else { 0.13 };
             if o.a <= 0.0 {
@@ -1940,6 +1996,9 @@ impl Island {
         if light {
             soonest(self.spot_next);
         }
+        if let Some(t) = self.dye.none.filter(|_| self.dye.to.is_some()) {
+            soonest(t + COVER_COMES);
+        }
         if let Some(s) = self.hover_since {
             soonest(s + HOVER_OPEN);
         }
@@ -1974,6 +2033,62 @@ impl Island {
             soonest(now + Duration::from_secs(20)); // meetings come and go
         }
         Step { visible, redraw, wake, chime, notice, bells, opened, closed, moving }
+    }
+
+    /// The colours in the glass are those of the open page's cover. True: they change just now.
+    fn dyes(&mut self, now: Instant, dt: f32) -> bool {
+        let open = self.mode == Some(Mode::Open) && self.glass.is_some() && self.theme.style == Style::Glass;
+        let page = self.page;
+        let mut art = self.pages.iter().find(|p| open && p.id() == page).and_then(|p| p.cover(&self.cx));
+        let same = |c: &Option<Cover>, art: &Option<std::sync::Arc<Pixmap>>| match (c, art) {
+            (Some(c), Some(a)) => std::sync::Arc::ptr_eq(&c.art, a),
+            (None, None) => true,
+            _ => false,
+        };
+        if art.is_some() || !open || page != PageId::Music || self.cx.media.is_none() {
+            self.dye.none = None;
+        } else if now < *self.dye.none.get_or_insert(now) + COVER_COMES {
+            art = self.dye.to.as_ref().map(|c| c.art.clone());
+        }
+        let d = &mut self.dye;
+        if !same(&d.to, &art) {
+            // (back again before it was gone: from where it is)
+            if d.left > 0.0 && same(&d.from, &art) {
+                std::mem::swap(&mut d.from, &mut d.to);
+                d.left = 1.0 - d.left;
+            } else {
+                let new = art.map(|art| Cover { art, size: (0.0, 0.0), colours: None, made: None });
+                (d.from, d.left) = (std::mem::replace(&mut d.to, new), 1.0);
+            }
+            if self.cx.calm {
+                d.left = 0.0;
+            }
+            self.dirty = true;
+        }
+        if let Some(c) = d.to.as_mut().filter(|_| open) {
+            c.size = (self.target[0], self.target[1]);
+        }
+        let changes = d.left > 0.0;
+        d.left = (d.left - dt / DYES).max(0.0);
+        if d.left == 0.0 {
+            d.from = None;
+        }
+        changes
+    }
+
+    /// What is seen through the notch now, with a cover's colours in it.
+    fn seen(&mut self, scale: f32) -> Option<Seen> {
+        let g = self.glass.clone()?;
+        let (corner, win, t) = (self.corner, self.win.0, self.theme);
+        let of = |c: &mut Option<Cover>| c.as_mut().map_or(g.0.clone(), |c| c.sheet(&g, corner, win, scale, &t));
+        let to = of(&mut self.dye.to);
+        if self.dye.left <= 0.0 {
+            return Some(Seen { glass: (to, g.1), next: None });
+        }
+        let from = of(&mut self.dye.from);
+        // (gently at both ends)
+        let k = 1.0 - self.dye.left;
+        Some(Seen { glass: (from, g.1), next: Some((to, k * k * (3.0 - 2.0 * k))) })
     }
 
     /// The light in the glass follows the pointer, a little behind it. True: it has not arrived.
@@ -2629,7 +2744,7 @@ impl Island {
         // without a gap above, it hangs from the edge of the screen: flat at the top
         let flush = self.top < 0.5;
         let top_r = if flush { 0.0 } else { r * (1.0 - open) };
-        let glass = self.glass.clone();
+        let glass = self.seen(p.scale);
         if open > 0.0 || glass.is_some() {
             let part = if cut { NotchPart::Inside } else { NotchPart::All };
             p.notch_shape(x, y, w, h, top_r, r, self.look(open, tint, glass.as_ref()), part);
@@ -2712,21 +2827,26 @@ impl Island {
     }
 
     /// The notch's colours, from the closed pill (0) to fully open (1).
-    fn look<'a>(&self, open: f32, tint: Option<Rgb>, seen: Option<&'a Glass>) -> NotchLook<'a> {
+    fn look<'a>(&self, open: f32, tint: Option<Rgb>, seen: Option<&'a Seen>) -> NotchLook<'a> {
         let t = &self.theme;
         let glass = t.style == Style::Glass;
         // glass goes from dark at the screen's edge to a smoky grey. (Where nobody knows what is
         // behind it, it is solid.)
         let (top, bottom) = if glass { if t.is_dark() { (t.bg_top, blend(t.bg_bottom, WHITE, 0.08)) } else { (blend(t.bg_top, BLACK, 0.03), blend(t.bg_bottom, BLACK, 0.05)) } } else { (t.bg_top, t.bg_bottom) };
-        // weak enough for every text on it; and only glass takes on a colour
-        let tint = tint.filter(|_| glass);
+        // weak enough for every text on it; and only glass takes on a colour. (Not on top of a cover's, nor in
+        // one step while that goes)
+        let has_cover = self.glass.is_some() && self.cx.media.as_ref().is_some_and(|m| m.art.is_some());
+        let tint = tint.filter(|_| glass && self.dye.to.is_none() && !has_cover);
         let dyed = |c: Rgb, much: f32| tint.map_or(c, |t| (c.0 + (t.0 - c.0) * much, c.1 + (t.1 - c.1) * much, c.2 + (t.2 - c.2) * much));
         let part = |from: f32, to: f32| from + (to - from) * open;
         let mix = |c: Rgb| (part(t.pill.0, c.0), part(t.pill.1, c.1), part(t.pill.2, c.2));
         // (the closed pill is darker: its signs have strong colours)
         // (its own colour is only to be seen when it takes on that of a record's cover)
         let much = if tint.is_some() { (part(0.55, 0.86), part(0.55, 0.94)) } else { (part(0.55, 1.0), part(0.55, 1.0)) };
-        let through = seen.map(|(sheet, at)| Through { sheet, at: (at.0 - self.corner.0, at.1 - self.corner.1), much });
+        let through = seen.map(|s| {
+            let (sheet, at) = &s.glass;
+            Through { sheet, at: (at.0 - self.corner.0, at.1 - self.corner.1), much, next: s.next.as_ref().map(|(n, k)| (n.as_ref(), *k)) }
+        });
         let edge_a = if through.is_some() { if t.is_dark() { part(0.40, 0.66) } else { 0.95 } } else { part(t.pill_edge_alpha, t.edge_alpha) };
         NotchLook {
             glass: through,
@@ -2736,12 +2856,16 @@ impl Island {
 
     /// What is behind an open page, for the edges of the tiles on it.
     fn back(&mut self) -> Option<Back> {
-        let g = self.glass.clone().filter(|_| self.theme.style == Style::Glass)?;
+        let mut g = self.glass.clone().filter(|_| self.theme.style == Style::Glass)?;
+        if let Some((_, _, s)) = self.dye.to.as_ref().and_then(|c| c.made.as_ref()).filter(|m| std::sync::Arc::ptr_eq(&m.0, &g.0)) {
+            g.0 = s.clone();
+        }
         let page = self.page;
         let tint = self.pages.iter_mut().find(|p| p.id() == page).and_then(|p| p.tint(&self.cx));
-        let l = self.look(1.0, tint, Some(&g));
+        let seen = Seen { glass: g, next: None };
+        let l = self.look(1.0, tint, Some(&seen));
         let t = l.glass?;
-        Some(Back { at: t.at, much: (t.much.0 + t.much.1) / 2.0, own: blend(l.top, l.bottom, 0.5), sheet: g.0.clone() })
+        Some(Back { at: t.at, much: (t.much.0 + t.much.1) / 2.0, own: blend(l.top, l.bottom, 0.5), sheet: seen.glass.0.clone() })
     }
 
     /// Four little bars bouncing to the music.
@@ -3092,6 +3216,8 @@ fn message_colours(th: &Theme, c: Rgb) -> (Rgb, Rgb) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod player_tests;
 #[cfg(test)]
 mod connected;
 #[cfg(test)]

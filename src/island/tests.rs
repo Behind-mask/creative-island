@@ -2292,7 +2292,7 @@ fn page_gallery() {
 }
 
 /// Something like a wallpaper: an evening sky, and hills.
-fn wall(w: u32, h: u32) -> Pixmap {
+pub(super) fn wall(w: u32, h: u32) -> Pixmap {
     let mut pm = Pixmap::new(w, h).unwrap();
     let mix = |a: [f32; 3], b: [f32; 3], k: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k);
     let sky = [[24.0, 28.0, 84.0], [104.0, 62.0, 150.0], [240.0, 140.0, 120.0]];
@@ -2310,7 +2310,7 @@ fn wall(w: u32, h: u32) -> Pixmap {
 }
 
 /// The same as `App` does it: blurred, with the theme's colour over it.
-fn glass_over(wall: &Pixmap, part: crate::shell::Area, th: &Theme) -> Option<Glass> {
+pub(super) fn glass_over(wall: &Pixmap, part: crate::shell::Area, th: &Theme) -> Option<Glass> {
     let b = crate::glass::blurred(wall, part)?;
     Some((std::sync::Arc::new(crate::glass::clear(&b, th)?), (part.x, part.y)))
 }
@@ -3656,7 +3656,7 @@ fn sets_the_volume() {
     let mut r = Run::new(Island::new());
     r.i.set_media(Some(media(true)));
     r.open();
-    r.i.go(PageId::Music);
+    r.i.go(PageId::Control);
     r.ms(500);
     assert!(r.i.hits.iter().all(|h| h.label != "Volume"), "the system does not say");
     r.i.volume(40.0, true, true);
@@ -3665,14 +3665,23 @@ fn sets_the_volume() {
     assert_eq!(r.press("Unmute"), Some(Outcome::Volume(Set { level: None, muted: Some(false) })));
     r.i.volume(40.0, true, true);
     r.ms(100);
-    let (x, w, y) = middle(&r, "Volume");
-    let Some(Outcome::Volume(s)) = r.i.press(x + w * 0.75, y, false, &mut r.text) else { panic!() };
-    assert!((s.level.unwrap() - 75.0).abs() < 0.1 && s.muted == Some(false), "{s:?}");
+    let h = r.i.hits.iter().find(|h| h.label == "Volume").unwrap().rect;
+    let Some(Outcome::Volume(s)) = r.i.press(h.x + h.w / 2.0, h.y + h.h * 0.25, false, &mut r.text) else { panic!() };
+    assert!((s.level.unwrap() - 75.0).abs() < 1.0 && s.muted == Some(false), "{s:?}");
     r.i.volume(20.0, false, true); // an answer to an older place
-    assert_eq!(r.i.cx.volume, Some((0.75, false)));
+    assert!(r.i.cx.volume.is_some_and(|v| (v.0 - 0.75).abs() < 0.01 && !v.1));
     assert_eq!(r.i.release(true), (true, None));
     r.i.volume(20.0, false, true);
     assert_eq!(r.i.cx.volume, Some((0.2, false)));
+    // the music page has none: the keys show the level bar there, and then the page is back
+    r.i.go(PageId::Music);
+    r.ms(500);
+    assert!(r.i.hits.iter().all(|h| !["Volume", "Mute", "Unmute"].contains(&h.label.as_ref())));
+    r.i.volume(30.0, false, true);
+    assert!(r.i.hud.is_some());
+    r.ms(3000);
+    assert_eq!((r.i.mode, r.i.page()), (Some(Mode::Open), PageId::Music));
+    r.i.hud = None;
     r.i.go(PageId::Focus);
     r.ms(500);
     r.i.volume(30.0, false, true);

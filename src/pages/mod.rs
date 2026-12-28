@@ -371,6 +371,8 @@ pub struct Cx {
     pub side: f32,
     /// The row of pages is above it, over the whole width.
     pub tabs: bool,
+    /// The theme is of glass.
+    pub glass: bool,
     /// The tools in the Dock.
     pub tools: crate::dock::modules::tools::Tools,
 }
@@ -381,7 +383,7 @@ impl Cx {
             now, only_still: false, calm: false, frugal: false, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
             remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
-            transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0, tabs: false, tools: Default::default(),
+            transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0, glass: false, tabs: false, tools: Default::default(),
         }
     }
 
@@ -547,6 +549,11 @@ pub trait Page {
         None
     }
 
+    /// A picture whose colours are in the glass of the notch.
+    fn cover(&self, _cx: &Cx) -> Option<std::sync::Arc<tiny_skia::Pixmap>> {
+        None
+    }
+
     /// Draw inside `area`: what header, dots and arrows leave free.
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect);
 
@@ -679,7 +686,7 @@ pub fn arrange(have: &[PageId], order: &[String], hidden: &[String]) -> Vec<Page
     shown
 }
 
-/// The volume slider and the button that mutes, on whatever page they are.
+/// The volume slider and the button that mutes.
 fn set_volume(a: Action, cx: &mut Cx) -> Option<Outcome> {
     use crate::volume::Set;
     let set = match a {
