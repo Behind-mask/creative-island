@@ -1337,7 +1337,7 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
     rows.number("reminder.every", s.water_every, every, &EVERY, |v| Act::Set(|s| &mut s.water_every, v));
     rows.heading(t("settings.reminders_when"));
     let hours: Vec<f64> = (0..48).map(|i| i as f64 / 2.0).collect();
-    let clock = |h: f64| crate::days::hm((h * 60.0).round().max(0.0) as u32);
+    let clock = |h: f64| crate::clock::show((h * 60.0).round().max(0.0) as u32);
     rows.number("option.active_from", s.active_from, clock(s.active_from), &hours, |v| Act::Set(|s| &mut s.active_from, v));
     rows.number("option.active_to", s.active_to, clock(s.active_to), &hours, |v| Act::Set(|s| &mut s.active_to, v));
     rows.note(t("option.active_hint"));

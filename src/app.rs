@@ -235,6 +235,7 @@ impl App {
             eprintln!("creative-island: {e} (using the defaults)");
         }
         i18n::choose(&settings.language);
+        crate::clock::look();
         let now = Instant::now();
         App {
             tx,
@@ -1200,6 +1201,14 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        // (that costs nothing on Windows; elsewhere it is another program that has to be asked)
+        if cfg!(windows) && crate::clock::look() {
+            self.widgets.all_dirty();
+            self.dock_modules_again();
+            self.island.touch();
+            self.windows_again();
+            self.refresh_settings_window();
+        }
         self.run_updates();
         self.look_behind(el);
         if self.slow_count == WARMS {

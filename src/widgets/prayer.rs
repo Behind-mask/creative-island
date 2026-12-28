@@ -48,7 +48,7 @@ impl Widget for Prayer {
         let city = cx.places.home();
         let next = city.and_then(|c| cx.prayer.next(c, cx.time)).map(|n| (n.which, n.at, left(n.at - cx.time)));
         let times = city.and_then(|c| cx.prayer.times(c, c.day(cx.time)));
-        format!("{:?} {} {next:?} {times:?} {:?}", city.map(|c| &c.name), cx.prayer.on(), cx.prayer.wrong)
+        format!("{:?} {} {next:?} {times:?} {:?} {}", city.map(|c| &c.name), cx.prayer.on(), cx.prayer.wrong, crate::clock::mark())
     }
 
     fn refresh(&mut self, cx: &mut Cx) {

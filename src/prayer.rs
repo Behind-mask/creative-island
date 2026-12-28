@@ -372,15 +372,22 @@ fn in_order(mut t: Times) -> Option<Times> {
     t.windows(2).all(|w| w[0] < w[1]).then_some(t)
 }
 
-/// "04:35 12:01 15:25 18:10 19:25", also with commas.
+/// "04:35 12:01 15:25 18:10 19:25", also with commas, and as "4:35 AM".
 pub fn parse_hand(text: &str) -> Option<Times> {
-    let all: Vec<u32> = text.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|w| !w.is_empty())
-        .map(days::parse_hm).collect::<Option<_>>()?;
+    let mut words: Vec<String> = Vec::new();
+    for w in text.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|w| !w.is_empty()) {
+        // ("AM" belongs to what stands before it)
+        match words.last_mut().filter(|_| w.starts_with(|c: char| c.is_ascii_alphabetic())) {
+            Some(last) => *last += w,
+            None => words.push(w.into()),
+        }
+    }
+    let all: Vec<u32> = words.iter().map(|w| days::parse_hm(w)).collect::<Option<_>>()?;
     in_order(all.try_into().ok()?)
 }
 
 pub fn clock(minutes: u32) -> String {
-    days::hm(minutes % (24 * 60))
+    crate::clock::show(minutes % (24 * 60))
 }
 
 // -- the services --------------------------------------------------------------
@@ -543,6 +550,8 @@ pub mod tests {
     #[test]
     fn by_hand() {
         assert_eq!(parse_hand(" 4:35, 12:01 15:25 18:10  19:25"), Some(TIMES));
+        assert_eq!(parse_hand("4:35 AM, 12:01 pm 3:25PM 6:10 PM 7:25 PM"), parse_hand("04:35 12:01 15:25 18:10 19:25"));
+        assert!(parse_hand("AM 04:35 12:01 15:25 18:10").is_none());
         assert_eq!(parse_hand("02:30 13:20 17:40 21:50 00:10").map(|t| clock(t[4])).as_deref(), Some("00:10"));
         for bad in ["", "04:35 12:01 15:25 18:10", "04:35 12:01 15:25 18:10 25:00", "12:01 04:35 15:25 18:10 19:25"] {
             assert_eq!(parse_hand(bad), None, "{bad}");

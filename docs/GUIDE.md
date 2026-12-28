@@ -372,6 +372,10 @@ turn it off, when you quit, and also after a crash: a second, sleeping `creative
 
 ## Appearance and language
 
+Times are written as your system writes them, "22:39" or "10:39 PM". On Windows that is the *Short time* in Windows' own
+regional settings, and a change there shows here within a second. On Linux it is GNOME's switch or your locale, read when
+the app starts.
+
 **Settings…** opens a window with everything the app can be told: language, theme, how the pill
 opens and what it does when nothing is going on, the order of the pages, shortcuts, timers and
 calendars. Changes apply at once.

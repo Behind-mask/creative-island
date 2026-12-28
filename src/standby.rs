@@ -162,10 +162,41 @@ pub fn thin(p: &mut Painter, s: &str, x: f32, cy: f32, size: f32, rgb: Rgb, a: f
     })
 }
 
+/// "10:39 PM": the letters small beside the number, on the same line. Returns the number's size.
+#[allow(clippy::too_many_arguments)]
+fn halved(ui: &mut Ui<Action>, number: &str, half: &str, x: f32, cy: f32, size: f32, w: f32, align: Align) -> f32 {
+    const SMALL: f32 = 0.30;
+    let (th, a) = (*ui.theme, ui.a);
+    // (screen readers get it in one piece)
+    let said = ui.p.text.said.take();
+    let (size, at) = ui.p.thin(|p| {
+        let long = |p: &mut Painter, size: f32| (p.text_width(number, size, false), size * 0.10, p.text_width(half, size * SMALL, false));
+        let (n, gap, m) = long(p, size);
+        let size = size * (w / (n + gap + m)).min(1.0) * if n + gap + m > w { 0.99 } else { 1.0 };
+        let (n, gap, m) = long(p, size);
+        let left = match align {
+            Align::Left => x,
+            Align::Right => x - n - gap - m,
+            Align::Center => x - (n + gap + m) / 2.0,
+        };
+        p.text(number, left, cy - line_height(size) / 2.0, size, false, th.text, a, None, Align::Left);
+        // (both stand on one line)
+        let small = size * SMALL;
+        p.text(half, left + n + gap, cy + (size - small) * 0.36 - line_height(small) / 2.0, small, false, th.dim, a, None, Align::Left);
+        (size, (left, cy - size / 2.0, n + gap + m, size))
+    });
+    ui.p.text.said = said;
+    ui.p.tell(&format!("{number} {half}"), at);
+    size
+}
+
 /// The time, large and thin, its middle at `cy`, and the day below it.
 fn clock(ui: &mut Ui<Action>, cx: &Cx, x: f32, cy: f32, size: f32, w: f32, align: Align) {
     let (th, time) = (*ui.theme, clock_time(cx.time));
-    let size = thin(ui.p, &time, x, cy, size, th.text, ui.a, w, align);
+    let size = match crate::clock::parts(&time) {
+        Some((number, half)) => halved(ui, number, half, x, cy, size, w, align),
+        None => thin(ui.p, &time, x, cy, size, th.text, ui.a, w, align),
+    };
     let small = (size * 0.17).max(13.0);
     let date = day(cx.time);
     let small = ui.fitting(&date, small, false, w);
@@ -201,7 +232,9 @@ fn facts(ui: &mut Ui<Action>, cx: &Cx, x: f32, y: f32, w: f32, u: f32) {
         let text = format!("{} {}", prayer::name(n.which), prayer::clock(home.minute(n.at)));
         let wide = ui.label(&text, at, cy, size, true, text_rgb, Some(w - 48.0 * u), Align::Left);
         let left = duration(minutes_to(cx, n.at) * 60.0);
-        ui.label(&left, at + wide + 10.0 * u, cy, size * 0.86, false, dim, Some((w - 58.0 * u - wide).max(1.0)), Align::Left);
+        let room = (w - 58.0 * u - wide).max(1.0);
+        let small = ui.fitting(&left, size * 0.86, false, room);
+        ui.label(&left, at + wide + 10.0 * u, cy, small, false, dim, Some(room), Align::Left);
     }
 }
 
