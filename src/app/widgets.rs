@@ -1014,9 +1014,20 @@ impl App {
         }
     }
 
+    /// Over a dark part of the wallpaper light glass would be milk.
+    fn widget_theme(&self, o: &One) -> theme::Theme {
+        // (while it moves it stays as it is)
+        let was = o.pane.as_ref().map(|p| p.made.1);
+        let here = o.behind.as_ref().filter(|_| !o.moving).and_then(|b| b.cut(o.at));
+        match was.filter(|_| o.moving && self.settings.style == "glass") {
+            Some((style, true)) if style == theme::Style::Glass => theme::Theme::of(style, true),
+            _ => self.theme_over(here.as_ref(), was),
+        }
+    }
+
     /// Draw one where it is on its way: its plate, with pictures of what is on it.
     fn paint_moving(&mut self, o: &mut One, screen: &Screen) {
-        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+        let theme = self.widget_theme(o);
         let scale = screen.scale;
         let [x, y, w, high] = o.motion.at();
         let cx = &self.island.cx;
@@ -1244,7 +1255,7 @@ impl App {
             return;
         }
         (o.dirty, o.drawn) = (false, o.size);
-        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+        let theme = self.widget_theme(o);
         let Some(s) = self.surfaces.get_mut(&o.window) else { return };
         let cx = &self.island.cx;
         let (made, clear) = ((o.at, theme.key()), theme.style.is_clear());

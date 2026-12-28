@@ -740,13 +740,13 @@ impl App {
             d.strip = edge.strip(room, px(Dock::thickness()));
             g.live(Some(BEHIND));
             g.ask(d.strip);
-            let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+            let theme = self.theme_over(d.behind.as_ref(), d.theme);
             if let Some(b) = d.behind.as_ref().filter(|_| d.tinted != Some(theme.key())) {
                 d.dock.set_glass(glass::clear(b, &theme).map(Arc::new));
                 d.tinted = Some(theme.key());
             }
         }
-        let look = Some(theme::choose(&self.settings.style, &self.settings.theme, self.system_dark).key());
+        let look = Some(self.theme_over(d.behind.as_ref(), d.theme).key());
         // (a hidden one, too: it must not come back in the old colours)
         let anew = d.theme != look;
         if anew {
@@ -809,7 +809,7 @@ impl App {
 
     /// Draw the modules that look different now, and the open card. Returns when to look again.
     fn run_modules(&mut self, d: &mut Docked, now: Instant) -> Option<Instant> {
-        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+        let theme = self.theme_over(d.behind.as_ref(), d.theme);
         let (key, time) = (theme.key(), self.island.cx.time);
         let anew = d.theme.replace(key) != Some(key);
         // (a new one, or it is time)
@@ -1275,7 +1275,7 @@ impl App {
 
     /// `full`: also what has not changed (it was just shown or exposed).
     fn paint_dock(&mut self, d: &mut Docked, full: bool) {
-        let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+        let theme = self.theme_over(d.behind.as_ref(), d.theme);
         let Some(s) = self.surfaces.get_mut(&d.id) else { return };
         let took = s.paint(full, &mut self.text, |p, full, _| d.dock.draw(p, &theme, full));
         s.tell(|| d.dock.tree(d.screen.scale as f32));

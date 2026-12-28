@@ -778,11 +778,20 @@ impl<'a> Painter<'a> {
         let (pw, ph) = (self.pm.width() as usize, self.pm.height() as usize);
         let px = |v: f32, most: usize| (v.max(0.0) as usize).min(most);
         let (left, right) = (px(n.x0.floor(), pw), px(n.x1.ceil(), pw));
-        let mut room = Vec::new();
-        let data = self.pm.data_mut();
-        for row in px(n.y0.floor(), ph)..px(n.y1.ceil(), ph) {
+        let (first, last) = (px(n.y0.floor(), ph), px(n.y1.ceil(), ph));
+        let deep = n.lens();
+        let lit = |line: &mut [u8], px: usize, py: f32| {
+            let d = n.distance(px as f32 + 0.5, py, 0.0, false);
+            if sheet.light && d > -deep {
+                let c = &mut line[px * 4..px * 4 + 3];
+                let mut v = [c[0] as f32, c[1] as f32, c[2] as f32];
+                lit_edge(&mut v, d, n.faces(px as f32 + 0.5, py), s, deep);
+                c.iter_mut().zip(v).for_each(|(c, v)| *c = (v + 0.5) as u8);
+            }
+        };
+        crate::glass::lines(&mut self.pm.data_mut()[first * pw * 4..last.max(first) * pw * 4], pw * 4, |i, line| {
+            let (row, mut room) = (first + i, Vec::new());
             let py = row as f32 + 0.5;
-            let line = &mut data[row * pw * 4..(row + 1) * pw * 4];
             let side = n.straight(py);
             let (a, b) = (px((n.x0 + side).ceil(), right).max(left), px((n.x1 - side).floor(), right));
             let (a, b) = if a < b { (a, b) } else { (right, right) };
@@ -790,13 +799,17 @@ impl<'a> Painter<'a> {
                 // (the soft border stays as it is)
                 if n.distance(px as f32 + 0.5, py, 0.0, false) <= -0.5 {
                     line[px * 4..px * 4 + 3].copy_from_slice(&n.seen(&g, px as f32 + 0.5, py));
+                    lit(line, px, py);
                 }
             }
             let mid = (a + b) as f32 / 2.0;
             if a < b && n.distance(mid, py, 0.0, false) <= -0.5 && n.bend(mid, py).is_some() {
                 line[a * 4..b * 4].copy_from_slice(n.row(&g, row as i32, a, b, &mut room));
+                if sheet.light {
+                    (a..b).for_each(|px| lit(line, px, py));
+                }
             }
-        }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1646,6 +1659,36 @@ const TILE_GLOW: (f32, f32) = (6.0, 0.24);
 /// Red, green and blue are not bent alike.
 const PRISM: [f32; 3] = [0.92, 1.0, 1.08];
 
+/// How thick glass is: `LENS`, `TILE_LENS` and `PRISM` of its look. That of the light one is thicker: there it is
+/// the edge that tells it from what is behind.
+struct Thick {
+    lens: (f32, f32),
+    tile: (f32, f32),
+    prism: [f32; 3],
+}
+const DARK_GLASS: Thick = Thick { lens: LENS, tile: TILE_LENS, prism: PRISM };
+const LIGHT_GLASS: Thick = Thick { lens: (24.0, 46.0), tile: (13.0, 24.0), prism: [0.93, 1.0, 1.07] };
+
+fn thick(s: &Sheet) -> &'static Thick {
+    if s.light { &LIGHT_GLASS } else { &DARK_GLASS }
+}
+
+/// The edge of light glass, `d` pixels outside of it (inside: less than 0), that faces (nx, ny): a narrow shade
+/// inside, so that it is seen on white, too; the light that falls in on one side and gathers at the other; and the
+/// line of light round it. `c`: 0 to 255.
+fn lit_edge(c: &mut [f32], d: f32, (nx, ny): (f32, f32), s: f32, deep: f32) {
+    let k = -(nx * 0.62 + ny * 0.78);
+    let (from, out) = (k.max(0.0), (-k).max(0.0));
+    let shade = (1.0 - (d + 3.0 * s).abs() / (2.4 * s)).clamp(0.0, 1.0) * 0.13 * (1.0 - 0.6 * from);
+    let edge = (1.0 + d / deep).clamp(0.0, 1.0);
+    let glow = edge * edge * edge.sqrt() * (0.13 * from + 0.10 * out);
+    let line = ((1.0 - (d + 0.75 * s).abs() / (0.85 * s)).clamp(0.0, 1.0) * (0.30 + 0.70 * from.powf(1.4) + 0.60 * out.powf(1.8))).min(1.0);
+    for c in c {
+        let v = *c * (1.0 - shade) + 255.0 * glow;
+        *c = (v + (255.0 - v) * line).min(255.0);
+    }
+}
+
 /// How the edge bends what is seen at a pixel: how much of that there is, and for each colour from
 /// how many pixels further on it comes.
 struct Bend {
@@ -1698,10 +1741,14 @@ impl Notch<'_> {
         })
     }
 
+    fn glass(&self) -> &'static Thick {
+        self.look.glass.as_ref().map_or(&DARK_GLASS, |g| thick(g.sheet))
+    }
+
     /// How deep its round edge goes, in pixels.
     fn lens(&self) -> f32 {
         let r = if self.top_r > 0.0 { self.r.min(self.top_r) } else { self.r };
-        (LENS.0 * self.s).min(r)
+        (self.glass().lens.0 * self.s).min(r)
     }
 
     /// None: it is flat there, or outside.
@@ -1726,9 +1773,10 @@ impl Notch<'_> {
         } else if qx > qy { (1.0, 0.0) } else { (0.0, 1.0) };
         let (nx, ny) = (if left { -nx } else { nx }, if upper { -ny } else { ny });
         // (as light goes through a round edge: hardly bent where it begins, most of all at the rim)
-        let by = LENS.1 * self.s * (deep / (LENS.0 * self.s)) * k * k;
+        let g = self.glass();
+        let by = g.lens.1 * self.s * (deep / (g.lens.0 * self.s)) * k * k;
         let much = (k * 2.5).min(1.0);
-        Some(Bend { much: much * much * (3.0 - 2.0 * much), from: PRISM.map(|p| ((-nx * by * p).round() as i32, (-ny * by * p).round() as i32)) })
+        Some(Bend { much: much * much * (3.0 - 2.0 * much), from: g.prism.map(|p| ((-nx * by * p).round() as i32, (-ny * by * p).round() as i32)) })
     }
 
     /// So far from both sides what is seen through it changes only with the row.
@@ -1803,6 +1851,13 @@ impl Notch<'_> {
             over((part(own.0, seen[0]), part(own.1, seen[1]), part(own.2, seen[2])), body);
             // (hanging from the screen's edge it has none there)
             let d = self.distance(px, py, 0.0, self.top_r <= 0.0);
+            if g.sheet.light && body > 0.0 {
+                let mut v = [c[0], c[1], c[2]].map(|v| v / c[3].max(0.001) * 255.0);
+                // (no further in: there the page begins)
+                lit_edge(&mut v, d, self.faces(px, py), self.s, GLOW.0 * self.s);
+                (0..3).for_each(|i| c[i] += (v[i] / 255.0 * c[3] - c[i]) * body.min(1.0));
+                return c;
+            }
             let soft = (1.0 + d / (GLOW.0 * self.s)).clamp(0.0, 1.0);
             over(l.edge, soft * soft * GLOW.1 * body);
             let half = self.s * 0.45;
@@ -1816,6 +1871,20 @@ impl Notch<'_> {
             over(l.edge, cover((self.distance(px, py, 0.0, true) + half).abs() - half) * l.edge_a * l.a);
         }
         c
+    }
+
+    /// Which way the edge near there looks (one long).
+    fn faces(&self, px: f32, py: f32) -> (f32, f32) {
+        let upper = self.top_r > 0.0 && py < (self.y0 + self.y1) / 2.0;
+        let r = if upper { self.top_r } else { self.r };
+        let left = px < (self.x0 + self.x1) / 2.0;
+        let qx = if left { self.x0 + r - px } else { px - (self.x1 - r) };
+        let qy = if upper { self.y0 + r - py } else { py - (self.y1 - r) };
+        let (nx, ny) = if qx > 0.0 && qy > 0.0 {
+            let far = (qx * qx + qy * qy).sqrt();
+            (qx / far, qy / far)
+        } else if qx > qy { (1.0, 0.0) } else { (0.0, 1.0) };
+        (if left { -nx } else { nx }, if upper { -ny } else { ny })
     }
 
     /// How the light lies on its edge.
@@ -2053,8 +2122,10 @@ impl Painter<'_> {
         let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
         let (left, right) = ((x0.floor() as i32).clamp(0, pw), ((x0 + w).ceil() as i32).clamp(0, pw));
         // (a small one bends less)
-        let deep = (TILE_LENS.0 * s).min(w.min(h) * 0.3).max(1.0);
-        let far = TILE_LENS.1 * deep / TILE_LENS.0;
+        let of = self.behind.as_ref().map_or(&DARK_GLASS, |b| thick(&b.sheet));
+        let light_look = self.behind.as_ref().is_some_and(|b| b.sheet.light) && line > 0.0;
+        let deep = (of.tile.0 * s).min(w.min(h) * 0.3).max(1.0);
+        let far = of.tile.1 * deep / of.tile.0;
         let (glow, thick) = (TILE_GLOW.0 * s, THICK.0 * s);
         let reach = deep.max(glow).max(thick) + 1.0;
         let back = self.behind.as_ref().and_then(|b| Some((b, b.sheet.sharp.as_ref()?)));
@@ -2062,13 +2133,17 @@ impl Painter<'_> {
         let spot = spot.filter(|p| p.2 > 0.0).map(|(px, py, k)| (px * s - self.origin.0 as f32, py * s - self.origin.1 as f32, k));
         let rim = [edge.0, edge.1, edge.2, 1.0].map(|v| v * 255.0);
         let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
-        let data = self.pm.data_mut();
-        for py in (y0.floor() as i32).clamp(0, ph)..((y0 + h).ceil() as i32).clamp(0, ph) {
+        let origin = self.origin;
+        let (first, last) = ((y0.floor() as i32).clamp(0, ph), ((y0 + h).ceil() as i32).clamp(0, ph));
+        if last <= first {
+            return;
+        }
+        crate::glass::lines(&mut self.pm.data_mut()[(first * pw) as usize * 4..(last * pw) as usize * 4], pw as usize * 4, |i, row| {
+            let py = first + i as i32;
             let cy = py as f32 + 0.5 - y0;
             let v = (veil.0 + (veil.1 - veil.0) * (cy / h).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             let dy = cy - h / 2.0;
             let qy = dy.abs() - h / 2.0 + r;
-            let row = &mut data[(py * pw) as usize * 4..((py + 1) * pw) as usize * 4];
             // (so far from both sides the row has one colour over it, if nothing is bent there)
             let edge_here = qy > r - reach;
             let side = if edge_here { r.max(reach) } else { reach };
@@ -2097,16 +2172,24 @@ impl Painter<'_> {
                         let by = far * k * k;
                         let part = (k * 2.5).min(1.0);
                         let part = part * part * (3.0 - 2.0 * part);
-                        let (ox, oy) = (self.origin.0 - b.at.0, self.origin.1 - b.at.1);
+                        let (ox, oy) = (origin.0 - b.at.0, origin.1 - b.at.1);
                         let own = [b.own.0, b.own.1, b.own.2];
                         for i in 0..3 {
-                            let sx = (px + ox - (nx * by * PRISM[i]).round() as i32).clamp(0, sharp.width() as i32 - 1);
-                            let sy = (py + oy - (ny * by * PRISM[i]).round() as i32).clamp(0, sharp.height() as i32 - 1);
+                            let sx = (px + ox - (nx * by * of.prism[i]).round() as i32).clamp(0, sharp.width() as i32 - 1);
+                            let sy = (py + oy - (ny * by * of.prism[i]).round() as i32).clamp(0, sharp.height() as i32 - 1);
                             let bent = sharp.data()[((sy * sharp.width() as i32 + sx) * 4) as usize + i] as f32;
                             c[i] += (own[i] * 255.0 * (1.0 - b.much) + bent * b.much - c[i]) * part;
                         }
                         c[3] += (255.0 - c[3]) * part;
                     }
+                    if light_look {
+                        over(&mut c, 255.0, v);
+                        let [r, g, b, _] = &mut c;
+                        let mut three = [*r, *g, *b];
+                        let before = three;
+                        lit_edge(&mut three, dist, (nx, ny), s, deep);
+                        (0..3).for_each(|i| c[i] += (three[i] - before[i]) * line.min(1.0));
+                    } else {
                     // (more of it where it is bright: there an edge is hard to see)
                     let light = (0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2]) / 255.0;
                     let soft = (1.0 + dist / thick).clamp(0.0, 1.0);
@@ -2118,6 +2201,7 @@ impl Painter<'_> {
                     let on = (shine * cover((dist + half).abs() - half)).max(shine * TILE_GLOW.1 * inner * inner).min(1.0);
                     over(&mut c, 255.0, v);
                     (0..4).for_each(|i| c[i] += (rim[i] - c[i]) * on);
+                    }
                 } else {
                     over(&mut c, 255.0, v);
                 }
@@ -2140,7 +2224,7 @@ impl Painter<'_> {
                     *d = ((*d as u32 * (65536 - k) + 255 * k + 32768) >> 16) as u8;
                 }
             }
-        }
+        });
     }
 
     /// A line between two parts of a page, that fades away at both ends.
@@ -2657,8 +2741,8 @@ mod tests {
             wall.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c.copy_from_slice(&[(i % 251) as u8, (i % 173) as u8, (i % 97) as u8, 255]));
             let mut sharp = wall.clone();
             sharp.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c[0] = (i / 400 * 3 % 256) as u8);
-            let sheet = Sheet { soft: wall.into(), sharp: Some(sharp.into()) };
-            let other = Sheet { soft: sheet.sharp.clone().unwrap(), sharp: Some(sheet.soft.clone()) };
+            let sheet = Sheet { soft: wall.into(), sharp: Some(sharp.into()), light: false };
+            let other = Sheet { soft: sheet.sharp.clone().unwrap(), sharp: Some(sheet.soft.clone()), light: false };
             for (a, next) in [(1.0, None), (0.6, None), (1.0, Some((&other, 0.3))), (0.6, Some((&other, 0.8)))] {
                 let look = NotchLook { glass: Some(Through { sheet: &sheet, at: (-3, -2), much: (0.4, 0.9), next }), top: BLACK, bottom: RED, edge: WHITE, edge_a: 0.4, shadow: 1.0, a };
                 let mut pm = Pixmap::new((130.0 * scale) as u32, (90.0 * scale) as u32).unwrap();
@@ -2681,7 +2765,7 @@ mod tests {
         let mut wall = Pixmap::new(200, 120).unwrap();
         // (dark at the left, bright at the right of x = 30)
         wall.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c.copy_from_slice(&if i % 200 < 30 { [20, 20, 20, 255] } else { [120, 120, 120, 255] }));
-        let back = Back { sheet: std::sync::Arc::new(Sheet { soft: wall.clone().into(), sharp: Some(wall.clone().into()) }), at: (0, 0), own: BLACK, much: 1.0 };
+        let back = Back { sheet: std::sync::Arc::new(Sheet { soft: wall.clone().into(), sharp: Some(wall.clone().into()), light: false }), at: (0, 0), own: BLACK, much: 1.0 };
         let mut tile = |under: Option<&Pixmap>, from: i32| {
             let mut pm = Pixmap::new(200 - from as u32, 120).unwrap();
             if let Some(u) = under {

@@ -1,5 +1,5 @@
 //! What is behind windows of glass that come and go (Search, the teleprompter, Standby, the Settings): the
-//! wallpaper, blurred, and on Linux the other programs' windows on it. It is looked at before one of them
+//! wallpaper, blurred, and the other programs' windows on it. It is looked at before one of them
 //! opens, so that none has to wait for it.
 
 use std::sync::Arc;
@@ -19,7 +19,8 @@ pub(super) type Pane = (Arc<glass::Sheet>, (i32, i32));
 /// How often the windows behind are looked at, where something changes: while glass is open over them, and else. (Not
 /// more often for the Settings: for them it is the whole screen.)
 const OPEN: Duration = Duration::from_millis(125);
-const CLOSED: Duration = Duration::from_secs(1);
+/// (as soon as one opens they are looked at anew)
+const CLOSED: Duration = Duration::from_secs(if cfg!(windows) { 3 } else { 1 });
 
 /// Whether the middle of `at` is on this screen.
 fn on(screen: &Area, at: Area) -> bool {
@@ -104,6 +105,12 @@ impl Backdrop {
 }
 
 impl App {
+    /// The theme for a window of glass with this behind it. `was`: the one it had.
+    pub(super) fn theme_over(&self, b: Option<&Behind>, was: Option<(Style, bool)>) -> Theme {
+        let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+        glass::suits(b, th, was == Some((Style::Glass, true)))
+    }
+
     /// Once a second, and before a window opens on the pointer's screen.
     pub(super) fn look_behind(&mut self, el: &ActiveEventLoop) {
         if !Style::of(&self.settings.style).is_clear() || glass::saving_power() {
@@ -136,7 +143,7 @@ impl App {
     /// Ask for the windows that are behind ours. To be called whenever one of ours may have opened: asking for
     /// the same costs nothing.
     pub(super) fn look_through(&mut self) {
-        if cfg!(windows) || self.backdrop.eyes.is_empty() {
+        if self.backdrop.eyes.is_empty() {
             return;
         }
         let Some((notch, _)) = self.backdrop.notch else { return };
@@ -150,6 +157,12 @@ impl App {
         let tx = &self.tx;
         let e = self.backdrop.front.get_or_insert_with(|| Eye { part, behind: None, watch: glass::Watch::start(tx.clone()) });
         e.part = part;
+        // (nothing of ours is seen over a film: it is not to cost that anything)
+        if cfg!(windows) && self.island.fullscreen && !open {
+            e.watch.live(None);
+            e.watch.ask(Area::default());
+            return;
+        }
         e.watch.ask(part);
         e.watch.live(Some(if open { OPEN } else { CLOSED }));
     }
@@ -181,6 +194,9 @@ impl App {
         let px = |v: f32| (v as f64 * scale).ceil() as i32;
         let at = Area { x: n.pos.0 as i32 + size.width as i32 / 2 - px(w) / 2, y: n.pos.1 as i32, w: px(w), h: px(h) };
         let seen = self.backdrop.seen(at);
+        // (over a dark window light glass would be milk)
+        let th = glass::suits(seen.as_ref(), th, self.backdrop.notch.is_some_and(|n| n.1 == (Style::Glass, true)));
+        self.island.wears(th);
         if again || self.backdrop.notch != Some((at, th.key())) || !glass::same(&self.backdrop.notch_has, &seen) {
             self.backdrop.notch = Some((at, th.key()));
             self.island.set_glass(seen.as_ref().and_then(|b| Backdrop::clear(b, &th)));

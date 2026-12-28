@@ -345,6 +345,8 @@ pub fn liquid(p: &mut Painter, th: &Theme, (x, y, w, h): (f32, f32, f32, f32), r
             p.behind = Some(crate::draw::Back { sheet: b.0.clone().into(), at: b.1, own: (0.0, 0.0, 0.0), much: 1.0 });
             match th.style {
                 Style::Gradient => rim(p, th, (x, y, w, h), round),
+                // (its edge is lit already)
+                _ if b.0.light => {}
                 _ => p.rim(x, y, w, h, round, (1.0, 1.0, 1.0), if th.is_dark() { 0.44 } else { 0.95 }),
             }
         }
