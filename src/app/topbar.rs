@@ -145,6 +145,9 @@ impl App {
         let Some((screen, scale)) = platform::screens::all(el).first().map(|s| (s.area, s.scale)) else { return };
         let high = (HIGH as f64 * scale).round() as i32;
         self.bar_facts(b);
+        // (a film has the whole screen)
+        let own = self.notch().map(|n| n.window.clone());
+        let shown = self.standby.is_none() && !(self.filled && platform::fullscreen_on(own.as_deref(), screen));
         let Some(s) = self.surfaces.get_mut(&b.id) else { return };
         if b.screen != Some((screen, scale)) {
             (b.screen, b.dirty) = (Some((screen, scale)), true);
@@ -155,8 +158,6 @@ impl App {
         }
         s.keep_place();
         s.go_back();
-        // (a film has the whole screen)
-        let shown = !self.island.fullscreen;
         if shown != s.shown {
             if shown && cfg!(windows) {
                 self.paint_bar(b);

@@ -31,6 +31,14 @@ pub fn all(el: &ActiveEventLoop) -> Vec<Screen> {
     different(known)
 }
 
+/// The one the notch belongs to: the computer's own, which other screens are only connected to. Without one
+/// (it may be off, with the lid closed) the main one.
+pub fn own(all: &[Screen]) -> Option<&Screen> {
+    // (as Linux calls them)
+    let built_in = |s: &&Screen| ["eDP", "LVDS", "DSI"].iter().any(|n| s.name.starts_with(n));
+    all.iter().find(built_in).or(all.first())
+}
+
 fn different(all: impl Iterator<Item = Screen>) -> Vec<Screen> {
     all.fold(Vec::new(), |mut all, s| {
         if s.area.w > 0 && !all.iter().any(|o| o.area == s.area) {
@@ -61,6 +69,16 @@ mod tests {
 
     fn at(x: i32, y: i32) -> Area {
         Area { x, y, w: 1920, h: 1080 }
+    }
+
+    #[test]
+    fn the_notch_is_on_the_computers_own_screen() {
+        let s = |name: &str, y| Screen { name: name.into(), area: at(0, y), scale: 1.0 };
+        let all = [s("HDMI-1", 0), s("eDP-1", 1080)];
+        assert_eq!(own(&all).map(|s| s.name.as_str()), Some("eDP-1"), "though another is the main one");
+        assert_eq!(own(&all[..1]).map(|s| s.name.as_str()), Some("HDMI-1"), "the lid is closed");
+        assert_eq!(own(&[s("DP-1", 0), s("DP-2", 1080)]).map(|s| s.name.as_str()), Some("DP-1"));
+        assert!(own(&[]).is_none());
     }
 
     #[test]

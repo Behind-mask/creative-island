@@ -98,7 +98,7 @@ pub struct Settings {
     /// When it hides: "smart" (the window in use covers its place), "auto" (always, until the
     /// pointer is at the edge) or "never" (windows leave room for it).
     pub dock_hide: String,
-    /// "all" screens or only the "main" one.
+    /// "all" screens, only the "main" one, or "pointer": one that comes to the screen at whose edge the pointer rests.
     pub dock_screens: String,
     /// ... with pictures of a program's windows above its icon.
     pub dock_previews: bool,

@@ -474,24 +474,41 @@ pub fn give_memory_back() {
 
 /// A full-screen program (a video, a game, a presentation) is the active window.
 pub fn fullscreen_app(own: Option<&Window>) -> bool {
-    let Some(x) = x() else { return false };
+    fullscreen_window(own).is_some()
+}
+
+/// ... and it is on this screen, or nobody knows where.
+pub fn fullscreen_on(own: Option<&Window>, screen: crate::shell::Area) -> bool {
+    let Some(win) = fullscreen_window(own) else { return false };
+    let area = || {
+        let x = x()?;
+        let size = x.conn.get_geometry(win).ok()?.reply().ok()?;
+        let at = x.conn.translate_coordinates(win, x.root, 0, 0).ok()?.reply().ok()?;
+        Some(crate::shell::Area { x: at.dst_x.into(), y: at.dst_y.into(), w: size.width.into(), h: size.height.into() })
+    };
+    area().is_none_or(|a| a.meets(&screen))
+}
+
+fn fullscreen_window(own: Option<&Window>) -> Option<u32> {
+    let x = x()?;
     let (Some(active), Some(state), Some(full)) =
         (atom("_NET_ACTIVE_WINDOW"), atom("_NET_WM_STATE"), atom("_NET_WM_STATE_FULLSCREEN"))
     else {
-        return false;
+        return None;
     };
     let Some(win) = x.conn.get_property(false, x.root, active, AtomEnum::WINDOW, 0, 1).ok()
         .and_then(|c| c.reply().ok())
         .and_then(|r| r.value32().and_then(|mut v| v.next()))
     else {
-        return false;
+        return None;
     };
     if win == 0 || own.and_then(xid) == Some(win) {
-        return false;
+        return None;
     }
     x.conn.get_property(false, win, state, AtomEnum::ATOM, 0, 64).ok()
         .and_then(|c| c.reply().ok())
         .is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|a| a == full)))
+        .then_some(win)
 }
 
 /// (a program may not put itself before others here)

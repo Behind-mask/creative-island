@@ -60,6 +60,9 @@ pub struct App {
     settings_mtime: Option<std::time::SystemTime>,
     surfaces: HashMap<WindowId, Surface>,
     notch: Option<WindowId>,
+    /// The screen it is on; and whether a program fills one, whichever.
+    notch_on: Option<crate::shell::Area>,
+    filled: bool,
     island: Island,
     text: TextEngine,
     media_tx: Option<Sender<MediaCmd>>,
@@ -229,6 +232,8 @@ impl App {
             settings,
             surfaces: HashMap::new(),
             notch: None,
+            notch_on: None,
+            filled: false,
             island: Island::new(),
             text: TextEngine::new(),
             media_tx: None,
@@ -368,9 +373,11 @@ impl App {
         }
     }
 
-    /// The window at the top centre of the main screen, as large as the island needs it now.
+    /// The window at the top centre of the computer's own screen, as large as the island needs it now.
     fn top_centre(&mut self, el: &ActiveEventLoop) -> Option<Place> {
-        let mon = platform::screens::all(el).into_iter().next()?;
+        let all = platform::screens::all(el);
+        let mon = platform::screens::own(&all)?;
+        self.notch_on = Some(mon.area);
         let (on, scale) = (mon.area, mon.scale * self.size());
         self.island.max_w = on.w as f32 / scale as f32 - 16.0;
         self.island.max_h = on.h as f32 / scale as f32 - 24.0;
@@ -390,7 +397,7 @@ impl App {
         self.text.forget();
     }
 
-    /// Keep the window at the top centre of the main screen (screens come and go) and as
+    /// Keep the window at the top centre of its screen (screens come and go) and as
     /// large as it has to be.
     fn place(&mut self, el: &ActiveEventLoop) {
         let Some(at) = self.top_centre(el) else { return };
@@ -466,7 +473,7 @@ impl App {
             self.island.set_tiles(&s.control_tiles);
         }
         if !s.hide_in_fullscreen && self.standby.is_none() {
-            self.island.fullscreen = false;
+            (self.island.fullscreen, self.filled) = (false, false);
         }
         self.island.touch();
         if old.is_some_and(|o| o.notch_size != s.notch_size) {
@@ -1220,7 +1227,10 @@ impl App {
             self.island.touch();
         }
         if self.settings.hide_in_fullscreen && self.standby.is_none() {
-            let fs = platform::fullscreen_app(self.notch().map(|n| &*n.window));
+            let own = self.notch().map(|n| n.window.clone());
+            self.filled = platform::fullscreen_app(own.as_deref());
+            // (a film on another screen leaves the notch alone)
+            let fs = self.filled && self.notch_on.is_none_or(|on| platform::fullscreen_on(own.as_deref(), on));
             if fs != self.island.fullscreen {
                 self.island.fullscreen = fs;
                 self.island.touch();

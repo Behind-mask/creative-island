@@ -360,6 +360,11 @@ pub fn fullscreen_app(_own: Option<&Window>) -> bool {
     }
 }
 
+/// (Windows does not tell which screen it is on)
+pub fn fullscreen_on(own: Option<&Window>, _screen: crate::shell::Area) -> bool {
+    fullscreen_app(own)
+}
+
 /// What this thread does is on the screen in a moment: it goes before what others do. Only for
 /// threads that have little to do.
 pub fn urgent() {
