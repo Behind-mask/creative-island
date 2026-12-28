@@ -115,6 +115,20 @@ fn other_pages_keep_their_glass() {
     assert!(r.i.dye.to.is_none());
 }
 
+/// The cassette's own colour is not there on top of the cover's, nor when that goes: nothing jumps.
+#[test]
+fn a_cassette_closes_softly() {
+    let (mut r, _) = player(Theme::of(Style::Glass, true), Some(evening()), true, 1.0);
+    r.i.cx.cassette = true;
+    r.ms(900);
+    let before = glass_there(&mut r);
+    r.i.close();
+    r.t += Duration::from_millis(1);
+    r.step();
+    let after = glass_there(&mut r);
+    assert!(before.iter().zip(after).all(|(a, b)| (a - b).abs() <= 3), "{before:?} {after:?}");
+}
+
 /// What is painted while the song goes on is all that changes: the wave, the times and, now and then, the words.
 #[test]
 fn the_player_is_painted_in_parts() {

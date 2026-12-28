@@ -6,7 +6,7 @@ is going on:
 
 | | |
 |---|---|
-| **Music and videos** | the cover and little bouncing bars while something plays (Spotify, browsers, VLC…); opened, a turning record or a cassette, the song's words if you like, a progress bar you can drag, and the volume |
+| **Music and videos** | the cover and little bouncing bars while something plays (Spotify, browsers, VLC…); opened, a turning record or a cassette, the song's words if you like, and a progress bar you can drag |
 | **Timer** | a countdown in the pill, a chime when it's done; any length, and you can pause it |
 | **Pomodoro** | focus rounds with breaks in between, going on by themselves |
 | **Volume and brightness** | a level bar in the pill when you change them |
@@ -20,7 +20,7 @@ icons at its top, the arrows or the wheel. On a touch screen, swipe left or righ
 | | |
 |---|---|
 | **Home** | *Daily*: music, the next days, the weather and water. *Work*: processor, memory and tasks instead of the last two |
-| **Music** | what's playing, as a record, a cover or a cassette, with a progress bar to drag and the volume |
+| **Music** | what's playing, as a record, a cover or a cassette, with a progress bar to drag |
 | **Focus** | a timer, a Pomodoro cycle and a stopwatch; they go on after a restart |
 | **Water** | today's glasses, your goal and the last seven days |
 | **Shelf** | drop files on the pill and drag them out again later, somewhere else; what you copied lately; files to and from your phone |

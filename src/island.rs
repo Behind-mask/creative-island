@@ -2833,8 +2833,10 @@ impl Island {
         // glass goes from dark at the screen's edge to a smoky grey. (Where nobody knows what is
         // behind it, it is solid.)
         let (top, bottom) = if glass { if t.is_dark() { (t.bg_top, blend(t.bg_bottom, WHITE, 0.08)) } else { (blend(t.bg_top, BLACK, 0.03), blend(t.bg_bottom, BLACK, 0.05)) } } else { (t.bg_top, t.bg_bottom) };
-        // weak enough for every text on it; and only glass takes on a colour
-        let tint = tint.filter(|_| glass && self.dye.to.is_none());
+        // weak enough for every text on it; and only glass takes on a colour. (Not on top of a cover's, nor in
+        // one step while that goes)
+        let has_cover = self.glass.is_some() && self.cx.media.as_ref().is_some_and(|m| m.art.is_some());
+        let tint = tint.filter(|_| glass && self.dye.to.is_none() && !has_cover);
         let dyed = |c: Rgb, much: f32| tint.map_or(c, |t| (c.0 + (t.0 - c.0) * much, c.1 + (t.1 - c.1) * much, c.2 + (t.2 - c.2) * much));
         let part = |from: f32, to: f32| from + (to - from) * open;
         let mix = |c: Rgb| (part(t.pill.0, c.0), part(t.pill.1, c.1), part(t.pill.2, c.2));
