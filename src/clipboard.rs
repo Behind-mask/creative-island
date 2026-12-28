@@ -176,6 +176,8 @@ pub struct History {
     file: Store<Vec<Favourite>>,
     /// Where the pictures among them are. None: nowhere, in tests.
     folder: Option<PathBuf>,
+    /// Those that are still to be read, by `read_kept`: `picture_is` takes them.
+    pub to_read: Vec<PathBuf>,
 }
 
 fn name_of(p: &Picture) -> String {
@@ -185,30 +187,42 @@ fn name_of(p: &Picture) -> String {
 impl History {
     pub fn load(&mut self, file: Store<Vec<Favourite>>, folder: PathBuf) {
         (self.file, self.folder) = (file, Some(folder));
+        // (at the start it is on before the files are there)
+        if self.on {
+            self.bring_back();
+        }
     }
 
     pub fn file(&mut self) -> &mut Store<Vec<Favourite>> {
         &mut self.file
     }
 
-    /// Returns the pictures that are still to be read: `picture_is` takes them.
-    pub fn turn(&mut self, on: bool) -> Vec<PathBuf> {
-        if std::mem::replace(&mut self.on, on) == on {
-            return Vec::new();
+    pub fn turn(&mut self, on: bool) {
+        if std::mem::replace(&mut self.on, on) != on {
+            (self.items, self.to_read) = Default::default();
+            if on {
+                self.bring_back();
+            }
         }
-        self.items = VecDeque::new();
-        if !on {
-            return Vec::new();
+    }
+
+    /// The favourites from the file, behind what was copied since.
+    fn bring_back(&mut self) {
+        for f in self.file.get().clone() {
+            // (a name alone, never a way to somewhere else)
+            let own = !f.picture.contains(['/', '\\', ':']) && f.picture.ends_with(".png");
+            match &self.folder {
+                _ if f.picture.is_empty() => match self.items.iter_mut().find(|c| c.picture.is_none() && c.text == f.text) {
+                    Some(c) => c.kept = true,
+                    None => {
+                        self.next += 1;
+                        self.items.push_back(Copied { id: self.next, kind: kind(&f.text), text: f.text, picture: None, kept: true });
+                    }
+                },
+                Some(d) if own => self.to_read.push(d.join(&f.picture)),
+                _ => {}
+            }
         }
-        // (the first in the file is the latest)
-        let all = self.file.get().clone();
-        for f in all.iter().filter(|f| f.picture.is_empty()).rev() {
-            self.put(kind(&f.text), f.text.clone(), None);
-            self.items[0].kept = true;
-        }
-        // (a name alone, never a way to somewhere else)
-        let own = |n: &str| !n.contains(['/', '\\', ':']) && n.ends_with(".png");
-        self.folder.iter().flat_map(|d| all.iter().filter(|f| own(&f.picture)).map(|f| d.join(&f.picture))).collect()
     }
 
     /// A favourite from an earlier time. It goes behind what was copied since.
@@ -653,7 +667,8 @@ mod tests {
         let new = |on: bool| {
             let mut h = History::default();
             h.load(Store::load_in(&d.0, "clips", 1, |_, v| v).0, d.0.join("clips"));
-            let pictures = h.turn(on);
+            h.turn(on);
+            let pictures = std::mem::take(&mut h.to_read);
             (h, pictures)
         };
         let (mut h, none) = new(true);
@@ -679,10 +694,23 @@ mod tests {
         h.picture_is(p.clone());
         h.picture_is(p);
         assert_eq!((h.items.len(), h.items[2].kind, h.items[2].kept), (3, Kind::Picture, true));
+        let back = h;
+        // when the app starts it is on first, and the file comes after that; something may be copied already
+        let mut h = History::default();
+        h.turn(true);
+        for s in ["just now", "my address"] {
+            h.add(s.into());
+        }
+        h.load(Store::load_in(&d.0, "clips", 1, |_, v| v).0, d.0.join("clips"));
+        assert_eq!(h.items.iter().map(|c| (c.text.as_str(), c.kept)).collect::<Vec<_>>(), [("my address", true), ("just now", false), ("https://example.com", true)]);
+        assert_eq!(h.to_read, pictures);
+        drop(h);
+        let mut h = back;
         // off: nothing is shown, but what was to stay does; and it is gone when somebody says so
         h.turn(false);
         assert!(h.items.is_empty());
-        assert_eq!(h.turn(true).len(), 1);
+        h.turn(true);
+        assert_eq!(h.to_read.len(), 1);
         h.picture_is(Arc::new(Picture::of(std::fs::read(&pictures[0]).unwrap()).unwrap()));
         let ids: Vec<u64> = h.items.iter().map(|c| c.id).collect();
         h.remove(ids[0]);

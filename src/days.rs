@@ -39,7 +39,6 @@ pub fn from_key(s: &str) -> Option<NaiveDate> {
 }
 
 /// "14:05", whatever the system writes. (What is shown goes through `clock::show`.)
-#[cfg(test)]
 pub fn hm(minutes: u32) -> String {
     format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
 }

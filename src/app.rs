@@ -379,6 +379,7 @@ impl App {
         for w in self.island.cx.load().into_iter().chain(self.load_widgets()) {
             eprintln!("creative-island: {w}");
         }
+        crate::clipboard::read_kept(std::mem::take(&mut self.island.cx.clips.to_read), self.tx.clone());
         self.island.warm_up(self.scale() as f32, &mut self.text);
         for c in std::mem::take(&mut self.pending) {
             self.command(c, el);
@@ -432,7 +433,8 @@ impl App {
             cx.lyrics.retry();
         }
         cx.finance.currency = crate::finance::Currency::choose(&s.currency);
-        crate::clipboard::read_kept(cx.clips.turn(s.clipboard_history), self.tx.clone());
+        cx.clips.turn(s.clipboard_history);
+        crate::clipboard::read_kept(std::mem::take(&mut cx.clips.to_read), self.tx.clone());
         if s.clipboard_history && self.clip_watch.is_none() {
             self.clip_watch = Some(crate::clipboard::Watch::start(self.tx.clone()));
         }

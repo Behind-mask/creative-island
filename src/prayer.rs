@@ -386,6 +386,12 @@ pub fn parse_hand(text: &str) -> Option<Times> {
     in_order(all.try_into().ok()?)
 }
 
+/// These times to be changed by hand: as the system writes them, where we can read that again.
+pub fn to_change(times: Times) -> String {
+    let shown = times.map(clock).join(" ");
+    if parse_hand(&shown) == Some(times) { shown } else { times.map(days::hm).join(" ") }
+}
+
 pub fn clock(minutes: u32) -> String {
     crate::clock::show(minutes % (24 * 60))
 }
@@ -551,6 +557,14 @@ pub mod tests {
     fn by_hand() {
         assert_eq!(parse_hand(" 4:35, 12:01 15:25 18:10  19:25"), Some(TIMES));
         assert_eq!(parse_hand("4:35 AM, 12:01 pm 3:25PM 6:10 PM 7:25 PM"), parse_hand("04:35 12:01 15:25 18:10 19:25"));
+        // what stands in the field at first can be saved as it is, however the system writes it
+        let times = parse_hand("04:35 12:01 15:25 18:10 19:25").unwrap();
+        for (pattern, am, pm, first) in [("HH:mm", "", "", "04:35 "), ("h:mm tt", "AM", "PM", "4:35 AM "), ("h:mm tt", "a. m.", "p. m.", "4:35 a. m. "), ("hh:mm tt", "ص", "م", "04:35 "), ("tt h:mm", "AM", "PM", "04:35 ")] {
+            crate::clock::use_form(crate::clock::Form::from_pattern(pattern, am, pm).unwrap());
+            let text = to_change(times);
+            assert!(text.starts_with(first) && parse_hand(&text) == Some(times), "{pattern}: {text}");
+        }
+        crate::clock::use_form(Default::default());
         assert!(parse_hand("AM 04:35 12:01 15:25 18:10").is_none());
         assert_eq!(parse_hand("02:30 13:20 17:40 21:50 00:10").map(|t| clock(t[4])).as_deref(), Some("00:10"));
         for bad in ["", "04:35 12:01 15:25 18:10", "04:35 12:01 15:25 18:10 25:00", "12:01 04:35 15:25 18:10 19:25"] {
