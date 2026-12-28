@@ -4,7 +4,7 @@ For allrxx. Everything here was built and tried on Linux (a virtual Xfce screen)
 has run it there yet.** About 45 minutes. Parts 1 and 5 matter most.
 
 **Before you start**
-- Get the build: the pull request, Checks, "build", Artifacts, `creative-island-windows-x86_64`. Or `cargo build --release`.
+- Get the build: on GitHub, Actions, "build", Run workflow on the branch; then its Artifacts, `creative-island-windows-x86_64`. Or `cargo build --release`.
 - Quit a running creative-island first.
 - Save your work: Stage Manager (part 5) moves the windows of other programs.
 - Your files: `%LOCALAPPDATA%\creative-island` (`widgets.json`, `teleprompter.json`, `stage.json`).

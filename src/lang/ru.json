@@ -180,6 +180,7 @@
   "dock.screens": "На каких экранах",
   "dock.screens.all": "На всех",
   "dock.screens.main": "На главном",
+  "dock.screens.pointer": "Переходит",
   "dock.previews": "Просмотр окон",
   "option.dock_previews_hint": "Задержите указатель на значке, чтобы увидеть его окна",
   "dock.again": "Открыть ещё раз",

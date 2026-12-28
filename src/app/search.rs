@@ -104,8 +104,8 @@ impl App {
             return;
         }
         let Some(mon) = self.pointers_screen(el) else { return };
-        let (p, s, scale) = (mon.position(), mon.size(), mon.scale_factor());
-        let free = platform::work_area(Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 });
+        let scale = mon.scale;
+        let free = platform::work_area(mon.area);
         self.close_dock_panels();
         let used = self.search.used.get_or_insert_with(|| Store::load("search", 1).0);
         let c = &self.island.cx.control;
@@ -169,9 +169,8 @@ impl App {
     /// Where it would open now (pixels).
     pub(super) fn search_place(&self, el: &ActiveEventLoop) -> Option<Area> {
         let mon = self.pointers_screen(el).filter(|_| self.settings.search)?;
-        let (p, s) = (mon.position(), mon.size());
-        let free = platform::work_area(Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 });
-        Some(area(place(free, self.settings.search_at, mon.scale_factor())))
+        let free = platform::work_area(mon.area);
+        Some(area(place(free, self.settings.search_at, mon.scale)))
     }
 
     /// Where it is, if it is open (pixels).

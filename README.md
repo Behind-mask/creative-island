@@ -580,8 +580,9 @@ The program is `target/release/creative-island` (`creative-island.exe` on Window
 `cargo test` runs the tests (calendar reading, repeating meetings, timers and Pomodoro, battery
 and brightness, command line).
 
-Every push to GitHub builds both systems; pushing a tag such as `v0.1.0` makes a release
-with the downloads.
+Pull requests are not tested or built on GitHub. Pushing a tag such as `v0.1.0` tests and builds
+both systems and makes a release with the downloads. Before that, start the same by hand on
+`main`: Actions, "build", Run workflow.
 
 ## How it works
 
@@ -659,7 +660,7 @@ What only one of the two systems has:
 
 | | Windows 10/11 | Linux (X11) |
 |---|---|---|
-| **Control Center** | everything the page describes | Wi-Fi, Bluetooth, airplane mode, brightness, sound, microphone, screenshot, mirror, lock, sleep. No hotspot, night light, dark mode, energy saver, captions, cast or other quick settings |
+| **Control Center** | everything the page describes | Wi-Fi, Bluetooth, airplane mode, brightness, sound, microphone, screenshot, mirror, lock, sleep, and dark mode on Xfce and GNOME (with the light or dark theme of the same family, if it is installed, and Xfce's panels). No hotspot, night light, energy saver, captions, cast or other quick settings |
 | **Notifications** | instead of Windows' own popup | as well as the desktop's own popup |
 | **Speaking** instead of typing | yes | no: Linux has no such service |
 | **Search** | files by name and by their words, Windows' settings, uninstalling | programs, windows and the files used lately |

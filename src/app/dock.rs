@@ -40,6 +40,10 @@ const LOOK_FAR: Duration = Duration::from_millis(200);
 /// So near (points) is at the edge, and close to it.
 const EDGE: f64 = 3.0;
 const CLOSE: f64 = 160.0;
+/// So long the pointer is still stopped between two screens once the Dock comes.
+const STOPS: Duration = Duration::from_millis(300);
+/// So long the pointer rests at the edge of another screen until the one Dock comes there.
+const CALLS: Duration = Duration::from_millis(200);
 /// How often to look where files are that are held over it.
 const HELD: Duration = Duration::from_millis(16);
 /// On Linux: the least time from one picture of a Dock to the next. There the X server answers each of
@@ -75,6 +79,12 @@ pub struct Docks {
     /// They have a folder for programs without a window.
     folder: bool,
     screens: Vec<Screen>,
+    /// There is only one, and it comes to where the pointer calls it: where that was, all the screens, the
+    /// edges it can be called to, and when to look there again.
+    on: Option<Area>,
+    known: Vec<Screen>,
+    calls: Vec<Call>,
+    next_call: Option<Instant>,
     /// All there are, also those without a Dock; and where windows of programs were on them.
     everywhere: Vec<Area>,
     places: Places,
@@ -162,6 +172,18 @@ struct Docked {
     shots: HashMap<(&'static str, bool), Shot>,
     next_faces: Option<Instant>,
     card: Option<Card>,
+    /// What stops the pointer at the edge to another screen, along this part of its own; and until when.
+    stop: Option<(Area, platform::Stop)>,
+    stops: Option<Instant>,
+}
+
+/// The edge of a screen the Dock is not on.
+struct Call {
+    screen: Screen,
+    /// Since when the pointer has been there.
+    since: Option<Instant>,
+    /// As in `Docked`.
+    stop: Option<(Area, platform::Stop)>,
 }
 
 /// A widget in the gallery: what draws it, and how it was drawn.
@@ -237,6 +259,28 @@ fn from_edge((x, y): (f64, f64), room: Area, edge: Edge, along: (i32, i32)) -> O
         Edge::Right => (y, (room.x + room.w) as f64 - x),
     };
     (a >= along.0 as f64 && a < along.1 as f64 && far > 0.0).then_some(far)
+}
+
+/// The part of a screen beside the Dock, when the pointer would leave it for another screen at that edge.
+fn shared(screen: Area, room: Area, edge: Edge, rest: Area, everywhere: &[Area]) -> Option<Area> {
+    let part = if edge.stands() { Area { y: rest.y, h: rest.h, ..screen } } else { Area { x: rest.x, w: rest.w, ..screen } };
+    let (at_end, beyond) = match edge {
+        Edge::Bottom => (room.y + room.h == screen.y + screen.h, Area { y: screen.y + screen.h, h: 1, ..part }),
+        Edge::Left => (room.x == screen.x, Area { x: screen.x - 1, w: 1, ..part }),
+        Edge::Right => (room.x + room.w == screen.x + screen.w, Area { x: screen.x + screen.w, w: 1, ..part }),
+    };
+    (at_end && everywhere.iter().any(|o| o.meets(&beyond))).then_some(part)
+}
+
+/// Where a Dock of this length is at its edge of `room`.
+fn middle(room: Area, edge: Edge, long: i32) -> Area {
+    if edge.stands() {
+        let h = long.min(room.h);
+        Area { y: room.y + (room.h - h) / 2, h, ..room }
+    } else {
+        let w = long.min(room.w);
+        Area { x: room.x + (room.w - w) / 2, w, ..room }
+    }
 }
 
 /// When the next picture is due, if it is too early for one.
@@ -355,7 +399,10 @@ impl App {
                 }
             }
         }
-        let wake = d.all.iter_mut().filter_map(|one| self.run_one(one, now)).min();
+        let calls = self.follow_calls(&mut d, now);
+        let everywhere = &d.everywhere;
+        let wake = d.all.iter_mut().filter_map(|one| self.run_one(one, everywhere, now)).min();
+        let wake = [wake, calls].into_iter().flatten().min();
         if d.listened.is_none_or(|t| now >= t + LISTEN) && d.all.iter().any(|o| o.faces.contains_key("mic") && self.surfaces.get(&o.id).is_some_and(|s| s.shown)) {
             d.listened = Some(now);
             if let Some(a) = self.island.cx.control.sound.due(now) {
@@ -469,7 +516,7 @@ impl App {
         }
         self.dock = Some(Docks {
             all: Vec::new(), _watch: Watch::start(self.tx.clone()), alone: alone.is_ok(), state: None, background: None, folder: false,
-            screens: Vec::new(), everywhere: Vec::new(), places: Places::load(), looked: None, frugal: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), aims: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(), listened: None, ghost: None, handed: false, held: None,
+            screens: Vec::new(), on: None, known: Vec::new(), calls: Vec::new(), next_call: None, everywhere: Vec::new(), places: Places::load(), looked: None, frugal: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), aims: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(), listened: None, ghost: None, handed: false, held: None,
         });
     }
 
@@ -495,25 +542,76 @@ impl App {
         self.surfaces.remove(&id);
     }
 
-    /// One on each screen, or only on the main one.
-    fn follow_screens(&mut self, el: &ActiveEventLoop, d: &mut Docks) {
-        let main = el.primary_monitor().or_else(|| el.available_monitors().next());
-        let screens: Vec<Screen> = if self.settings.dock_screens == "main" { main.into_iter().collect() } else { el.available_monitors().collect::<Vec<_>>() }
-            .into_iter().map(|m| {
-                let (p, s) = (m.position(), m.size());
-                Screen { area: Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 }, scale: m.scale_factor() }
-            })
-            // (two that show the same)
-            .fold(Vec::new(), |mut all, s| {
-                if s.area.w > 0 && !all.iter().any(|o: &Screen| o.area == s.area) {
-                    all.push(s);
+    /// The one Dock goes to the screen at whose edge the pointer rests. Returns when to look again.
+    fn follow_calls(&mut self, d: &mut Docks, now: Instant) -> Option<Instant> {
+        if self.settings.dock_screens != "pointer" || d.known.len() < 2 || d.all.len() != 1 {
+            d.calls.clear();
+            return None;
+        }
+        if let Some(t) = d.next_call.filter(|t| now < *t) {
+            return Some(t);
+        }
+        let one = &mut d.all[0];
+        let others = |s: &&Screen| **s != one.screen;
+        if !d.calls.iter().map(|c| &c.screen).eq(d.known.iter().filter(others)) {
+            d.calls = d.known.iter().filter(others).map(|s| Call { screen: *s, since: None, stop: None }).collect();
+        }
+        let edge = Edge::named(&self.settings.dock_edge);
+        let free = !one.files && d.ghost.is_none() && !one.dock.is_held() && !one.dock.is_empty() && self.standby.is_none();
+        let r = one.dock.resting();
+        let long = if edge.stands() { r.h } else { r.w } as f64 * one.own / one.screen.scale;
+        let pointer = platform::cursor_position(one.screen.scale);
+        let (mut near, mut to) = (false, None);
+        for c in &mut d.calls {
+            let s = c.screen;
+            let open = free && !(self.filled && one.dock.in_use_on(s.area) && platform::fullscreen_on(None, s.area));
+            let room = platform::work_area(s.area);
+            let rest = middle(room, edge, (long * s.scale).ceil() as i32);
+            let line = shared(s.area, room, edge, rest, &d.everywhere).filter(|_| open);
+            if c.stop.as_ref().map(|s| s.0) != line {
+                c.stop = None; // (the old one first)
+                c.stop = line.and_then(|l| Some((l, platform::Stop::new(l, edge.into())?)));
+            }
+            // (where the pointer passes to another screen: only at the Dock's own place)
+            let part = if line.is_some() { rest } else { room };
+            let along = if edge.stands() { (part.y, part.y + part.h) } else { (part.x, part.x + part.w) };
+            let far = pointer.filter(|p| open && s.area.meets(&Area { x: p.0 as i32, y: p.1 as i32, w: 1, h: 1 })).and_then(|p| from_edge(p, room, edge, along));
+            near |= far.is_some_and(|f| f <= CLOSE * s.scale);
+            if far.is_some_and(|f| f <= EDGE * s.scale) {
+                if now >= *c.since.get_or_insert(now) + CALLS {
+                    to = Some(s);
                 }
-                all
-            });
-        d.everywhere = el.available_monitors().map(|m| {
-            let (p, s) = (m.position(), m.size());
-            Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 }
-        }).collect();
+            } else {
+                c.since = None;
+            }
+        }
+        if let Some(s) = to {
+            (d.on, d.screens, d.news) = (Some(s.area), vec![s], true);
+            d.calls.clear();
+            one.screen = s;
+            (one.reserved, one.stop, one.stops) = (None, None, Some(now + STOPS));
+            (one.behind, one.tinted, one.next_look, one.drawn) = (None, None, now, None);
+            one.pictures.clear();
+            one.dock.arrive(now);
+            if let Some(w) = self.surfaces.get_mut(&one.id) {
+                w.again();
+            }
+        }
+        d.next_call = Some(now + if near { LOOK } else { LOOK_FAR });
+        d.next_call
+    }
+
+    /// One on each screen, only on the main one, or one that comes where it is called.
+    fn follow_screens(&mut self, el: &ActiveEventLoop, d: &mut Docks) {
+        let all = platform::screens::all(el);
+        d.everywhere = all.iter().map(|s| s.area).collect();
+        d.known = all.iter().map(|s| Screen { area: s.area, scale: s.scale }).collect();
+        let screens: Vec<Screen> = match self.settings.dock_screens.as_str() {
+            "main" => d.known.iter().take(1).copied().collect(),
+            // (its screen may be gone)
+            "pointer" => d.known.iter().find(|s| Some(s.area) == d.on).or(d.known.first()).into_iter().copied().collect(),
+            _ => d.known.clone(),
+        };
         if screens == d.screens || screens.is_empty() {
             return;
         }
@@ -535,7 +633,7 @@ impl App {
                     d.background.iter().for_each(|b| dock.set_background(b.clone()));
                     let id = w.id();
                     self.surfaces.insert(id, w);
-                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, theme: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false, primed: None, drawn: None, faces: HashMap::new(), keys: HashMap::new(), shots: HashMap::new(), next_faces: None, card: None });
+                    d.all.push(Docked { id, dock, screen: s, next_look: Instant::now(), pins: None, ready: false, pictures: Vec::new(), reserved: None, at: Area::default(), own: 1.0, bin: false, glass: None, strip: Area::default(), behind: None, tinted: None, theme: None, files: false, dropped: Vec::new(), onto: None, expected: None, stirs: false, primed: None, drawn: None, faces: HashMap::new(), keys: HashMap::new(), shots: HashMap::new(), next_faces: None, card: None, stop: None, stops: None });
                 }
                 Err(e) => eprintln!("creative-island: could not open the Dock: {e}"),
             }
@@ -543,7 +641,7 @@ impl App {
         self.no_dock = d.all.is_empty(); // (not again and again)
     }
 
-    fn run_one(&mut self, d: &mut Docked, now: Instant) -> Option<Instant> {
+    fn run_one(&mut self, d: &mut Docked, everywhere: &[Area], now: Instant) -> Option<Instant> {
         let s = &self.settings;
         let (edge, hide) = (Edge::named(&s.dock_edge), Hide::named(&s.dock_hide));
         let size = s.dock_size.clamp(24.0, 96.0) as f32 / ICON;
@@ -573,7 +671,8 @@ impl App {
             d.bin = s.dock_bin;
             d.dock.set_bin(d.bin);
         }
-        d.dock.set_full(self.island.fullscreen);
+        // (a film on one screen leaves the Docks of the others alone)
+        d.dock.set_full(self.standby.is_some() || self.filled && d.dock.in_use_on(d.screen.area) && platform::fullscreen_on(None, d.screen.area));
         d.dock.set_order(&s.dock_order);
         if d.pins.as_ref() != Some(&s.dock_pins) {
             (d.pins, d.ready) = (Some(s.dock_pins.clone()), false);
@@ -621,6 +720,20 @@ impl App {
                 d.next_look = now + if far.is_some_and(|f| f <= CLOSE * scale) { LOOK } else { LOOK_FAR };
             }
             wake = wake.min(Some(d.next_look)).or(Some(d.next_look));
+        }
+        // where another screen begins the pointer would only pass by: it stops there, until the Dock came
+        let waits = d.dock.waits_at_edge();
+        if waits {
+            d.stops = Some(now + STOPS);
+        }
+        d.stops = d.stops.filter(|t| now < *t);
+        let line = d.stops.and_then(|_| shared(d.screen.area, room, edge, rest, everywhere));
+        if d.stop.as_ref().map(|s| s.0) != line {
+            d.stop = None; // (the old one first)
+            d.stop = line.and_then(|l| Some((l, platform::Stop::new(l, edge.into())?)));
+        }
+        if !waits {
+            wake = [wake, d.stops].into_iter().flatten().min();
         }
         if let Some(g) = &d.glass {
             // (all along the edge: it stays the same whatever comes and goes)
@@ -1175,10 +1288,10 @@ impl App {
 
     /// A shortcut: the Dock where the pointer is gets the keyboard, or gives it back.
     pub(super) fn toggle_dock_keys(&mut self, el: &ActiveEventLoop) {
-        let screen = self.pointers_screen(el).map(|m| m.position());
+        let screen = self.pointers_screen(el).map(|m| m.area);
         self.give_widget_keys();
         let Some(d) = &mut self.dock else { return };
-        let i = d.all.iter().position(|o| o.dock.wants_keyboard()).or_else(|| d.all.iter().position(|o| screen.is_some_and(|p| (o.screen.area.x, o.screen.area.y) == (p.x, p.y))));
+        let i = d.all.iter().position(|o| o.dock.wants_keyboard()).or_else(|| d.all.iter().position(|o| screen.is_some_and(|a| o.screen.area == a)));
         if let Some(o) = d.all.get_mut(i.unwrap_or(0)) {
             o.dock.toggle_keys(Instant::now());
         }
@@ -1362,6 +1475,29 @@ mod tests {
         let w = Area { x: -11, y: -11, w: 1942, h: 1222 };
         assert!(at_buttons((1800.0, 10.0), w, 1.5) && at_buttons((1925.0, -5.0), w, 1.5));
         assert!(!at_buttons((1600.0, 10.0), w, 1.5) && !at_buttons((1800.0, 60.0), w, 1.5) && !at_buttons((1940.0, 10.0), w, 1.5));
+    }
+
+    #[test]
+    fn stops_only_where_another_screen_begins() {
+        let (up, down, beside) = (Area { x: 0, y: 0, w: 1920, h: 1080 }, Area { x: 0, y: 1080, w: 1920, h: 1080 }, Area { x: 1920, y: 200, w: 1080, h: 1920 });
+        let all = [up, down, beside];
+        let low = |s: Area| Area { x: s.x + 500, y: s.y + s.h - 70, w: 500, h: 60 };
+        assert_eq!(shared(up, up, Edge::Bottom, low(up), &all), Some(Area { x: 500, w: 500, ..up }));
+        assert_eq!(shared(down, down, Edge::Bottom, low(down), &all), None, "nothing below");
+        assert_eq!(shared(up, up, Edge::Bottom, low(up), &[up, beside]), None);
+        assert_eq!(shared(up, Area { h: 1040, ..up }, Edge::Bottom, low(up), &all), None, "a panel is there");
+        let side = |s: Area, y| Area { x: s.x, y, w: 60, h: 300 };
+        assert_eq!(shared(beside, beside, Edge::Left, side(beside, 700), &all), Some(Area { y: 700, h: 300, ..beside }));
+        assert_eq!(shared(up, up, Edge::Right, side(up, 300), &all), Some(Area { y: 300, h: 300, ..up }));
+        assert_eq!(shared(up, up, Edge::Left, side(up, 300), &all), None);
+    }
+
+    #[test]
+    fn called_at_its_own_place() {
+        let up = Area { x: 0, y: 0, w: 1920, h: 1080 };
+        assert_eq!(middle(up, Edge::Bottom, 600), Area { x: 660, w: 600, ..up });
+        assert_eq!(middle(up, Edge::Left, 300), Area { y: 390, h: 300, ..up });
+        assert_eq!(middle(up, Edge::Bottom, 5000), up);
     }
 
     #[test]

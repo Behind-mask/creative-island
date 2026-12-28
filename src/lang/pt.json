@@ -180,6 +180,7 @@
   "dock.screens": "Em que ecrãs",
   "dock.screens.all": "Todos",
   "dock.screens.main": "O principal",
+  "dock.screens.pointer": "Move-se",
   "dock.previews": "Pré-visualização das janelas",
   "option.dock_previews_hint": "Pare o ponteiro num ícone da Dock para ver as janelas",
   "dock.again": "Abrir de novo",

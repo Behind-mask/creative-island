@@ -1,5 +1,5 @@
 //! The other switches of Windows' quick settings (Win+A). Linux desktops each have their own; there
-//! these are left out.
+//! these are left out, but for dark mode (dark.rs).
 //!
 //! Windows has no interface for some of them, so they are changed where it keeps them itself: night
 //! light and dark mode in the registry, energy saver as the charge from which it begins on battery. Live
@@ -495,12 +495,18 @@ mod imp {
         Err(crate::i18n::t("control.failed").into())
     }
 
-    pub fn get(_: Switch) -> Option<bool> {
-        None
+    pub fn get(s: Switch) -> Option<bool> {
+        match s {
+            Switch::Dark => crate::control::dark::get(),
+            _ => None,
+        }
     }
 
-    pub fn set(_: Switch, _: bool) -> Result<(), String> {
-        no()
+    pub fn set(s: Switch, on: bool) -> Result<(), String> {
+        match s {
+            Switch::Dark => crate::control::dark::set(on),
+            _ => no(),
+        }
     }
 
     pub fn power() -> Option<Power> {

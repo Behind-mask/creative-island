@@ -60,6 +60,9 @@ pub struct App {
     settings_mtime: Option<std::time::SystemTime>,
     surfaces: HashMap<WindowId, Surface>,
     notch: Option<WindowId>,
+    /// The screen it is on; and whether a program fills one, whichever.
+    notch_on: Option<crate::shell::Area>,
+    filled: bool,
     island: Island,
     text: TextEngine,
     media_tx: Option<Sender<MediaCmd>>,
@@ -229,6 +232,8 @@ impl App {
             settings,
             surfaces: HashMap::new(),
             notch: None,
+            notch_on: None,
+            filled: false,
             island: Island::new(),
             text: TextEngine::new(),
             media_tx: None,
@@ -368,17 +373,19 @@ impl App {
         }
     }
 
-    /// The window at the top centre of the main screen, as large as the island needs it now.
+    /// The window at the top centre of the computer's own screen, as large as the island needs it now.
     fn top_centre(&mut self, el: &ActiveEventLoop) -> Option<Place> {
-        let mon = el.primary_monitor().or_else(|| el.available_monitors().next())?;
-        let (mp, ms, scale) = (mon.position(), mon.size(), mon.scale_factor() * self.size());
-        self.island.max_w = ms.width as f32 / scale as f32 - 16.0;
-        self.island.max_h = ms.height as f32 / scale as f32 - 24.0;
+        let all = platform::screens::all(el);
+        let mon = platform::screens::own(&all)?;
+        self.notch_on = Some(mon.area);
+        let (on, scale) = (mon.area, mon.scale * self.size());
+        self.island.max_w = on.w as f32 / scale as f32 - 16.0;
+        self.island.max_h = on.h as f32 / scale as f32 - 24.0;
         let (w, h) = self.island.window_size();
         // an even width, so that the middle stays the middle
-        let w = ((w as f64 * scale / 2.0).ceil() as u32 * 2).min(ms.width);
+        let w = ((w as f64 * scale / 2.0).ceil() as u32 * 2).min(on.w as u32);
         let h = (h as f64 * scale).ceil() as u32;
-        Some(Place { x: mp.x + (ms.width as i32 - w as i32) / 2, y: mp.y, w, h })
+        Some(Place { x: on.x + (on.w - w as i32) / 2, y: on.y, w, h })
     }
 
     fn resize_notch(&mut self) {
@@ -390,7 +397,7 @@ impl App {
         self.text.forget();
     }
 
-    /// Keep the window at the top centre of the main screen (screens come and go) and as
+    /// Keep the window at the top centre of its screen (screens come and go) and as
     /// large as it has to be.
     fn place(&mut self, el: &ActiveEventLoop) {
         let Some(at) = self.top_centre(el) else { return };
@@ -466,7 +473,7 @@ impl App {
             self.island.set_tiles(&s.control_tiles);
         }
         if !s.hide_in_fullscreen && self.standby.is_none() {
-            self.island.fullscreen = false;
+            (self.island.fullscreen, self.filled) = (false, false);
         }
         self.island.touch();
         if old.is_some_and(|o| o.notch_size != s.notch_size) {
@@ -635,20 +642,18 @@ impl App {
     }
 
     /// The screen the pointer is on.
-    fn pointers_screen(&self, el: &ActiveEventLoop) -> Option<winit::monitor::MonitorHandle> {
+    fn pointers_screen(&self, el: &ActiveEventLoop) -> Option<platform::screens::Screen> {
         let pointer = platform::cursor_position(self.scale());
-        let on = |m: &winit::monitor::MonitorHandle| {
-            let (p, s) = (m.position(), m.size());
-            pointer.is_some_and(|(x, y)| (p.x..p.x + s.width as i32).contains(&(x as i32)) && (p.y..p.y + s.height as i32).contains(&(y as i32)))
-        };
-        el.available_monitors().find(on).or_else(|| el.primary_monitor())
+        let mut all = platform::screens::all(el);
+        // (the main one is the first)
+        let at = pointer.and_then(|p| all.iter().position(|s| s.has(p))).unwrap_or(0);
+        (at < all.len()).then(|| all.swap_remove(at))
     }
 
     fn freeze(&mut self, el: &ActiveEventLoop, colour: bool) {
         let pointer = platform::cursor_position(self.scale());
         let Some(mon) = self.pointers_screen(el) else { return };
-        let (p, s) = (mon.position(), mon.size());
-        let at = Place { x: p.x, y: p.y, w: s.width, h: s.height };
+        let at = Place { x: mon.area.x, y: mon.area.y, w: mon.area.w as u32, h: mon.area.h as u32 };
         // our own pill is not to be on it
         let pill = self.notch().filter(|n| n.shown).map(|n| n.window.clone());
         if let Some(w) = &pill {
@@ -661,7 +666,7 @@ impl App {
         let made = shot.and_then(|shot| Surface::overlay(el, "creative-island", Some(at)).map(|s| (shot, s)));
         match made {
             Ok((shot, mut s)) => {
-                s.scale = mon.scale_factor();
+                s.scale = mon.scale;
                 s.keep_place();
                 let (sw, sh) = (at.w as f32 / s.scale as f32, at.h as f32 / s.scale as f32);
                 let from = pointer.map_or((0, 0), |(x, y)| (x as i32 - at.x, y as i32 - at.y));
@@ -1222,7 +1227,10 @@ impl App {
             self.island.touch();
         }
         if self.settings.hide_in_fullscreen && self.standby.is_none() {
-            let fs = platform::fullscreen_app(self.notch().map(|n| &*n.window));
+            let own = self.notch().map(|n| n.window.clone());
+            self.filled = platform::fullscreen_app(own.as_deref());
+            // (a film on another screen leaves the notch alone)
+            let fs = self.filled && self.notch_on.is_none_or(|on| platform::fullscreen_on(own.as_deref(), on));
             if fs != self.island.fullscreen {
                 self.island.fullscreen = fs;
                 self.island.touch();

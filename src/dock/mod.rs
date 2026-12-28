@@ -1265,6 +1265,26 @@ impl Dock {
         };
     }
 
+    /// The window in use is on this screen, or nobody knows where it is.
+    pub fn in_use_on(&self, screen: Area) -> bool {
+        let used = self.state.windows.iter().find(|w| Some(w.id) == self.state.front);
+        used.is_none_or(|w| w.area.meets(&screen))
+    }
+
+    /// It comes to another screen, where the pointer called it: up from the edge, and it stays as after a call.
+    pub fn arrive(&mut self, now: Instant) {
+        self.set_panel(Panel::None);
+        (self.pointer, self.waits) = (None, None);
+        (self.called, self.left) = (true, Some(now));
+        self.away = Glide { at: 1.0, speed: 0.0 };
+        self.dirty = true;
+    }
+
+    /// Someone uses it: it is not to go anywhere.
+    pub fn is_held(&self) -> bool {
+        self.keys.on || self.carried().is_some() || self.dragged.is_some()
+    }
+
     /// A program fills the whole screen: not even the edge calls the Dock.
     pub fn set_full(&mut self, full: bool) {
         self.full = full;
@@ -2371,6 +2391,23 @@ mod tests {
         r.d.set_full(true);
         r.d.covered_at(SCREEN, SCREEN);
         assert!(!r.ms(400).visible && !r.d.waits_at_edge());
+    }
+
+    #[test]
+    fn comes_up_on_another_screen() {
+        let mut r = Run::new(three());
+        r.d.set_place(Edge::Bottom, 1.0, Hide::Smart, (1280.0, 800.0), SCREEN);
+        r.d.covered_at(SCREEN, SCREEN);
+        assert!(!r.ms(600).visible);
+        r.d.arrive(r.t);
+        assert!(!r.d.waits_at_edge(), "it is called already");
+        assert!(r.ms(300).visible && !r.d.is_held());
+        // a window covers its place there, too: it goes when nobody wants it
+        assert!(!r.ms(1500).visible);
+        // where none does it stays
+        r.d.covered_at(Area { x: 0, y: 700, ..SCREEN }, SCREEN);
+        r.d.arrive(r.t);
+        assert!(r.ms(3000).visible);
     }
 
     /// A window that is put away with its own button pours into its icon, not into nothing.

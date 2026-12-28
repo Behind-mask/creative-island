@@ -256,6 +256,15 @@ pub fn screen_name(m: &winit::monitor::MonitorHandle) -> String {
     if there && !path.is_empty() { path } else { name }
 }
 
+/// A stop for the pointer between two screens: none here.
+pub struct Stop;
+
+impl Stop {
+    pub fn new(_: crate::shell::Area, _: super::reserve::Side) -> Option<Stop> {
+        None
+    }
+}
+
 /// Leave the window out of pictures of the screen, or no longer.
 pub fn leave_out(window: &Window, out: bool) {
     let Some(h) = hwnd(window) else { return };
@@ -349,6 +358,11 @@ pub fn fullscreen_app(_own: Option<&Window>) -> bool {
         Ok(s) => s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE,
         Err(_) => false,
     }
+}
+
+/// (Windows does not tell which screen it is on)
+pub fn fullscreen_on(own: Option<&Window>, _screen: crate::shell::Area) -> bool {
+    fullscreen_app(own)
 }
 
 /// What this thread does is on the screen in a moment: it goes before what others do. Only for

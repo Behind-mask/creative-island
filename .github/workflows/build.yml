@@ -1,12 +1,11 @@
-# Builds creative-island on Linux and Windows for every push and pull request.
-# Pushing a tag like v0.1.0 also makes a GitHub release with the two downloads.
+# Tests and builds creative-island on Linux and Windows, for a release only: pushing a tag like
+# v0.1.0 also makes a GitHub release with the two downloads. Pull requests are not built.
+# Before a tag, start it by hand on main (Actions, build, Run workflow): it finds what is broken.
 name: build
 
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:

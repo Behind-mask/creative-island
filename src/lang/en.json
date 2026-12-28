@@ -180,6 +180,7 @@
   "dock.screens": "On which screens",
   "dock.screens.all": "All",
   "dock.screens.main": "Main one",
+  "dock.screens.pointer": "Moves",
   "dock.previews": "Window previews",
   "option.dock_previews_hint": "Rest the pointer on an icon in the Dock to see its windows",
   "dock.again": "Open again",
