@@ -15,10 +15,10 @@ const OVER: f32 = 0.16;
 /// Controls on glass are a veil of white: how much of it.
 pub fn veil(th: &Theme, over: bool) -> f32 {
     match (th.is_dark(), over) {
-        (true, false) => 0.05,
-        (true, true) => 0.12,
-        (false, false) => 0.66,
-        (false, true) => 1.0,
+        (true, false) => 0.03,
+        (true, true) => 0.10,
+        (false, false) => 0.14,
+        (false, true) => 0.50,
     }
 }
 

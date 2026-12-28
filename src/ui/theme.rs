@@ -251,7 +251,7 @@ impl Theme {
                     water: rgb(0x1F3F63),
                     prayer: rgb(0x1F4460),
                     tasks: rgb(0x1C4A33),
-                    calendar: rgb(0xB3261C),
+                    calendar: rgb(0x8C1810),
                     shelf: rgb(0x3A3066),
                     income: rgb(0x174A40),
                     expense: rgb(0x5E3218),

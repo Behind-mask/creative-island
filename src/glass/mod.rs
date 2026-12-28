@@ -197,7 +197,7 @@ fn coloured(part: Area, of: &Pixmap, t: &crate::ui::theme::Theme, least: f32) ->
     let over = tint(t).0;
     let mut to = of.clone();
     for (c, k) in to.data_mut().chunks_exact_mut(4).zip(shares(of, t, least)) {
-        let v = lit([c[0], c[1], c[2]], t.is_dark());
+        let v = lit([c[0], c[1], c[2]]);
         let v = dimmed(v, [over.0, over.1, over.2], k, t.is_dark());
         (0..3).for_each(|i| c[i] = (v[i] * 255.0 + 0.5) as u8);
     }
@@ -219,18 +219,19 @@ pub fn over_plain(c: [u8; 3], t: &crate::ui::theme::Theme) -> (f32, f32, f32) {
 pub const PLAIN: [[u8; 3]; 8] = [[255; 3], [0; 3], [128; 3], [255, 220, 60], [230, 60, 40], [40, 200, 90], [60, 120, 255], [255, 120, 220]];
 
 /// What is behind as it is seen in liquid glass, 0 to 1.
-fn lit(c: [u8; 3], dark: bool) -> [f32; 3] {
+fn lit(c: [u8; 3]) -> [f32; 3] {
     let v = c.map(|v| v as f32 / 255.0);
     let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
-    let light = if dark { 0.06 } else { 0.30 };
-    v.map(|v| (grey + (v - grey) * 1.3).clamp(0.0, 1.0) * (1.0 - light) + light)
+    v.map(|v| (grey + (v - grey) * 1.3).clamp(0.0, 1.0))
 }
 
-/// With `k` of the theme's own colour. In the dark look it only takes light away and leaves more of the
-/// colour, or a bright wallpaper would turn grey.
+/// With `k` of the theme's own colour. What colour there is becomes stronger with it: in the dark look a bright
+/// wallpaper would turn grey, in the light one a dark wallpaper would look as if there were mist before it.
 fn dimmed(v: [f32; 3], over: [f32; 3], k: f32, dark: bool) -> [f32; 3] {
     if !dark {
-        return [0, 1, 2].map(|i| over[i] * k + v[i] * (1.0 - k));
+        let v = [0, 1, 2].map(|i| over[i] * k + v[i] * (1.0 - k));
+        let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
+        return v.map(|v| (grey + (v - grey) * (1.0 + 1.2 * k)).clamp(0.0, 1.0));
     }
     let v = v.map(|v| v * (1.0 - k));
     let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
@@ -246,6 +247,8 @@ fn shares(of: &Pixmap, t: &crate::ui::theme::Theme, least: f32) -> Vec<f32> {
     const TILE: f32 = 0.05;
     /// What is this bright is dimmed a little already, so what is brighter still differs from it.
     const KNEE: f32 = 0.30;
+    /// The same in the light look: what is this dark gets some light already, so what is darker still differs.
+    const LOW: f32 = 0.80;
     let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
     let line: Vec<f32> = (0..256).map(|v| f(v as f32 / 255.0)).collect();
     let lum = |c: [f32; 3]| {
@@ -265,9 +268,13 @@ fn shares(of: &Pixmap, t: &crate::ui::theme::Theme, least: f32) -> Vec<f32> {
         far(hardest) >= least && far(main) >= 4.55
     };
     of.data().chunks_exact(4).map(|c| {
-        let v = lit([c[0], c[1], c[2]], dark);
+        let v = lit([c[0], c[1], c[2]]);
         let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
-        let some = if dark && grey > KNEE { 1.0 - (KNEE + (grey - KNEE) * 0.22) / grey } else { 0.0 };
+        let some = match dark {
+            true if grey > KNEE => 1.0 - (KNEE + (grey - KNEE) * 0.22) / grey,
+            false if grey < LOW => (LOW - (LOW - grey) * 0.26 - grey) / (over[1] - grey),
+            _ => 0.0,
+        };
         if read(v, some) {
             return some;
         }
@@ -481,9 +488,16 @@ mod tests {
             assert!(easy < 0.01 && hard > 0.4, "{dark}: {easy} {hard}");
             let p = clear(&b, &th).unwrap();
             assert_eq!((p.soft.width(), p.sharp.unwrap().height()), (320, 320));
-            // in liquid glass there is light, also over what is dark
-            let c = p.soft.data()[(160 * 320 + 20) * 4];
-            assert!(if dark { c > 25 && c < 60 } else { c > 90 }, "{dark}: {c}");
+            // there is no mist in it: what can be read on stays as it is (dark letters need light over what is dark)
+            let c = |x: usize| p.soft.data()[(160 * 320 + x) * 4];
+            assert!(if dark { c(20).abs_diff(20) < 3 } else { c(300) > 252 && c(20) > 90 }, "{dark}: {} {}", c(20), c(300));
+            // and with that light, shapes are still seen in it
+            let seen = [10, 80].map(|v| {
+                let mut one = Pixmap::new(20, 20).unwrap();
+                one.data_mut().chunks_exact_mut(4).for_each(|c| c.copy_from_slice(&[v, v, v, 255]));
+                clear(&Behind::new(Area { x: 0, y: 0, w: 80, h: 80 }, Arc::new(one)), &th).unwrap().soft.data()[(40 * 80 + 40) * 4]
+            });
+            assert!(dark || seen[1] >= seen[0] + 10, "{seen:?}");
         }
     }
 
