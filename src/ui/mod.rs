@@ -232,6 +232,14 @@ impl<'a, 'b, A> Ui<'a, 'b, A> {
         out
     }
 
+    /// As `Painter::mono`.
+    pub fn mono<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let was = self.p.set_mono(true);
+        let r = f(self);
+        self.p.set_mono(was);
+        r
+    }
+
     pub fn hovered(&self, r: Rect) -> bool {
         self.pointer.is_some_and(|(x, y)| r.contains(x, y))
     }
