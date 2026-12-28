@@ -37,6 +37,7 @@ pub struct Picture {
 }
 
 impl Picture {
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn of(png: Vec<u8>) -> Option<Picture> {
         let img = pixels(&png)?;
         Picture::from(&img, png)
