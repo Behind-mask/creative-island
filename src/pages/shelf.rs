@@ -239,8 +239,14 @@ impl Page for Shelf {
                     }
                     // which ones to show
                     let mut x = area.x + 2.0 * w + 10.0;
+                    // (the favourites are a star here: there is less room than in the window)
+                    let wide = |ui: &mut Ui<Action>, k: Only, name: &str, size: f32| if k == Only::Kept { 26.0 } else { ui.p.text_width(t(name), size, true) + 14.0 };
+                    let mut size = 8.5;
+                    while size > 7.0 && Only::EACH.iter().map(|(k, name)| wide(ui, *k, name, size) + 2.0).sum::<f32>() > right - x {
+                        size -= 0.25;
+                    }
                     for (k, name) in Only::EACH {
-                        let kw = ui.p.text_width(t(name), 8.5, true) + 14.0;
+                        let kw = wide(ui, k, name, size);
                         if x + kw > right {
                             break;
                         }
@@ -249,7 +255,12 @@ impl Page for Shelf {
                         if on || ui.hovered(b) {
                             ui.face(b, 12.0, false, 1.0);
                         }
-                        ui.label(t(name), x + kw / 2.0, cy, 8.5, true, if on { th.text } else { th.dim }, None, Align::Center);
+                        let c = if on { th.text } else { th.dim };
+                        if k == Only::Kept {
+                            ui.p.icon(Icon::Star(on), x + kw / 2.0 - 7.0, cy - 7.0, 14.0, c, ui.a);
+                        } else {
+                            ui.label(t(name), x + kw / 2.0, cy, size, true, c, None, Align::Center);
+                        }
                         ui.click_is(b, t(name), Is::Choice(on), act(Do::Only(k)));
                         x += kw + 2.0;
                     }

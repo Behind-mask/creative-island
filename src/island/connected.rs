@@ -296,6 +296,17 @@ fn the_clipboard_beside_it() {
     assert_eq!(r.press("Turn on"), Some(Outcome::ClipboardHistory(true)));
     copied(&mut r);
     r.ms(50);
+    for (_, name) in crate::clipboard::Only::EACH {
+        assert!(r.i.hits.iter().any(|h| h.label == i18n::t(name)), "{name}");
+    }
+    // a favourite stays when the others go
+    r.press("Add to favourites");
+    r.ms(50);
+    r.press("Favourites");
+    r.ms(50);
+    assert!(r.i.hits.iter().filter(|h| h.label == "Remove from favourites").count() == 1);
+    r.press("Remove from favourites");
+    r.ms(50);
     r.press("Colours");
     r.ms(50);
     assert_eq!(r.press("#ff8800"), Some(Outcome::Copy("#ff8800".into())));
