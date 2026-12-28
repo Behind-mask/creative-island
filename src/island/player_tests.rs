@@ -58,11 +58,12 @@ fn picture(r: &mut Run, on: Option<&Pixmap>, scale: f32) -> Pixmap {
     pm
 }
 
-/// The middle of an empty place on the notch: between the words and the lower edge.
+/// An empty place on the notch, near its lower edge: left of the day and time, which are in the middle there. (A
+/// letter on that very spot, with other fonts or in another time zone, is no colour of the glass.)
 fn glass_there(r: &mut Run) -> [i32; 3] {
     let (x, y, w, h, _) = r.i.pill_rect();
     let pm = picture(r, None, 1.0);
-    let c = pm.pixel((x + w * 0.5) as u32, (y + h - 12.0) as u32).unwrap();
+    let c = pm.pixel((x + w * 0.15) as u32, (y + h - 12.0) as u32).unwrap();
     [c.red() as i32, c.green() as i32, c.blue() as i32]
 }
 
