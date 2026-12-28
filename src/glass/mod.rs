@@ -5,6 +5,7 @@
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(unix, path = "linux.rs")]
 mod imp;
+pub mod cover;
 
 use std::sync::Arc;
 use std::time::Duration;

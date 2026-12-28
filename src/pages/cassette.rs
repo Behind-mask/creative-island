@@ -9,7 +9,7 @@ use super::Action;
 use crate::draw::{mmss, Align, Icon, Painter, Rgb, TextEngine};
 use crate::i18n::t;
 use crate::model::{MediaCmd, MediaInfo};
-use crate::ui::theme::rgb;
+use crate::ui::theme::{rgb, Style};
 use crate::ui::{Axis, Rect, Ui};
 
 /// The cassette, as wide and high as on the page.
@@ -216,10 +216,12 @@ impl Cassette {
     /// Keys as on a recorder; the one that plays stays down.
     pub fn keys(ui: &mut Ui<Action>, m: &MediaInfo, x: f32, y: f32, w: f32) {
         let play = if m.playing { (Icon::Pause, t("music.pause")) } else { (Icon::Play, t("music.play")) };
+        // (on glass as the other players' keys)
+        let (back, on) = if ui.theme.style == Style::Glass { (Icon::Backward, Icon::Forward) } else { (Icon::Previous, Icon::Next) };
         let keys = [
-            (Icon::Previous, t("music.previous"), m.can_prev, MediaCmd::Previous, false),
+            (back, t("music.previous"), m.can_prev, MediaCmd::Previous, false),
             (play.0, play.1, true, MediaCmd::PlayPause, m.playing),
-            (Icon::Next, t("music.next"), m.can_next, MediaCmd::Next, false),
+            (on, t("music.next"), m.can_next, MediaCmd::Next, false),
         ];
         let th = *ui.theme;
         let kw = (w - 8.0) / 3.0;

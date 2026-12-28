@@ -12,7 +12,7 @@ use crate::i18n::t;
 use crate::lyrics::{Lyrics, State};
 use crate::model::{MediaCmd, MediaInfo};
 use crate::ui::theme::rgb;
-use crate::ui::{Axis, Rect, Ui};
+use crate::ui::{Rect, Ui};
 
 const COVER: f32 = 132.0;
 /// The record, across, and the round cover in its middle.
@@ -29,6 +29,9 @@ const TURN: f32 = 9.0;
 const WIDE: (f32, f32) = (805.0, 247.0);
 const WORDS: f32 = 226.0;
 const LINES: usize = 5;
+/// On glass, with the song's words beside it: the cover, and how wide the words are.
+const SMALL: f32 = 88.0;
+const VERSE: f32 = 288.0;
 
 #[derive(Default)]
 pub struct Music {
@@ -170,20 +173,37 @@ struct Places {
     top: f32,
     /// The middle of the record.
     record: (f32, f32),
+    /// The middles of the row with the times and of the keys, and where the player ends.
+    row: f32,
+    keys: f32,
+    right: f32,
+}
+
+/// On glass the words have their own side, if there are to be any.
+fn beside(cx: &Cx) -> bool {
+    cx.glass && !cx.vinyl && !cx.cassette && cx.lyrics.on && cx.media.is_some()
+}
+
+fn verse(area: Rect) -> Rect {
+    Rect::new(area.x + area.w - VERSE, area.y, VERSE, area.h)
 }
 
 fn places(cx: &Cx, area: Rect) -> Places {
+    if beside(cx) {
+        return Places { left: area.x, top: area.y + 7.0, record: (0.0, 0.0), row: area.y + 119.0, keys: area.y + 155.0, right: verse(area).x - 30.0 };
+    }
     let left = area.x + if cx.vinyl { RECORD } else { COVER + 24.0 };
     // 16 from the notch's left and top edges, the top one 44 from the page's own; nearer where there
     // is less room at the side: the title is to have some air, too. Below the row of pages, if there is one
     let side = if cx.side < 40.0 { 13.0 } else { 16.0 };
     let half = RECORD / 2.0;
-    Places { left, top: area.y + (area.h - COVER) / 2.0, record: (area.x + side - cx.side + half, area.y + if cx.tabs { 0.0 } else { 16.0 - 44.0 } + half) }
+    let top = area.y + (area.h - COVER) / 2.0;
+    Places { left, top, row: top + 71.0, keys: top + 112.0, right: area.x + area.w, record: (area.x + side - cx.side + half, area.y + if cx.tabs { 0.0 } else { 16.0 - 44.0 } + half) }
 }
 
 /// Where the song's progress is, between its two times.
-fn bar(at: &Places, area: Rect) -> Rect {
-    Rect::new(at.left + 48.0, at.top + 63.0, area.x + area.w - at.left - 104.0, 16.0)
+fn bar(at: &Places) -> Rect {
+    Rect::new(at.left + 48.0, at.row - 8.0, at.right - at.left - 104.0, 16.0)
 }
 
 /// `r` with so much more around it.
@@ -274,12 +294,7 @@ impl Music {
         let r = at.left;
         ui.label(&m.title, r.x, r.y + 12.0, 13.0, true, th.text, Some(r.w), Align::Left);
         ui.label(&artist(m), r.x, r.y + 34.0, 10.0, false, th.dim, Some(r.w), Align::Left);
-        let sound = cx.volume.filter(|_| at.words.is_none());
-        let w = if sound.is_some() { r.w - 118.0 } else { r.w };
-        Cassette::keys(ui, m, r.x, r.y + 98.0, w);
-        if let Some(v) = sound {
-            volume(ui, v, r.x + r.w, r.y + 116.0);
-        }
+        Cassette::keys(ui, m, r.x, r.y + 98.0, r.w);
         let Some(r) = at.words else { return };
         ui.divider(r.x - 10.0, r.y + 10.0, r.h - 20.0);
         if !matches!(cx.words(), Some(State::Found(_))) {
@@ -358,7 +373,11 @@ impl Page for Music {
     }
 
     fn size(&self, cx: &Cx) -> (f32, f32) {
-        if cx.cassette && cx.lyrics.on && cx.media.is_some() { WIDE } else { PAGE }
+        if cx.cassette && cx.lyrics.on && cx.media.is_some() || beside(cx) { WIDE } else { PAGE }
+    }
+
+    fn cover(&self, cx: &Cx) -> Option<Arc<Pixmap>> {
+        cx.media.as_ref()?.art.clone()
     }
 
     fn largest(&self, _cx: &Cx) -> (f32, f32) {
@@ -384,26 +403,41 @@ impl Page for Music {
         }
         let (text, dim) = (ui.theme.text, ui.theme.dim);
         let at = places(cx, area);
-        let top = at.top;
+        let (top, words) = (at.top, beside(cx));
+        let size = if words { SMALL } else { COVER };
         match &m.art {
             _ if cx.vinyl => self.draw_disc(ui, m, at.record),
-            Some(img) => ui.p.image(img, area.x, top, COVER, 18.0, ui.a),
+            Some(img) => {
+                ui.p.image(img, area.x, top, size, 18.0, ui.a);
+                ui.hairline(Rect::new(area.x, top, size, size), 18.0, 1.0);
+            }
             None => {
-                ui.face(Rect::new(area.x, top, COVER, COVER), 18.0, false, 1.0);
-                ui.p.icon(Icon::Note, area.x + COVER / 2.0 - 28.0, top + COVER / 2.0 - 28.0, 56.0, dim, ui.a);
+                ui.face(Rect::new(area.x, top, size, size), 18.0, false, 1.0);
+                let s = size * 0.42;
+                ui.p.icon(Icon::Note, area.x + (size - s) / 2.0, top + (size - s) / 2.0, s, dim, ui.a);
             }
         }
-        let (l, r) = (at.left, area.x + area.w);
-        ui.label(&m.title, l, top + 16.0, 14.0, true, text, Some(r - l), Align::Left);
-        ui.label(&artist(m), l, top + 41.0, 10.5, false, dim, Some(r - l), Align::Left);
-        let (mid, cy) = ((l + r) / 2.0, top + 112.0);
+        let (l, r) = (at.left, at.right);
+        let (x, y) = if words { (area.x + SMALL + 18.0, top + 16.0) } else { (l, top) };
+        ui.label(&m.title, x, y + 16.0, 14.0, true, text, Some(r - x), Align::Left);
+        ui.label(&artist(m), x, y + 41.0, 10.5, false, dim, Some(r - x), Align::Left);
+        let (mid, cy) = ((l + r) / 2.0, at.keys);
         let play = if m.playing { (Icon::Pause, t("music.pause")) } else { (Icon::Play, t("music.play")) };
-        ui.icon_button(Icon::Previous, mid - 58.0, cy, 36.0, None, t("music.previous"), m.can_prev.then_some(Action::Media(MediaCmd::Previous)));
-        let main = ui.block(accent).map(|b| b.fill);
-        ui.icon_button(play.0, mid, cy, 44.0, main, play.1, Some(Action::Media(MediaCmd::PlayPause)));
-        ui.icon_button(Icon::Next, mid + 58.0, cy, 36.0, None, t("music.next"), m.can_next.then_some(Action::Media(MediaCmd::Next)));
-        if let Some(v) = cx.volume {
-            volume(ui, v, r, cy);
+        let (back, on) = (m.can_prev.then_some(Action::Media(MediaCmd::Previous)), m.can_next.then_some(Action::Media(MediaCmd::Next)));
+        let toggle = Some(Action::Media(MediaCmd::PlayPause));
+        if cx.glass {
+            bare_key(ui, Icon::Backward, (mid - 60.0, cy, 38.0), 22.0, t("music.previous"), back);
+            bare_key(ui, play.0, (mid, cy, 44.0), 27.0, play.1, toggle);
+            bare_key(ui, Icon::Forward, (mid + 60.0, cy, 38.0), 22.0, t("music.next"), on);
+        } else {
+            ui.icon_button(Icon::Previous, mid - 58.0, cy, 36.0, None, t("music.previous"), back);
+            let main = ui.block(accent).map(|b| b.fill);
+            ui.icon_button(play.0, mid, cy, 44.0, main, play.1, toggle);
+            ui.icon_button(Icon::Next, mid + 58.0, cy, 36.0, None, t("music.next"), on);
+        }
+        if words && !matches!(cx.words(), Some(State::Found(_))) {
+            let v = verse(area);
+            ui.p.text_block(no_words(cx.words()), v.x, v.y + v.h / 2.0 - 10.0, v.w, 3, 10.5, false, dim, ui.a);
         }
         if !cx.only_still {
             self.draw_moving(ui, cx, area);
@@ -434,10 +468,9 @@ impl Page for Music {
         if cx.vinyl {
             self.turn_record(ui, at.record);
         }
-        let (l, r, top, text) = (at.left, area.x + area.w, at.top, ui.theme.text);
-        let cy = top + 71.0;
+        let (l, r, top, cy, text) = (at.left, at.right, at.top, at.row, ui.theme.text);
         if m.length > 0.0 {
-            let bar = bar(&at, area);
+            let bar = bar(&at);
             // (not for the frames that only show the bar or the record: they take longer than the wave)
             let (gone, left) = (mmss(pos), format!("-{}", mmss(m.length - pos)));
             let wide = |s: &str| 7.0 * s.len() as f32;
@@ -453,7 +486,12 @@ impl Page for Music {
         // one line of the song's words, when there are any
         if let Some(State::Found(words)) = cx.words() {
             if let Some(i) = words.line_at(pos) {
-                line(ui, words, i, pos, l, top + 146.0, 9.5, r - l);
+                if !beside(cx) {
+                    line(ui, words, i, pos, l, top + 146.0, 9.5, r - l);
+                }
+            }
+            if beside(cx) {
+                sing(ui, words, words.line_at(pos), verse(area));
             }
         }
     }
@@ -465,7 +503,7 @@ impl Page for Music {
                 self.held = cx.media.as_ref().map(|m| (f, m.title.clone(), m.artist.clone()));
                 None
             }
-            a => super::set_volume(a, cx),
+            _ => None,
         }
     }
 
@@ -499,17 +537,23 @@ impl Page for Music {
         let mut parts = Vec::new();
         let moves = self.moves(cx);
         if next.as_ref().is_none_or(|n| n.row != self.shown.row) {
-            parts.push(Rect::new(at.left - 2.0, at.top + 61.0, area.x + area.w - at.left + 4.0, 20.0));
+            parts.push(Rect::new(at.left - 2.0, at.row - 10.0, at.right - at.left + 4.0, 20.0));
         } else if moves && next.as_ref().is_some_and(|n| n.row.is_some()) {
             // (the handle is a little larger than the bar's ends)
-            let b = bar(&at, area);
+            let b = bar(&at);
             parts.push(Rect::new(b.x - 8.0, b.y, b.w + 16.0, b.h));
         }
         if let Some(m) = cx.media.as_ref().filter(|_| cx.vinyl && moves) {
             parts.extend(self.turning_parts(cx, m, at.record));
         }
         // (the words only when they go on)
-        if next.is_some_and(|n| n.words.is_some() && n.words != self.shown.words) {
+        if beside(cx) {
+            // (whole lines there: not with each word)
+            let line = |s: &Shown| s.words.map(|w| w.0);
+            if next.is_some_and(|n| line(&n) != line(&self.shown)) {
+                parts.push(more(verse(area), 2.0));
+            }
+        } else if next.is_some_and(|n| n.words.is_some() && n.words != self.shown.words) {
             parts.push(Rect::new(at.left - 2.0, at.top + 134.0, area.x + area.w - at.left + 4.0, 24.0));
         }
         parts
@@ -537,13 +581,38 @@ fn artist(m: &MediaInfo) -> String {
     if m.artist.is_empty() { capitalize(&m.app) } else { m.artist.clone() }
 }
 
-/// The volume with its right end at `r`.
-fn volume(ui: &mut Ui<Action>, (level, muted): (f32, bool), r: f32, cy: f32) {
-    let text = ui.theme.text;
-    let name = if muted { t("music.unmute") } else { t("music.mute") };
-    ui.icon_button(Icon::speaker(level as f64 * 100.0, muted), r - 92.0, cy, 28.0, None, name, Some(Action::Mute(!muted)));
-    let shown = if muted { 0.0 } else { level };
-    ui.slider(Rect::new(r - 72.0, cy - 3.0, 72.0, 6.0), Axis::Horizontal, shown, None, text, t("music.volume"), Action::Volume);
+/// A key that is only its sign; there is glass round it when the pointer is on it.
+fn bare_key(ui: &mut Ui<Action>, icon: Icon, (x, y, d): (f32, f32, f32), size: f32, name: &str, act: Option<Action>) {
+    let r = Rect::new(x - d / 2.0, y - d / 2.0, d, d);
+    if act.is_some() && ui.hovered(r) {
+        ui.face(r, d / 2.0, true, 1.0);
+    }
+    let rgb = ui.theme.text;
+    ui.p.icon(icon, x - size / 2.0, y - size / 2.0, size, rgb, ui.a * if act.is_some() { 1.0 } else { 0.35 });
+    if let Some(a) = act {
+        ui.click(r, name, a);
+    }
+}
+
+/// The song's words beside the player: the line that is sung now in the middle, one before and one after it.
+fn sing(ui: &mut Ui<Action>, l: &Lyrics, current: Option<usize>, r: Rect) {
+    const SIZE: f32 = 12.5;
+    const APART: f32 = 13.0;
+    let (text, dim) = (ui.theme.text, ui.theme.dim);
+    let first = current.unwrap_or(0);
+    let high = |ui: &mut Ui<Action>, i: usize| ui.p.text_block(&l.lines[i].text, r.x, r.y, r.w, 2, SIZE, true, text, 0.0);
+    let Some(now) = l.lines.get(first).map(|_| high(ui, first)) else { return };
+    let top = r.y + (r.h - now) / 2.0;
+    let (bright, quiet) = (ui.a, ui.a * 0.62);
+    let sung = current.is_some();
+    ui.p.text_block(&l.lines[first].text, r.x, top, r.w, 2, SIZE, true, if sung { text } else { dim }, if sung { bright } else { quiet });
+    if first > 0 {
+        let h = high(ui, first - 1);
+        ui.p.text_block(&l.lines[first - 1].text, r.x, top - APART - h, r.w, 2, SIZE, true, dim, quiet);
+    }
+    if let Some(next) = l.lines.get(first + 1) {
+        ui.p.text_block(&next.text, r.x, top + now + APART, r.w, 2, SIZE, true, dim, quiet);
+    }
 }
 
 fn capitalize(s: &str) -> String {
