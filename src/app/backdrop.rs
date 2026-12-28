@@ -1,9 +1,10 @@
-//! What is behind windows of glass that come and go (Search, the teleprompter, Standby): the
-//! wallpaper, blurred. It is looked at before one of them opens, so that none has to wait for it.
+//! What is behind windows of glass that come and go (Search, the teleprompter, Standby, the Settings): the
+//! wallpaper, blurred, and on Linux the other programs' windows on it. It is looked at before one of them
+//! opens, so that none has to wait for it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use tiny_skia::Pixmap;
 use winit::event_loop::ActiveEventLoop;
 
 use super::App;
@@ -12,8 +13,18 @@ use crate::model::Tx;
 use crate::shell::Area;
 use crate::ui::theme::{self, Style, Theme};
 
-/// A picture, and the pixel of the window where its corner is.
-pub(super) type Pane = (Arc<Pixmap>, (i32, i32));
+/// Liquid glass, and the pixel of the window where its corner is.
+pub(super) type Pane = (Arc<glass::Sheet>, (i32, i32));
+
+/// How often the windows behind are looked at, where something changes: while glass is open over them, and else.
+const OPEN: Duration = Duration::from_millis(125);
+const CLOSED: Duration = Duration::from_secs(1);
+
+/// Whether the middle of `at` is on this screen.
+fn on(screen: &Area, at: Area) -> bool {
+    let (x, y) = (at.x + at.w / 2, at.y + at.h / 2);
+    (screen.x..screen.x + screen.w).contains(&x) && (screen.y..screen.y + screen.h).contains(&y)
+}
 
 /// One screen that is looked at.
 struct Eye {
@@ -29,6 +40,14 @@ pub(super) struct Backdrop {
     eyes: Vec<Eye>,
     /// Made before it is needed: Search opens at once.
     ready: Option<(Area, (Style, bool), Pane)>,
+    /// The windows behind the notch, and behind the others where they are (or would be).
+    front: Option<Eye>,
+    /// Where Search would open.
+    search: Option<Area>,
+    /// What the notch has now, before it was made glass.
+    notch_has: Option<Behind>,
+    /// What the notch has now: for this part of the screen, in this theme.
+    notch: Option<(Area, (Style, bool))>,
 }
 
 impl Backdrop {
@@ -49,15 +68,34 @@ impl Backdrop {
         if let Some((_, _, p)) = self.ready.as_ref().filter(|r| r.0 == at && r.1 == th.key()) {
             return Some(p.clone());
         }
-        let (x, y) = (at.x + at.w / 2, at.y + at.h / 2);
-        let on = |p: &Area| (p.x..p.x + p.w).contains(&x) && (p.y..p.y + p.h).contains(&y);
-        let b = self.eyes.iter().find(|e| on(&e.part))?.behind.as_ref()?;
-        let (b, (over, share)) = (b.cut(at)?, glass::tint(th));
-        Some((Arc::new(glass::pane(&b, over, share)?), (b.part.x - at.x, b.part.y - at.y)))
+        let b = self.seen(at)?;
+        Some((Arc::new(glass::calm(&b, th)?), (b.part.x - at.x, b.part.y - at.y)))
+    }
+
+    /// For a window that fills the screen.
+    pub(super) fn whole(&self, th: &Theme, at: Area) -> Option<Pane> {
+        let b = self.eyes.iter().find(|e| on(&e.part, at)).filter(|_| th.style == Style::Glass)?.behind.as_ref()?.cut(at)?;
+        Some((Arc::new(glass::flat(&b, th)?), (b.part.x - at.x, b.part.y - at.y)))
+    }
+
+    /// For the notch, which hangs over other windows: as clear as it can be read. With the pixel of
+    /// the screen where the picture's corner is.
+    fn clear(b: &Behind, th: &Theme) -> Option<crate::island::Glass> {
+        if th.style != Style::Glass {
+            return None;
+        }
+        Some((Arc::new(glass::clear(b, th)?), (b.part.x, b.part.y)))
+    }
+
+    /// What is behind this part of the screen: with the windows there, or only the wallpaper.
+    fn seen(&self, at: Area) -> Option<Behind> {
+        let front = self.front.as_ref().and_then(|e| e.behind.as_ref()).filter(|b| glass::holds(b.part, at));
+        front.or_else(|| self.eyes.iter().find(|e| on(&e.part, at))?.behind.as_ref())?.cut(at)
     }
 
     fn prepare(&mut self, th: &Theme, at: Area) {
-        if self.ready.as_ref().is_none_or(|r| r.0 != at || r.1 != th.key()) {
+        // (what the windows show may be another thing by then)
+        if self.front.is_none() && self.ready.as_ref().is_none_or(|r| r.0 != at || r.1 != th.key()) {
             self.ready = None;
             self.ready = self.pane(th, at).map(|p| (at, th.key(), p));
         }
@@ -81,19 +119,74 @@ impl App {
         if let Some(m) = self.pointers_screen(el) {
             let all: Vec<_> = el.available_monitors().map(|m| area(&m)).collect();
             self.backdrop.ask(area(&m), &all, &self.tx);
+            // (the notch has its own screen)
+            if let Some(m) = el.primary_monitor().or_else(|| el.available_monitors().next()) {
+                self.backdrop.ask(area(&m), &all, &self.tx);
+            }
+            if let Some((_, screen)) = self.settings_at() {
+                self.backdrop.ask(screen, &all, &self.tx);
+            }
         }
-        if let Some(at) = self.search_place(el) {
+        self.notch_glass(false);
+        self.backdrop.search = self.search_place(el);
+        self.look_through();
+        if let Some(at) = self.backdrop.search {
             let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             self.backdrop.prepare(&th, at);
         }
     }
 
+    /// Ask for the windows that are behind ours. To be called whenever one of ours may have opened: asking for
+    /// the same costs nothing.
+    pub(super) fn look_through(&mut self) {
+        if cfg!(windows) || self.backdrop.eyes.is_empty() {
+            return;
+        }
+        let Some((notch, _)) = self.backdrop.notch else { return };
+        // (the Settings can be moved about: all of their screen is there then)
+        let others = [self.search_at().or(self.backdrop.search), self.teleprompter_at(), self.settings_at().map(|(_, screen)| screen)];
+        let part = others.into_iter().flatten().fold(notch, |a, b| {
+            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+            Area { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+        });
+        let open = self.island.is_open() || self.search_at().is_some() || self.teleprompter_at().is_some();
+        let tx = &self.tx;
+        let e = self.backdrop.front.get_or_insert_with(|| Eye { part, behind: None, watch: glass::Watch::start(tx.clone()) });
+        e.part = part;
+        e.watch.ask(part);
+        e.watch.live(Some(if open { OPEN } else { CLOSED }));
+    }
+
     /// What was asked for is there.
     pub(super) fn backdrop_is(&mut self, part: Area, b: &Option<Behind>) {
+        if let Some(e) = self.backdrop.front.as_mut().filter(|e| e.part == part && !glass::same(&e.behind, b)) {
+            e.behind = b.clone();
+            let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+            self.search_looks(&th);
+            self.teleprompter_looks(&th);
+            self.settings_looks();
+            self.notch_glass(false);
+        }
         let Some(e) = self.backdrop.eyes.iter_mut().find(|e| e.part == part && !glass::same(&e.behind, b)) else { return };
         e.behind = b.clone();
         self.backdrop.ready = None;
         self.windows_again();
+    }
+
+    /// Give the notch what is behind it; `again`: also when it has that for this place and theme.
+    fn notch_glass(&mut self, again: bool) {
+        let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+        let (w, h) = self.island.most();
+        let Some(n) = self.notch() else { return };
+        let (size, scale) = (n.window.inner_size(), n.scale);
+        let px = |v: f32| (v as f64 * scale).ceil() as i32;
+        let at = Area { x: n.pos.0 as i32 + size.width as i32 / 2 - px(w) / 2, y: n.pos.1 as i32, w: px(w), h: px(h) };
+        let seen = self.backdrop.seen(at);
+        if again || self.backdrop.notch != Some((at, th.key())) || !glass::same(&self.backdrop.notch_has, &seen) {
+            self.backdrop.notch = Some((at, th.key()));
+            self.island.set_glass(seen.as_ref().and_then(|b| Backdrop::clear(b, &th)));
+            self.backdrop.notch_has = seen;
+        }
     }
 
     /// Draw everything of these windows again: the theme, or what is behind them, is another one.
@@ -102,7 +195,9 @@ impl App {
         self.search_looks(&th);
         self.teleprompter_looks(&th);
         self.standby_looks();
+        self.settings_looks();
         self.note_again();
+        self.notch_glass(true);
         if self.select.is_some() {
             self.paint_select(true);
         }

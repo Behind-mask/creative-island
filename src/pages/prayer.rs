@@ -147,7 +147,7 @@ impl Page for Prayer {
             return;
         }
         let px = area.x + 458.0;
-        ui.p.round_rect(area.x + 442.0, area.y + 6.0, 1.0, 92.0, 0.0, th.faint, ui.a);
+        ui.divider(area.x + 442.0, area.y + 6.0, 92.0);
         Prayer::place_column(ui, cx, px, area, city);
 
         let (mx, my, r) = (area.x + 84.0, area.y + 86.0, 68.0);

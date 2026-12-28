@@ -186,7 +186,7 @@ struct One {
 type Key = (theme::Style, bool);
 
 struct Pane {
-    picture: Pixmap,
+    picture: glass::Sheet,
     /// Where its corner is on the desktop (pixels).
     corner: (i32, i32),
     made: (Area, Key),
@@ -1065,8 +1065,8 @@ impl App {
         s.click_areas(&[r], false);
         let (key, clear) = (theme.key(), theme.style == theme::Style::Glass);
         if clear && o.pane.as_ref().is_none_or(|p| p.made.1 != key || !covers(p.made.0, wider(at, pad.min(16)))) {
-            let ((over, share), made) = (glass::tint(&theme), wider(at, 110));
-            o.pane = o.behind.as_ref().and_then(|b| b.cut(made)).and_then(|b| Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made: (made, key) }));
+            let made = wider(at, 110);
+            o.pane = o.behind.as_ref().and_then(|b| b.cut(made)).and_then(|b| Some(Pane { picture: glass::clear(&b, &theme)?, corner: (b.part.x, b.part.y), made: (made, key) }));
         }
         let glass = o.pane.as_ref().filter(|_| clear).map(|p| (&p.picture, (p.corner.0 - at.x + pad, p.corner.1 - at.y + pad)));
         let Some(shot) = &o.shot else { return };
@@ -1259,9 +1259,8 @@ impl App {
         let cx = &self.island.cx;
         let (made, clear) = ((o.at, theme.key()), theme.style == theme::Style::Glass);
         if clear && o.pane.as_ref().is_none_or(|p| p.made != made) {
-            let (over, share) = glass::tint(&theme);
             o.pane = o.behind.as_ref().and_then(|b| b.cut(o.at)).and_then(|b| {
-                Some(Pane { picture: glass::pane(&b, over, share)?, corner: (b.part.x, b.part.y), made })
+                Some(Pane { picture: glass::clear(&b, &theme)?, corner: (b.part.x, b.part.y), made })
             });
         }
         let glass = o.pane.as_ref().filter(|_| clear).map(|p| (&p.picture, (p.corner.0 - o.at.x + o.pad, p.corner.1 - o.at.y + o.pad)));

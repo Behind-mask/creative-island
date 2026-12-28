@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tiny_skia::Pixmap;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::draw::{pt, Align, Icon, Painter, TextEngine};
@@ -76,7 +75,7 @@ pub struct Prompter {
     /// The plate with the buttons, and what they looked like: it stays while the text runs.
     back: Option<(Back, Vec<u8>)>,
     /// What is behind the window, blurred, and the pixel where that begins; only glass wants it.
-    glass: Option<(Arc<Pixmap>, (i32, i32))>,
+    glass: Option<(Arc<crate::glass::Sheet>, (i32, i32))>,
     pointer: Option<(f32, f32)>,
     pressed: Option<Rect>,
     hits: Vec<Hit<Do>>,
@@ -124,7 +123,7 @@ impl Prompter {
         Prompter { file, field, writes, plays: false, gone: 0.0, last: None, lines: Vec::new(), made: None, back: None, glass: None, pointer: None, pressed: None, hits: Vec::new(), dirty: true, scale: 1.0, drawn: (0, false) }
     }
 
-    pub fn set_glass(&mut self, g: Option<(Arc<Pixmap>, (i32, i32))>) {
+    pub fn set_glass(&mut self, g: Option<(Arc<crate::glass::Sheet>, (i32, i32))>) {
         if g.is_some() || self.glass.is_some() {
             (self.glass, self.back, self.dirty) = (g, None, true);
         }
@@ -313,21 +312,22 @@ impl Prompter {
         let (r, room) = (Self::plate(), Self::room());
         let over = self.pointer.and_then(|(x, y)| hit_at(&self.hits, x, y)).map(|h| h.rect);
         let s = self.file.get();
+        let clear = th.style == Style::Glass && self.glass.is_some();
         let looks = (th.key(), p.scale, s.speed, s.size, [self.plays, self.gone > 0.0, s.text.trim().is_empty()], over);
         let kept = self.back.as_ref().filter(|b| !self.writes && b.0 == looks);
         if !kept.is_some_and(|b| p.put_back(&b.1)) {
             p.clear((0.0, 0.0, SIZE.0, SIZE.1));
-            if self.writes {
+            if self.writes && !clear {
                 write_plate(p, th, r, 24.0);
             } else {
-                theme::plate(p, th, (r.x, r.y, r.w, r.h), 24.0, self.glass.as_ref().map(|g| (&*g.0, g.1)));
+                theme::liquid(p, th, (r.x, r.y, r.w, r.h), 24.0, self.glass.as_ref().map(|g| (&*g.0, g.1)));
             }
             self.buttons(p, th, r);
             self.back = (!self.writes).then(|| (looks, p.copy()));
         }
         let size = self.size();
         if self.writes {
-            let one = written_on(th);
+            let one = if clear { *th } else { written_on(th) };
             let mut ui = Ui::<Do>::new(p, &one, 1.0, self.pointer);
             self.field.draw(&mut ui, Rect::new(r.x + 14.0, room.y, r.w - 28.0, room.h), now);
         } else {
@@ -390,6 +390,7 @@ impl Prompter {
 
 #[cfg(test)]
 mod tests {
+    use tiny_skia::Pixmap;
     use super::*;
 
     struct NoClip;
@@ -490,7 +491,7 @@ mod tests {
                 let (w, h) = (SIZE.0 as u32 * 2, SIZE.1 as u32 * 2);
                 let mut all = crate::settings_window::paper(&mut e, w, h, th.is_dark());
                 let part = crate::capture::Area { x: 0, y: 0, w: w as i32, h: h as i32 };
-                p.set_glass(crate::capture::select::frosted(&all, part, &th).map(|g| (Arc::new(g), (0, 0))));
+                p.set_glass(crate::capture::select::behind(&all, part, crate::glass::SOFT).and_then(|b| crate::glass::calm(&b, &th)).map(|g| (Arc::new(g), (0, 0))));
                 let mut pm = Pixmap::new(w, h).unwrap();
                 p.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut e), &th, t0);
                 all.draw_pixmap(0, 0, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);

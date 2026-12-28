@@ -13,6 +13,7 @@ use crate::draw::{Align, Icon};
 use crate::i18n::{near_day, t, tf};
 use crate::model::MediaCmd;
 use crate::ui::access::Is;
+use crate::ui::theme::Style;
 use crate::ui::{Rect, Ui};
 use crate::weather::{degrees, look};
 
@@ -216,8 +217,14 @@ impl Page for Home {
         // one of them is the main one: on a block it needs no lines beside it
         let (main, c) = if cx.work { (3, th.accents.tasks) } else { (2, th.accents.control) };
         let has = ui.block(c).is_some();
-        for i in (1..4).filter(|i| !has || *i != main && *i != main + 1) {
-            ui.p.round_rect(area.x + COLUMNS[i].0 - 16.5, area.y + 6.0, 1.0, 142.0, 0.0, th.faint, ui.a);
+        // on glass each of them is a tile; else there are lines between them
+        let tiles = th.style == Style::Glass;
+        for i in (0..4).filter(|_| tiles) {
+            let r = column(area, i);
+            ui.card(Rect::new(r.x - 10.0, r.y - 3.0, r.w + 20.0, r.h + 6.0), 18.0);
+        }
+        for i in (1..4).filter(|_| !tiles).filter(|i| !has || *i != main && *i != main + 1) {
+            ui.divider(area.x + COLUMNS[i].0 - 16.5, area.y + 6.0, 142.0);
         }
         music(ui, cx, column(area, 0));
         if cx.work && cx.clips.on {
@@ -238,7 +245,7 @@ impl Page for Home {
         }
         let names = [t("home.daily"), t("home.work")];
         let w = names.iter().map(|n| ui.p.text_width(n, 9.0, true)).fold(50.0, f32::max) + 26.0;
-        ui.segmented(Rect::new(area.x, area.y + 156.0, 2.0 * w, 26.0), &names, cx.work as usize, |i| Action::Work(i == 1));
+        ui.segmented(Rect::new(area.x - if tiles { 10.0 } else { 0.0 }, area.y + if tiles { 160.0 } else { 156.0 }, 2.0 * w, 26.0), &names, cx.work as usize, |i| Action::Work(i == 1));
     }
 
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {

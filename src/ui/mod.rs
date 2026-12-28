@@ -177,6 +177,10 @@ pub struct Ui<'a, 'b, A> {
     pub about: String,
     /// The page's colour, for what is chosen on it. None: the controls' own.
     pub tone: Option<Rgb>,
+    /// A light in the glass under the pointer: where, and how strong (0 to 1).
+    pub spot: Option<(f32, f32, f32)>,
+    /// What is held down, and how far it gives way (0 to 1).
+    pub push: Option<(Rect, f32)>,
 }
 
 /// `a` with so much of `b` in it.
@@ -202,7 +206,7 @@ pub fn on_block(b: &Block, th: &Theme) -> Theme {
 
 impl<'a, 'b, A> Ui<'a, 'b, A> {
     pub fn new(p: &'a mut Painter<'b>, theme: &'a Theme, a: f32, pointer: Option<(f32, f32)>) -> Self {
-        Ui { p, theme, a, pointer, hits: Vec::new(), fields: Vec::new(), of: String::new(), about: String::new(), tone: None }
+        Ui { p, theme, a, pointer, hits: Vec::new(), fields: Vec::new(), of: String::new(), about: String::new(), tone: None, spot: None, push: None }
     }
 
     /// In the colour theme: the block for one of its accents (or for its own colour).

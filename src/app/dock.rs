@@ -31,6 +31,8 @@ use crate::ui::access::Wish;
 use crate::ui::{theme, Rect};
 use crate::widgets::{motion, Ask, Size, Widget};
 
+/// How often what is behind it is looked at, where something changes.
+const BEHIND: Duration = Duration::from_millis(500);
 /// How often to look whether the pointer is at the screen's edge, while the Dock is hidden: when it
 /// is close, and when it is not.
 const LOOK: Duration = Duration::from_millis(60);
@@ -623,11 +625,11 @@ impl App {
         if let Some(g) = &d.glass {
             // (all along the edge: it stays the same whatever comes and goes)
             d.strip = edge.strip(room, px(Dock::thickness()));
+            g.live(Some(BEHIND));
             g.ask(d.strip);
             let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             if let Some(b) = d.behind.as_ref().filter(|_| d.tinted != Some(theme.key())) {
-                let (over, share) = glass::tint(&theme);
-                d.dock.set_glass(glass::pane(b, over, share).map(Arc::new));
+                d.dock.set_glass(glass::clear(b, &theme).map(Arc::new));
                 d.tinted = Some(theme.key());
             }
         }

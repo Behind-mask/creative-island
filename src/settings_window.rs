@@ -203,6 +203,9 @@ pub struct SettingsWindow {
     list_top: f32,
     /// How each theme looks, and for what that was drawn.
     previews: Option<(PreviewKey, [Pixmap; 3])>,
+    shines: bool, // drawn as glass
+    /// What is behind the window, in the glass theme, and the pixel of the window where its corner is.
+    pub glass: Option<(std::sync::Arc<crate::glass::Sheet>, (i32, i32))>,
     pub dirty: bool,
     /// Not drawn yet.
     pub fresh: bool,
@@ -228,6 +231,8 @@ impl SettingsWindow {
             dragged: None,
             list_top: 0.0,
             previews: None,
+            shines: false,
+            glass: None,
             dirty: true,
             fresh: true,
         }
@@ -258,7 +263,9 @@ impl SettingsWindow {
     }
 
     pub fn moved(&mut self, at: Option<(f32, f32)>, e: &mut TextEngine) {
-        self.dirty |= self.under(at) != self.under(self.pointer) || self.dragged.is_some() || self.typing;
+        let (now, was) = (self.under(at), self.under(self.pointer));
+        // (on glass a light follows the pointer)
+        self.dirty |= now != was || self.dragged.is_some() || self.typing || self.shines && now.is_some() && at != self.pointer;
         self.pointer = at;
         let Some((x, y)) = at else { return };
         if self.typing {
@@ -542,10 +549,21 @@ impl SettingsWindow {
         self.size = size;
         self.scroll = self.scroll.clamp(0.0, (self.tall - size.1).max(0.0));
         let th = shown.theme;
+        let clear = th.style == Style::Glass;
+        self.shines = clear;
         p.round_rect(0.0, 0.0, size.0, size.1, 0.0, th.bg_bottom, 1.0);
+        if let Some((sheet, at)) = self.glass.as_ref().filter(|_| clear) {
+            // (the window's own frame is round it: only what lies on it has an edge)
+            p.plate_with(0.0, 0.0, size.0, size.1, 0.0, (&sheet.soft, *at), (th.edge, 0.0));
+            p.behind = Some(crate::draw::Back { sheet: sheet.clone(), at: *at, own: (0.0, 0.0, 0.0), much: 1.0 });
+        }
         self.link_at = None;
         let pointer = self.pointer.filter(|_| self.dragged.is_none());
         let mut ui = Ui::new(p, &th, 1.0, pointer);
+        if clear {
+            ui.spot = pointer.filter(|(x, y)| hit_at(&self.hits, *x, *y).is_some()).map(|(x, y)| (x, y, 1.0));
+            ui.push = self.pressed.map(|r| (r, 1.0));
+        }
 
         let mut rows = Rows { ui: &mut ui, x: SIDE + EDGE, w: size.0 - SIDE - 2.0 * EDGE, y: EDGE - self.scroll };
         rows.title(t(self.section.look().0));
@@ -591,8 +609,12 @@ impl SettingsWindow {
             ui.p.round_rect(size.0 - 8.0, y + 3.0, 4.0, h - 6.0, 2.0, th.faint, 1.0);
         }
 
-        ui.p.round_rect(0.0, 0.0, SIDE, size.1, 0.0, th.bg_top, 1.0);
-        ui.p.round_rect(SIDE - 1.0, 0.0, 1.0, size.1, 0.0, th.text, 0.08);
+        if clear {
+            ui.face(Rect::new(6.0, 6.0, SIDE - 13.0, size.1 - 12.0), 13.0, false, 1.0);
+        } else {
+            ui.p.round_rect(0.0, 0.0, SIDE, size.1, 0.0, th.bg_top, 1.0);
+            ui.p.round_rect(SIDE - 1.0, 0.0, 1.0, size.1, 0.0, th.text, 0.08);
+        }
         (ui.of, ui.about) = (t("settings.title").into(), String::new());
         // (closer together where the window is low)
         let line = ((size.1 - 2.0 * (EDGE - 8.0)) / Section::ALL.len() as f32).clamp(28.0, 38.0);
@@ -602,6 +624,7 @@ impl SettingsWindow {
             if on || ui.pointer.is_some_and(|(x, y)| r.contains(x, y)) {
                 match block(&th).filter(|_| on) {
                     Some(b) => ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, b.fill, 1.0),
+                    None if clear => ui.face(r, 9.0, on, 1.0),
                     None => ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control, if on { 1.0 } else { 0.5 }),
                 }
             }
@@ -659,7 +682,11 @@ impl SettingsWindow {
             let r = Rect::new(rows.x, y, rows.w, PAGE_ROW);
             let th = *rows.ui.theme;
             let lifted = held.is_some_and(|(h, _)| h == p);
-            card(rows.ui.p, &th, r, if lifted { Tone::Chosen } else { Tone::Still });
+            if lifted && th.style == Style::Glass {
+                // (the rows it is over must not be seen through it)
+                rows.ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, th.bg_top, 0.9);
+            }
+            card(rows.ui, r, if lifted { Tone::Chosen } else { Tone::Still });
             let cy = y + PAGE_ROW / 2.0;
             for i in 0..6 {
                 let (dx, dy) = ((i % 2) as f32 * 5.0, (i / 2) as f32 * 5.0);
@@ -808,30 +835,21 @@ enum Tone {
 
 /// What a row is filled with, and how strongly.
 fn fill(th: &Theme, how: Tone) -> (Rgb, f32) {
-    if th.style != Style::Glass {
-        return match how {
-            Tone::Still => (th.control, 0.55),
-            Tone::Over => (th.control_hover, 0.55),
-            Tone::Chosen => (th.control_hover, 1.0),
-        };
-    }
-    match (how, th.is_dark()) {
-        (Tone::Still, true) => (WHITE, 0.045),
-        (Tone::Over, true) => (WHITE, 0.08),
-        (Tone::Chosen, true) => (WHITE, 0.13),
-        (Tone::Still, false) => (WHITE, 0.70),
-        (Tone::Over, false) => (WHITE, 1.0),
-        (Tone::Chosen, false) => (th.control, 1.0),
+    match how {
+        _ if th.style == Style::Glass => (WHITE, crate::ui::widgets::veil(th, how != Tone::Still)),
+        Tone::Still => (th.control, 0.55),
+        Tone::Over => (th.control_hover, 0.55),
+        Tone::Chosen => (th.control_hover, 1.0),
     }
 }
 
-/// The surface of one row; of glass it has a hairline.
-fn card(p: &mut Painter, th: &Theme, r: Rect, how: Tone) {
-    let (rgb, a) = fill(th, how);
-    p.round_rect(r.x, r.y, r.w, r.h, ROUND, rgb, a);
-    if th.style == Style::Glass {
-        p.frame(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, ROUND - 0.5, 1.0, th.edge, 0.08);
+/// The surface of one row: a piece of glass in that theme.
+fn card(ui: &mut Ui<Act>, r: Rect, how: Tone) {
+    if ui.theme.style == Style::Glass {
+        return ui.face(r, ROUND, how != Tone::Still, 1.0);
     }
+    let (rgb, a) = fill(ui.theme, how);
+    ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, rgb, a);
 }
 
 /// What is chosen stands on this, in the colour theme.
@@ -1026,8 +1044,9 @@ impl Rows<'_, '_, '_> {
         let high = p.text_block(title, x, 0.0, w, 3, 10.0, true, th.text, 0.0);
         let more = hint.map_or(0.0, |h| p.text_block(h, x, 0.0, w, 4, 9.0, false, th.dim, 0.0) + 2.0);
         let h = (high + more + 18.0).max(44.0);
-        card(p, &th, Rect::new(self.x, self.y, self.w, h), Tone::Still);
+        card(self.ui, Rect::new(self.x, self.y, self.w, h), Tone::Still);
         let y = self.y + (h - high - more) / 2.0;
+        let p = &mut self.ui.p;
         p.text_block(title, x, y, w, 3, 10.0, true, th.text, 1.0);
         if let Some(s) = hint {
             p.text_block(s, x, y + high + 2.0, w, 4, 9.0, false, hint_rgb.unwrap_or(th.dim), 1.0);
@@ -1061,7 +1080,7 @@ impl Rows<'_, '_, '_> {
             let th = *self.ui.theme;
             (self.ui.of, self.ui.about) = (t(title).into(), String::new());
             let (x, y) = (self.x, self.y);
-            card(self.ui.p, &th, Rect::new(x, y, self.w, 78.0), Tone::Still);
+            card(self.ui, Rect::new(x, y, self.w, 78.0), Tone::Still);
             self.ui.label(t(title), x + PAD, y + 20.0, 10.0, true, th.text, Some(self.w - 2.0 * PAD), Align::Left);
             self.y += 78.0 + GAP;
             Rect::new(x + PAD, y + 38.0, w.min(self.w - 2.0 * PAD), 30.0)
@@ -1116,7 +1135,7 @@ fn general(rows: &mut Rows, shown: &Shown) {
         let (th, cy) = (*rows.ui.theme, r.y + r.h / 2.0);
         let on = lang == chosen;
         let over = rows.ui.pointer.is_some_and(|(x, y)| r.contains(x, y));
-        card(rows.ui.p, &th, r, if on { Tone::Chosen } else if over { Tone::Over } else { Tone::Still });
+        card(rows.ui, r, if on { Tone::Chosen } else if over { Tone::Over } else { Tone::Still });
         let (text, sign) = match block(&th).filter(|_| on) {
             Some(b) => {
                 rows.ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, b.fill, 1.0);
@@ -1988,10 +2007,13 @@ mod tests {
         for (name, th) in theme::all() {
             for how in [Tone::Still, Tone::Over, Tone::Chosen] {
                 let (rgb, a) = fill(&th, how);
-                let on = over(rgb, a, th.bg_bottom);
                 let all = if how == Tone::Still { vec![th.text, th.dim, th.accents.calendar] } else { vec![th.text] };
-                for c in all {
-                    assert!(contrast(c, on) >= 4.5, "{name} {how:?}: {}", contrast(c, on));
+                // (on glass also over windows and wallpapers that are hard to read on)
+                let seen = crate::glass::PLAIN.map(|c| crate::glass::over_plain(c, &th));
+                let behind = std::iter::once(th.bg_bottom).chain(seen.into_iter().filter(|_| th.style == Style::Glass));
+                for (b, c) in behind.flat_map(|b| all.iter().map(move |c| (b, *c))) {
+                    let on = over(rgb, a, b);
+                    assert!(contrast(c, on) >= 4.5, "{name} {how:?} over {b:?}: {}", contrast(c, on));
                 }
             }
             assert!(contrast(th.text, th.control) >= 4.5 && contrast(th.dim, th.bg_top) >= 4.5, "{name} at the left");
@@ -2027,6 +2049,11 @@ mod tests {
             for section in [Section::Appearance, Section::General, Section::Pages, Section::Calendar] {
                 t.go(section);
                 let mut pm = Pixmap::new(1560, 1440).unwrap();
+                let th = theme::choose(&t.s.style, &t.s.theme, None);
+                let photo = std::env::var("UI_PAPER").ok().and_then(|f| Some(image::open(f).ok()?.resize_to_fill(1560, 1440, image::imageops::FilterType::Triangle).to_rgba8()));
+                let paper = photo.and_then(|i| Pixmap::from_vec(i.into_raw(), tiny_skia::IntSize::from_wh(1560, 1440)?)).unwrap_or_else(|| paper(&mut t.e, 1560, 1440, th.is_dark()));
+                let all = crate::capture::Area { x: 0, y: 0, w: 1560, h: 1440 };
+                t.w.glass = crate::capture::select::behind(&paper, all, crate::glass::SOFT).filter(|_| th.style == Style::Glass).and_then(|b| crate::glass::calm(&b, &th)).map(|g| (std::sync::Arc::new(g), (0, 0)));
                 t.w.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut t.e), t.size, &shown(&t.s), Instant::now());
                 pm.save_png(dir.join(format!("look-{look}-{section:?}.png"))).unwrap();
             }

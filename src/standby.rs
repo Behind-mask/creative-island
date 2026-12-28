@@ -4,9 +4,8 @@
 
 use std::time::Duration;
 
-use tiny_skia::Pixmap;
-
 use crate::draw::{Align, Icon, Painter, Rgb};
+use crate::glass::Sheet;
 use crate::i18n::duration;
 use crate::lyrics::{Lyrics, State};
 use crate::model::MediaInfo;
@@ -43,8 +42,6 @@ impl Style {
 }
 
 const BACK: Rgb = (0.02, 0.02, 0.028);
-/// So much of its own colour lies over the wallpaper, in the glass theme: it is a dark room's clock.
-pub const SHARE: f32 = 0.84;
 /// How long a word or a line takes to come.
 const COMES: f64 = 0.24;
 /// Sheets of a poster.
@@ -110,15 +107,12 @@ fn come(pos: f64, at: f64) -> f32 {
     1.0 - (1.0 - k).powi(3)
 }
 
-/// Always dark, in the theme `look`; `behind`: the blurred wallpaper with a colour over it, for glass.
-pub fn draw(p: &mut Painter, look: Look, behind: Option<&Pixmap>, cx: &Cx, style: Style, (w, h): (f32, f32)) {
+/// Always dark, in the theme `look`; `behind`: the glass, and the pixel where its corner is.
+pub fn draw(p: &mut Painter, look: Look, behind: Option<(&Sheet, (i32, i32))>, cx: &Cx, style: Style, (w, h): (f32, f32)) {
     let th = Theme::of(look, true);
-    match behind.filter(|b| look == Look::Glass && b.data().len() == p.pm.data_mut().len()) {
-        Some(b) => _ = p.put_back(b.data()),
-        None => {
-            p.clear((0.0, 0.0, w, h));
-            p.round_rect(0.0, 0.0, w, h, 0.0, if look == Look::Matte { BACK } else { th.bg_top }, 1.0);
-        }
+    if !behind.is_some_and(|(g, at)| look == Look::Glass && p.fill_with(&g.soft, at)) {
+        p.clear((0.0, 0.0, w, h));
+        p.round_rect(0.0, 0.0, w, h, 0.0, if look == Look::Matte { BACK } else { th.bg_top }, 1.0);
     }
     let u = (w / FOR.0).min(h / FOR.1).max(0.3);
     let mut ui = Ui::<Action>::new(p, &th, 1.0, None);
@@ -402,6 +396,8 @@ fn stacked(ui: &mut Ui<Action>, l: &Lyrics, pos: f64, r: Rect, u: f32) {
 
 #[cfg(test)]
 mod tests {
+    use tiny_skia::Pixmap;
+
     use std::time::Instant;
 
     use super::*;
@@ -445,17 +441,19 @@ mod tests {
         let over = |a: Rgb, k: f32, b: Rgb| (a.0 * k + b.0 * (1.0 - k), a.1 * k + b.1 * (1.0 - k), a.2 * k + b.2 * (1.0 - k));
         for look in Look::ALL {
             let th = Theme::of(look, true);
-            let back = match look {
-                Look::Glass => over(crate::glass::tint(&th).0, SHARE, (1.0, 1.0, 1.0)),
-                Look::Matte => BACK,
-                Look::Colour => th.bg_top,
+            let backs = match look {
+                Look::Glass => crate::glass::PLAIN.map(|c| crate::glass::over_plain(c, &th)).to_vec(),
+                Look::Matte => vec![BACK],
+                Look::Colour => vec![th.bg_top],
             };
-            for c in [th.text, th.dim, th.accents.music, th.accents.prayer] {
-                assert!(contrast(c, back) >= 4.5, "{look:?}: {}", contrast(c, back));
-            }
-            for line in 0..SHEETS.len() {
-                let (paper, solid, ink) = sheet(&th, line);
-                assert!(contrast(ink, over(paper, solid, back)) >= 4.5, "{look:?} poster {line}: {}", contrast(ink, over(paper, solid, back)));
+            for back in backs {
+                for c in [th.text, th.dim, th.accents.music, th.accents.prayer] {
+                    assert!(contrast(c, back) >= 4.5, "{look:?}: {}", contrast(c, back));
+                }
+                for line in 0..SHEETS.len() {
+                    let (paper, solid, ink) = sheet(&th, line);
+                    assert!(contrast(ink, over(paper, solid, back)) >= 4.5, "{look:?} poster {line}: {}", contrast(ink, over(paper, solid, back)));
+                }
             }
         }
     }
@@ -468,11 +466,11 @@ mod tests {
         let (now, mut text) = (Instant::now(), TextEngine::new());
         let mut save = |look: Look, name: &str, cx: &Cx, style: Style, (w, h): (u32, u32)| {
             let mut pm = Pixmap::new(w, h).unwrap();
-            let th = Theme { share: SHARE, ..Theme::of(look, true) };
+            let th = Theme::of(look, true);
             let part = crate::capture::Area { x: 0, y: 0, w: w as i32, h: h as i32 };
-            let behind = crate::capture::select::frosted(&crate::settings_window::paper(&mut text, w, h, true), part, &th);
+            let behind = crate::capture::select::behind(&crate::settings_window::paper(&mut text, w, h, true), part, crate::glass::SOFT).and_then(|b| crate::glass::flat(&b, &th));
             let t = Instant::now();
-            draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), look, behind.as_ref(), cx, style, (w as f32, h as f32));
+            draw(&mut Painter::new(pm.as_mut(), 1.0, &mut text), look, behind.as_ref().map(|b| (b, (0, 0))), cx, style, (w as f32, h as f32));
             println!("{name}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
             image::save_buffer(dir.join(format!("standby-{look:?}-{name}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
         };

@@ -21,7 +21,7 @@ use tiny_skia::Pixmap;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::battery::{Alert, Reading};
-use crate::draw::{hex_rgb, mmss, pt, Align, Icon, NotchLook, NotchPart, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
+use crate::draw::{hex_rgb, Back, mmss, pt, Align, Icon, NotchLook, NotchPart, Through, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
 use crate::i18n::{duration, t, tf};
 use crate::idle::{Face, Glance, Idle, Times};
 use crate::model::{MediaInfo, Meeting};
@@ -241,6 +241,25 @@ pub struct Island {
     /// The page as it is going to be, while the notch grows around it: drawing it again and again
     /// takes too long for that.
     still: Option<Still>,
+    /// The blurred wallpaper with the theme's colour over it, and the pixel of the screen where its
+    /// corner is. None: not of glass, or nobody knows what is there.
+    glass: Option<Glass>,
+    /// The pixel of the screen where the window's corner is.
+    corner: (i32, i32),
+    /// How dark its shadow is: more over what is full of things, less over a plain light one.
+    shade: f32,
+    /// The light in the glass that follows the pointer (page's measures), how strong it is, and when it goes on.
+    spot: (f32, f32, f32),
+    spot_next: Instant,
+    /// What was pressed last (page's measures), how far it gives way, and how fast.
+    push: Option<(Rect, f32, f32)>,
+    /// How much each page of the row is the current one, and how fast that changes.
+    tabs: Vec<(PageId, f32, f32)>,
+    /// It opens: the page comes into sight as the notch grows.
+    opening: bool,
+    /// Keep the next picture that is painted over: it goes while something else comes.
+    keep_old: bool,
+    old: Option<Old>,
     /// Something on the page is different since it was made.
     changed: bool,
     minute: i64, // the one on the header's clock
@@ -281,6 +300,7 @@ pub struct Island {
     /// The window keeps the size of the opened notch all the time.
     pub fixed_window: bool,
     drawn: Option<(f32, f32, f32, f32)>, // the area painted last time
+    painted: (f32, f32, f32, f32, f32), // the pill there
     only_moving: bool,
     /// The open page gets another size, and is to be seen meanwhile (`Page::flows`).
     flows: bool, // the frame to draw now is only due to what moves by itself on a page
@@ -289,6 +309,37 @@ pub struct Island {
     in_part: bool,      // only a part is painted now
     under: Vec<Under>,  // the turning rings, with what is behind them
     born: Instant,
+}
+
+pub type Glass = (std::sync::Arc<crate::glass::Sheet>, (i32, i32));
+
+/// How dark a shadow over this must be to be seen: 0.7 over a plain light place, up to 1.8 where there is much.
+fn busy(of: &Pixmap) -> f32 {
+    let (w, n) = (of.width() as usize, of.data().len() / 4);
+    let some: Vec<f32> = (0..n).step_by((w * 12 + 12).max(1)).chain((n / 2..n).step_by(w * 9 + 31)).map(|i| {
+        let c = &of.data()[i * 4..];
+        (0.3 * c[0] as f32 + 0.6 * c[1] as f32 + 0.1 * c[2] as f32) / 255.0
+    }).collect();
+    let mean = some.iter().sum::<f32>() / some.len().max(1) as f32;
+    let far = (some.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / some.len().max(1) as f32).sqrt();
+    (1.1 - 0.8 * mean + 6.0 * far).clamp(0.7, 1.8)
+}
+
+/// The notch as it was before another page, or none, was shown.
+struct Old {
+    what: Pixmap,
+    /// What there was inside its round corners.
+    part: Rect,
+    /// How much of it is still to be seen.
+    a: f32,
+    /// Another page takes its place: that way it goes.
+    way: f32,
+}
+
+/// What of a notch surely lies inside its round corners.
+fn inner((x, y, w, h, r): (f32, f32, f32, f32, f32)) -> Rect {
+    let d = 0.3 * r + 2.0;
+    Rect::new(x + d, y, (w - 2.0 * d).max(0.0), (h - d).max(0.0))
 }
 
 /// A picture of a page, and what can be clicked on it.
@@ -356,8 +407,8 @@ fn side_arrows(x: f32, w: f32, page: Rect) -> (f32, f32, f32, f32) {
 }
 
 fn arrows(ui: &mut Ui<Action>, (left, right, cy, d): (f32, f32, f32, f32)) {
-    ui.icon_button(Icon::ChevronLeft, left, cy, d, None, t("shell.previous_page"), Some(Action::Turn(-1)));
-    ui.icon_button(Icon::ChevronRight, right, cy, d, None, t("shell.next_page"), Some(Action::Turn(1)));
+    ui.quiet_button(Icon::ChevronLeft, left, cy, d, t("shell.previous_page"), Action::Turn(-1));
+    ui.quiet_button(Icon::ChevronRight, right, cy, d, t("shell.next_page"), Action::Turn(1));
 }
 
 fn union(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
@@ -470,6 +521,9 @@ impl Island {
             speed: [0.0; 4],
             moving: false,
             still: None,
+            glass: None, corner: (0, 0), shade: 1.0, spot: (0.0, 0.0, 0.0), spot_next: now, push: None,
+            tabs: Vec::new(),
+            opening: false, keep_old: false, old: None,
             changed: true,
             minute: 0,
             page: shown[0],
@@ -496,7 +550,7 @@ impl Island {
             win: CLOSED_WIN,
             max_w: f32::INFINITY, max_h: f32::INFINITY,
             fixed_window: false,
-            drawn: None,
+            drawn: None, painted: (0.0, 0.0, 0.0, 0.0, 0.0),
             only_moving: false, flows: false,
             parts: Vec::new(),
             beneath: Vec::new(),
@@ -585,8 +639,22 @@ impl Island {
         if !self.fixed_window && !self.expanded && self.hover_since.is_none() && self.cur[1] < self.low && self.cur[0] <= BELL_W {
             return closed;
         }
+        self.room(self.fixed_window)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.mode == Some(Mode::Open)
+    }
+
+    /// Room for all of it, whatever it shows.
+    pub fn most(&self) -> (f32, f32) {
+        self.room(true)
+    }
+
+    fn room(&self, largest: bool) -> (f32, f32) {
+        let closed = (CLOSED_WIN.0, CLOSED_WIN.1 + self.top + self.low - LOW);
         // (the open page may grow at any moment)
-        let size = |p: &dyn Page| if self.fixed_window || p.id() == self.page { p.largest(&self.cx) } else { p.size(&self.cx) };
+        let size = |p: &dyn Page| if largest || p.id() == self.page { p.largest(&self.cx) } else { p.size(&self.cx) };
         self.pages.iter().map(|p| self.scaled(self.framed(p.as_ref(), size(p.as_ref())))).fold(closed, |a, (w, h, _)| (a.0.max(w + 20.0), a.1.max(h + 16.0)))
     }
 
@@ -1194,6 +1262,7 @@ impl Island {
         let Some(i) = at(to).or(to_ask.then_some(usize::MAX)) else { return };
         let from = at(self.page).unwrap_or(usize::MAX);
         let other = self.page != to;
+        self.keep_old |= other && self.mode == Some(Mode::Open);
         if to_ask && other && self.shown.contains(&self.page) {
             self.before = self.page;
         }
@@ -1246,6 +1315,31 @@ impl Island {
         }
         self.theme = t;
         self.dirty = true;
+    }
+
+    /// What is seen through it, with its place on the screen.
+    pub fn set_glass(&mut self, g: Option<Glass>) {
+        if self.glass.is_none() && g.is_none() {
+            return;
+        }
+        self.shade = g.as_ref().map_or(1.0, |(s, _)| busy(&s.soft));
+        self.glass = g;
+        (self.only_moving, self.dirty) = (false, true);
+        self.beneath.clear();
+        self.under.clear();
+    }
+
+    /// The window's corner is there (pixels): what is behind it is seen from there.
+    pub fn stands_at(&mut self, corner: (i32, i32)) {
+        if std::mem::replace(&mut self.corner, corner) != corner && self.glass.is_some() {
+            self.only_moving = false;
+            self.beneath.clear();
+        }
+    }
+
+    /// Whether the pages are in a row above, with their signs. Without it the header says what page it is.
+    fn has_tabs(&self) -> bool {
+        self.dots && self.in_row(self.current())
     }
 
     pub fn set_idle_times(&mut self, t: Times) {
@@ -1652,6 +1746,7 @@ impl Island {
         self.summoned &= self.expanded && !self.inside;
         self.cx.full = self.fullscreen;
         self.cx.side = self.rim(self.current()).side;
+        self.cx.tabs = self.has_tabs();
         let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.cx.dropping || self.types() || (self.keys && self.at.is_some()) || (self.expanded && self.current().holds(&self.cx));
         if self.expanded && (stays || self.mode != Some(Mode::Open)) {
             self.leave_since = None; // or a level or message is in its place: wait for it to end
@@ -1693,6 +1788,8 @@ impl Island {
         }
         if mode != self.mode {
             self.dirty = true;
+            self.keep_old |= self.mode == Some(Mode::Open);
+            self.opening = mode == Some(Mode::Open);
         }
         self.mode = mode;
         let (radius, gap) = if mode == Some(Mode::Open) { (RADIUS, 0.0) } else { ((size.1 / 2.0).min(24.0), self.top) };
@@ -1749,6 +1846,39 @@ impl Island {
             self.dirty = true;
             moving = true;
         }
+        // the row of pages: the pill glides to the current one
+        if self.tabs.len() != self.shown.len() || self.tabs.iter().zip(&self.shown).any(|(t, p)| t.0 != *p) || (self.expanded && !self.was_open) {
+            self.tabs = self.shown.iter().map(|p| (*p, if *p == self.page { 1.0 } else { 0.0 }, 0.0)).collect();
+        }
+        for (p, at, speed) in &mut self.tabs {
+            let to = if *p == self.page { 1.0 } else { 0.0 };
+            if (to - *at).abs() > 0.004 || speed.abs() > 0.05 {
+                (*at, *speed) = crate::ui::spring(*at, *speed, to, 32.0, first);
+                (self.dirty, moving) = (true, true);
+            } else {
+                (*at, *speed) = (to, 0.0);
+            }
+        }
+        if self.theme.style != Style::Glass {
+            self.push = None;
+        }
+        if let Some((_, at, speed)) = &mut self.push {
+            let to = if self.cx.press.is_some() { 1.0 } else { 0.0 };
+            if (to - *at).abs() > 0.02 || speed.abs() > 0.2 {
+                (*at, *speed) = crate::ui::spring(*at, *speed, to, 38.0, first);
+                (self.dirty, moving) = (true, true);
+            } else if to == 0.0 {
+                self.push = None;
+            }
+        }
+        let light = self.light_goes_on(now);
+        if let Some(o) = &mut self.old {
+            o.a -= dt / if o.way == 0.0 { 0.10 } else { 0.13 };
+            if o.a <= 0.0 {
+                self.old = None;
+            }
+            (self.dirty, moving) = (true, true);
+        }
         if !self.expanded || (!moving && self.pointer.is_some_and(|(x, y)| self.hit_pill(x, y))) {
             self.stay = None; // it is on the new page: from now on only that one counts
         }
@@ -1771,6 +1901,7 @@ impl Island {
         // (at rest it is drawn once more: at its exact size, and itself instead of its picture)
         self.dirty |= !moving && self.moving;
         self.moving = moving;
+        self.opening &= moving;
         let visible = !(self.alpha == 0.0 && self.mode.is_none());
         if !visible {
             self.content = None;
@@ -1806,6 +1937,9 @@ impl Island {
                 wake = t.max(now + Duration::from_millis(5));
             }
         };
+        if light {
+            soonest(self.spot_next);
+        }
         if let Some(s) = self.hover_since {
             soonest(s + HOVER_OPEN);
         }
@@ -1840,6 +1974,37 @@ impl Island {
             soonest(now + Duration::from_secs(20)); // meetings come and go
         }
         Step { visible, redraw, wake, chime, notice, bells, opened, closed, moving }
+    }
+
+    /// The light in the glass follows the pointer, a little behind it. True: it has not arrived.
+    fn light_goes_on(&mut self, now: Instant) -> bool {
+        const EVERY: Duration = Duration::from_millis(33);
+        if self.theme.style != Style::Glass || self.mode != Some(Mode::Open) {
+            self.spot.2 = 0.0;
+            return false;
+        }
+        let f = self.fitted(self.current()).2;
+        let on = self.pointer.filter(|(x, y)| self.hits.iter().any(|h| h.rect.contains(*x, *y))).map(|(x, y)| (x / f, y / f));
+        let to = if self.cx.press.is_some() { 1.0 } else { 0.7 };
+        let there = match on {
+            Some((x, y)) => (x - self.spot.0).hypot(y - self.spot.1) < 3.0 && (self.spot.2 - to).abs() < 0.03,
+            None => self.spot.2 == 0.0,
+        };
+        if there {
+            return false;
+        }
+        if now >= self.spot_next {
+            self.spot_next = now + EVERY;
+            match on {
+                Some((x, y)) => {
+                    let k = if self.spot.2 == 0.0 { 1.0 } else { 0.6 };
+                    self.spot = (self.spot.0 + (x - self.spot.0) * k, self.spot.1 + (y - self.spot.1) * k, self.spot.2 + (to - self.spot.2) * 0.4);
+                }
+                None => self.spot.2 = if self.spot.2 < 0.1 { 0.0 } else { self.spot.2 * 0.6 },
+            }
+            self.dirty = true;
+        }
+        true
     }
 
     /// For CREATIVE_ISLAND_DEBUG: the animation's state.
@@ -1966,6 +2131,7 @@ impl Island {
         // (what is pressed may show it)
         self.cx.press = hit.as_ref().filter(|h| !h.is_drag()).map(|_| (x / f, y / f));
         self.dirty |= self.cx.press.is_some();
+        self.push = hit.as_ref().filter(|h| !h.is_drag()).map(|h| (Rect::new(h.rect.x / f, h.rect.y / f, h.rect.w / f, h.rect.h / f), 0.0, 0.0));
         self.held = hit.filter(|h| h.is_drag());
         self.pull(x, y, e)
     }
@@ -2235,6 +2401,12 @@ impl Island {
             }
         }
         self.beneath.clear();
+        // (a window that is painted as a whole may just have got its picture: there is nothing old on it)
+        if std::mem::take(&mut self.keep_old) && !whole && self.painted.4 > 0.0 {
+            let way = if self.mode == Some(Mode::Open) { if self.slide < 0.0 { -1.0 } else { 1.0 } } else { 0.0 };
+            self.old = Some(Old { what: p.pm.as_ref().to_owned(), part: inner(self.painted), a: 1.0, way });
+        }
+        self.painted = self.pill_rect();
         let now = if self.alpha > 0.01 {
             let (x, y, w, h, _) = self.pill_rect();
             Some((x - 10.0, 0.0, w + 20.0, y + h + 14.0)) // with the shadow
@@ -2252,6 +2424,7 @@ impl Island {
         let tells = self.listened && !self.moving;
         p.text.said = tells.then(Vec::new);
         self.paint(p, false);
+        self.draw_old(p);
         if tells {
             self.said = p.text.said.take();
         }
@@ -2276,6 +2449,9 @@ impl Island {
     /// Paint only what moves by itself on the page, when the page says where that is.
     fn draw_part(&mut self, p: &mut Painter) -> Option<(f32, f32, f32, f32)> {
         if self.mode == Some(Mode::Live) {
+            if self.glass.is_some() {
+                return None; // (there it has not; all of the pill is soon painted)
+            }
             // the pill has one colour behind them
             let (x, y, w, h, _) = self.pill_rect();
             let r = (x + w - 28.5, y + h / 2.0 - 8.0, 19.0, 16.0);
@@ -2365,6 +2541,15 @@ impl Island {
         Some((x0 as f32 / s, y0 as f32 / s, w as f32 / s, h as f32 / s))
     }
 
+    /// The light under the pointer, and what gives way there: for a page of glass.
+    #[allow(clippy::type_complexity)]
+    fn light_and_push(&self) -> (Option<(f32, f32, f32)>, Option<(Rect, f32)>) {
+        if self.theme.style != Style::Glass {
+            return (None, None);
+        }
+        (Some(self.spot).filter(|s| s.2 > 0.0), self.push.map(|(r, k, _)| (r, k)))
+    }
+
     /// The picture of what stands still in `r`, made once.
     fn keep_beneath(&mut self, p: &mut Painter, f: f32, r: Rect) -> Option<&Beneath> {
         let (x, y, w, h) = pixels(p, f, r)?;
@@ -2390,7 +2575,9 @@ impl Island {
     /// What moves on the page, and the arrows beside it: they lie above. In the page's own measures.
     fn draw_over(&mut self, p: &mut Painter, f: f32, area: Rect) {
         let theme = self.theme;
+        p.behind = self.back();
         let mut ui = Ui::new(p, &theme, 1.0, self.pointer.map(|(x, y)| (x / f, y / f)));
+        (ui.spot, ui.push) = self.light_and_push();
         let page = self.page;
         if let Some(p) = self.pages.iter_mut().find(|p| p.id() == page) {
             p.draw_moving(&mut ui, &self.cx, area);
@@ -2417,7 +2604,16 @@ impl Island {
         // the content fades in once the pill has (nearly) its new size
         let (tw, th) = (self.target[0], self.target[1]);
         let off = ((tw - w).abs() / tw.max(1.0)).max((th - h).abs() / th.max(1.0));
-        let a = if self.flows { alpha } else { alpha * (1.0 - off * 4.0).max(0.0) };
+        let page = self.mode == Some(Mode::Open) && self.content == self.mode;
+        let a = if self.flows || page && !self.opening {
+            alpha
+        } else if page {
+            // early, while it grows: what is already inside is to be seen
+            let k = ((1.0 - off - 0.25) / 0.5).clamp(0.0, 1.0);
+            alpha * k * k * (3.0 - 2.0 * k)
+        } else {
+            alpha * (1.0 - off * 2.0).max(0.0)
+        };
         let cut = self.content == Some(Mode::Open) && a > 0.02 && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5);
         // from the black pill to the notch: how far it is open
         if self.mode == Some(Mode::Open) {
@@ -2433,16 +2629,17 @@ impl Island {
         // without a gap above, it hangs from the edge of the screen: flat at the top
         let flush = self.top < 0.5;
         let top_r = if flush { 0.0 } else { r * (1.0 - open) };
-        if open > 0.0 {
+        let glass = self.glass.clone();
+        if open > 0.0 || glass.is_some() {
             let part = if cut { NotchPart::Inside } else { NotchPart::All };
-            p.notch_shape(x, y, w, h, top_r, r, self.look(open, tint), part);
+            p.notch_shape(x, y, w, h, top_r, r, self.look(open, tint, glass.as_ref()), part);
         } else if h > 40.0 {
             // soft shadow under a message
             for (i, a) in [(6.0, 0.05), (3.0, 0.08)] {
                 p.round_rect(x - i, y, w + 2.0 * i, h + i * 1.6, r + i, BLACK, a * alpha);
             }
         }
-        if open == 0.0 {
+        if open == 0.0 && glass.is_none() {
             // (the upper corners are then above the window)
             let (y, h) = if flush { (y - r, h + r) } else { (y, h) };
             let edge = self.theme.pill_edge_alpha;
@@ -2484,33 +2681,67 @@ impl Island {
                     Some(s) => {
                         self.hits.clone_from(&s.hits);
                         self.fields.clone_from(&s.fields);
-                        let down = ((self.cur[3] - self.target[3]) * p.scale).round() as i32;
-                        p.lay(&s.what, (x, w, y + h), down, a);
+                        // (it comes down into its place)
+                        let lift = if self.opening { 8.0 * (1.0 - a) } else { 0.0 };
+                        let down = ((self.cur[3] - self.target[3] - lift) * p.scale).round() as i32;
+                        let soft = |to: f32, at: f32| 28.0 * ((to - at) / to.max(1.0) * 6.0).clamp(0.0, 1.0);
+                        p.lay(&s.what, (x, w, y + h), down, a, (soft(tw, w), soft(th, h)));
                     }
                     None => self.draw_open(p, a),
                 }
+                if let Some(o) = self.old.as_ref().filter(|o| o.way != 0.0 && !whole) {
+                    let (now, old) = (inner((x, y, w, h, r)), o.part);
+                    // (the row of pages stays as it is, and so does the line below)
+                    let (x0, x1) = (now.x.max(old.x), (now.x + now.w).min(old.x + old.w));
+                    let (y0, y1) = (y + HEADER, (now.y + now.h).min(old.y + old.h).min(y + h - FOOTER));
+                    p.fade(&o.what, (x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)), -16.0 * o.way * (1.0 - o.a), (2.0 * o.a - 1.0).max(0.0));
+                }
                 if cut && open > 0.0 {
-                    p.notch_shape(x, y, w, h, top_r, r, self.look(open, tint), NotchPart::Rim);
+                    p.notch_shape(x, y, w, h, top_r, r, self.look(open, tint, glass.as_ref()), NotchPart::Rim);
                 }
             }
         }
     }
 
+    /// The page that was open, as it goes: inside what is left of the notch.
+    fn draw_old(&self, p: &mut Painter) {
+        let Some(o) = self.old.as_ref().filter(|o| o.way == 0.0) else { return };
+        let (now, old) = (inner(self.pill_rect()), o.part);
+        let (x0, x1) = (now.x.max(old.x), (now.x + now.w).min(old.x + old.w));
+        p.fade(&o.what, (x0, now.y, (x1 - x0).max(0.0), now.h.min(old.h)), 0.0, o.a * o.a);
+    }
+
     /// The notch's colours, from the closed pill (0) to fully open (1).
-    fn look(&self, open: f32, tint: Option<Rgb>) -> NotchLook {
+    fn look<'a>(&self, open: f32, tint: Option<Rgb>, seen: Option<&'a Glass>) -> NotchLook<'a> {
         let t = &self.theme;
         let glass = t.style == Style::Glass;
-        // glass goes from dark at the screen's edge to a smoky grey. (Nothing is blurred behind it: that would be
-        // other programs' windows, which change all the time. So it is solid.)
+        // glass goes from dark at the screen's edge to a smoky grey. (Where nobody knows what is
+        // behind it, it is solid.)
         let (top, bottom) = if glass { if t.is_dark() { (t.bg_top, blend(t.bg_bottom, WHITE, 0.08)) } else { (blend(t.bg_top, BLACK, 0.03), blend(t.bg_bottom, BLACK, 0.05)) } } else { (t.bg_top, t.bg_bottom) };
         // weak enough for every text on it; and only glass takes on a colour
         let tint = tint.filter(|_| glass);
         let dyed = |c: Rgb, much: f32| tint.map_or(c, |t| (c.0 + (t.0 - c.0) * much, c.1 + (t.1 - c.1) * much, c.2 + (t.2 - c.2) * much));
         let part = |from: f32, to: f32| from + (to - from) * open;
         let mix = |c: Rgb| (part(t.pill.0, c.0), part(t.pill.1, c.1), part(t.pill.2, c.2));
+        // (the closed pill is darker: its signs have strong colours)
+        // (its own colour is only to be seen when it takes on that of a record's cover)
+        let much = if tint.is_some() { (part(0.55, 0.86), part(0.55, 0.94)) } else { (part(0.55, 1.0), part(0.55, 1.0)) };
+        let through = seen.map(|(sheet, at)| Through { sheet, at: (at.0 - self.corner.0, at.1 - self.corner.1), much });
+        let edge_a = if through.is_some() { if t.is_dark() { part(0.40, 0.66) } else { 0.95 } } else { part(t.pill_edge_alpha, t.edge_alpha) };
         NotchLook {
-            top: mix(dyed(top, 0.08)), bottom: mix(dyed(bottom, 0.16)), edge: t.edge, edge_a: part(t.pill_edge_alpha, t.edge_alpha), shadow: 1.0, a: self.alpha,
+            glass: through,
+            top: mix(dyed(top, 0.08)), bottom: mix(dyed(bottom, 0.16)), edge: if seen.is_some() { WHITE } else { t.edge }, edge_a, shadow: self.shade, a: self.alpha,
         }
+    }
+
+    /// What is behind an open page, for the edges of the tiles on it.
+    fn back(&mut self) -> Option<Back> {
+        let g = self.glass.clone().filter(|_| self.theme.style == Style::Glass)?;
+        let page = self.page;
+        let tint = self.pages.iter_mut().find(|p| p.id() == page).and_then(|p| p.tint(&self.cx));
+        let l = self.look(1.0, tint, Some(&g));
+        let t = l.glass?;
+        Some(Back { at: t.at, much: (t.much.0 + t.much.1) / 2.0, own: blend(l.top, l.bottom, 0.5), sheet: g.0.clone() })
     }
 
     /// Four little bars bouncing to the music.
@@ -2733,12 +2964,17 @@ impl Island {
         // (while it still grows, the page is already where it will be)
         let (x, y) = ((x + w / 2.0) / f - pw / 2.0, y / f);
         let theme = self.theme;
+        p.behind = self.back();
         let mut ui = Ui::new(p, &theme, a, self.pointer.map(|(x, y)| (x / f, y / f)));
+        (ui.spot, ui.push) = self.light_and_push();
 
         let (bare, rim) = (self.current().bare(), self.rim(self.current()));
         let cy = y + 24.0;
         let mid = x + pw / 2.0;
+        let tabs = self.has_tabs();
+        let mut buttons = x + pw - 14.0; // where they begin
         if !bare {
+        if !tabs {
         let date = day(self.cx.time);
         // the date's left end
         let left = match self.current().header_from(&self.cx) {
@@ -2754,6 +2990,7 @@ impl Island {
             let rgb = if level > 0.2 || charging { theme.accents.tasks } else { theme.accents.calendar };
             ui.ring(left - 20.0, cy, 8.0, 2.5, level, rgb);
         }
+        }
 
         if self.pinned {
             ui.icon_button(Icon::Pin, x + pw - 34.0, cy, 24.0, None, t("shell.unpin"), Some(Action::Unpin));
@@ -2766,24 +3003,34 @@ impl Island {
             ui.icon_button(Icon::Search, at, cy, 24.0, None, t("ask"), Some(Action::GoTo(PageId::Ask)));
             at -= 30.0;
         }
-        for (i, (icon, name, next, act)) in self.current().header_buttons(&self.cx).into_iter().enumerate() {
-            ui.icon_button(icon, at - 30.0 * i as f32, cy, 24.0, next.then_some(theme.accents.control), name, Some(act));
+        for (icon, name, next, act) in self.current().header_buttons(&self.cx) {
+            ui.icon_button(icon, at, cy, 24.0, next.then_some(theme.accents.control), name, Some(act));
+            at -= 30.0;
         }
+        buttons = at + 30.0 - 12.0;
         }
 
         self.head = ui.hits.len();
         let page = page_area(self.current(), rim, x, y, pw, ph);
-        ui.a = a * (1.0 - self.slide.abs());
+        // (one after the other: two pages on top of each other can't be read)
+        let gone = self.old.as_ref().filter(|o| o.way != 0.0).map_or(1.0, |o| (1.0 - 2.0 * o.a).max(0.0));
+        ui.a = a * (1.0 - self.slide.abs()) * gone;
         let area = Rect { x: page.x + 24.0 * self.slide, ..page };
         let i = self.pages.iter().position(|p| p.id() == self.page).unwrap_or(0);
         self.pages[i].draw(&mut ui, &self.cx, area);
 
         ui.a = a;
         if self.in_row(self.current()) {
-            let names: Vec<&str> = self.shown.iter().map(|p| p.title()).collect();
             let at = self.shown.iter().position(|p| *p == self.page).unwrap_or(0);
             let low = y + ph - rim.dots;
-            let wide = if self.dots { ui.dots(mid, low, &names, at, |i| Action::GoTo(self.shown[i])) } else { 0.0 };
+            let wide = if tabs {
+                let signs: Vec<_> = self.shown.iter().map(|p| (p.icon(), p.title())).collect();
+                let open: Vec<f32> = self.tabs.iter().map(|t| t.1).collect();
+                ui.tabs(mid, cy, (x + 14.0, buttons - 8.0), &signs, &open, at, |i| Action::GoTo(self.shown[i]));
+                status(&mut ui, &self.cx, mid, low)
+            } else {
+                0.0
+            };
             let places = match self.arrows {
                 // (not behind what moves: they are drawn above it)
                 Arrows::Sides if self.cx.only_still => None,
@@ -2806,11 +3053,30 @@ impl Island {
         self.draw_spot(p, f, a);
         p.scale /= f;
         if !self.in_part {
-            self.begin_turning(p, f, a * (1.0 - self.slide.abs()));
+            self.begin_turning(p, f, a * (1.0 - self.slide.abs()) * gone);
         }
         // it has grown or shrunk while it drew itself
         self.dirty |= self.framed(self.current(), self.current().size(&self.cx)) != (pw, ph);
     }
+}
+
+/// The day, the time and how full the battery is: a quiet line below the page. Returns how wide it is.
+fn status(ui: &mut Ui<Action>, cx: &Cx, mid: f32, cy: f32) -> f32 {
+    const SIZE: f32 = 8.5;
+    const GAP: f32 = 10.0;
+    let th = *ui.theme;
+    let (date, time) = (day(cx.time), clock_time(cx.time));
+    let (dw, tw) = (ui.p.text_width(&date, SIZE, false), ui.p.text_width(&time, SIZE, true));
+    let ring = if cx.battery.is_some() { 20.0 } else { 0.0 };
+    let all = ring + dw + GAP + tw;
+    let x = mid - all / 2.0;
+    if let Some((level, charging)) = cx.battery {
+        let rgb = if level > 0.2 || charging { th.accents.tasks } else { th.accents.calendar };
+        ui.ring(x + 6.0, cy, 5.5, 2.5, level, rgb);
+    }
+    ui.label(&date, x + ring, cy, SIZE, false, th.dim, None, Align::Left);
+    ui.label(&time, x + ring + dw + GAP, cy, SIZE, true, th.text, None, Align::Left);
+    all
 }
 
 /// The plate of a message's sign and button, and what is written on it.

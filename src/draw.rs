@@ -8,6 +8,7 @@ use cosmic_text::{
     Attrs, Buffer, Color, Editor, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping,
     SwashCache, Weight, Wrap,
 };
+use crate::glass::Sheet;
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, Path,
     PathBuilder, Pattern, Pixmap, PixmapMut, Point, Rect, SpreadMode, Stroke, Transform,
@@ -113,6 +114,20 @@ pub enum Icon {
     Picture,
     /// A sound that was recorded.
     Tape,
+    House,
+    Wallet,
+    /// What lies ready: a tray.
+    Tray,
+    /// Done, in a ring.
+    Done,
+    /// A crescent and a star.
+    Crescent,
+    Stopwatch,
+    // the outlines of some that are filled, for the row of pages
+    NoteLine,
+    DropLine,
+    BellLine,
+    CloudLine,
 }
 
 impl Icon {
@@ -374,6 +389,8 @@ pub struct Painter<'a> {
     pose: Option<Transform>,
     /// The pixel of the window at the picture's top-left: for painting a part of it.
     origin: (i32, i32),
+    /// What is behind the glass that is painted on, for the edges of what lies on it. None: they are flat.
+    pub behind: Option<Back>,
     /// Several small areas, when only they were painted (points: x, y, width, height). Else empty.
     pub changed: Vec<(f32, f32, f32, f32)>,
 }
@@ -438,12 +455,12 @@ pub struct Pose {
 
 impl<'a> Painter<'a> {
     pub fn new(pm: PixmapMut<'a>, scale: f32, text: &'a mut TextEngine) -> Painter<'a> {
-        Painter { pm, scale, text, clips: Vec::new(), pose: None, origin: (0, 0), changed: Vec::new() }
+        Painter { pm, scale, text, clips: Vec::new(), pose: None, origin: (0, 0), behind: None, changed: Vec::new() }
     }
 
     /// Paint a part of the window: `pm` is what begins at the pixel `origin`.
     pub fn part(pm: PixmapMut<'a>, origin: (i32, i32), scale: f32, text: &'a mut TextEngine) -> Painter<'a> {
-        Painter { pm, scale, text, clips: Vec::new(), pose: None, origin, changed: Vec::new() }
+        Painter { pm, scale, text, clips: Vec::new(), pose: None, origin, behind: None, changed: Vec::new() }
     }
 
     fn ts(&self) -> Transform {
@@ -474,6 +491,21 @@ impl<'a> Painter<'a> {
             data.copy_from_slice(copy);
         }
         same
+    }
+
+    /// All of it is this picture, whose corner is at a pixel of the window. False: it doesn't reach
+    /// everywhere.
+    pub fn fill_with(&mut self, of: &Pixmap, at: (i32, i32)) -> bool {
+        let (w, h) = (self.pm.width() as i32, self.pm.height() as i32);
+        let (x, y) = (-at.0 - self.origin.0, -at.1 - self.origin.1);
+        let wide = of.width() as i32;
+        if x < 0 || y < 0 || x + w > wide || y + h > of.height() as i32 {
+            return false;
+        }
+        for (line, from) in self.pm.data_mut().chunks_exact_mut(w as usize * 4).zip(of.data().chunks_exact(wide as usize * 4).skip(y as usize)) {
+            line.copy_from_slice(&from[x as usize * 4..][..w as usize * 4]);
+        }
+        true
     }
 
     /// Make an area (points) fully transparent again.
@@ -650,8 +682,9 @@ impl<'a> Painter<'a> {
     }
 
     /// Lay a picture as large as this one over it, `down` pixels lower and with the opacity `a`: the
-    /// part from `x` on, `w` wide and as far down as `bottom` (points).
-    pub fn lay(&mut self, img: &Pixmap, (x, w, bottom): (f32, f32, f32), down: i32, a: f32) {
+    /// part from `x` on, `w` wide and as far down as `bottom` (points). It gets weaker towards its
+    /// sides and towards the bottom, over so many points: `soft`.
+    pub fn lay(&mut self, img: &Pixmap, (x, w, bottom): (f32, f32, f32), down: i32, a: f32, soft: (f32, f32)) {
         let (pw, ph) = (self.pm.width() as usize, self.pm.height() as usize);
         let a = (a.clamp(0.0, 1.0) * 256.0) as u32;
         if a == 0 || (img.width() as usize, img.height() as usize) != (pw, ph) {
@@ -660,12 +693,18 @@ impl<'a> Painter<'a> {
         let side = |v: f32| ((v * self.scale).max(0.0) as usize).min(pw);
         let (from, to) = (side(x), side(x + w).max(side(x)));
         let last = ((bottom * self.scale).ceil().max(0.0) as usize).min(ph);
+        // (in 256ths: how much is left so many pixels from an edge)
+        let part = |d: usize, soft: f32| if soft * self.scale < 1.0 { 256 } else { ((d as f32 + 0.5) / (soft * self.scale) * 256.0).min(256.0) as u32 };
+        let sides: Vec<u32> = (from..to).map(|x| part((x - from).min(to - 1 - x), soft.0)).collect();
+        let low: Vec<u32> = (0..last).map(|y| part(last - 1 - y, soft.1)).collect();
+        let whole = a;
         let data = self.pm.data_mut();
         for row in 0..last {
             let Some(there) = row.checked_add_signed(-down as isize).filter(|r| *r < ph) else { continue };
             let under = &mut data[(row * pw + from) * 4..(row * pw + to) * 4];
             let over = &img.data()[(there * pw + from) * 4..(there * pw + to) * 4];
-            for (d, s) in under.chunks_exact_mut(4).zip(over.chunks_exact(4)) {
+            for ((d, s), side) in under.chunks_exact_mut(4).zip(over.chunks_exact(4)).zip(&sides) {
+                let a = ((whole * low[row]) >> 8) * side >> 8;
                 let c = u32::from_ne_bytes([s[0], s[1], s[2], s[3]]);
                 if c == 0 {
                     continue;
@@ -691,6 +730,41 @@ impl<'a> Painter<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn plate_with(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, picture: (&Pixmap, (i32, i32)), edge: (Rgb, f32)) {
         self.plate_of(x, y, w, h, r, ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)), 1.0, edge, Some(picture));
+    }
+
+    /// A plate of liquid glass, as `plate_with`: its edge bends what is behind it.
+    pub fn plate_liquid(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, (sheet, at): (&Sheet, (i32, i32))) {
+        self.plate_with(x, y, w, h, r, (&sheet.soft, at), (WHITE, 0.0));
+        if sheet.sharp.is_none() || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let g = Through { sheet, at: (at.0 - self.origin.0, at.1 - self.origin.1), much: (1.0, 1.0) };
+        let (x0, y0, r) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32, r.min(w / 2.0).min(h / 2.0) * s);
+        let look = NotchLook { glass: Some(g), top: BLACK, bottom: BLACK, edge: WHITE, edge_a: 0.0, shadow: 0.0, a: 1.0 };
+        let n = Notch { x0, x1: x0 + w * s, y0, y1: y0 + h * s, top_r: r, r, s, look };
+        let (pw, ph) = (self.pm.width() as usize, self.pm.height() as usize);
+        let px = |v: f32, most: usize| (v.max(0.0) as usize).min(most);
+        let (left, right) = (px(n.x0.floor(), pw), px(n.x1.ceil(), pw));
+        let mut room = Vec::new();
+        let data = self.pm.data_mut();
+        for row in px(n.y0.floor(), ph)..px(n.y1.ceil(), ph) {
+            let py = row as f32 + 0.5;
+            let line = &mut data[row * pw * 4..(row + 1) * pw * 4];
+            let side = n.straight(py);
+            let (a, b) = (px((n.x0 + side).ceil(), right).max(left), px((n.x1 - side).floor(), right));
+            let (a, b) = if a < b { (a, b) } else { (right, right) };
+            for px in (left..a).chain(b..right) {
+                // (the soft border stays as it is)
+                if n.distance(px as f32 + 0.5, py, 0.0, false) <= -0.5 {
+                    line[px * 4..px * 4 + 3].copy_from_slice(&n.seen(&g, px as f32 + 0.5, py));
+                }
+            }
+            let mid = (a + b) as f32 / 2.0;
+            if a < b && n.distance(mid, py, 0.0, false) <= -0.5 && n.bend(mid, py).is_some() {
+                line[a * 4..b * 4].copy_from_slice(n.row(&g, row as i32, a, b, &mut room));
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1196,6 +1270,56 @@ impl<'a> Painter<'a> {
                 self.stroke(rounded(x + 3.0 * k, y + 2.8 * k, 10.0 * k, 11.7 * k, 1.8 * k), 1.5 * k, rgb, a);
                 self.fill(rounded(x + 5.4 * k, y + 1.2 * k, 5.2 * k, 3.4 * k, 1.0 * k), rgb, a);
             }
+            Icon::House => {
+                self.stroke(lines(&[&[(1.8, 7.8), (8.0, 2.2), (14.2, 7.8)], &[(3.7, 6.6), (3.7, 13.6), (12.3, 13.6), (12.3, 6.6)], &[(8.0, 13.4), (8.0, 10.2)]]), 1.4 * k, rgb, a);
+            }
+            Icon::NoteLine => {
+                for (px, py) in [(4.6, 12.2), (11.8, 10.9)] {
+                    let (cx, cy) = p(px, py);
+                    self.stroke(PathBuilder::from_circle(cx, cy, 1.9 * k), 1.4 * k, rgb, a);
+                }
+                self.stroke(lines(&[&[(6.5, 12.2), (6.5, 3.6), (13.7, 2.3), (13.7, 10.9)], &[(6.5, 6.4), (13.7, 5.1)]]), 1.4 * k, rgb, a);
+            }
+            Icon::DropLine => self.stroke(curve((8.0, 1.9), &[
+                [(10.8, 5.4), (12.6, 7.7), (12.6, 9.9)], [(12.6, 12.5), (10.6, 14.4), (8.0, 14.4)],
+                [(5.4, 14.4), (3.4, 12.5), (3.4, 9.9)], [(3.4, 7.7), (5.2, 5.4), (8.0, 1.9)],
+            ]), 1.4 * k, rgb, a),
+            Icon::BellLine => {
+                self.stroke(curve((8.0, 1.9), &[
+                    [(5.2, 1.9), (4.2, 4.0), (4.2, 6.5)], [(4.2, 9.3), (2.7, 10.1), (2.7, 11.6)],
+                    [(6.0, 11.6), (10.0, 11.6), (13.3, 11.6)], [(13.3, 10.1), (11.8, 9.3), (11.8, 6.5)],
+                    [(11.8, 4.0), (10.8, 1.9), (8.0, 1.9)],
+                ]), 1.4 * k, rgb, a);
+                self.stroke(lines(&[&[(6.6, 13.9), (9.4, 13.9)]]), 1.4 * k, rgb, a);
+            }
+            Icon::CloudLine => self.stroke(curve((4.7, 12.6), &[
+                [(0.9, 12.6), (0.6, 7.6), (4.1, 7.2)], [(4.5, 2.6), (10.7, 2.3), (11.5, 6.6)], [(15.4, 6.6), (15.5, 12.6), (11.6, 12.6)], [(9.0, 12.6), (7.0, 12.6), (4.7, 12.6)],
+            ]), 1.4 * k, rgb, a),
+            Icon::Wallet => {
+                self.stroke(rounded(x + 1.8 * k, y + 3.6 * k, 12.4 * k, 9.6 * k, 2.2 * k), 1.4 * k, rgb, a);
+                self.stroke(lines(&[&[(14.0, 6.9), (10.6, 6.9), (10.6, 9.9), (14.0, 9.9)]]), 1.3 * k, rgb, a);
+            }
+            Icon::Tray => {
+                self.stroke(lines(&[&[(1.8, 9.2), (4.2, 3.4), (11.8, 3.4), (14.2, 9.2), (14.2, 13.0), (1.8, 13.0), (1.8, 9.2), (5.4, 9.2), (6.4, 10.9), (9.6, 10.9), (10.6, 9.2), (14.2, 9.2)]]), 1.4 * k, rgb, a);
+            }
+            Icon::Done => {
+                let (cx, cy) = p(8.0, 8.0);
+                self.stroke(PathBuilder::from_circle(cx, cy, 6.2 * k), 1.4 * k, rgb, a);
+                self.stroke(lines(&[&[(5.3, 8.2), (7.3, 10.2), (10.8, 6.1)]]), 1.4 * k, rgb, a);
+            }
+            Icon::Crescent => {
+                self.stroke(curve((9.4, 2.2), &[
+                    [(5.6, 1.4), (1.9, 4.4), (1.9, 8.2)], [(1.9, 11.7), (4.6, 14.2), (7.9, 14.2)], [(10.2, 14.2), (12.2, 13.0), (13.2, 11.1)],
+                    [(9.0, 11.9), (5.7, 6.6), (9.4, 2.2)],
+                ]), 1.4 * k, rgb, a);
+                let (cx, cy) = p(12.4, 5.6);
+                self.fill(PathBuilder::from_circle(cx, cy, 1.2 * k), rgb, a);
+            }
+            Icon::Stopwatch => {
+                let (cx, cy) = p(8.0, 9.0);
+                self.stroke(PathBuilder::from_circle(cx, cy, 5.3 * k), 1.4 * k, rgb, a);
+                self.stroke(lines(&[&[(8.0, 9.0), (8.0, 6.2)], &[(6.3, 1.6), (9.7, 1.6)]]), 1.4 * k, rgb, a);
+            }
             Icon::Check => self.stroke(lines(&[&[(3.0, 8.5), (6.5, 12.0), (13.0, 4.5)]]), 1.9 * k, rgb, a),
             Icon::Plus => self.stroke(lines(&[&[(8.0, 3.0), (8.0, 13.0)], &[(3.0, 8.0), (13.0, 8.0)]]), 1.8 * k, rgb, a),
             Icon::Close => self.stroke(lines(&[&[(4.0, 4.0), (12.0, 12.0)], &[(12.0, 4.0), (4.0, 12.0)]]), 1.8 * k, rgb, a),
@@ -1371,10 +1495,53 @@ fn polyline_path(pts: &[(f32, f32)]) -> Option<Path> {
     pb.finish()
 }
 
+/// What is seen through glass: pictures without anything see-through, and the pixel of the window
+/// where their corner is.
+#[derive(Clone, Copy)]
+pub struct Through<'a> {
+    pub sheet: &'a Sheet,
+    pub at: (i32, i32),
+    /// How much of it is seen, at the top and at the bottom; the rest is the notch's own colour.
+    pub much: (f32, f32),
+}
+
+impl Through<'_> {
+    /// Beyond its edges it goes on in the colours it has there.
+    fn row<'b>(&self, of: &'b Pixmap, y: i32) -> &'b [u8] {
+        let (w, h) = (of.width() as usize, of.height() as i32);
+        let y = (y - self.at.1).clamp(0, h - 1) as usize;
+        &of.data()[y * w * 4..(y + 1) * w * 4]
+    }
+
+    fn column(&self, x: i32) -> usize {
+        (x - self.at.0).clamp(0, self.sheet.soft.width() as i32 - 1) as usize * 4
+    }
+}
+
+/// What is behind a piece of glass, for what lies on it.
+#[derive(Clone)]
+pub struct Back {
+    pub sheet: std::sync::Arc<Sheet>,
+    /// The pixel of the window where the picture's corner is.
+    pub at: (i32, i32),
+    /// The glass's own colour, and how much of what is behind it is seen.
+    pub own: Rgb,
+    pub much: f32,
+}
+
+/// How the light lies on the edge of glass that faces this way (outwards, one long): it comes from the upper
+/// left, and goes out again at the lower right.
+fn glint(nx: f32, ny: f32) -> f32 {
+    let k = -(nx * 0.55 + ny * 0.835);
+    0.22 + if k > 0.0 { 0.78 * k * k } else { 0.60 * k * k }
+}
+
 /// How the opened notch looks: colours from top to bottom, the thin light edge on the sides
 /// and bottom, and how much there is of the shadow and of all of it.
 #[derive(Clone, Copy)]
-pub struct NotchLook {
+pub struct NotchLook<'a> {
+    /// Only glass has it. Its edge catches the light, most of all in the corners.
+    pub glass: Option<Through<'a>>,
     pub top: Rgb,
     pub bottom: Rgb,
     pub edge: Rgb,
@@ -1400,8 +1567,33 @@ const SHADOW: [(f32, f32); 2] = [(6.0, 0.05), (3.0, 0.08)];
 /// The shadow reaches this far (points) beyond the sides and the bottom.
 pub const SHADOW_REACH: (f32, f32) = (7.0, 11.0);
 
+/// The light in glass reaches this far in from its edge (points), and is so strong there.
+const GLOW: (f32, f32) = (6.0, 0.09);
+
+/// Liquid glass is thick, and round at its edge: so far in from there (points) it bends what is
+/// behind it, by up to so much.
+const LENS: (f32, f32) = (14.0, 22.0);
+/// The same of a tile, a button or a sign that lies on glass.
+const TILE_LENS: (f32, f32) = (9.0, 16.0);
+/// Inside its edge a piece of glass is a little darker (so far in, so much): that makes it look thick.
+const THICK: (f32, f32) = (3.5, 0.26);
+/// The light under the pointer reaches this far (points).
+const SPOT: f32 = 80.0;
+/// The light inside a tile of glass reaches this far in from its edge (points), and is so strong there,
+/// of what the edge itself has.
+const TILE_GLOW: (f32, f32) = (6.0, 0.24);
+/// Red, green and blue are not bent alike.
+const PRISM: [f32; 3] = [0.92, 1.0, 1.08];
+
+/// How the edge bends what is seen at a pixel: how much of that there is, and for each colour from
+/// how many pixels further on it comes.
+struct Bend {
+    much: f32,
+    from: [(i32, i32); 3],
+}
+
 /// The notch in pixels.
-struct Notch {
+struct Notch<'a> {
     x0: f32,
     x1: f32,
     y0: f32,
@@ -1409,10 +1601,10 @@ struct Notch {
     top_r: f32,
     r: f32,
     s: f32, // pixels in a point
-    look: NotchLook,
+    look: NotchLook<'a>,
 }
 
-impl Notch {
+impl Notch<'_> {
     /// How far (px, py) is outside the shape grown by `i` (1.6 times that below); negative
     /// inside. `open`: there is no upper edge.
     fn distance(&self, px: f32, py: f32, i: f32, open: bool) -> f32 {
@@ -1425,6 +1617,88 @@ impl Notch {
 
     /// The colour (premultiplied, 0 to 1) at the middle of a pixel.
     fn at(&self, px: f32, py: f32) -> [f32; 4] {
+        let seen = self.look.glass.as_ref().map_or([0; 3], |g| self.seen(g, px, py));
+        self.over(px, py, seen)
+    }
+
+    /// What is seen through it at the middle of a pixel.
+    fn seen(&self, g: &Through, px: f32, py: f32) -> [u8; 3] {
+        let (x, y) = (px.floor() as i32, py.floor() as i32);
+        let c = &g.row(&g.sheet.soft, y)[g.column(x)..];
+        let soft = [c[0], c[1], c[2]];
+        let (Some(b), Some(sharp)) = (self.bend(px, py), &g.sheet.sharp) else { return soft };
+        std::array::from_fn(|i| {
+            let bent = g.row(sharp, y + b.from[i].1)[g.column(x + b.from[i].0) + i];
+            (soft[i] as f32 + (bent as f32 - soft[i] as f32) * b.much + 0.5) as u8
+        })
+    }
+
+    /// How deep its round edge goes, in pixels.
+    fn lens(&self) -> f32 {
+        let r = if self.top_r > 0.0 { self.r.min(self.top_r) } else { self.r };
+        (LENS.0 * self.s).min(r)
+    }
+
+    /// None: it is flat there, or outside.
+    fn bend(&self, px: f32, py: f32) -> Option<Bend> {
+        let deep = self.lens();
+        // (hanging from the screen's edge it has none there)
+        let open = self.top_r <= 0.0;
+        let k = 1.0 + self.distance(px, py, 0.0, open) / deep.max(1.0);
+        if k <= 0.0 {
+            return None;
+        }
+        let k = k.min(1.0);
+        let upper = !open && py < (self.y0 + self.y1) / 2.0;
+        let r = if upper { self.top_r } else { self.r };
+        let left = px < (self.x0 + self.x1) / 2.0;
+        let qx = if left { self.x0 + r - px } else { px - (self.x1 - r) };
+        let qy = if upper { self.y0 + r - py } else { py - (self.y1 - r) };
+        // which way is out
+        let (nx, ny) = if qx > 0.0 && qy > 0.0 {
+            let far = (qx * qx + qy * qy).sqrt();
+            (qx / far, qy / far)
+        } else if qx > qy { (1.0, 0.0) } else { (0.0, 1.0) };
+        let (nx, ny) = (if left { -nx } else { nx }, if upper { -ny } else { ny });
+        // (as light goes through a round edge: hardly bent where it begins, most of all at the rim)
+        let by = LENS.1 * self.s * (deep / (LENS.0 * self.s)) * k * k;
+        let much = (k * 2.5).min(1.0);
+        Some(Bend { much: much * much * (3.0 - 2.0 * much), from: PRISM.map(|p| ((-nx * by * p).round() as i32, (-ny * by * p).round() as i32)) })
+    }
+
+    /// So far from both sides what is seen through it changes only with the row.
+    fn straight(&self, py: f32) -> f32 {
+        let corner = py > self.y1 - self.r || (self.top_r > 0.0 && py < self.y0 + self.top_r);
+        if corner { self.r.max(self.top_r).max(self.lens()) + 1.0 } else { self.lens() + 1.0 }
+    }
+
+    /// What is seen through it from pixel `a` to `b` of a row, all of them `straight`.
+    fn row<'b>(&self, g: &Through<'b>, y: i32, a: usize, b: usize, room: &'b mut Vec<u8>) -> &'b [u8] {
+        let (first, wide) = (a as i32 - g.at.0, g.sheet.soft.width() as i32);
+        let inside = first >= 0 && first + (b - a) as i32 <= wide;
+        let soft = g.row(&g.sheet.soft, y);
+        let bend = self.bend((a + b) as f32 / 2.0, y as f32 + 0.5);
+        let (Some(bend), Some(sharp)) = (bend, &g.sheet.sharp) else {
+            if inside {
+                return &soft[first as usize * 4..][..(b - a) * 4];
+            }
+            room.clear();
+            (a..b).for_each(|px| room.extend_from_slice(&soft[g.column(px as i32)..][..4]));
+            return room;
+        };
+        room.clear();
+        let from: [&[u8]; 3] = std::array::from_fn(|i| g.row(sharp, y + bend.from[i].1));
+        let k = (bend.much * 256.0) as i32;
+        for px in a..b {
+            let at = g.column(px as i32);
+            let one = |i: usize| (soft[at + i] as i32 + (((from[i][at + i] as i32 - soft[at + i] as i32) * k + 128) >> 8)) as u8;
+            room.extend_from_slice(&[one(0), one(1), one(2), 255]);
+        }
+        room
+    }
+
+    /// The same, if this is seen through it there.
+    fn over(&self, px: f32, py: f32, seen: [u8; 3]) -> [f32; 4] {
         let l = &self.look;
         let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
         let mut c = [0.0f32; 4];
@@ -1445,7 +1719,20 @@ impl Notch {
         }
         let t = ((py - self.y0) / (self.y1 - self.y0).max(1.0)).clamp(0.0, 1.0);
         let mix = |a: f32, b: f32| (a + (b - a) * t).clamp(0.0, 1.0);
-        over((mix(l.top.0, l.bottom.0), mix(l.top.1, l.bottom.1), mix(l.top.2, l.bottom.2)), body);
+        let own = (mix(l.top.0, l.bottom.0), mix(l.top.1, l.bottom.1), mix(l.top.2, l.bottom.2));
+        if let Some(g) = &l.glass {
+            let see = mix(g.much.0, g.much.1);
+            let part = |own: f32, v: u8| own * (1.0 - see) + v as f32 / 255.0 * see;
+            over((part(own.0, seen[0]), part(own.1, seen[1]), part(own.2, seen[2])), body);
+            // (hanging from the screen's edge it has none there)
+            let d = self.distance(px, py, 0.0, self.top_r <= 0.0);
+            let soft = (1.0 + d / (GLOW.0 * self.s)).clamp(0.0, 1.0);
+            over(l.edge, soft * soft * GLOW.1 * body);
+            let half = self.s * 0.45;
+            over(l.edge, cover((d + half).abs() - half) * (l.edge_a * self.light(px, py)).min(1.0) * body);
+            return c;
+        }
+        over(own, body);
         if py > self.y0 + self.top_r {
             // one point wide, just inside
             let half = self.s / 2.0;
@@ -1454,12 +1741,26 @@ impl Notch {
         c
     }
 
+    /// How the light lies on its edge.
+    fn light(&self, px: f32, py: f32) -> f32 {
+        let upper = self.top_r > 0.0 && py < (self.y0 + self.y1) / 2.0;
+        let r = if upper { self.top_r } else { self.r };
+        let left = px < (self.x0 + self.x1) / 2.0;
+        let qx = if left { self.x0 + r - px } else { px - (self.x1 - r) };
+        let qy = if upper { self.y0 + r - py } else { py - (self.y1 - r) };
+        let (nx, ny) = if qx > 0.0 && qy > 0.0 {
+            let far = (qx * qx + qy * qy).sqrt();
+            (qx / far, qy / far)
+        } else if qx > qy { (1.0, 0.0) } else { (0.0, 1.0) };
+        1.6 * glint(if left { -nx } else { nx }, if upper { -ny } else { ny })
+    }
+
     /// In the row at `py`: how far from both sides the colour stops changing, and whether
     /// that is well inside the notch, where a page draws.
     fn calm(&self, py: f32) -> (f32, bool) {
-        let rim = self.s + 1.0; // the edge line and the soft border
+        let rim = 1.0 + if self.look.glass.is_some() { GLOW.0 * self.s } else { self.s }; // the edge line and the soft border
         let widest = (self.r.max(self.top_r) + 1.0, false);
-        if py < self.y0 + 1.0 || py > self.y1 - rim {
+        if py < self.y0 + if self.look.glass.is_some() && self.top_r > 0.0 { rim } else { 1.0 } || py > self.y1 - rim {
             return widest;
         }
         let side = |r: f32, into: f32| {
@@ -1655,6 +1956,147 @@ impl Painter<'_> {
         }
     }
 
+    /// A piece of glass on glass: its edge bends what is behind and catches the light, and there is a veil in it,
+    /// stronger towards the top. `line`: how strong the light on its edge is. `spot`: a light in it, where and
+    /// how strong. `a`: how much there is of all of it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sheen(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, veil: (f32, f32), edge: Rgb, line: f32, spot: Option<(f32, f32, f32)>, a: f32) {
+        if self.pose.is_some() {
+            // (turned: without its edge)
+            self.round_rect(x, y, w, h, r, WHITE, (veil.0 + veil.1) / 2.0);
+            return self.frame(x + 0.4, y + 0.4, w - 0.8, h - 0.8, (r - 0.4).max(0.0), 0.8, edge, line * 0.5);
+        }
+        let s = self.scale;
+        let (x0, y0) = (x * s - self.origin.0 as f32, y * s - self.origin.1 as f32);
+        let (w, h, half) = (w * s, h * s, 0.4 * s);
+        if w <= 0.0 || h <= 0.0 || a <= 0.0 {
+            return;
+        }
+        let r = (r * s).min(w / 2.0).min(h / 2.0).max(0.0);
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        let (left, right) = ((x0.floor() as i32).clamp(0, pw), ((x0 + w).ceil() as i32).clamp(0, pw));
+        // (a small one bends less)
+        let deep = (TILE_LENS.0 * s).min(w.min(h) * 0.3).max(1.0);
+        let far = TILE_LENS.1 * deep / TILE_LENS.0;
+        let (glow, thick) = (TILE_GLOW.0 * s, THICK.0 * s);
+        let reach = deep.max(glow).max(thick) + 1.0;
+        let back = self.behind.as_ref().and_then(|b| Some((b, b.sheet.sharp.as_ref()?)));
+        let mask = self.clips.last().map(|m| m.data());
+        let spot = spot.filter(|p| p.2 > 0.0).map(|(px, py, k)| (px * s - self.origin.0 as f32, py * s - self.origin.1 as f32, k));
+        let rim = [edge.0, edge.1, edge.2, 1.0].map(|v| v * 255.0);
+        let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
+        let data = self.pm.data_mut();
+        for py in (y0.floor() as i32).clamp(0, ph)..((y0 + h).ceil() as i32).clamp(0, ph) {
+            let cy = py as f32 + 0.5 - y0;
+            let v = (veil.0 + (veil.1 - veil.0) * (cy / h).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let dy = cy - h / 2.0;
+            let qy = dy.abs() - h / 2.0 + r;
+            let row = &mut data[(py * pw) as usize * 4..((py + 1) * pw) as usize * 4];
+            // (so far from both sides the row has one colour over it, if nothing is bent there)
+            let edge_here = qy > r - reach;
+            let side = if edge_here { r.max(reach) } else { reach };
+            let from = ((x0 + side).ceil() as i32 + 1).clamp(left, right);
+            let to = ((x0 + w - side).floor() as i32 - 1).clamp(left, right).max(from);
+            let one = |px: i32, d: &mut [u8]| {
+                let cx = px as f32 + 0.5 - x0 - w / 2.0;
+                let qx = cx.abs() - w / 2.0 + r;
+                let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+                let dist = out + qx.max(qy).min(0.0) - r;
+                let mut all = cover(dist) * a;
+                if let Some(m) = mask {
+                    all *= m[(py * pw + px) as usize] as f32 / 255.0;
+                }
+                if all <= 0.0 {
+                    return;
+                }
+                let mut c = [d[0] as f32, d[1] as f32, d[2] as f32, d[3] as f32];
+                // (what is painted on may still be see-through: each of these lies over what is there)
+                let over = |c: &mut [f32; 4], v: f32, k: f32| c.iter_mut().zip([v, v, v, 255.0]).for_each(|(c, v)| *c += (v - *c) * k);
+                if dist > -reach {
+                    let (nx, ny) = if qx > 0.0 && qy > 0.0 { (qx / out, qy / out) } else if qx > qy { (1.0, 0.0) } else { (0.0, 1.0) };
+                    let (nx, ny) = (nx * cx.signum(), ny * dy.signum());
+                    let k = (1.0 + dist / deep).clamp(0.0, 1.0);
+                    if let Some((b, sharp)) = back.filter(|_| k > 0.0) {
+                        let by = far * k * k;
+                        let part = (k * 2.5).min(1.0);
+                        let part = part * part * (3.0 - 2.0 * part);
+                        let (ox, oy) = (self.origin.0 - b.at.0, self.origin.1 - b.at.1);
+                        let own = [b.own.0, b.own.1, b.own.2];
+                        for i in 0..3 {
+                            let sx = (px + ox - (nx * by * PRISM[i]).round() as i32).clamp(0, sharp.width() as i32 - 1);
+                            let sy = (py + oy - (ny * by * PRISM[i]).round() as i32).clamp(0, sharp.height() as i32 - 1);
+                            let bent = sharp.data()[((sy * sharp.width() as i32 + sx) * 4) as usize + i] as f32;
+                            c[i] += (own[i] * 255.0 * (1.0 - b.much) + bent * b.much - c[i]) * part;
+                        }
+                        c[3] += (255.0 - c[3]) * part;
+                    }
+                    // (more of it where it is bright: there an edge is hard to see)
+                    let light = (0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2]) / 255.0;
+                    let soft = (1.0 + dist / thick).clamp(0.0, 1.0);
+                    over(&mut c, 0.0, soft * THICK.1 * (0.35 + 0.65 * light));
+                    let shine = line * glint(nx, ny);
+                    let inner = (1.0 + dist / glow).clamp(0.0, 1.0);
+                    let on = (shine * cover((dist + half).abs() - half)).max(shine * TILE_GLOW.1 * inner * inner).min(1.0);
+                    over(&mut c, 255.0, v);
+                    (0..4).for_each(|i| c[i] += (rim[i] - c[i]) * on);
+                } else {
+                    over(&mut c, 255.0, v);
+                }
+                if let Some((sx, sy, k)) = spot {
+                    let l = 1.0 - ((px as f32 + 0.5 - sx).powi(2) + (py as f32 + 0.5 - sy).powi(2)).sqrt() / (SPOT * s);
+                    if l > 0.0 {
+                        over(&mut c, 255.0, k * l * l);
+                    }
+                }
+                d.iter_mut().zip(c).for_each(|(d, c)| *d = (*d as f32 + (c - *d as f32) * all + 0.5) as u8);
+            };
+            for px in (left..from).chain(to..right) {
+                one(px, &mut row[px as usize * 4..px as usize * 4 + 4]);
+            }
+            if edge_here || mask.is_some() || spot.is_some() {
+                (from..to).for_each(|px| one(px, &mut row[px as usize * 4..px as usize * 4 + 4]));
+            } else {
+                let k = (v * a.min(1.0) * 65536.0) as u32;
+                for d in &mut row[from as usize * 4..to as usize * 4] {
+                    *d = ((*d as u32 * (65536 - k) + 255 * k + 32768) >> 16) as u8;
+                }
+            }
+        }
+    }
+
+    /// A line between two parts of a page, that fades away at both ends.
+    pub fn divider(&mut self, x: f32, y: f32, h: f32, rgb: Rgb, a: f32) {
+        let stop = |at: f32, a: f32| GradientStop::new(at, tiny_skia::Color::from_rgba(rgb.0, rgb.1, rgb.2, a.clamp(0.0, 1.0)).expect("in range"));
+        let shader = LinearGradient::new(Point::from_xy(x, y), Point::from_xy(x, y + h), vec![stop(0.0, 0.0), stop(0.25, a), stop(0.75, a), stop(1.0, 0.0)], SpreadMode::Pad, Transform::identity());
+        if let (Some(path), Some(shader)) = (rounded(x, y, 1.0, h, 0.0), shader) {
+            let t = self.ts();
+            self.pm.fill_path(&path, &Paint { shader, anti_alias: true, ..Paint::default() }, FillRule::Winding, t, self.clips.last());
+        }
+    }
+
+    /// The picture as it was, over what is there now: only inside (x, y, w, h), `by` further right, and
+    /// `a` of it. For what goes while something else comes.
+    pub fn fade(&mut self, old: &Pixmap, (x, y, w, h): (f32, f32, f32, f32), by: f32, a: f32) {
+        let (pw, ph) = (self.pm.width() as i32, self.pm.height() as i32);
+        if (old.width() as i32, old.height() as i32) != (pw, ph) {
+            return;
+        }
+        let px = |v: f32, most: i32| ((v * self.scale).round() as i32).clamp(0, most);
+        let (x0, x1, y0, y1) = (px(x, pw), px(x + w, pw), px(y, ph), px(y + h, ph));
+        let (by, a) = ((by * self.scale).round() as i32, (a.clamp(0.0, 1.0) * 256.0) as u32);
+        let data = self.pm.data_mut();
+        let (from, to) = (x0.max(x0 + by), x1.min(x1 + by));
+        if a == 0 || from >= to {
+            return;
+        }
+        for row in y0..y1 {
+            let at = |x: i32| ((row * pw + x) * 4) as usize;
+            for (d, s) in data[at(from)..at(to)].iter_mut().zip(&old.data()[at(from - by)..at(to - by)]) {
+                *d = ((*d as u32 * (256 - a) + *s as u32 * a) >> 8) as u8;
+            }
+        }
+    }
+
     /// A part of a plate that is there already, in another colour. It keeps the plate's own soft edge:
     /// nothing of the plate is seen round it.
     #[allow(clippy::too_many_arguments)]
@@ -1676,11 +2118,13 @@ impl Painter<'_> {
     /// way from the pill. Rows of one colour are filled at once: this is most of a frame.
     /// It does not look at clips.
     #[allow(clippy::too_many_arguments)]
-    pub fn notch_shape(&mut self, x: f32, y: f32, w: f32, h: f32, top_r: f32, r: f32, look: NotchLook, part: NotchPart) {
+    pub fn notch_shape(&mut self, x: f32, y: f32, w: f32, h: f32, top_r: f32, r: f32, look: NotchLook<'_>, part: NotchPart) {
         let s = self.scale;
         let r = r.min(w / 2.0).min(h).max(0.0);
         let top_r = top_r.min(w / 2.0).min(h - r).max(0.0);
         let (x, y) = (x - self.origin.0 as f32 / s, y - self.origin.1 as f32 / s);
+        // (what is seen through it stays where it is, whatever part is painted)
+        let look = NotchLook { glass: look.glass.map(|g| Through { at: (g.at.0 - self.origin.0, g.at.1 - self.origin.1), ..g }), ..look };
         let n = Notch { x0: x * s, x1: (x + w) * s, y0: y * s, y1: (y + h) * s, top_r: top_r * s, r: r * s, s, look };
         let (pw, ph) = (self.pm.width() as usize, self.pm.height() as usize);
         let col = |v: f32| (v.max(0.0) as usize).min(pw);
@@ -1699,6 +2143,7 @@ impl Painter<'_> {
                 *d = (c * 255.0 + *d as f32 * under + 0.5) as u8;
             }
         };
+        let mut room = Vec::new();
         for (row, line) in data.chunks_exact_mut((pw * 4).max(1)).enumerate().take(last).skip(first) {
             let py = row as f32 + 0.5;
             let (side, page) = n.calm(py);
@@ -1711,6 +2156,49 @@ impl Painter<'_> {
             let sides = if part == NotchPart::Inside { (left..left).chain(right..right) } else { (left..a).chain(b..right) };
             for px in sides {
                 put(&mut line[px * 4..px * 4 + 4], n.at(px as f32 + 0.5, py));
+            }
+            if let Some(g) = look.glass.as_ref().filter(|_| a < b && (part == NotchPart::All || page == (part == NotchPart::Inside))) {
+                // (beside the straight part each pixel is bent its own way)
+                let side = n.straight(py);
+                let (la, lb) = (col((n.x0 + side).ceil()).clamp(a, b), col((n.x1 - side).floor()).clamp(a, b));
+                let (la, lb) = if la < lb { (la, lb) } else { (b, b) };
+                for px in (a..la).chain(lb..b) {
+                    put(&mut line[px * 4..px * 4 + 4], n.at(px as f32 + 0.5, py));
+                }
+                let (a, b) = (la, lb);
+                if a >= b {
+                    continue;
+                }
+                let from = n.row(g, row as i32, a, b, &mut room);
+                if !page || look.a < 1.0 {
+                    // (it is as far from the edge everywhere: only what is seen through it differs)
+                    let mid = (a + b) as f32 / 2.0;
+                    let (dark, light) = (n.over(mid, py, [0; 3]), n.over(mid, py, [255; 3]));
+                    let under = if cut { 0 } else { ((1.0 - dark[3]) * 65536.0) as u32 };
+                    let own: [u32; 4] = std::array::from_fn(|i| (dark[i] * 255.0 * 65536.0) as u32 + 32768);
+                    let see: [u32; 3] = std::array::from_fn(|i| ((light[i] - dark[i]).max(0.0) * 65536.0) as u32);
+                    for (d, c) in line[a * 4..b * 4].chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+                        for i in 0..3 {
+                            d[i] = ((own[i] + c[i] as u32 * see[i] + d[i] as u32 * under) >> 16).min(255) as u8;
+                        }
+                        d[3] = ((own[3] + d[3] as u32 * under) >> 16).min(255) as u8;
+                    }
+                    continue;
+                }
+                let t = ((py - n.y0) / (n.y1 - n.y0).max(1.0)).clamp(0.0, 1.0);
+                let mix = |a: f32, b: f32| (a + (b - a) * t).clamp(0.0, 1.0);
+                let see = (mix(g.much.0, g.much.1) * 256.0) as u32;
+                let own = [(look.top.0, look.bottom.0), (look.top.1, look.bottom.1), (look.top.2, look.bottom.2)]
+                    .map(|(a, b)| (mix(a, b) * 255.0 * (256 - see) as f32) as u32 + 128);
+                let own = [own[0], own[1], own[2], 255 * 256];
+                let one = |d: &mut [u8], c: &[u8]| {
+                    for i in 0..4 {
+                        // (the picture is not see-through anywhere)
+                        d[i] = ((own[i] + c[i] as u32 * see) >> 8).min(255) as u8;
+                    }
+                };
+                line[a * 4..b * 4].chunks_exact_mut(4).zip(from.chunks_exact(4)).for_each(|(d, c)| one(d, c));
+                continue;
             }
             if a < b && (part == NotchPart::All || page == (part == NotchPart::Inside)) {
                 let c = n.at((a + b) as f32 / 2.0, py);
@@ -1781,7 +2269,8 @@ impl Painter<'_> {
         let (x0, y0) = ((x * s).floor() as i32, (y * s).floor() as i32);
         let (pw, ph) = (((x + w) * s).ceil() as i32 - x0, ((y + h) * s).ceil() as i32 - y0);
         let Some(mut pm) = Pixmap::new(pw.max(0) as u32, ph.max(0) as u32) else { return };
-        f(&mut Painter::part(pm.as_mut(), (x0, y0), s, self.text));
+        let behind = self.behind.clone();
+        f(&mut Painter { behind, ..Painter::part(pm.as_mut(), (x0, y0), s, self.text) });
         let (full, high) = (self.pm.width() as i32, self.pm.height() as i32);
         let end = ((right * s).round() as i32).saturating_sub(x0);
         let to = self.pm.data_mut();
@@ -2045,7 +2534,7 @@ mod tests {
 
     #[test]
     fn notch_is_square_above_and_round_below() {
-        at_scales(|p| p.notch_shape(10.0, 0.0, 100.0, 60.0, 0.0, 20.0, NotchLook { top: BLACK, bottom: BLACK, edge: WHITE, edge_a: 0.5, shadow: 0.0, a: 1.0 }, NotchPart::All), |at, _| {
+        at_scales(|p| p.notch_shape(10.0, 0.0, 100.0, 60.0, 0.0, 20.0, NotchLook { glass: None, top: BLACK, bottom: BLACK, edge: WHITE, edge_a: 0.5, shadow: 0.0, a: 1.0 }, NotchPart::All), |at, _| {
             assert_eq!(at(10.6, 0.6)[3], 255, "top left filled");
             assert_eq!(at(109.4, 0.6)[3], 255, "top right filled");
             assert_eq!(at(11.0, 59.0)[3], 0, "bottom left round");
@@ -2054,6 +2543,77 @@ mod tests {
             assert!(at(60.0, 59.4)[0] > 90, "edge along the bottom");
             assert!(at(10.4, 30.0)[0] > 90, "edge along the side");
         });
+    }
+
+    /// The quick ways of painting glass look like the slow ones.
+    #[test]
+    fn quick_glass_is_the_same_glass() {
+        let mut text = TextEngine::new();
+        for scale in [1.0, 1.25, 2.0] {
+            // a tile: the slow way is the one inside a clip
+            let mut tile = |clip: bool| {
+                let mut pm = Pixmap::new((130.0 * scale) as u32, (90.0 * scale) as u32).unwrap();
+                pm.fill(tiny_skia::Color::from_rgba8(40, 60, 90, 255));
+                let mut p = Painter::new(pm.as_mut(), scale, &mut text);
+                if clip {
+                    p.push_clip(0.0, 0.0, 130.0, 90.0, 0.0);
+                }
+                p.sheen(10.3, 9.6, 104.0, 61.0, 18.0, (0.20, 0.08), WHITE, 0.4, None, 1.0);
+                pm
+            };
+            let (quick, slow) = (tile(false), tile(true));
+            let far = quick.data().iter().zip(slow.data()).map(|(a, b)| a.abs_diff(*b)).collect::<Vec<_>>();
+            // (only at the round corners the two smooth differently)
+            assert!(*far.iter().max().unwrap() <= 24, "{scale}: {:?}", far.iter().max());
+            assert!(far.iter().filter(|d| **d > 3).count() * 100 < far.len(), "{scale}: {}", far.iter().filter(|d| **d > 3).count());
+
+            // the notch: each pixel by itself
+            let mut wall = Pixmap::new(400, 300).unwrap();
+            wall.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c.copy_from_slice(&[(i % 251) as u8, (i % 173) as u8, (i % 97) as u8, 255]));
+            let mut sharp = wall.clone();
+            sharp.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c[0] = (i / 400 * 3 % 256) as u8);
+            let sheet = Sheet { soft: wall.into(), sharp: Some(sharp.into()) };
+            for a in [1.0, 0.6] {
+                let look = NotchLook { glass: Some(Through { sheet: &sheet, at: (-3, -2), much: (0.4, 0.9) }), top: BLACK, bottom: RED, edge: WHITE, edge_a: 0.4, shadow: 1.0, a };
+                let mut pm = Pixmap::new((130.0 * scale) as u32, (90.0 * scale) as u32).unwrap();
+                Painter::new(pm.as_mut(), scale, &mut text).notch_shape(10.0, 0.0, 110.0, 70.0, 0.0, 20.0, look, NotchPart::All);
+                let n = Notch { x0: 10.0 * scale, x1: 120.0 * scale, y0: 0.0, y1: 70.0 * scale, top_r: 0.0, r: 20.0 * scale, s: scale, look };
+                for (i, c) in pm.data().chunks_exact(4).enumerate() {
+                    let (x, y) = (i as u32 % pm.width(), i as u32 / pm.width());
+                    let right = n.at(x as f32 + 0.5, y as f32 + 0.5).map(|v| (v * 255.0 + 0.5) as u8);
+                    assert!(c.iter().zip(right).all(|(a, b)| a.abs_diff(b) <= 2), "{scale} {a} ({x}, {y}): {c:?} {right:?}");
+                }
+            }
+        }
+    }
+
+    /// A tile on glass bends what is behind it at its edge, and leaves its middle alone; painted in parts, or on
+    /// something see-through, it is the same tile.
+    #[test]
+    fn a_tile_bends_what_is_behind() {
+        let mut text = TextEngine::new();
+        let mut wall = Pixmap::new(200, 120).unwrap();
+        // (dark at the left, bright at the right of x = 30)
+        wall.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c.copy_from_slice(&if i % 200 < 30 { [20, 20, 20, 255] } else { [120, 120, 120, 255] }));
+        let back = Back { sheet: std::sync::Arc::new(Sheet { soft: wall.clone().into(), sharp: Some(wall.clone().into()) }), at: (0, 0), own: BLACK, much: 1.0 };
+        let mut tile = |under: Option<&Pixmap>, from: i32| {
+            let mut pm = Pixmap::new(200 - from as u32, 120).unwrap();
+            if let Some(u) = under {
+                pm.draw_pixmap(-from, 0, u.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+            }
+            let mut p = Painter::part(pm.as_mut(), (from, 0), 1.0, &mut text);
+            p.behind = Some(back.clone());
+            p.sheen(20.0, 20.0, 120.0, 80.0, 18.0, (0.0, 0.0), WHITE, 0.0, None, 1.0);
+            pm
+        };
+        let whole = tile(Some(&wall), 0);
+        let at = |x: u32| whole.pixel(x, 60).unwrap().red();
+        assert!(at(21) > 60, "the bright part is bent into the edge: {}", at(21));
+        assert_eq!((at(10), at(29 + 40), at(150)), (20, 120, 120), "nothing beside it and in its middle");
+        let part = tile(Some(&wall), 25);
+        assert!((25..200).all(|x| part.pixel(x - 25, 60) == whole.pixel(x, 60)), "the same in parts");
+        let none = tile(None, 0);
+        assert!(none.pixel(80, 60).unwrap().alpha() == 0 && none.pixel(21, 60).unwrap().alpha() > 200, "clear in the middle");
     }
 
     #[test]

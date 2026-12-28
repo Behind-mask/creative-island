@@ -175,10 +175,10 @@ struct Places {
 fn places(cx: &Cx, area: Rect) -> Places {
     let left = area.x + if cx.vinyl { RECORD } else { COVER + 24.0 };
     // 16 from the notch's left and top edges, the top one 44 from the page's own; nearer where there
-    // is less room at the side: the title is to have some air, too
+    // is less room at the side: the title is to have some air, too. Below the row of pages, if there is one
     let side = if cx.side < 40.0 { 13.0 } else { 16.0 };
     let half = RECORD / 2.0;
-    Places { left, top: area.y + (area.h - COVER) / 2.0, record: (area.x + side - cx.side + half, area.y + 16.0 - 44.0 + half) }
+    Places { left, top: area.y + (area.h - COVER) / 2.0, record: (area.x + side - cx.side + half, area.y + if cx.tabs { 0.0 } else { 16.0 - 44.0 } + half) }
 }
 
 /// Where the song's progress is, between its two times.
@@ -281,7 +281,7 @@ impl Music {
             volume(ui, v, r.x + r.w, r.y + 116.0);
         }
         let Some(r) = at.words else { return };
-        ui.p.round_rect(r.x - 10.0, r.y + 10.0, 1.0, r.h - 20.0, 0.0, th.faint, ui.a);
+        ui.divider(r.x - 10.0, r.y + 10.0, r.h - 20.0);
         if !matches!(cx.words(), Some(State::Found(_))) {
             ui.p.text_block(no_words(cx.words()), r.x + 6.0, r.y + r.h / 2.0 - 16.0, r.w - 8.0, 3, 9.5, false, th.dim, ui.a);
         }

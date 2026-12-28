@@ -58,6 +58,9 @@ impl Stop {
         }
     }
 
+    /// (other programs' windows are not looked at)
+    pub fn live(&self, _: Option<Duration>) {}
+
     fn part(&self) -> Area {
         *self.part.lock().unwrap_or_else(PoisonError::into_inner)
     }

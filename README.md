@@ -15,7 +15,7 @@ is going on:
 | **Reminders** | to drink water, of a note of your own, of tasks and of prayer times, with buttons to answer them |
 
 Rest the pointer on the pill (or tap it) and it opens on one of its pages. Turn them with the
-arrows, the dots or the wheel. On a touch screen, swipe left or right to turn them and up to close:
+icons at its top, the arrows or the wheel. On a touch screen, swipe left or right to turn them and up to close:
 
 | | |
 |---|---|
@@ -405,6 +405,15 @@ Under **Appearance** you choose one of three themes for the whole app, each dark
 shines through, nearly no colour), **Matte** (plain and solid, one touch of colour) and **Colour** (what matters stands
 on a block of colour).
 
+With **Glass** the pill and its pages are clear, too: what is behind them is only a little blurred, and dimmed just as much
+as white letters need where it is bright. The pill, the widgets and the Dock bend what is behind them at their edge, as thick
+glass does, and so does each tile and button on them; the light comes from the upper left. A light follows the pointer, and
+what you press gives way a little. Search, the Settings, the teleprompter and Standby, with more to read on them, are dimmed more. On Linux with a
+compositor (Xfce's own will do) you see the windows that are really behind the pill, the Dock, Search, the Settings and the
+teleprompter, a few times a second while something changes there; they are only blurred on your screen and kept
+nowhere. On Windows, and behind the widgets and Standby, it is the wallpaper. Where nobody can tell what is there, glass
+is a plain colour.
+
 The app speaks English, Indonesian, Malay, Arabic, Russian, Spanish and Portuguese, and follows
 your system's language unless you choose one. Arabic is written from right to left; the layout
 stays as it is. *All but the English texts were written by a machine and have not been read by
@@ -516,7 +525,7 @@ ten in the evening). `prayer_before` reminds so many minutes early as well (0: n
 
 `open_on` is `hover` (rest the pointer on the pill, or click it) or `click`. `page_order` and
 `hidden_pages` arrange the pages of the opened notch; `page_arrows` puts the arrows to the other pages
-at the `"sides"`, at the `"bottom"` beside the dots, or leaves them out (`"hidden"`); `page_dots` is the row of dots; `show_keys` tells of Caps Lock,
+at the `"sides"`, at the `"bottom"` beside the day and time, or leaves them out (`"hidden"`); `page_dots` is the row of page icons at the top; `show_keys` tells of Caps Lock,
 Num Lock and another keyboard language (Windows); with `open_last_page` it opens on the
 page you used last.
 

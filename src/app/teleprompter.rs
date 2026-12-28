@@ -99,6 +99,12 @@ impl App {
         self.text.forget();
     }
 
+    /// Where it is, if it is open (pixels).
+    pub(super) fn teleprompter_at(&self) -> Option<Area> {
+        let t = self.teleprompter.as_ref()?;
+        Some(area(t.at, self.surfaces.get(&t.id)?.scale))
+    }
+
     /// The theme, or what is behind it, is another one.
     pub(super) fn teleprompter_looks(&mut self, th: &theme::Theme) {
         let Some(t) = &mut self.teleprompter else { return };

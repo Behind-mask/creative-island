@@ -29,6 +29,7 @@ use tiny_skia::Pixmap;
 
 use crate::dock::modules;
 use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
+use crate::glass::Sheet;
 use crate::pages::{Action, Cx, PageId};
 use crate::ui::textfield::TextField;
 use crate::ui::theme::{self, Theme};
@@ -182,8 +183,8 @@ pub fn nothing(ui: &mut Ui<Action>, r: Rect, icon: Icon, text: &str) {
 /// A widget on its plate at `r` (of `glass`: a picture, and the pixel where its corner is), and under the pointer the handle in its corner, when it `resizes`.
 /// Returns what can be clicked.
 #[allow(clippy::too_many_arguments)]
-pub fn draw(p: &mut Painter, th: &Theme, cx: &Cx, w: &mut dyn Widget, r: Rect, size: Size, pointer: Option<(f32, f32)>, resizes: bool, glass: Option<(&Pixmap, (i32, i32))>) -> Vec<Hit<Action>> {
-    theme::plate(p, th, (r.x, r.y, r.w, r.h), ROUND, glass);
+pub fn draw(p: &mut Painter, th: &Theme, cx: &Cx, w: &mut dyn Widget, r: Rect, size: Size, pointer: Option<(f32, f32)>, resizes: bool, glass: Option<(&Sheet, (i32, i32))>) -> Vec<Hit<Action>> {
+    theme::liquid(p, th, (r.x, r.y, r.w, r.h), ROUND, glass);
     let mut ui = Ui::new(p, th, 1.0, pointer);
     w.draw(&mut ui, cx, r, size);
     let hits = ui.hits;
@@ -252,14 +253,14 @@ pub struct Moving<'a> {
     pub fills: bool,
     /// Someone holds its corner.
     pub stretched: bool,
-    pub glass: Option<(&'a Pixmap, (i32, i32))>,
+    pub glass: Option<(&'a Sheet, (i32, i32))>,
 }
 
 pub fn draw_moving(p: &mut Painter, th: &Theme, m: &Moving) {
     let (s, k, r) = (p.scale, m.zoom, m.plate);
     let at = Rect::new(r.x + r.w * (1.0 - k) / 2.0, r.y + r.h * (1.0 - k) / 2.0, r.w * k, r.h * k);
     let round = ROUND * k;
-    theme::plate(p, th, (at.x, at.y, at.w, at.h), round, m.glass);
+    theme::liquid(p, th, (at.x, at.y, at.w, at.h), round, m.glass);
     let shape = motion::Shape { x: at.x * s, y: at.y * s, w: at.w * s, h: at.h * s, r: round * s };
     if m.fills {
         // (as large as the plate, whatever that is just now)
@@ -595,7 +596,7 @@ pub mod tests {
                                 c.copy_from_slice(&if th.is_dark() { [24 + x, 40, 150 - y, 255] } else { [150 + x, 190, 240 - y / 2, 255] });
                             }
                             let (over, share) = crate::glass::tint(&th);
-                            let glass = crate::glass::pane(&crate::glass::Behind { part, picture: std::sync::Arc::new(paper) }, over, share);
+                            let glass = crate::glass::pane(&crate::glass::Behind::new(part, std::sync::Arc::new(paper)), over, share).map(Sheet::from);
                             let glass = glass.as_ref().filter(|_| name == "busy").map(|g| (g, (0, 0)));
                             let mut one = (k.make)();
                             if name == "busy" && k.key == "notes" {
@@ -647,16 +648,16 @@ pub mod tests {
         let small = image::imageops::thumbnail(&image::RgbaImage::from_raw(w, h, paper.data().to_vec()).unwrap(), w.div_ceil(4), h.div_ceil(4));
         let mut soft = Pixmap::new(small.width(), small.height()).unwrap();
         soft.data_mut().copy_from_slice(&small);
-        glass::blur(&mut soft, 5);
-        let behind = Behind { part: Area { x: 0, y: 0, w: w as i32, h: h as i32 }, picture: std::sync::Arc::new(soft) };
+        let sharp = soft.clone();
+        glass::blur(&mut soft, glass::SOFT);
+        let behind = Behind { sharp: std::sync::Arc::new(sharp), ..Behind::new(Area { x: 0, y: 0, w: w as i32, h: h as i32 }, std::sync::Arc::new(soft)) };
         for (look, th) in theme::all() {
             let mut wall = paper.clone();
             for (k, size, (x, y)) in &all {
                 let (x, y) = (px(16.0 + 176.0 * *x as f32), px(16.0 + 176.0 * *y as f32));
                 let (w, h) = (size.points().0 as f32, size.points().1 as f32);
-                let (over, share) = glass::tint(&th);
                 let cut = behind.cut(Area { x, y, w: px(w), h: px(h) }).unwrap();
-                let pane = glass::pane(&cut, over, share).unwrap();
+                let pane = glass::clear(&cut, &th).unwrap();
                 let mut one = (k.make)();
                 match k.key {
                     "notes" => one.set("Milk, bread, eggs\n\nAsk about the key for the garden house\nThursday: pay the rent"),
@@ -674,14 +675,14 @@ pub mod tests {
     }
 
     /// Some wallpaper, `SMALLER` times smaller, and the glass of it.
-    fn paper(w: i32, h: i32, th: &Theme) -> Pixmap {
+    fn paper(w: i32, h: i32, th: &Theme) -> Sheet {
         let mut small = Pixmap::new(w as u32 / 4, h as u32 / 4).unwrap();
         let wide = small.width() as usize;
         for (i, c) in small.data_mut().chunks_exact_mut(4).enumerate() {
             c.copy_from_slice(&[(i % wide * 200 / wide) as u8 + 40, 120, 200 - (i / wide * 2).min(150) as u8, 255]);
         }
         let (over, share) = crate::glass::tint(th);
-        crate::glass::pane(&crate::glass::Behind { part: crate::shell::Area { x: 0, y: 0, w, h }, picture: std::sync::Arc::new(small) }, over, share).unwrap()
+        crate::glass::pane(&crate::glass::Behind::new(crate::shell::Area { x: 0, y: 0, w, h }, std::sync::Arc::new(small)), over, share).unwrap().into()
     }
 
     /// The weather grows from small to medium, picture by picture, and is lifted: UI_GALLERY=/some/folder

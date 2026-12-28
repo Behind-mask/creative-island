@@ -174,6 +174,11 @@ impl App {
         Some(area(place(free, self.settings.search_at, mon.scale_factor())))
     }
 
+    /// Where it is, if it is open (pixels).
+    pub(super) fn search_at(&self) -> Option<Area> {
+        self.search.open.as_ref().map(|o| o.at)
+    }
+
     /// The theme, or what is behind it, is another one.
     pub(super) fn search_looks(&mut self, th: &theme::Theme) {
         if let Some(o) = &mut self.search.open {

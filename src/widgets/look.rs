@@ -313,7 +313,7 @@ mod tests {
             let (over, share) = crate::glass::tint(&th);
             let mut small = tiny_skia::Pixmap::new(50, 50).unwrap();
             small.fill(tiny_skia::Color::from_rgba8(paper, paper, paper, 255));
-            let glass = crate::glass::pane(&crate::glass::Behind { part: crate::shell::Area { x: 0, y: 0, w: 200, h: 200 }, picture: std::sync::Arc::new(small) }, over, share).unwrap();
+            let glass = crate::glass::pane(&crate::glass::Behind::new(crate::shell::Area { x: 0, y: 0, w: 200, h: 200 }, std::sync::Arc::new(small)), over, share).unwrap();
             let blocks: [fn(&Blocks) -> Block; 10] = [|b| b.music, |b| b.focus, |b| b.water, |b| b.prayer, |b| b.tasks, |b| b.calendar, |b| b.shelf, |b| b.expense, |b| b.control, |_| Block { fill: (0.0, 0.0, 0.0), text: (1.0, 1.0, 1.0), dim: (1.0, 1.0, 1.0) }];
             for (i, of) in blocks.into_iter().enumerate() {
                 let of = |b: &Blocks| if i == 9 { super::paper(&th) } else { of(b) };
