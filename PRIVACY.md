@@ -81,9 +81,11 @@ delete the two folders.
 
 ## Files to and from your phone
 
-They go straight from one device to the other in your own network, not over the internet. That connection is **not
-encrypted**: don't use it in a network you don't trust. It is open only while its page is, for ten minutes at most, and only
-for whoever has the code.
+They go straight from one device to the other in your own network, not over the internet and not through a server. Their
+names and contents are **encrypted** with a key that is made anew each time and is only in the code you scan (and in the link,
+if you copy it): whoever listens in the network can't read them. The page your phone opens comes from your computer over plain
+HTTP, though, so someone who can *change* what goes through the network could give your phone another page: use it in a network
+you trust. It is open only while its page is, for ten minutes at most, and only for whoever has the code.
 
 ## Your rights
 

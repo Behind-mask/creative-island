@@ -1,13 +1,21 @@
 //! Files between this computer and a phone, over the home network. While a session is open, a
-//! small web server answers at an address with a random word of 128 bits in it, which is what the
-//! QR code holds. Without that word there is nothing to see. The session ends by itself.
+//! small web server answers there. The QR code holds its address and, behind the "#", a random key
+//! of 256 bits, which a browser never sends. Anyone may have the page; everything after it, also
+//! names and questions, is encrypted with that key (ChaCha20-Poly1305), and what was not is refused.
+//! The page itself comes over plain HTTP: this holds against those who listen, not against someone
+//! who can change what goes through the network. The session ends by itself.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+use chacha20poly1305::aead::AeadInOut;
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
+use serde_json::{json, Value};
 
 use crate::i18n::t;
 
@@ -16,10 +24,19 @@ pub const LIFE: Duration = Duration::from_secs(10 * 60);
 /// The largest file to take.
 const MOST: u64 = 4 << 30;
 const HEAD: u64 = 16 << 10; // a request without its body
+/// Files go in pieces of this size, each a message of its own.
+const PIECE: u64 = 2 << 20;
+const NONCE: usize = 12;
+const TAG: usize = 16;
+/// So many questions in one session (each only once).
+const QUESTIONS: usize = 1 << 18;
 const AT_ONCE: usize = 8;
 const SILENCE: Duration = Duration::from_secs(30);
 const TELL_EVERY: Duration = Duration::from_millis(150);
 const PAGE: &str = include_str!("transfer.html");
+const SCRIPT: &str = include_str!("transfer.js");
+/// The page may do nothing but speak to this server.
+const RULES: &str = "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'\r\n";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Part {
@@ -48,8 +65,37 @@ pub struct Status {
     pub moved: Vec<Moved>,
 }
 
+/// A file on its way.
+struct Way {
+    row: usize, // in the status
+    path: PathBuf,
+    /// Its name until it is whole. None: it goes to the phone.
+    half: Option<PathBuf>,
+    /// None: it has arrived, or it broke off.
+    file: Option<std::fs::File>,
+    size: u64,
+    /// The pieces that are through.
+    next: u64,
+    last: Instant,
+    told: Instant,
+}
+
+impl Way {
+    fn pieces(&self) -> u64 {
+        self.size.div_ceil(PIECE)
+    }
+
+    fn length(&self, n: u64) -> u64 {
+        (self.size - n * PIECE).min(PIECE)
+    }
+}
+
 struct Shared {
-    word: String,
+    cipher: ChaCha20Poly1305,
+    /// The nonces of the questions so far: a copy of one is no question.
+    asked: Mutex<HashSet<[u8; NONCE]>>,
+    ways: Mutex<HashMap<u32, Arc<Mutex<Way>>>>,
+    names: AtomicU32,
     folder: PathBuf,
     ends: Instant,
     most: u64,
@@ -60,9 +106,13 @@ struct Shared {
     tell: Box<dyn Fn() + Send + Sync>,
 }
 
+fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Shared {
     fn status(&self) -> MutexGuard<'_, Status> {
-        self.status.lock().unwrap_or_else(|e| e.into_inner())
+        hold(&self.status)
     }
 
     fn set(&self, i: usize, part: Part) {
@@ -103,16 +153,16 @@ impl Session {
     }
 
     fn start_at(ip: IpAddr, folder: PathBuf, life: Duration, most: u64, tell: impl Fn() + Send + Sync + 'static) -> Result<Session, String> {
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(|e| e.to_string())?;
-        let word: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).map_err(|e| e.to_string())?;
         let listener = TcpListener::bind((ip, 0)).map_err(|e| e.to_string())?;
         // (looked at a few times a second, so that the session can end)
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let at = listener.local_addr().map_err(|e| e.to_string())?;
-        let url = format!("http://{at}/{word}/");
+        let url = format!("http://{at}/#{}", in_letters(&key));
         let shared = Arc::new(Shared {
-            word, folder, ends: Instant::now() + life, most, over: AtomicBool::new(false), busy: AtomicUsize::new(0),
+            cipher: ChaCha20Poly1305::new(&key.into()), asked: Mutex::default(), ways: Mutex::default(), names: AtomicU32::new(1),
+            folder, ends: Instant::now() + life, most, over: AtomicBool::new(false), busy: AtomicUsize::new(0),
             status: Mutex::default(), tell: Box::new(tell),
         });
         let mine = shared.clone();
@@ -137,8 +187,19 @@ impl Drop for Session {
     }
 }
 
+/// Bytes as letters that may stand in an address (base64url).
+fn in_letters(b: &[u8]) -> String {
+    const ALL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    b.chunks(3).flat_map(|c| {
+        let v = c.iter().fold(0u32, |v, b| v << 8 | *b as u32) << (8 * (3 - c.len()));
+        (0..=c.len()).map(move |i| ALL[(v >> (18 - 6 * i) & 63) as usize] as char)
+    }).collect()
+}
+
 fn serve(l: &TcpListener, s: &Arc<Shared>) {
-    while !s.over.load(Ordering::Relaxed) && Instant::now() < s.ends {
+    // (what is on its way at the end still arrives)
+    while !s.over.load(Ordering::Relaxed) && (Instant::now() < s.ends || s.under_way()) {
+        s.give_up(SILENCE);
         match l.accept() {
             Ok((c, _)) => {
                 if s.busy.fetch_add(1, Ordering::SeqCst) >= AT_ONCE {
@@ -154,45 +215,23 @@ fn serve(l: &TcpListener, s: &Arc<Shared>) {
                     s.busy.fetch_sub(1, Ordering::SeqCst);
                 }
             }
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => std::thread::sleep(Duration::from_millis(if s.under_way() { 5 } else { 100 })),
         }
     }
+    s.give_up(Duration::ZERO);
     (s.tell)();
 }
 
 // -- one request --------------------------------------------------------------
-
-/// The same time for every wrong word.
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
-}
-
-fn unescape(s: &str) -> String {
-    let (b, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
-            (b'%', Some(h), Some(l)) => {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-            }
-            (c, ..) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 fn head(c: &mut TcpStream, status: &str, kind: &str, length: u64, more: &str) -> std::io::Result<()> {
     write!(c, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\nConnection: close\r\nCache-Control: no-store\r\n\
         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n{more}\r\n")
 }
 
-fn reply(c: &mut TcpStream, status: &str, kind: &str, body: &str) -> std::io::Result<()> {
-    head(c, status, kind, body.len() as u64, "")?;
-    c.write_all(body.as_bytes())?;
+fn reply(c: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> std::io::Result<()> {
+    head(c, status, kind, body.len() as u64, if kind.starts_with("text/html") { RULES } else { "" })?;
+    c.write_all(body)?;
     // hang up politely: whatever still comes in is read and thrown away for a moment
     let _ = c.shutdown(Shutdown::Write);
     c.set_read_timeout(Some(Duration::from_millis(500)))?;
@@ -212,7 +251,7 @@ fn answer(mut c: TcpStream, s: &Shared) -> std::io::Result<()> {
         loop {
             let mut l = String::new();
             if top.read_line(&mut l)? == 0 {
-                return reply(&mut c, "400 Bad Request", "text/plain", "");
+                return reply(&mut c, "400 Bad Request", "text/plain", b"");
             }
             if l == "\r\n" || l == "\n" {
                 break;
@@ -222,58 +261,35 @@ fn answer(mut c: TcpStream, s: &Shared) -> std::io::Result<()> {
             }
             lines += 1;
             if lines > 100 {
-                return reply(&mut c, "400 Bad Request", "text/plain", "");
+                return reply(&mut c, "400 Bad Request", "text/plain", b"");
             }
         }
     }
     let mut parts = first.split_whitespace();
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
-        return reply(&mut c, "400 Bad Request", "text/plain", "");
+        return reply(&mut c, "400 Bad Request", "text/plain", b"");
     };
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let (word, what) = path.trim_start_matches('/').split_once('/').unwrap_or((path.trim_start_matches('/'), ""));
-    if !same(word, &s.word) || Instant::now() >= s.ends || s.over.load(Ordering::Relaxed) {
-        return reply(&mut c, "403 Forbidden", "text/plain", "");
-    }
-    match (method, what) {
-        ("GET", "") => {
-            s.status().seen = true;
-            (s.tell)();
-            reply(&mut c, "200 OK", "text/html; charset=utf-8", &page())
-        }
-        ("GET", "files") => {
-            let list = {
-                let st = s.status();
-                let files: Vec<_> = st.offer.iter().filter(|_| st.send).map(|p| serde_json::json!({
-                    "name": p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                    "size": std::fs::metadata(p).map(|m| crate::shelf::size_text(m.len())).unwrap_or_default(),
-                })).collect();
-                serde_json::json!({ "send": st.send, "files": files }).to_string()
-            };
-            reply(&mut c, "200 OK", "application/json", &list)
-        }
-        ("GET", w) if w.starts_with("file/") => {
-            let file = {
-                let st = s.status();
-                w[5..].parse::<usize>().ok().filter(|_| st.send).and_then(|i| st.offer.get(i).cloned())
-            };
-            match file {
-                Some(p) => hand_over(&mut c, s, &p),
-                None => reply(&mut c, "404 Not Found", "text/plain", ""),
+    match (method, target) {
+        ("GET", "/") if Instant::now() < s.ends => reply(&mut c, "200 OK", "text/html; charset=utf-8", page().as_bytes()),
+        ("POST", "/do") => {
+            let Some(length) = length else { return reply(&mut c, "411 Length Required", "text/plain", b"") };
+            if length > PIECE + HEAD {
+                return reply(&mut c, "413 Content Too Large", "text/plain", b"");
+            }
+            let mut body = Vec::new();
+            (&mut from).take(length).read_to_end(&mut body)?;
+            match s.opened(body).filter(|_| !s.over.load(Ordering::Relaxed)) {
+                Some((nonce, what, bytes)) => {
+                    let (say, more) = s.asked(&what, &bytes).unwrap_or_else(|| (json!({ "error": "no" }), Vec::new()));
+                    match s.closed(&nonce, &say, &more) {
+                        Some(all) => reply(&mut c, "200 OK", "application/octet-stream", &all),
+                        None => reply(&mut c, "500 Internal Server Error", "text/plain", b""),
+                    }
+                }
+                None => reply(&mut c, "403 Forbidden", "text/plain", b""),
             }
         }
-        ("POST", "upload") if !s.status().send => {
-            let name = query.split('&').find_map(|p| p.strip_prefix("name=")).map(unescape).unwrap_or_default();
-            match length {
-                None => reply(&mut c, "411 Length Required", "text/plain", ""),
-                Some(n) if n > s.most => reply(&mut c, "413 Content Too Large", "text/plain", ""),
-                Some(n) => match take_in(&mut from, s, &clean(&name), n) {
-                    Ok(()) => reply(&mut c, "200 OK", "text/plain", ""),
-                    Err(_) => reply(&mut c, "500 Internal Server Error", "text/plain", ""),
-                },
-            }
-        }
-        _ => reply(&mut c, "404 Not Found", "text/plain", ""),
+        _ => reply(&mut c, "404 Not Found", "text/plain", b""),
     }
 }
 
@@ -281,65 +297,231 @@ fn page() -> String {
     let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let mut out = PAGE.replace("{lang}", crate::i18n::current().code());
     out = out.replace("{dir}", if crate::i18n::current() == crate::i18n::Lang::Ar { "rtl" } else { "ltr" });
-    for k in ["phone.title", "phone.choose", "phone.take", "phone.none", "phone.sending", "phone.sent", "phone.failed", "phone.over"] {
+    for k in ["phone.title", "phone.choose", "phone.take", "phone.none", "phone.sending", "phone.sent", "phone.failed", "phone.over", "phone.taking", "phone.ready"] {
         out = out.replace(&format!("{{{k}}}"), &safe(t(k)));
     }
-    out
+    out.replace("{piece}", &PIECE.to_string()).replace("{script}", SCRIPT)
 }
 
-/// Move bytes and tell how far it is.
-fn copy(from: &mut dyn Read, to: &mut dyn Write, s: &Shared, i: usize, length: u64) -> std::io::Result<()> {
-    let (mut buffer, mut done, mut told) = (vec![0; 128 << 10], 0u64, Instant::now());
-    while done < length {
-        if s.over.load(Ordering::Relaxed) {
-            return Err(std::io::ErrorKind::Interrupted.into());
+// -- messages -----------------------------------------------------------------
+//
+// A nonce, what is encrypted and its tag. In it: how long the JSON is (four bytes, the lowest first), the
+// JSON, and perhaps a piece of a file.
+
+impl Shared {
+    /// A question of the phone. None: it is not from someone with the key, or it was there before.
+    fn opened(&self, mut all: Vec<u8>) -> Option<([u8; NONCE], Value, Vec<u8>)> {
+        if all.len() < NONCE + TAG {
+            return None;
         }
-        let want = (length - done).min(buffer.len() as u64) as usize;
-        let n = from.read(&mut buffer[..want])?;
-        if n == 0 {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        let mut text = all.split_off(NONCE);
+        let nonce: [u8; NONCE] = all.try_into().ok()?;
+        self.cipher.decrypt_in_place(&nonce.into(), b"phone", &mut text).ok()?;
+        {
+            let mut asked = hold(&self.asked);
+            if asked.len() >= QUESTIONS || !asked.insert(nonce) {
+                return None;
+            }
         }
-        to.write_all(&buffer[..n])?;
-        done += n as u64;
-        if told.elapsed() >= TELL_EVERY {
-            told = Instant::now();
-            s.set(i, Part::Moving(done as f32 / length as f32));
+        let long = u32::from_le_bytes(text.get(..4)?.try_into().ok()?) as usize;
+        let end = long.checked_add(4)?;
+        let what = serde_json::from_slice(text.get(4..end)?).ok()?;
+        Some((nonce, what, text.split_off(end)))
+    }
+
+    /// The answer to the question with this nonce: it fits no other.
+    fn closed(&self, to: &[u8; NONCE], say: &Value, more: &[u8]) -> Option<Vec<u8>> {
+        let mut nonce = [0u8; NONCE];
+        getrandom::fill(&mut nonce).ok()?;
+        let say = say.to_string();
+        let mut text = Vec::with_capacity(4 + say.len() + more.len() + TAG);
+        text.extend_from_slice(&(say.len() as u32).to_le_bytes());
+        text.extend_from_slice(say.as_bytes());
+        text.extend_from_slice(more);
+        self.cipher.encrypt_in_place(&nonce.into(), &[b"computer", &to[..]].concat(), &mut text).ok()?;
+        Some([&nonce[..], &text].concat())
+    }
+
+    /// What the phone asked for. None: that can't be done.
+    fn asked(&self, what: &Value, bytes: &[u8]) -> Option<(Value, Vec<u8>)> {
+        let open = Instant::now() < self.ends;
+        let way = || hold(&self.ways).get(&u32::try_from(what["id"].as_u64()?).ok()?).cloned();
+        let only = |v: Value| Some((v, Vec::new()));
+        match what["do"].as_str()? {
+            "files" if open => {
+                let new = !std::mem::replace(&mut self.status().seen, true);
+                if new {
+                    (self.tell)();
+                }
+                let st = self.status();
+                let files: Vec<_> = st.offer.iter().filter(|_| st.send).map(|p| json!({
+                    "name": p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                    "size": std::fs::metadata(p).map(|m| crate::shelf::size_text(m.len())).unwrap_or_default(),
+                })).collect();
+                only(json!({ "send": st.send, "files": files }))
+            }
+            "new" if open && !self.status().send => {
+                let size = what["size"].as_u64()?;
+                if size > self.most {
+                    return only(json!({ "error": "large" }));
+                }
+                let id = self.take_in(&clean(what["name"].as_str()?), size).ok()?;
+                only(json!({ "id": id }))
+            }
+            "piece" => {
+                self.put(&mut hold(&*way()?), what["n"].as_u64()?, bytes)?;
+                only(json!({}))
+            }
+            "take" if open => {
+                let i = usize::try_from(what["file"].as_u64()?).ok()?;
+                let path = {
+                    let st = self.status();
+                    st.offer.get(i).filter(|_| st.send)?.clone()
+                };
+                let (id, size) = self.hand_over(path).ok()?;
+                only(json!({ "id": id, "size": size }))
+            }
+            "get" => Some((json!({}), self.fetch(&mut hold(&*way()?), what["n"].as_u64()?)?)),
+            _ => None,
         }
     }
-    to.flush()
-}
 
-fn hand_over(c: &mut TcpStream, s: &Shared, p: &Path) -> std::io::Result<()> {
-    let opened = std::fs::File::open(p).and_then(|f| f.metadata().map(|m| (f, m)));
-    let Some((mut f, about)) = opened.ok().filter(|(_, m)| m.is_file()) else {
-        return reply(c, "404 Not Found", "text/plain", "");
-    };
-    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let safe = crate::net::encode_query(&[("", &name)]);
-    let more = format!("Content-Disposition: attachment; filename*=UTF-8''{}\r\n", &safe[1..]);
-    let i = s.begin(&name, p);
-    let sent = head(c, "200 OK", "application/octet-stream", about.len(), &more).and_then(|_| copy(&mut f, c, s, i, about.len()));
-    s.set(i, if sent.is_ok() { Part::Done } else { Part::Failed });
-    let _ = c.shutdown(Shutdown::Write);
-    sent
-}
+    // -- files on their way ---------------------------------------------------
 
-/// Take a file in. It has its name only once it is whole.
-fn take_in(from: &mut dyn Read, s: &Shared, name: &str, length: u64) -> std::io::Result<()> {
-    std::fs::create_dir_all(&s.folder)?;
-    // an empty file holds the name, so that nothing is ever written over
-    let path = free_name(&s.folder, name)?;
-    let half = path.with_file_name(format!(".{}.part", path.file_name().unwrap_or_default().to_string_lossy()));
-    let i = s.begin(&path.file_name().unwrap_or_default().to_string_lossy(), &path);
-    let got = std::fs::OpenOptions::new().write(true).create_new(true).open(&half)
-        .and_then(|mut f| copy(from, &mut f, s, i, length).and_then(|_| f.sync_all()))
-        .and_then(|_| std::fs::rename(&half, &path));
-    if got.is_err() {
-        let _ = std::fs::remove_file(&half);
-        let _ = std::fs::remove_file(&path);
+    fn go(&self, name: &str, path: PathBuf, half: Option<PathBuf>, file: std::fs::File, size: u64) -> u32 {
+        let now = Instant::now();
+        let way = Way { row: self.begin(name, &path), path, half, file: Some(file), size, next: 0, last: now, told: now };
+        let id = self.names.fetch_add(1, Ordering::Relaxed);
+        let way = Arc::new(Mutex::new(way));
+        hold(&self.ways).insert(id, way.clone());
+        self.arrived(&mut hold(&way)); // (an empty one has no pieces)
+        id
     }
-    s.set(i, if got.is_ok() { Part::Done } else { Part::Failed });
-    got
+
+    /// Take a file in. It has its name only once it is whole.
+    fn take_in(&self, name: &str, size: u64) -> std::io::Result<u32> {
+        std::fs::create_dir_all(&self.folder)?;
+        // an empty file holds the name, so that nothing is ever written over
+        let path = free_name(&self.folder, name)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let half = path.with_file_name(format!(".{name}.part"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&half) {
+            Ok(f) => Ok(self.go(&name, path, Some(half), f, size)),
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                Err(e)
+            }
+        }
+    }
+
+    fn hand_over(&self, path: PathBuf) -> std::io::Result<(u32, u64)> {
+        let file = std::fs::File::open(&path)?;
+        let about = file.metadata()?;
+        if !about.is_file() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok((self.go(&name, path, None, file, about.len()), about.len()))
+    }
+
+    /// Piece `n` of a file from the phone. One that is here already is fine: the phone may not have heard so.
+    fn put(&self, w: &mut Way, n: u64, bytes: &[u8]) -> Option<()> {
+        w.half.as_ref()?;
+        if n < w.next {
+            return (w.file.is_some() || w.next == w.pieces()).then_some(());
+        }
+        if n != w.next || n >= w.pieces() || bytes.len() as u64 != w.length(n) || self.over.load(Ordering::Relaxed) {
+            return None;
+        }
+        if w.file.as_mut()?.write_all(bytes).is_err() {
+            self.broke(w);
+            return None;
+        }
+        self.through(w)
+    }
+
+    /// Piece `n` of a file for the phone: the next one, or again the last one.
+    fn fetch(&self, w: &mut Way, n: u64) -> Option<Vec<u8>> {
+        if w.half.is_some() || n >= w.pieces() || n > w.next || n + 1 < w.next {
+            return None;
+        }
+        let mut bytes = vec![0; w.length(n) as usize];
+        let all = w.next == w.pieces();
+        let read = match &mut w.file {
+            Some(f) => f.seek(SeekFrom::Start(n * PIECE)).and_then(|_| f.read_exact(&mut bytes)),
+            // (all of it was sent, but the last piece did not get there)
+            None if all => std::fs::File::open(&w.path).and_then(|mut f| f.seek(SeekFrom::Start(n * PIECE)).and_then(|_| f.read_exact(&mut bytes))),
+            None => return None,
+        };
+        if read.is_err() {
+            self.broke(w);
+            return None;
+        }
+        if n == w.next {
+            self.through(w)?;
+        }
+        Some(bytes)
+    }
+
+    fn through(&self, w: &mut Way) -> Option<()> {
+        w.next += 1;
+        w.last = Instant::now();
+        if w.next < w.pieces() {
+            if w.told.elapsed() >= TELL_EVERY {
+                w.told = w.last;
+                self.set(w.row, Part::Moving((w.next * PIECE) as f32 / w.size as f32));
+            }
+            return Some(());
+        }
+        self.arrived(w)
+    }
+
+    /// With the last piece a file gets its name.
+    fn arrived(&self, w: &mut Way) -> Option<()> {
+        if w.next < w.pieces() {
+            return Some(());
+        }
+        let file = w.file.take()?;
+        if let Some(half) = &w.half {
+            let whole = file.sync_all();
+            drop(file);
+            if whole.and_then(|_| std::fs::rename(half, &w.path)).is_err() {
+                w.next = 0;
+                self.broke(w);
+                return None;
+            }
+        }
+        self.set(w.row, Part::Done);
+        Some(())
+    }
+
+    /// Nothing is left of a file that did not come as a whole.
+    fn broke(&self, w: &mut Way) {
+        w.file = None;
+        if let Some(half) = &w.half {
+            let _ = std::fs::remove_file(half);
+            let _ = std::fs::remove_file(&w.path);
+        }
+        self.set(w.row, Part::Failed);
+    }
+
+    fn all_ways(&self) -> Vec<Arc<Mutex<Way>>> {
+        hold(&self.ways).values().cloned().collect()
+    }
+
+    fn under_way(&self) -> bool {
+        self.all_ways().iter().any(|w| hold(w).file.is_some())
+    }
+
+    /// Whatever has stood still for so long will not go on.
+    fn give_up(&self, after: Duration) {
+        for w in self.all_ways() {
+            let mut w = hold(&w);
+            if w.file.is_some() && w.last.elapsed() >= after {
+                self.broke(&mut w);
+            }
+        }
+    }
 }
 
 /// Make an empty file: "photo.jpg", else "photo (2).jpg"...
@@ -441,6 +623,54 @@ pub mod tests {
         (r.status, String::from_utf8_lossy(&r.body).into_owned())
     }
 
+    fn cipher(url: &str) -> ChaCha20Poly1305 {
+        let letter = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".iter().position(|l| *l == c).unwrap() as u32;
+        let key: Vec<u8> = url.split_once('#').unwrap().1.as_bytes().chunks(4)
+            .flat_map(|c| (c.iter().fold(0, |v, c| v << 6 | letter(*c)) << (6 * (4 - c.len()))).to_be_bytes()[1..c.len()].to_vec()).collect();
+        ChaCha20Poly1305::new_from_slice(&key).unwrap()
+    }
+
+    /// Any bytes to /do, and what comes back: the status and the body.
+    fn post(url: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        let host = url.strip_prefix("http://").unwrap().split('/').next().unwrap();
+        let Ok(mut c) = TcpStream::connect(host) else { return (0, Vec::new()) };
+        write!(c, "POST /do HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+        c.write_all(body).unwrap();
+        let mut all = Vec::new();
+        let _ = c.read_to_end(&mut all);
+        let at = all.windows(4).position(|w| w == b"\r\n\r\n").map_or(all.len(), |i| i + 4);
+        let status = String::from_utf8_lossy(&all[..at]).split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        (status, all.split_off(at))
+    }
+
+    fn message(url: &str, nonce: [u8; NONCE], what: &Value, bytes: &[u8]) -> Vec<u8> {
+        let what = what.to_string();
+        let mut text = [&(what.len() as u32).to_le_bytes()[..], what.as_bytes(), bytes].concat();
+        cipher(url).encrypt_in_place(&nonce.into(), b"phone", &mut text).unwrap();
+        [&nonce[..], &text].concat()
+    }
+
+    /// Ask as the phone does. None: refused.
+    fn ask(url: &str, what: Value, bytes: &[u8]) -> Option<(Value, Vec<u8>)> {
+        let mut nonce = [0; NONCE];
+        getrandom::fill(&mut nonce).unwrap();
+        let (status, mut all) = post(url, &message(url, nonce, &what, bytes));
+        if status != 200 {
+            return None;
+        }
+        let mut text = all.split_off(NONCE);
+        let theirs: [u8; NONCE] = all.try_into().unwrap();
+        cipher(url).decrypt_in_place(&theirs.into(), &[b"computer", &nonce[..]].concat(), &mut text).unwrap();
+        let long = 4 + u32::from_le_bytes(text[..4].try_into().unwrap()) as usize;
+        let say: Value = serde_json::from_slice(&text[4..long]).unwrap();
+        say["error"].is_null().then(|| (say, text.split_off(long)))
+    }
+
+    fn give(url: &str, name: &str, body: &[u8]) -> bool {
+        let Some((v, _)) = ask(url, json!({ "do": "new", "name": name, "size": body.len() }), b"") else { return false };
+        body.chunks(PIECE as usize).enumerate().all(|(n, b)| ask(url, json!({ "do": "piece", "id": v["id"], "n": n }), b).is_some())
+    }
+
     fn until(what: impl Fn() -> bool) {
         let end = Instant::now() + Duration::from_secs(10);
         while !what() {
@@ -463,62 +693,166 @@ pub mod tests {
     }
 
     #[test]
-    fn only_with_the_right_word() {
-        let d = TestDir::new("transfer-word");
+    fn only_with_the_key() {
+        let d = TestDir::new("transfer-key");
         let s = open(&d, Duration::from_secs(60));
-        let root = s.url.trim_end_matches('/').rsplit_once('/').unwrap().0.to_string();
-        let word = &s.url[root.len() + 1..s.url.len() - 1];
-        assert_eq!(word.len(), 32);
-        let (first, other) = (&word[..1], if word.starts_with('0') { "1" } else { "0" });
-        for bad in ["", "/", &format!("/{}/", "0".repeat(32)), &format!("/{}/", word.replacen(first, other, 1)), &format!("/{}/", &word[..31]), "/files", "//"] {
-            assert_eq!(get(&format!("{root}{bad}")).0, 403, "{bad}");
+        let (root, key) = s.url.split_once('#').unwrap();
+        assert_eq!(key.len(), 43);
+        let (status, page) = get(root);
+        assert!(status == 200 && page.contains("<html") && !page.contains("{phone") && !page.contains("{script}") && !page.contains("{piece}"));
+        assert!(!page.contains(key), "it is not told");
+        assert!(!s.status().seen, "whoever has only the page is nobody");
+        for bad in ["files", "do", "file/0", "../x"] {
+            assert_eq!(get(&format!("{root}{bad}")).0, 404, "{bad}");
         }
-        let r = Request::post(&format!("{root}/{}/upload?name=x", "f".repeat(32)), "x".into()).send().unwrap();
-        assert_eq!((r.status, s.status().seen, files(&d).len()), (403, false, 0));
-        let (status, page) = get(&s.url);
-        assert!(status == 200 && page.contains("<html") && !page.contains("{phone"), "{page}");
-        assert!(s.status().seen);
+        // another key, nothing, too little, and a message that was changed
+        let new = json!({ "do": "new", "name": "x", "size": 0 });
+        let other = format!("{root}#{}", in_letters(&[7; 32]));
+        assert!(ask(&other, new.clone(), b"").is_none());
+        let good = message(&s.url, [1; NONCE], &new, b"");
+        for i in [0, NONCE, good.len() - 1] {
+            let mut bad = good.clone();
+            bad[i] ^= 1;
+            assert_eq!(post(&s.url, &bad).0, 403, "{i}");
+        }
+        assert_eq!([post(&s.url, b"").0, post(&s.url, &good[..20]).0, post(&s.url, &vec![0; (PIECE + HEAD) as usize + 1]).0], [403, 403, 413]);
+        assert!(files(&d).is_empty() && !s.status().seen);
+        // the same message is good only once: nobody can send a copy
+        assert_eq!([post(&s.url, &good).0, post(&s.url, &good).0], [200, 403]);
+        assert_eq!(files(&d), ["x"]);
+        assert!(ask(&s.url, json!({ "do": "files" }), b"").is_some() && s.status().seen);
+    }
+
+    #[test]
+    fn nothing_readable_goes_through_the_network() {
+        let d = TestDir::new("transfer-secret");
+        std::fs::write(d.0.join("Payslip.txt"), "salary salary salary").unwrap();
+        let s = open(&d, Duration::from_secs(60));
+        (s.status().send, s.status().offer) = (true, vec![d.0.join("Payslip.txt")]);
+        let sent = message(&s.url, [2; NONCE], &json!({ "do": "take", "file": 0 }), b"");
+        let (_, list) = post(&s.url, &message(&s.url, [3; NONCE], &json!({ "do": "files" }), b""));
+        let id = ask(&s.url, json!({ "do": "take", "file": 0 }), b"").unwrap().0["id"].clone();
+        let (_, piece) = post(&s.url, &message(&s.url, [4; NONCE], &json!({ "do": "get", "id": id, "n": 0 }), b""));
+        assert!(piece.len() > 20 + NONCE + TAG);
+        for all in [sent, list, piece] {
+            let text = String::from_utf8_lossy(&all).into_owned();
+            assert!(!["Payslip", "salary", "take", "files"].iter().any(|w| text.contains(w)), "{text}");
+        }
     }
 
     #[test]
     fn uploads_land_whole_and_next_to_others() {
         let d = TestDir::new("transfer-in");
         std::fs::write(d.0.join("a.txt"), "mine").unwrap();
-        let s = open(&d, Duration::from_secs(60));
-        let send = |name: &str, body: &str| Request::post(&format!("{}upload?name={name}", s.url), body.into()).send().unwrap().status;
-        assert_eq!([send("..%2F..%2Fa.txt", "one"), send("a.txt", "two"), send("%C3%A9%20b", "three")], [200; 3]);
+        let s = Session::start_at(Ipv4Addr::LOCALHOST.into(), d.0.clone(), Duration::from_secs(60), 5 << 20, || {}).unwrap();
+        assert!(give(&s.url, "../../a.txt", b"one") && give(&s.url, "a.txt", b"two") && give(&s.url, "é b", b""));
         assert_eq!(files(&d), ["a (2).txt", "a (3).txt", "a.txt", "é b"]);
         assert_eq!(std::fs::read_to_string(d.0.join("a.txt")).unwrap(), "mine");
         assert_eq!(std::fs::read_to_string(d.0.join("a (3).txt")).unwrap(), "two");
-        assert_eq!(send("big", &"x".repeat(1001)), 413);
-        assert_eq!(files(&d).len(), 4);
+        // several pieces
+        let large: Vec<u8> = (0..PIECE as u32 * 2 + 77).map(|i| (i * 31 >> 7) as u8).collect();
+        assert!(give(&s.url, "large", &large));
+        assert!(std::fs::read(d.0.join("large")).unwrap() == large);
+        assert!(!give(&s.url, "big", &vec![0; (5 << 20) + 1]));
+        assert_eq!(files(&d).len(), 5);
         assert!(s.status().moved.iter().all(|m| m.part == Part::Done));
         s.status().send = true;
-        assert_eq!(send("no", "x"), 404, "not while the phone is to take files");
+        assert!(!give(&s.url, "no", b"x"), "not while the phone is to take files");
+    }
+
+    #[test]
+    fn pieces_come_in_order_and_one_may_come_twice() {
+        let d = TestDir::new("transfer-order");
+        let s = Session::start_at(Ipv4Addr::LOCALHOST.into(), d.0.clone(), Duration::from_secs(60), 5 << 20, || {}).unwrap();
+        let id = ask(&s.url, json!({ "do": "new", "name": "x", "size": PIECE + 3 }), b"").unwrap().0["id"].clone();
+        let put = |n: u64, b: &[u8]| ask(&s.url, json!({ "do": "piece", "id": id, "n": n }), b).is_some();
+        let first = vec![1; PIECE as usize];
+        assert!(!put(1, b"end") && !put(0, b"short") && put(0, &first) && put(0, &first));
+        assert!(!put(1, b"long!") && put(1, b"end") && put(1, b"end") && !put(2, b""));
+        assert_eq!((files(&d), std::fs::metadata(d.0.join("x")).unwrap().len()), (vec!["x".to_string()], PIECE + 3));
+        assert!(ask(&s.url, json!({ "do": "piece", "id": 99, "n": 0 }), b"").is_none());
+        assert!(ask(&s.url, json!({ "do": "get", "id": id, "n": 0 }), b"").is_none(), "what the phone sent is not to be had back");
     }
 
     #[test]
     fn a_broken_upload_leaves_nothing() {
         let d = TestDir::new("transfer-broken");
         let s = open(&d, Duration::from_secs(60));
-        let (host, path) = s.url.strip_prefix("http://").unwrap().split_once('/').unwrap();
-        let begin = || {
-            let mut c = TcpStream::connect(host).unwrap();
-            write!(c, "POST /{path}upload?name=half.bin HTTP/1.1\r\nHost: x\r\nContent-Length: 500\r\n\r\nonly this").unwrap();
-            c
-        };
-        let c = begin();
-        until(|| files(&d).len() == 2);
+        let begin = || ask(&s.url, json!({ "do": "new", "name": "half.bin", "size": 500 }), b"").unwrap().0["id"].clone();
+        let id = begin();
         assert_eq!(files(&d), [".half.bin.part", "half.bin"]);
-        drop(c);
-        until(|| s.status().moved[0].part == Part::Failed);
+        s.shared.give_up(Duration::from_secs(20));
+        assert_eq!(files(&d).len(), 2, "it may still come");
+        s.shared.give_up(Duration::ZERO);
+        assert_eq!(s.status().moved[0].part, Part::Failed);
         assert!(files(&d).is_empty(), "{:?}", files(&d));
+        assert!(ask(&s.url, json!({ "do": "piece", "id": id, "n": 0 }), &[0; 500]).is_none());
         // the same when the session is closed meanwhile
-        let mut c = begin();
-        until(|| s.status().moved.len() == 2);
+        begin();
+        assert_eq!(files(&d).len(), 2);
         drop(s);
-        let _ = c.write_all(b"more");
         until(|| files(&d).is_empty());
+    }
+
+    #[test]
+    fn what_is_on_its_way_at_the_end_still_arrives() {
+        let d = TestDir::new("transfer-late");
+        let s = open(&d, Duration::from_secs(3));
+        let id = ask(&s.url, json!({ "do": "new", "name": "late", "size": 3 }), b"").unwrap().0["id"].clone();
+        until(|| s.left().is_zero());
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(ask(&s.url, json!({ "do": "files" }), b"").is_none() && !give(&s.url, "new", b"x"), "but nothing else");
+        assert!(ask(&s.url, json!({ "do": "piece", "id": id, "n": 0 }), b"abc").is_some());
+        assert_eq!(files(&d), ["late"]);
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(post(&s.url, b"").0, 0, "nobody listens any more");
+    }
+
+    /// The page's own script against this server (where there is Node to run it).
+    #[test]
+    fn the_phones_script_and_this_understand_each_other() {
+        let d = TestDir::new("transfer-script");
+        let s = Session::start_at(Ipv4Addr::LOCALHOST.into(), d.0.join("in"), Duration::from_secs(60), 50 << 20, || {}).unwrap();
+        let test = r##"
+(async () => {
+  const same = (a, b) => { if (Buffer.compare(Buffer.from(a), Buffer.from(b))) throw new Error("not the same"); };
+  const hex = s => Uint8Array.from(Buffer.from(s, "hex"));
+  // the example of RFC 8439, 2.8.2
+  const text = Buffer.from("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.");
+  const all = new Uint8Array(28 + text.length);
+  all.set(text, 12);
+  const key = hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"), about = hex("50515253c0c1c2c3c4c5c6c7");
+  seal(key, about, all, hex("070000004041424344454647"));
+  same(all.slice(-16), hex("1ae10b594f09e26a7e902ecbd0600691"));
+  same(open(key, about, all.slice()), text);
+  const [root, hash] = URL_.split("#"), line = new Line(keyOf("#" + hash), PIECE_, root);
+  const large = new Uint8Array(PIECE_ * 2 + 12345).map((_, i) => i * 7 >> 3), seen = [];
+  await line.give(new File([large], "Straße 1.bin"), p => seen.push(p));
+  await line.give(new File([], "empty"), () => 0);
+  if (seen.length !== 3 || seen[2] !== 1) throw new Error("steps: " + seen);
+  console.log("given");
+  while (!(await line.ask({ do: "files" })).said.send) await new Promise(r => setTimeout(r, 50));
+  const { said } = await line.ask({ do: "files" });
+  if (said.files[0].name !== "Straße 1.bin") throw new Error(JSON.stringify(said));
+  same(await (await line.take(0, () => 0)).arrayBuffer(), large);
+  if ((await line.take(1, () => 0)).size) throw new Error("not empty");
+  const wrong = new Line(new Uint8Array(32), PIECE_, root);
+  if (await wrong.ask({ do: "files" }).then(() => true, () => false)) throw new Error("any key will do");
+})().catch(e => { console.error(e); process.exit(1); });
+"##.replace("URL_", &format!("{:?}", s.url)).replace("PIECE_", &PIECE.to_string());
+        let file = d.0.join("test.js");
+        std::fs::write(&file, format!("const {{ File }} = require(\"node:buffer\");\n{}\n{test}", SCRIPT.replace("\"use strict\";", ""))).unwrap();
+        let Ok(mut node) = std::process::Command::new("node").arg(&file).stdout(std::process::Stdio::piped()).spawn() else {
+            return println!("no Node here: not tried");
+        };
+        let mut said = String::new();
+        BufReader::new(node.stdout.take().unwrap()).read_line(&mut said).unwrap();
+        if said.trim() == "given" {
+            let mut st = s.status();
+            (st.offer, st.send) = (vec![d.0.join("in/Straße 1.bin"), d.0.join("in/empty")], true);
+        }
+        assert!(node.wait().unwrap().success());
+        assert!(s.status().moved.len() == 4 && s.status().moved.iter().all(|m| m.part == Part::Done));
     }
 
     #[test]
@@ -526,7 +860,7 @@ pub mod tests {
         let d = TestDir::new("transfer-end");
         // (long enough for the first request on a computer that is busy)
         let s = open(&d, Duration::from_secs(3));
-        assert_eq!(get(&s.url).0, 200);
+        assert!(ask(&s.url, json!({ "do": "files" }), b"").is_some());
         until(|| s.left().is_zero());
         std::thread::sleep(Duration::from_millis(250));
         assert!(Request::get(&s.url).send().is_err(), "nobody listens any more");
@@ -545,19 +879,44 @@ pub mod tests {
         std::fs::write(&file, "content").unwrap();
         let s = open(&d, Duration::from_secs(60));
         s.status().offer = vec![file.clone(), d.0.join("gone")];
-        assert_eq!(get(&format!("{}file/0", s.url)).0, 404, "not in this direction");
+        let take = |i: Value| ask(&s.url, json!({ "do": "take", "file": i }), b"").map(|a| a.0);
+        assert!(take(json!(0)).is_none(), "not in this direction");
         s.status().send = true;
-        let list = get(&format!("{}files", s.url)).1;
+        let list = ask(&s.url, json!({ "do": "files" }), b"").unwrap().0.to_string();
         assert!(list.contains("Ünï") && !list.contains(d.0.to_str().unwrap()), "no folders: {list}");
-        assert_eq!(get(&format!("{}file/0", s.url)), (200, "content".into()));
-        for bad in ["file/1", "file/2", "file/-1", "file/../0", "file/"] {
-            assert_eq!(get(&format!("{}{bad}", s.url)).0, 404, "{bad}");
+        let id = take(json!(0)).unwrap()["id"].clone();
+        let get = |n: u64| ask(&s.url, json!({ "do": "get", "id": id, "n": n }), b"").map(|a| a.1);
+        assert!(get(1).is_none() && get(0).unwrap() == b"content" && get(0).unwrap() == b"content", "the last piece also twice");
+        assert_eq!(s.status().moved[0].part, Part::Done);
+        for bad in [json!(1), json!(2), json!(-1), json!("../0"), json!(null)] {
+            assert!(take(bad.clone()).is_none(), "{bad}");
         }
+        assert!(ask(&s.url, json!({ "do": "piece", "id": id, "n": 0 }), b"changed").is_none(), "nor changed");
+    }
+
+    /// To try it with a real browser or phone: TRY_TRANSFER=/some/folder cargo test try_transfer -- --ignored --nocapture
+    /// The files in the folder are offered once something has come in ("in").
+    #[test]
+    #[ignore]
+    fn try_transfer() {
+        let Some(d) = std::env::var_os("TRY_TRANSFER").map(PathBuf::from) else { return };
+        let s = Session::start_at(own_address().unwrap(), d.join("in"), Duration::from_secs(150), MOST, || {}).unwrap();
+        std::fs::write(d.join("url"), &s.url).unwrap();
+        while !s.left().is_zero() && !d.join("stop").exists() {
+            let mut st = s.status();
+            if !st.send && st.moved.first().is_some_and(|m| m.part == Part::Done) {
+                st.offer = std::fs::read_dir(d.join("in")).unwrap().map(|e| e.unwrap().path()).collect();
+                st.send = true;
+            }
+            drop(st);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("{:?}", s.status().moved);
     }
 
     #[test]
     fn a_code_for_the_address() {
-        let (n, dark) = qr("http://192.168.100.200:54321/0123456789abcdef0123456789abcdef/").unwrap();
+        let (n, dark) = qr("http://192.168.100.200:54321/#0123456789abcdef0123456789abcdef0123456789a").unwrap();
         assert_eq!(dark.len(), n * n);
         assert!(n >= 29 && (0..7).all(|i| dark[i]), "a corner square");
     }
