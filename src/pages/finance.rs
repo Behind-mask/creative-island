@@ -131,25 +131,26 @@ impl Page for Finance {
 
         // what is left
         let (x, w) = (area.x + 6.0, 206.0);
-        ui.click(Rect::new(x, area.y, w, 104.0), t("finance.log"), act(Do::Log));
         let main = if m.balance() < 0 { orange } else { green };
         let has = ui.block(main).is_some();
-        ui.main(Rect::new(x - 6.0, area.y - 6.0, w + 8.0, 114.0), main, |ui| {
+        let y = if has { area.y + 6.0 } else { area.y }; // (a block keeps away from the icons above it)
+        ui.click(Rect::new(x, y, w, 104.0), t("finance.log"), act(Do::Log));
+        ui.main(Rect::new(x - 6.0, y - 6.0, w + 8.0, 114.0), main, |ui| {
             let (th, x, w) = if has { (*ui.theme, x + 8.0, w - 20.0) } else { (*ui.theme, x, w) };
             let (green, orange) = (th.accents.income, th.accents.expense);
             let month = t(&format!("month.long.{}", today.month()));
             let title = format!("{} · {month}", t("finance.balance"));
             let size = ui.fitting(&title, 9.5, false, w * 0.95);
-            ui.label(&title, x, area.y + 12.0, size, false, th.dim, Some(w), Align::Left);
+            ui.label(&title, x, y + 12.0, size, false, th.dim, Some(w), Align::Left);
             let left = cur.show(m.balance());
             let size = (22.0 * w / ui.p.text_width(&left, 22.0, false).max(w)).max(11.0);
-            ui.label(&left, x, area.y + 38.0, size, false, if m.balance() < 0 { orange } else { th.text }, Some(w), Align::Left);
+            ui.label(&left, x, y + 38.0, size, false, if m.balance() < 0 { orange } else { th.text }, Some(w), Align::Left);
             let used = m.used().unwrap_or(if m.expense > 0 { 100 } else { 0 });
-            ui.meter(x, area.y + 66.0, w, used.min(100) as f32 / 100.0, if used >= 100 { orange } else { green });
+            ui.meter(x, y + 66.0, w, used.min(100) as f32 / 100.0, if used >= 100 { orange } else { green });
             let count = tn("finance.entries", m.count as u64);
-            let cw = ui.label(&count, x + w, area.y + 88.0, 9.0, false, th.dim, Some(w * 0.55), Align::Right);
+            let cw = ui.label(&count, x + w, y + 88.0, 9.0, false, th.dim, Some(w * 0.55), Align::Right);
             if m.used().is_some() {
-                ui.label(&tf("finance.used", &[("n", &used.to_string())]), x, area.y + 88.0, 9.0, false, th.dim, Some(w - cw - 8.0), Align::Left);
+                ui.label(&tf("finance.used", &[("n", &used.to_string())]), x, y + 88.0, 9.0, false, th.dim, Some(w - cw - 8.0), Align::Left);
             }
         });
         let y = area.y + 136.0;

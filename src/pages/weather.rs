@@ -93,7 +93,7 @@ impl Page for Weather {
         let left = x - (nw + ew + 18.0) / 2.0;
         let blue = th.accents.control;
         let plain = ui.block(blue).is_none();
-        ui.main(Rect::new(area.x, area.y - 6.0, 228.0, area.h + 6.0), blue, |ui| {
+        ui.main(Rect::new(area.x, area.y, 228.0, area.h), blue, |ui| {
             let th = *ui.theme;
             let r = Rect::new(left - 8.0, cy - 13.0, nw + ew + 34.0, 26.0);
             if ui.hovered(r) {
