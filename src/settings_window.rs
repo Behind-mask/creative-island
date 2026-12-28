@@ -1210,7 +1210,8 @@ fn dock(rows: &mut Rows, shown: &Shown) {
     rows.choice("dock.screens", &[
         ("dock.screens.all", Act::Change(|s| s.dock_screens = "all".into())),
         ("dock.screens.main", Act::Change(|s| s.dock_screens = "main".into())),
-    ], one(&["all", "main"], &s.dock_screens));
+        ("dock.screens.pointer", Act::Change(|s| s.dock_screens = "pointer".into())),
+    ], one(&["all", "main", "pointer"], &s.dock_screens));
     rows.switch("dock.glass", Some("option.dock_glass_hint"), s.dock_glass, Act::Flip(|s| &mut s.dock_glass));
     rows.choice("dock.icons", &[
         ("dock.icons.own", Act::Change(|s| s.dock_icons = "own".into())),

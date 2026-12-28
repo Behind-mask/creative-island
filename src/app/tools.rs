@@ -149,8 +149,8 @@ impl App {
     fn write_dock_note(&mut self, el: &ActiveEventLoop, id: u64, now: Instant) {
         let Some(text) = notes::text(&self.island.cx.tools, id).map(String::from) else { return };
         let Some(mon) = self.pointers_screen(el) else { return };
-        let (p, s, scale) = (mon.position(), mon.size(), mon.scale_factor());
-        let free = platform::work_area(Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 });
+        let scale = mon.scale;
+        let free = platform::work_area(mon.area);
         let (w, h) = Size::Large.points();
         let (w, h) = ((w * scale) as i32, (h * scale) as i32);
         let at = Area { x: free.x + (free.w - w) / 2, y: free.y + (free.h - h) / 2, w, h };

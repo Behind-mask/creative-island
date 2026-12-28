@@ -251,13 +251,9 @@ impl App {
     }
 
     fn look_at_screens(&mut self, el: &ActiveEventLoop, d: &mut Staged, edge: Edge, now: Instant) {
-        let area = |m: &winit::monitor::MonitorHandle| {
-            let (p, s) = (m.position(), m.size());
-            Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 }
-        };
-        let screens: Vec<Area> = el.available_monitors().map(|m| area(&m)).collect();
-        let Some(main) = el.primary_monitor().or_else(|| el.available_monitors().next()) else { return };
-        let (screen, scale) = (area(&main), main.scale_factor());
+        let all = platform::screens::all(el);
+        let screens: Vec<Area> = all.iter().map(|s| s.area).collect();
+        let Some((screen, scale)) = all.first().map(|s| (s.area, s.scale)) else { return };
         let wide = (WIDE as f64 * scale).ceil() as i32;
         if let Some(s) = self.surfaces.get(&d.window) {
             d.reserved = d.reserved.take().or_else(|| Reserved::new(&s.window));

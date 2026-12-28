@@ -112,16 +112,12 @@ impl App {
             }
             return;
         }
-        let area = |m: &winit::monitor::MonitorHandle| {
-            let (p, s) = (m.position(), m.size());
-            Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 }
-        };
         if let Some(m) = self.pointers_screen(el) {
-            let all: Vec<_> = el.available_monitors().map(|m| area(&m)).collect();
-            self.backdrop.ask(area(&m), &all, &self.tx);
+            let all: Vec<_> = crate::platform::screens::all(el).iter().map(|s| s.area).collect();
+            self.backdrop.ask(m.area, &all, &self.tx);
             // (the notch has its own screen)
-            if let Some(m) = el.primary_monitor().or_else(|| el.available_monitors().next()) {
-                self.backdrop.ask(area(&m), &all, &self.tx);
+            if let Some(on) = self.notch_on.filter(|on| all.contains(on)) {
+                self.backdrop.ask(on, &all, &self.tx);
             }
             if let Some((_, screen)) = self.settings_at() {
                 self.backdrop.ask(screen, &all, &self.tx);

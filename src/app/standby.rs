@@ -50,19 +50,13 @@ impl App {
             return self.close_standby();
         }
         self.island.close();
-        let pointer = platform::cursor_position(self.scale());
-        let on = |m: &winit::monitor::MonitorHandle| {
-            let (p, s) = (m.position(), m.size());
-            pointer.is_some_and(|(x, y)| (p.x..p.x + s.width as i32).contains(&(x as i32)) && (p.y..p.y + s.height as i32).contains(&(y as i32)))
-        };
-        let Some(mon) = el.available_monitors().find(on).or_else(|| el.primary_monitor()) else { return };
-        let (p, s) = (mon.position(), mon.size());
-        let at = Place { x: p.x, y: p.y, w: s.width, h: s.height };
+        let Some(mon) = self.pointers_screen(el) else { return };
+        let at = Place { x: mon.area.x, y: mon.area.y, w: mon.area.w as u32, h: mon.area.h as u32 };
         let mut s = match Surface::overlay(el, "creative-island standby", Some(at)) {
             Ok(s) => s,
             Err(e) => return eprintln!("creative-island: could not open Standby: {e}"),
         };
-        s.scale = mon.scale_factor();
+        s.scale = mon.scale;
         s.keep_place();
         let id = s.id();
         self.surfaces.insert(id, s);

@@ -180,6 +180,7 @@
   "dock.screens": "على أي شاشات",
   "dock.screens.all": "الكل",
   "dock.screens.main": "الرئيسية",
+  "dock.screens.pointer": "يتنقل",
   "dock.previews": "معاينة النوافذ",
   "option.dock_previews_hint": "ضع المؤشر على رمز في الشريط لرؤية نوافذه",
   "dock.again": "فتح مرة أخرى",
