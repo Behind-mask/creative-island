@@ -1799,7 +1799,7 @@ impl Island {
         self.cx.full = self.fullscreen;
         self.cx.side = self.rim(self.current()).side;
         self.cx.tabs = self.has_tabs();
-        self.cx.glass = self.theme.style == Style::Glass;
+        self.cx.glass = self.theme.style.is_clear();
         let stays = self.pinned || self.summoned || self.selecting || self.held.is_some() || self.finger.is_some() || self.cx.dropping || self.types() || (self.keys && self.at.is_some()) || (self.expanded && self.current().holds(&self.cx));
         if self.expanded && (stays || self.mode != Some(Mode::Open)) {
             self.leave_since = None; // or a level or message is in its place: wait for it to end
@@ -1912,7 +1912,7 @@ impl Island {
                 (*at, *speed) = (to, 0.0);
             }
         }
-        if self.theme.style != Style::Glass {
+        if !self.theme.style.is_clear() {
             self.push = None;
         }
         if let Some((_, at, speed)) = &mut self.push {
@@ -2037,7 +2037,7 @@ impl Island {
 
     /// The colours in the glass are those of the open page's cover. True: they change just now.
     fn dyes(&mut self, now: Instant, dt: f32) -> bool {
-        let open = self.mode == Some(Mode::Open) && self.glass.is_some() && self.theme.style == Style::Glass;
+        let open = self.mode == Some(Mode::Open) && self.glass.is_some() && self.theme.style.is_clear();
         let page = self.page;
         let mut art = self.pages.iter().find(|p| open && p.id() == page).and_then(|p| p.cover(&self.cx));
         let same = |c: &Option<Cover>, art: &Option<std::sync::Arc<Pixmap>>| match (c, art) {
@@ -2659,7 +2659,7 @@ impl Island {
     /// The light under the pointer, and what gives way there: for a page of glass.
     #[allow(clippy::type_complexity)]
     fn light_and_push(&self) -> (Option<(f32, f32, f32)>, Option<(Rect, f32)>) {
-        if self.theme.style != Style::Glass {
+        if !self.theme.style.is_clear() {
             return (None, None);
         }
         (Some(self.spot).filter(|s| s.2 > 0.0), self.push.map(|(r, k, _)| (r, k)))
@@ -2829,10 +2829,10 @@ impl Island {
     /// The notch's colours, from the closed pill (0) to fully open (1).
     fn look<'a>(&self, open: f32, tint: Option<Rgb>, seen: Option<&'a Seen>) -> NotchLook<'a> {
         let t = &self.theme;
-        let glass = t.style == Style::Glass;
+        let glass = t.style.is_clear();
         // glass goes from dark at the screen's edge to a smoky grey. (Where nobody knows what is
         // behind it, it is solid.)
-        let (top, bottom) = if glass { if t.is_dark() { (t.bg_top, blend(t.bg_bottom, WHITE, 0.08)) } else { (blend(t.bg_top, BLACK, 0.03), blend(t.bg_bottom, BLACK, 0.05)) } } else { (t.bg_top, t.bg_bottom) };
+        let (top, bottom) = if t.style == Style::Glass { if t.is_dark() { (t.bg_top, blend(t.bg_bottom, WHITE, 0.08)) } else { (blend(t.bg_top, BLACK, 0.03), blend(t.bg_bottom, BLACK, 0.05)) } } else { (t.bg_top, t.bg_bottom) };
         // weak enough for every text on it; and only glass takes on a colour. (Not on top of a cover's, nor in
         // one step while that goes)
         let has_cover = self.glass.is_some() && self.cx.media.as_ref().is_some_and(|m| m.art.is_some());
@@ -2847,7 +2847,7 @@ impl Island {
             let (sheet, at) = &s.glass;
             Through { sheet, at: (at.0 - self.corner.0, at.1 - self.corner.1), much, next: s.next.as_ref().map(|(n, k)| (n.as_ref(), *k)) }
         });
-        let edge_a = if through.is_some() { if t.is_dark() { part(0.40, 0.66) } else { 0.95 } } else { part(t.pill_edge_alpha, t.edge_alpha) };
+        let edge_a = if through.is_some() && t.style == Style::Gradient { 0.16 } else if through.is_some() { if t.is_dark() { part(0.40, 0.66) } else { 0.95 } } else { part(t.pill_edge_alpha, t.edge_alpha) };
         NotchLook {
             glass: through,
             top: mix(dyed(top, 0.08)), bottom: mix(dyed(bottom, 0.16)), edge: if seen.is_some() { WHITE } else { t.edge }, edge_a, shadow: self.shade, a: self.alpha,
@@ -2856,7 +2856,7 @@ impl Island {
 
     /// What is behind an open page, for the edges of the tiles on it.
     fn back(&mut self) -> Option<Back> {
-        let mut g = self.glass.clone().filter(|_| self.theme.style == Style::Glass)?;
+        let mut g = self.glass.clone().filter(|_| self.theme.style.is_clear())?;
         if let Some((_, _, s)) = self.dye.to.as_ref().and_then(|c| c.made.as_ref()).filter(|m| std::sync::Arc::ptr_eq(&m.0, &g.0)) {
             g.0 = s.clone();
         }
@@ -3206,7 +3206,7 @@ fn status(ui: &mut Ui<Action>, cx: &Cx, mid: f32, cy: f32) -> f32 {
 /// The plate of a message's sign and button, and what is written on it.
 fn message_colours(th: &Theme, c: Rgb) -> (Rgb, Rgb) {
     match th.blocks {
-        _ if th.style == Style::Glass => (th.level, th.on_level),
+        _ if th.style.is_clear() => (th.level, th.on_level),
         Some(b) if c == BLUE => (b.control.fill, b.control.text),
         // (white letters want a deeper blue)
         _ if c == BLUE => (Theme::light().accents.control, WHITE),

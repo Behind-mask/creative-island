@@ -21,7 +21,7 @@ use crate::jumps::{Jump, Kind};
 use crate::pages::Action;
 use crate::shell::{Area, Art, Do, Program, State};
 use crate::ui::access::{Keys, Said};
-use crate::ui::{hit_at, spring, theme::{self, Style, Theme}, Hit, Rect};
+use crate::ui::{hit_at, spring, theme::{self, Theme}, Hit, Rect};
 use crate::widgets::menu::{apart, mark};
 use layout::{spots, Cell, Edge, Spot, EDGE, GAP, GROWS, ICON};
 use modules::tile::HIGH;
@@ -2025,7 +2025,7 @@ impl Dock {
             };
             if takes || self.joins && self.onto.as_ref().is_some_and(|(k, _)| *k == e.program.key) {
                 // (what is held goes into this one when it is let go)
-                p.round_rect(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, r.w * 0.28, th.accents.control, if th.style == Style::Glass { 0.30 } else { 0.55 });
+                p.round_rect(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, r.w * 0.28, th.accents.control, if th.style.is_clear() { 0.30 } else { 0.55 });
             }
             match self.icon_of(&e.program) {
                 _ if e.is_folder() => self.draw_small(p, th, r, seen, self.background.as_deref().unwrap_or_default(), 4),
@@ -2231,7 +2231,7 @@ impl Dock {
         let top = if self.entries[i].is_module() { self.tile_top() } else { foot - s.size };
         let r = scaled(self.edge.out(Rect::new(x, top - 8.0 - up, along, up), self.high()), z);
         // (as `theme::plate`, but it comes softly, and an icon that hops may be below it)
-        p.round_rect(r.x, r.y, r.w, r.h, 12.0, th.bg_top, seen * if th.style == Style::Glass { 0.95 } else { 1.0 });
+        p.round_rect(r.x, r.y, r.w, r.h, 12.0, th.bg_top, seen * if th.style.is_clear() { 0.95 } else { 1.0 });
         p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, 11.6, 0.8, th.edge, th.edge_alpha * seen);
         p.text(name, r.x + r.w / 2.0, r.y + 4.0, 9.5, true, th.text, seen, Some(r.w - 16.0), crate::draw::Align::Center);
         Rect::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0)
@@ -2260,7 +2260,7 @@ fn darker(art: &Pixmap, by: f32) -> Pixmap {
 
 /// What a folder, the bin and a program without an icon stand on.
 fn ground(p: &mut Painter, th: &Theme, r: Rect, round: f32, a: f32) {
-    let (c, solid) = if th.style == Style::Glass { (th.text, 0.12) } else { (th.control, 1.0) };
+    let (c, solid) = if th.style.is_clear() { (th.text, 0.12) } else { (th.control, 1.0) };
     p.round_rect(r.x, r.y, r.w, r.h, round, c, solid * a);
 }
 
@@ -3474,7 +3474,7 @@ mod tests {
                 r.ms(300);
                 let (w, h) = r.d.window_size();
                 let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
-                if th.style == Style::Glass {
+                if th.style.is_clear() {
                     // (as it stands at the lower edge, in the middle)
                     let part = Area { x: 0, y: pm.height() as i32 - 180, w: pm.width() as i32, h: 180 };
                     let (sw, sh) = (part.w as u32 / 4, 45);
@@ -3488,8 +3488,7 @@ mod tests {
                         }
                     }
                     crate::glass::blur(&mut small, 5);
-                    let (over, share) = crate::glass::tint(&th);
-                    r.d.set_glass(crate::glass::pane(&crate::glass::Behind::new(part, Arc::new(small)), over, share).map(|p| Arc::new(p.into())));
+                    r.d.set_glass(crate::glass::clear(&crate::glass::Behind::new(part, Arc::new(small)), &th).map(Arc::new));
                     r.d.set_glass_at((part.x, part.y));
                 }
                 r.d.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th, true);
@@ -4322,8 +4321,7 @@ mod tests {
                 };
                 let part = Area { x: 0, y: ph as i32 - 110, w: pw as i32, h: 110 };
                 let b = crate::glass::Behind::new(part, Arc::new(fill(pw.div_ceil(4), 28, 1.0 - 110.0 / ph as f32)));
-                let (over, share) = crate::glass::tint(&th);
-                r.d.set_glass(crate::glass::pane(&b, over, share).map(|p| Arc::new(p.into())));
+                r.d.set_glass(crate::glass::clear(&b, &th).map(Arc::new));
                 r.d.set_glass_at((part.x, part.y));
                 r.d.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut text), &th, true);
                 let mut back = fill(pw, ph, 0.0);

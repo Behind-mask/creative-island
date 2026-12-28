@@ -99,7 +99,7 @@ impl Part {
     /// On the plate. On glass marks are as white as the letters.
     pub fn plain(ui: &Ui<Action>, r: Rect, accent: Rgb) -> Part {
         let th = ui.theme;
-        Part { r, text: th.text, dim: th.dim, mark: if th.style == Style::Glass { th.text } else { accent }, block: false }
+        Part { r, text: th.text, dim: th.dim, mark: if th.style.is_clear() { th.text } else { accent }, block: false }
     }
 
     /// In the colour theme on a block of this colour.
@@ -213,7 +213,7 @@ pub fn gauge(ui: &mut Ui<Action>, r: Rect, of: impl FnOnce(&Blocks) -> Block, ac
     let part = Part::filled(ui, r, of, accent, v);
     part.label(ui, label.0, label.1);
     match ui.theme.style {
-        Style::Glass => {
+        Style::Glass | Style::Gradient => {
             let (x, y, round) = (r.x + r.w / 2.0, r.y + 91.0, 45.0);
             ring(ui, (x, y, round), 3.0, v, part.mark);
             figure(ui, number, x, y + 8.5, 24.0, 2.0 * round - 20.0, (part.text, part.dim), Align::Center);

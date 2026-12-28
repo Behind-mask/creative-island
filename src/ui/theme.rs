@@ -1,4 +1,4 @@
-//! The app's three themes (glass, matte, colour), each dark and light: colours, how solid a surface
+//! The app's four themes (glass, gradient, matte, colour), each dark and light: colours, how solid a surface
 //! is, and each page's accent.
 
 use tiny_skia::Pixmap;
@@ -30,6 +30,9 @@ pub struct Accents {
 pub enum Style {
     /// See-through, blurred: it takes on the colours of what is behind it. Nearly no colour of its own.
     Glass,
+    /// Smoky grey over what is behind it, very blurred: only its colours are left, flowing into each other. What
+    /// lies on it is a pale veil without an edge, and what is on is white.
+    Gradient,
     /// Solid, one surface, one small touch of colour.
     #[default]
     Matte,
@@ -39,15 +42,21 @@ pub enum Style {
 
 impl Style {
     #[cfg(test)]
-    pub const ALL: [Style; 3] = [Style::Glass, Style::Matte, Style::Colour];
+    pub const ALL: [Style; 4] = [Style::Glass, Style::Gradient, Style::Matte, Style::Colour];
 
     /// As it is in the settings; anything else is the usual one.
     pub fn of(setting: &str) -> Style {
         match setting {
             "glass" => Style::Glass,
+            "gradient" => Style::Gradient,
             "colour" => Style::Colour,
             _ => Style::Matte,
         }
+    }
+
+    /// What is behind it is seen through it.
+    pub const fn is_clear(self) -> bool {
+        matches!(self, Style::Glass | Style::Gradient)
     }
 }
 
@@ -99,6 +108,8 @@ const BLOCKS: Blocks = Blocks {
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub style: Style,
+    /// The dark one of the two.
+    pub night: bool,
     /// Of a glass surface: the share of its own colour over the blurred picture behind it. 1: solid.
     pub share: f32,
     /// Only in the colour theme.
@@ -134,6 +145,7 @@ impl Theme {
     pub const fn dark() -> Theme {
         Theme {
             style: Style::Matte,
+            night: true,
             share: 1.0,
             blocks: None,
             bg_top: rgb(0x111214),
@@ -173,6 +185,7 @@ impl Theme {
     pub const fn light() -> Theme {
         Theme {
             style: Style::Matte,
+            night: false,
             share: 1.0,
             blocks: None,
             bg_top: rgb(0xFFFFFF),
@@ -259,49 +272,81 @@ impl Theme {
                 },
                 ..usual
             },
+            // (white on grey by day, too: only a lighter one)
+            (Style::Gradient, _) => Theme {
+                style,
+                night: dark,
+                share: 0.96,
+                bg_top: if dark { rgb(0x2A2B2E) } else { rgb(0x56575A) },
+                bg_bottom: if dark { rgb(0x232427) } else { rgb(0x4C4D50) },
+                edge_alpha: 0.10,
+                dim: rgb(0xF0F1F4),
+                faint: if dark { rgb(0x5E6065) } else { rgb(0x7E7F83) },
+                control: if dark { rgb(0x3A3C40) } else { rgb(0x65666A) },
+                control_hover: if dark { rgb(0x4A4C51) } else { rgb(0x707175) },
+                level: rgb(0xFFFFFF),
+                accents: Accents {
+                    music: rgb(0xFFE6F0),
+                    focus: rgb(0xFFE9C8),
+                    water: rgb(0xDDEEFF),
+                    prayer: rgb(0xDFF1FF),
+                    tasks: rgb(0xD8F7E5),
+                    calendar: rgb(0xFFE6E3),
+                    shelf: rgb(0xEDE8FF),
+                    income: rgb(0xD6F7EE),
+                    expense: rgb(0xFFE4D5),
+                    control: rgb(0xE4EEFF),
+                },
+                ..Theme::dark()
+            },
             (Style::Colour, true) => Theme { style, blocks: Some(BLOCKS), bg_top: rgb(0x17181B), bg_bottom: rgb(0x17181B), control: rgb(0x292B30), control_hover: rgb(0x373A41), faint: rgb(0x40434A), ..usual },
             (Style::Colour, false) => Theme { style, blocks: Some(BLOCKS), bg_top: rgb(0xF6F6F4), bg_bottom: rgb(0xF6F6F4), control: rgb(0xE4E5E3), control_hover: rgb(0xD6D8D6), faint: rgb(0xC6C8C8), dim: rgb(0x55575E), ..usual },
         }
     }
 
+    /// Whether what is written on it is bright.
     pub fn is_dark(&self) -> bool {
         self.bg_top.1 < 0.5
     }
 
     /// What is kept in one theme's colours is made anew when this is another.
     pub fn key(&self) -> (Style, bool) {
-        (self.style, self.is_dark())
+        (self.style, self.night)
     }
 }
 
-/// Each theme dark and light, with a name for pictures and messages: "glass-dark".
+/// Each theme dark and light, with a name for pictures and messages: "glass-dark". UI_LOOK=matte: only those
+/// whose name begins so, for pictures.
 #[cfg(test)]
 pub fn all() -> Vec<(&'static str, Theme)> {
-    [("glass-dark", Style::Glass, true), ("glass-light", Style::Glass, false), ("matte-dark", Style::Matte, true), ("matte-light", Style::Matte, false), ("colour-dark", Style::Colour, true), ("colour-light", Style::Colour, false)]
-        .map(|(name, style, dark)| (name, Theme::of(style, dark))).to_vec()
+    [("glass-dark", Style::Glass, true), ("glass-light", Style::Glass, false), ("gradient-dark", Style::Gradient, true), ("gradient-light", Style::Gradient, false), ("matte-dark", Style::Matte, true), ("matte-light", Style::Matte, false), ("colour-dark", Style::Colour, true), ("colour-light", Style::Colour, false)]
+        .map(|(name, style, dark)| (name, Theme::of(style, dark))).into_iter().filter(|(name, _)| std::env::var("UI_LOOK").map_or(true, |l| name.starts_with(&l))).collect()
 }
 
 /// The plate of a panel, card or menu, where nothing has been drawn yet: every surface that floats
 /// is made by this. `behind`: the blurred picture behind it (`glass::pane`), and the pixel of the
 /// window where its corner is; only glass lets it through.
 pub fn plate(p: &mut Painter, th: &Theme, (x, y, w, h): (f32, f32, f32, f32), round: f32, behind: Option<(&Pixmap, (i32, i32))>) {
-    match behind.filter(|_| th.style == Style::Glass) {
+    match behind.filter(|_| th.style.is_clear()) {
         Some(b) => p.plate_with(x, y, w, h, round, b, (th.edge, 0.0)),
         // (glass with nothing blurred behind it must still be readable)
-        None => p.plate(x, y, w, h, round, (th.bg_top, th.bg_bottom), if th.style == Style::Glass { 0.95 } else { 1.0 }, (th.edge, if th.style == Style::Glass { 0.0 } else { th.edge_alpha })),
+        None => p.plate(x, y, w, h, round, (th.bg_top, th.bg_bottom), if th.style.is_clear() { 0.95 } else { 1.0 }, (th.edge, if th.style.is_clear() { 0.0 } else { th.edge_alpha })),
     }
-    if th.style == Style::Glass {
+    if th.style.is_clear() {
         rim(p, th, (x, y, w, h), round);
     }
 }
 
 /// The same of liquid glass, whose edge bends what is behind it and catches the light.
 pub fn liquid(p: &mut Painter, th: &Theme, (x, y, w, h): (f32, f32, f32, f32), round: f32, behind: Option<(&Sheet, (i32, i32))>) {
-    match behind.filter(|_| th.style == Style::Glass) {
+    match behind.filter(|_| th.style.is_clear()) {
         Some(b) => {
             p.plate_liquid(x, y, w, h, round, b);
             p.behind = Some(crate::draw::Back { sheet: b.0.clone().into(), at: b.1, own: (0.0, 0.0, 0.0), much: 1.0 });
-            p.rim(x, y, w, h, round, (1.0, 1.0, 1.0), if th.is_dark() { 0.44 } else { 0.95 });
+            match th.style {
+                Style::Gradient => rim(p, th, (x, y, w, h), round),
+                _ => p.rim(x, y, w, h, round, (1.0, 1.0, 1.0), if th.is_dark() { 0.44 } else { 0.95 }),
+            }
         }
         None => {
             p.behind = None;
@@ -312,7 +357,9 @@ pub fn liquid(p: &mut Painter, th: &Theme, (x, y, w, h): (f32, f32, f32, f32), r
 
 /// The hairline of light round glass.
 pub fn rim(p: &mut Painter, th: &Theme, (x, y, w, h): (f32, f32, f32, f32), round: f32) {
-    p.rim(x, y, w, h, round, (1.0, 1.0, 1.0), if th.is_dark() { 0.30 } else { 0.90 });
+    // (the gradient theme is hardly to have an edge: it is told from what is behind by its grey)
+    let much = if th.style == Style::Gradient { 0.12 } else if th.is_dark() { 0.30 } else { 0.90 };
+    p.rim(x, y, w, h, round, (1.0, 1.0, 1.0), much);
 }
 
 /// The theme for the setting; `system_dark`: how the desktop is, if it says so.
@@ -337,7 +384,7 @@ mod tests {
 
     #[test]
     fn follows_the_setting() {
-        let light = |s, sys| Style::ALL.iter().all(|k| !choose(["glass", "matte", "colour"][*k as usize], s, sys).is_dark());
+        let light = |s, sys| Style::ALL.iter().all(|k| !choose(["glass", "gradient", "matte", "colour"][*k as usize], s, sys).night);
         assert!(light("light", None) && light("light", Some(true)) && light("system", Some(false)));
         assert_eq!((choose("glass", "dark", None).key(), choose("", "", None).key()), ((Style::Glass, true), (Style::Matte, true)));
         assert!(!light("dark", Some(false)) && !light("system", Some(true)) && !light("system", None) && !light("", Some(false)));
@@ -355,7 +402,7 @@ mod tests {
             }
             // on glass over the worst wallpaper: white behind the dark one, black behind the light one
             let (over, share) = crate::glass::tint(&t);
-            let paper = if dark { 1.0 } else { 0.0 };
+            let paper = if t.is_dark() { 1.0 } else { 0.0 };
             let behind = (over.0 * share + paper * (1.0 - share), over.1 * share + paper * (1.0 - share), over.2 * share + paper * (1.0 - share));
             assert!(contrast(t.text, behind) >= 4.5 && contrast(t.dim, behind) >= 4.5, "{name} on glass: {} {}", contrast(t.text, behind), contrast(t.dim, behind));
             let accents = [c.music, c.focus, c.water, c.prayer, c.tasks, c.calendar, c.shelf, c.income, c.expense, c.control];
@@ -377,9 +424,9 @@ mod tests {
             let mix = |a: Rgb, b: Rgb, k: f32| (a.0 * k + b.0 * (1.0 - k), a.1 * k + b.1 * (1.0 - k), a.2 * k + b.2 * (1.0 - k));
             for bg in [t.bg_top, t.bg_bottom] {
                 for (i, a) in accents.iter().enumerate() {
-                    let c = contrast(*a, mix(*a, bg, crate::ui::widgets::HOVERED_TINT));
+                    let c = contrast(*a, mix(*a, bg, crate::ui::widgets::paler(&t, crate::ui::widgets::HOVERED_TINT)));
                     assert!(c >= 3.0, "{name} icon on tint {i}: {c}");
-                    assert!(contrast(t.text, mix(*a, bg, 0.36)) >= 4.5, "{name} text on tint {i}");
+                    assert!(contrast(t.text, mix(*a, bg, crate::ui::widgets::paler(&t, 0.36))) >= 4.5, "{name} text on tint {i}");
                 }
             }
             let card = mix(t.control, t.bg_bottom, 0.55);

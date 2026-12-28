@@ -90,7 +90,7 @@ pub fn written_on(th: &Theme) -> Theme {
     let c = crate::glass::tint(th).0;
     // (glass would lay its veil on the field)
     let mut one = Theme { style: Style::Matte, bg_top: c, bg_bottom: c, control: c, ..*th };
-    if th.style == Style::Glass {
+    if th.style.is_clear() {
         // (what is marked there can be read)
         one.accents.control = theme::rgb(if th.is_dark() { 0x94979D } else { 0x5A5E68 });
     }
@@ -100,8 +100,8 @@ pub fn written_on(th: &Theme) -> Theme {
 /// Such a sheet; solid also in the glass theme.
 fn write_plate(p: &mut Painter, th: &Theme, r: Rect, round: f32) {
     let c = written_on(th).bg_top;
-    p.plate(r.x, r.y, r.w, r.h, round, (c, c), 1.0, (th.edge, if th.style == Style::Glass { 0.0 } else { th.edge_alpha }));
-    if th.style == Style::Glass {
+    p.plate(r.x, r.y, r.w, r.h, round, (c, c), 1.0, (th.edge, if th.style.is_clear() { 0.0 } else { th.edge_alpha }));
+    if th.style.is_clear() {
         theme::rim(p, th, (r.x, r.y, r.w, r.h), round);
     }
 }
@@ -312,7 +312,7 @@ impl Prompter {
         let (r, room) = (Self::plate(), Self::room());
         let over = self.pointer.and_then(|(x, y)| hit_at(&self.hits, x, y)).map(|h| h.rect);
         let s = self.file.get();
-        let clear = th.style == Style::Glass && self.glass.is_some();
+        let clear = th.style.is_clear() && self.glass.is_some();
         let looks = (th.key(), p.scale, s.speed, s.size, [self.plays, self.gone > 0.0, s.text.trim().is_empty()], over);
         let kept = self.back.as_ref().filter(|b| !self.writes && b.0 == looks);
         if !kept.is_some_and(|b| p.put_back(&b.1)) {

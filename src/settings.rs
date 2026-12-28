@@ -70,7 +70,7 @@ pub struct Settings {
     pub idle: IdleTimes,
     /// Over a full-screen program: show the time, battery or timer for a moment now and then.
     pub glances: bool,
-    /// "glass", "matte" or "colour" (`ui::theme::Style`).
+    /// "glass", "gradient", "matte" or "colour" (`ui::theme::Style`).
     pub style: String,
     /// "dark", "light" or "system" (as the desktop is).
     pub theme: String,
@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn the_theme_is_saved() {
         use crate::ui::theme::Style;
-        for (style, is) in [("glass", Style::Glass), ("matte", Style::Matte), ("colour", Style::Colour), ("neon", Style::Matte), ("", Style::Matte)] {
+        for (style, is) in [("glass", Style::Glass), ("gradient", Style::Gradient), ("matte", Style::Matte), ("colour", Style::Colour), ("neon", Style::Matte), ("", Style::Matte)] {
             let text = serde_json::to_string(&Settings { style: style.into(), ..Settings::default() }).unwrap();
             let s = Settings::parse(&text).unwrap();
             assert_eq!((s.style.as_str(), Style::of(&s.style)), (style, is));

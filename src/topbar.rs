@@ -65,10 +65,19 @@ pub fn speed(bytes: f64) -> String {
 /// readable on any wallpaper.
 const GLASS: f32 = 0.86;
 
+fn solid(th: &Theme) -> f32 {
+    match th.style {
+        Style::Glass => GLASS,
+        // (its own grey is brighter: less may be added to that)
+        Style::Gradient => 0.94,
+        _ => 1.0,
+    }
+}
+
 /// `middle`: this much belongs to the notch.
 pub fn draw(p: &mut Painter, th: &Theme, f: &Facts, w: f32, middle: f32, pointer: Option<(f32, f32)>, open: bool) -> Vec<Hit<Press>> {
     p.clear((0.0, 0.0, w, HIGH));
-    p.round_rect(0.0, 0.0, w, HIGH, 0.0, th.bg_top, if th.style == Style::Glass { GLASS } else { 1.0 });
+    p.round_rect(0.0, 0.0, w, HIGH, 0.0, th.bg_top, solid(th));
     p.round_rect(0.0, HIGH - 1.0, w, 1.0, 0.0, th.edge, th.edge_alpha);
     let (th, mid) = (*th, HIGH / 2.0);
     let mut ui = Ui::new(p, &th, 1.0, pointer);
@@ -292,7 +301,7 @@ impl Menu {
             (own.accents.calendar, own.on_accent) = (b.calendar.fill, b.calendar.text);
         }
         // (a plain button would hardly be seen on bright glass)
-        if th.style == Style::Glass {
+        if th.style.is_clear() {
             (own.control, own.control_hover) = (th.control_hover, th.faint);
         }
         let mut ui = Ui::new(p, &own, 1.0, self.pointer);
@@ -413,7 +422,7 @@ mod tests {
     fn the_bar_can_be_read() {
         use crate::widgets::menu::contrast;
         for (name, th) in theme::all() {
-            let k = if th.style == Style::Glass { GLASS } else { 1.0 };
+            let k = solid(&th);
             for paper in [0.0, 1.0] {
                 let on = |v: f32| v * k + paper * (1.0 - k);
                 let under = (on(th.bg_top.0), on(th.bg_top.1), on(th.bg_top.2));

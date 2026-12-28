@@ -64,7 +64,7 @@ fn draw_sheet(p: &mut Painter, th: &theme::Theme, field: &mut TextField, r: Rect
         p.pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
     match th.style {
-        Style::Glass => theme::rim(p, th, (r.x, r.y, r.w, r.h), ROUND),
+        Style::Glass | Style::Gradient => theme::rim(p, th, (r.x, r.y, r.w, r.h), ROUND),
         Style::Matte => p.frame(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0, ROUND - 0.5, 1.0, th.accents.control, 0.7),
         Style::Colour => p.frame(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5, ROUND - 0.75, 1.5, th.blocks.map_or(th.accents.control, |b| b.control.fill), 1.0),
     }

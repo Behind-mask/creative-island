@@ -62,7 +62,7 @@ impl Backdrop {
 
     /// For a window here (pixels). None: not of glass, or nobody knows what is there.
     pub(super) fn pane(&self, th: &Theme, at: Area) -> Option<Pane> {
-        if th.style != Style::Glass {
+        if !th.style.is_clear() {
             return None;
         }
         if let Some((_, _, p)) = self.ready.as_ref().filter(|r| r.0 == at && r.1 == th.key()) {
@@ -74,14 +74,14 @@ impl Backdrop {
 
     /// For a window that fills the screen.
     pub(super) fn whole(&self, th: &Theme, at: Area) -> Option<Pane> {
-        let b = self.eyes.iter().find(|e| on(&e.part, at)).filter(|_| th.style == Style::Glass)?.behind.as_ref()?.cut(at)?;
+        let b = self.eyes.iter().find(|e| on(&e.part, at)).filter(|_| th.style.is_clear())?.behind.as_ref()?.cut(at)?;
         Some((Arc::new(glass::flat(&b, th)?), (b.part.x - at.x, b.part.y - at.y)))
     }
 
     /// For the notch, which hangs over other windows: as clear as it can be read. With the pixel of
     /// the screen where the picture's corner is.
     fn clear(b: &Behind, th: &Theme) -> Option<crate::island::Glass> {
-        if th.style != Style::Glass {
+        if !th.style.is_clear() {
             return None;
         }
         Some((Arc::new(glass::clear(b, th)?), (b.part.x, b.part.y)))
@@ -105,7 +105,7 @@ impl Backdrop {
 impl App {
     /// Once a second, and before a window opens on the pointer's screen.
     pub(super) fn look_behind(&mut self, el: &ActiveEventLoop) {
-        if Style::of(&self.settings.style) != Style::Glass || glass::saving_power() {
+        if !Style::of(&self.settings.style).is_clear() || glass::saving_power() {
             if !self.backdrop.eyes.is_empty() {
                 self.backdrop = Backdrop::default();
                 self.windows_again();

@@ -401,8 +401,8 @@ turn it off, when you quit, and also after a crash: a second, sleeping `creative
 opens and what it does when nothing is going on, the order of the pages, shortcuts, timers and
 calendars. Changes apply at once.
 
-Under **Appearance** you choose one of three themes for the whole app, each dark or light: **Glass** (your wallpaper
-shines through, nearly no colour), **Matte** (plain and solid, one touch of colour) and **Colour** (what matters stands
+Under **Appearance** you choose one of four themes for the whole app, each dark or light: **Glass** (your wallpaper
+shines through, nearly no colour), **Gradient** (smoky grey, the colours behind it flow into each other), **Matte** (plain and solid, one touch of colour) and **Colour** (what matters stands
 on a block of colour).
 
 With **Glass** the pill and its pages are clear, too: what is behind them is only a little blurred, and dimmed just as much
@@ -413,6 +413,9 @@ compositor (Xfce's own will do) you see the windows that are really behind the p
 teleprompter, a few times a second while something changes there; they are only blurred on your screen and kept
 nowhere. On Windows, and behind the widgets and Standby, it is the wallpaper. Where nobody can tell what is there, glass
 is a plain colour.
+
+**Gradient** sees the same, but so blurred that only colours are left. Its tiles are a pale veil without an edge, and what is
+on is white with a coloured sign. White is written on it in the light look, too: that is only a lighter grey.
 
 The app speaks English, Indonesian, Malay, Arabic, Russian, Spanish and Portuguese, and follows
 your system's language unless you choose one. Arabic is written from right to left; the layout
@@ -512,7 +515,7 @@ for a pair of eyes, and later for a slim pill that peeks out now and then; `idle
 in seconds. Over a full-screen program the pill is hidden, and with `glances` it shows the time,
 the battery or a running timer for a moment every ten minutes (not with `hidden`).
 
-`style` is the theme of the whole app: `glass`, `matte` or `colour`; anything else is taken as `matte`. `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
+`style` is the theme of the whole app: `glass`, `gradient`, `matte` or `colour`; anything else is taken as `matte`. `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
 a turning record), `cover` or `cassette`. `lyrics` shows the song's words.
 
 `ask_provider` is `gemini`, `openai`, `claude` or `openrouter`. `ask_models` chooses other models than the

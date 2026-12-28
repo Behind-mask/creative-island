@@ -55,6 +55,7 @@ pub(super) fn surface(th: &Theme) -> (Rgb, f32) {
         // (away from the letters: they are read more easily on it than on the plate)
         Style::Glass if th.is_dark() => ((0.0, 0.0, 0.0), 0.24),
         Style::Glass => ((1.0, 1.0, 1.0), 0.45),
+        Style::Gradient => ((1.0, 1.0, 1.0), crate::ui::widgets::veil(th, false)),
         _ => (mix(th.bg_top, th.control, 0.55), 1.0),
     }
 }
@@ -83,7 +84,7 @@ fn block(m: &Module, cx: &Cx, th: &Theme) -> Option<Block> {
 /// The theme as it is on this module's tile: on a block everything is in the block's own colours.
 pub(super) fn dressed(m: &Module, cx: &Cx, th: &Theme) -> Theme {
     let Some(Block { fill, text, dim }) = block(m, cx, th) else {
-        return if th.style == Style::Glass { *th } else { Theme { bg_top: surface(th).0, bg_bottom: surface(th).0, control: th.control_hover, ..*th } };
+        return if th.style.is_clear() { *th } else { Theme { bg_top: surface(th).0, bg_bottom: surface(th).0, control: th.control_hover, ..*th } };
     };
     // (away from what is written on it)
     let far = if text.1 < 0.5 { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
@@ -96,7 +97,7 @@ pub(super) fn dressed(m: &Module, cx: &Cx, th: &Theme) -> Theme {
 
 /// What everything on a tile stands on. `th`: as `dressed` has made it.
 pub(super) fn back(p: &mut Painter, th: &Theme, r: Rect, round: f32) {
-    let (c, a) = if th.style == Style::Glass { surface(th) } else { (th.bg_top, 1.0) };
+    let (c, a) = if th.style.is_clear() { surface(th) } else { (th.bg_top, 1.0) };
     p.round_rect(r.x, r.y, r.w, r.h, round, c, a);
     if th.style == Style::Glass {
         p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, round - 0.4, 0.8, th.edge, 0.6 * th.edge_alpha);
@@ -105,7 +106,7 @@ pub(super) fn back(p: &mut Painter, th: &Theme, r: Rect, round: f32) {
 
 /// The Calendar's red; on glass that is only for what warns.
 pub(super) fn red(th: &Theme) -> Rgb {
-    if th.style == Style::Glass { th.dim } else { th.accents.calendar }
+    if th.style.is_clear() { th.dim } else { th.accents.calendar }
 }
 
 pub(super) fn low((level, charging): (f32, bool)) -> bool {

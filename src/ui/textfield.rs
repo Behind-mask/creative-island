@@ -9,7 +9,6 @@ use unicode_segmentation::UnicodeSegmentation;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::access::{Field, Written};
-use super::theme::Style;
 use super::widgets::line_height;
 use super::{Rect, Ui};
 use crate::draw::{marked, pt, Align, TextEngine};
@@ -584,7 +583,7 @@ impl TextField {
             ui.p.text(&self.placeholder, x, y, self.size, false, t.dim, ui.a, Some(w), Align::Left);
         }
         // (on glass that accent is nearly the text's own colour)
-        let marked = if t.style == Style::Glass { t.info } else { t.accents.control };
+        let marked = if t.style.is_clear() { t.info } else { t.accents.control };
         ui.p.editor(&mut self.ed, (x, y, w, h), self.scroll, t.text, marked, ui.a);
         if let Some(from) = composing {
             // a line under it

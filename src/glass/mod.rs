@@ -14,12 +14,15 @@ use tiny_skia::Pixmap;
 
 use crate::model::{AppEvent, Tx};
 use crate::shell::Area;
+use crate::ui::theme::Style;
 
 /// The picture is this much smaller than the part, each way: nobody sees it in a blur.
 pub const SMALLER: u32 = 4;
 /// How far the blur goes, in pixels of the small picture; three times over.
 /// (little: shapes and colours can be made out through clear glass, words can't)
 pub const SOFT: usize = 1;
+/// How much further it goes in the gradient theme: there nothing is to be made out.
+const FAR: usize = 12;
 /// The least contrast of the small and coloured writing on glass: where there is much of it, and on what is
 /// clear. (White writing always has 4.5.)
 const READ: f32 = 4.55;
@@ -179,18 +182,69 @@ pub fn tint(t: &crate::ui::theme::Theme) -> ((f32, f32, f32), f32) {
 
 /// Liquid glass for what has much to read on it, as Search: all of that is easily read on it.
 pub fn calm(b: &Behind, t: &crate::ui::theme::Theme) -> Option<Sheet> {
+    if t.style == Style::Gradient {
+        return flat(b, t);
+    }
     Some(Sheet { soft: coloured(b.part, &b.picture, t, READ)?.into(), sharp: Some(coloured(b.part, &b.sharp, t, READ)?.into()) })
 }
 
 /// Liquid glass: brighter than what is behind it and with more colour, as if light were in it. Only where
 /// something on it could not be read is there more of the theme's own colour, and just as much as it takes.
 pub fn clear(b: &Behind, t: &crate::ui::theme::Theme) -> Option<Sheet> {
+    if t.style == Style::Gradient {
+        return flat(b, t);
+    }
     Some(Sheet { soft: coloured(b.part, &b.picture, t, SEEN)?.into(), sharp: Some(coloured(b.part, &b.sharp, t, SEEN)?.into()) })
+}
+
+/// `clear` for a part of what is behind, and the pixel where that begins. It is the same whether the part is cut
+/// out of a small or a large one: what is far away flows into it, too.
+pub fn clear_part(all: &Behind, at: Area, t: &crate::ui::theme::Theme) -> Option<(Sheet, (i32, i32))> {
+    let b = match t.style {
+        Style::Gradient => {
+            let by = 3 * (FAR * SMALLER as usize) as i32;
+            far(&all.cut(Area { x: at.x - by, y: at.y - by, w: at.w + 2 * by, h: at.h + 2 * by })?).cut(at)?
+        }
+        _ => all.cut(at)?,
+    };
+    let sheet = if t.style == Style::Gradient { smoke(&b, t)?.into() } else { clear(&b, t)? };
+    Some((sheet, (b.part.x, b.part.y)))
 }
 
 /// The same for something that fills the screen: it has no edge that would bend anything.
 pub fn flat(b: &Behind, t: &crate::ui::theme::Theme) -> Option<Sheet> {
+    if t.style == Style::Gradient {
+        return Some(smoke(&far(b), t)?.into());
+    }
     Some(coloured(b.part, &b.picture, t, READ)?.into())
+}
+
+/// So blurred that no shape is left.
+fn far(b: &Behind) -> Behind {
+    let mut small = b.picture.as_ref().clone();
+    blur(&mut small, FAR);
+    Behind::new(b.part, Arc::new(small))
+}
+
+/// The gradient theme's glass, of what is `far` already: it is dimmed to a grey between two that are not
+/// far from each other, but its colours stay. So white can be read on all of it, and on a tile there.
+fn smoke(b: &Behind, t: &crate::ui::theme::Theme) -> Option<Pixmap> {
+    // (what black and white become, and how much of a colour stays)
+    let (black, white, colour) = if t.night { (0.08, 0.22, 0.42) } else { (0.16, 0.36, 0.62) };
+    let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let lum = |c: [f32; 3]| 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
+    let most = lum([white; 3]);
+    let mut small = b.picture.as_ref().clone();
+    for c in small.data_mut().chunks_exact_mut(4) {
+        let v = [c[0], c[1], c[2]].map(|v| v as f32 / 255.0);
+        let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
+        let mut v = v.map(|v| (black + (white - black) * grey.powf(0.65) + (v - grey) * colour).clamp(0.0, 1.0));
+        while lum(v) > most {
+            v = v.map(|v| v * 0.98);
+        }
+        (0..3).for_each(|i| c[i] = (v[i] * 255.0 + 0.5) as u8);
+    }
+    enlarge(b.part, &small, (0.0, 0.0, 0.0), 0.0, false)
 }
 
 fn coloured(part: Area, of: &Pixmap, t: &crate::ui::theme::Theme, least: f32) -> Option<Pixmap> {
@@ -433,6 +487,37 @@ pub fn blurred(of: &Pixmap, part: Area) -> Option<Behind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gradient theme: white can be read on it and on its tiles whatever is behind, a colour stays that colour, and
+    /// a part of it looks the same however much is cut out around it.
+    #[test]
+    fn smoke_keeps_the_colours() {
+        for night in [true, false] {
+            let th = crate::ui::theme::Theme::of(Style::Gradient, night);
+            for c in PLAIN {
+                let v = over_plain(c, &th);
+                let grey = 0.3 * v.0 + 0.6 * v.1 + 0.1 * v.2;
+                assert!((0.05..0.38).contains(&grey), "{night} {c:?}: {v:?}");
+                let (most, least) = (c.iter().max().unwrap(), c.iter().min().unwrap());
+                if most != least {
+                    let strongest = |v: [f32; 3]| (0..3).max_by(|a, b| v[*a].total_cmp(&v[*b])).unwrap();
+                    assert_eq!(strongest([v.0, v.1, v.2]), strongest(c.map(|v| v as f32)), "{night} {c:?}: {v:?}");
+                }
+            }
+            let mut p = Pixmap::new(300, 200).unwrap();
+            for (i, c) in p.data_mut().chunks_exact_mut(4).enumerate() {
+                c.copy_from_slice(&if (i % 300 / 37 + i / 300 / 29) % 2 == 0 { [240, 120, 40, 255] } else { [60, 50, 160, 255] });
+            }
+            let all = Behind::new(Area { x: 0, y: 0, w: 1200, h: 800 }, Arc::new(p));
+            let (small, large) = (Area { x: 500, y: 300, w: 160, h: 160 }, Area { x: 390, y: 190, w: 380, h: 380 });
+            let ((a, at), (b, bt)) = (clear_part(&all, small, &th).unwrap(), clear_part(&all, large, &th).unwrap());
+            for (x, y) in [(505, 305), (580, 380), (655, 455)] {
+                let px = |s: &Sheet, at: (i32, i32)| s.soft.pixel((x - at.0) as u32, (y - at.1) as u32).unwrap();
+                let (p, q) = (px(&a, at), px(&b, bt));
+                assert!(p.red().abs_diff(q.red()) <= 2 && p.green().abs_diff(q.green()) <= 2 && p.blue().abs_diff(q.blue()) <= 2, "{p:?} {q:?}");
+            }
+        }
+    }
 
     const PART: Area = Area { x: 0, y: 0, w: 1100, h: 110 };
 
