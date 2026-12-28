@@ -583,7 +583,7 @@ impl TextField {
             ui.p.text(&self.placeholder, x, y, self.size, false, t.dim, ui.a, Some(w), Align::Left);
         }
         // (on glass that accent is nearly the text's own colour)
-        let marked = if t.style.is_clear() { t.info } else { t.accents.control };
+        let marked = crate::ui::theme::mark(&t);
         ui.p.editor(&mut self.ed, (x, y, w, h), self.scroll, t.text, marked, ui.a);
         if let Some(from) = composing {
             // a line under it

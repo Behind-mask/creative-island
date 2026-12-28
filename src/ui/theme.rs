@@ -40,6 +40,15 @@ pub enum Style {
     Colour,
 }
 
+/// What marked words lie on, half see-through. (On light glass over the dark a strong blue is too dark for them.)
+pub fn mark(t: &Theme) -> Rgb {
+    match t.style {
+        Style::Glass if !t.is_dark() => rgb(0x5B9DFF),
+        Style::Glass | Style::Gradient => t.info,
+        _ => t.accents.control,
+    }
+}
+
 impl Style {
     #[cfg(test)]
     pub const ALL: [Style; 4] = [Style::Glass, Style::Gradient, Style::Matte, Style::Colour];
@@ -259,8 +268,6 @@ impl Theme {
                 // (the darker what is written, the less white the glass needs)
                 text: rgb(0x0B0C0F),
                 dim: rgb(0x282B33),
-                // (what is marked in a field lies on it)
-                info: rgb(0x1268D8),
                 level: rgb(0x1E2026),
                 accents: Accents {
                     music: rgb(0x4A1D34),
