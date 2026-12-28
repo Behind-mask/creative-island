@@ -250,7 +250,7 @@ impl Page for Home {
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {
         match a {
             Action::Media(c) => Some(Outcome::Media(c)),
-            Action::Shelf(super::shelf::Do::Copy(id)) => cx.clips.get(id).map(|c| Outcome::Copy(c.text.clone())),
+            Action::Shelf(super::shelf::Do::Copy(id)) => super::shelf::again(cx, id),
             Action::Work(on) => {
                 cx.work = on;
                 Some(Outcome::Work(on))

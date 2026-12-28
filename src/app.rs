@@ -172,6 +172,14 @@ impl Clipboard {
         let img = arboard::ImageData { width: p.width() as usize, height: p.height() as usize, bytes: p.data().into() };
         self.open().is_some_and(|c| c.set_image(img).is_ok())
     }
+
+    fn set_png(&mut self, png: &[u8]) {
+        let Some(img) = crate::clipboard::pixels(png) else { return };
+        let img = arboard::ImageData { width: img.width() as usize, height: img.height() as usize, bytes: img.into_raw().into() };
+        if let Some(c) = self.open() {
+            let _ = c.set_image(img);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1365,6 +1373,7 @@ impl App {
                 }
             }
             Some(Outcome::Copy(text)) => self.clipboard.set(text),
+            Some(Outcome::CopyPicture(p)) => self.clipboard.set_png(&p.png),
             Some(Outcome::OpenPath(p)) => sys::open_file(&p),
             Some(Outcome::DragOut(paths)) => {
                 if let Some(w) = self.notch().map(|n| n.window.clone()) {
@@ -1568,6 +1577,12 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Copied(text) => {
                 if self.island.cx.clips.on {
                     self.island.cx.clips.add(text);
+                    self.island.touch();
+                }
+            }
+            AppEvent::CopiedPicture(p) => {
+                if self.island.cx.clips.on {
+                    self.island.cx.clips.add_picture(p);
                     self.island.touch();
                 }
             }

@@ -2,14 +2,19 @@
 //! file, never in a message. What a password manager marks as secret is not read at all.
 
 use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use tiny_skia::Pixmap;
+
 use crate::draw::{hex_rgb, Rgb};
-use crate::model::Tx;
+use crate::model::{picture_of, Tx};
 
 const KEPT: usize = 40;
 const LONGEST: usize = 100_000; // bytes; more is not a thing to paste twice
+/// All pictures together (bytes). The latest is kept in any case.
+const ROOM: usize = 64 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -17,6 +22,52 @@ pub enum Kind {
     Link,
     Colour,
     Code,
+    Picture,
+}
+
+/// A picture that was copied.
+#[derive(Debug, PartialEq)]
+pub struct Picture {
+    pub png: Vec<u8>,
+    /// To be shown in the list.
+    pub small: Pixmap,
+    pub size: (u32, u32),
+    /// Of its pixels: the same picture is not always the same PNG.
+    mark: u64,
+}
+
+impl Picture {
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn of(png: Vec<u8>) -> Option<Picture> {
+        let img = pixels(&png)?;
+        Picture::from(&img, png)
+    }
+
+    /// As it comes from a system that has no PNG of it.
+    #[cfg(windows)]
+    pub fn of_pixels(img: &image::RgbaImage) -> Option<Picture> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Picture::from(img, png.into_inner())
+    }
+
+    fn from(img: &image::RgbaImage, png: Vec<u8>) -> Option<Picture> {
+        let (w, h) = img.dimensions();
+        let part = (192.0 / w as f32).min(128.0 / h as f32).min(1.0);
+        let side = |all: u32| ((all as f32 * part).round() as u32).max(1);
+        let mut mark = std::hash::DefaultHasher::new();
+        img.as_raw().hash(&mut mark);
+        Some(Picture { small: picture_of(img, side(w), side(h))?, png, size: (w, h), mark: mark.finish() })
+    }
+}
+
+/// What a PNG shows. One that would take far too much memory is left alone.
+pub fn pixels(png: &[u8]) -> Option<image::RgbaImage> {
+    let mut r = image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    let mut most = image::Limits::default();
+    (most.max_image_width, most.max_image_height, most.max_alloc) = (Some(16384), Some(16384), Some(256 << 20));
+    r.limits(most);
+    Some(r.decode().ok()?.to_rgba8())
 }
 
 /// The colour a text names: "#ff8800", "#f80" or "rgb(255, 136, 0)".
@@ -59,6 +110,7 @@ pub struct Copied {
     pub id: u64,
     pub text: String,
     pub kind: Kind,
+    pub picture: Option<Arc<Picture>>,
 }
 
 #[derive(Default)]
@@ -82,9 +134,29 @@ impl History {
             return;
         }
         // the same once more only moves up
-        self.items.retain(|c| c.text != text);
+        self.items.retain(|c| c.picture.is_some() || c.text != text);
+        self.put(kind(&text), text, None);
+    }
+
+    pub fn add_picture(&mut self, p: Arc<Picture>) {
+        if !self.on {
+            return;
+        }
+        self.items.retain(|c| c.picture.as_ref().is_none_or(|o| (o.mark, o.size) != (p.mark, p.size)));
+        self.put(Kind::Picture, format!("{} × {}", p.size.0, p.size.1), Some(p));
+        // the oldest pictures make room
+        let mut all = 0;
+        self.items.retain(|c| {
+            let size = c.picture.as_ref().map_or(0, |p| p.png.len());
+            let first = all == 0;
+            all += size;
+            size == 0 || first || all <= ROOM
+        });
+    }
+
+    fn put(&mut self, kind: Kind, text: String, picture: Option<Arc<Picture>>) {
         self.next += 1;
-        self.items.push_front(Copied { id: self.next, kind: kind(&text), text });
+        self.items.push_front(Copied { id: self.next, kind, text, picture });
         self.items.truncate(KEPT);
     }
 
@@ -101,7 +173,7 @@ impl History {
     }
 }
 
-/// Tells of each text that is copied, while `on`.
+/// Tells of each text and picture that is copied, while `on`.
 pub struct Watch {
     pub on: Arc<AtomicBool>,
 }
@@ -125,63 +197,120 @@ impl Watch {
 
 #[cfg(unix)]
 mod system {
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use x11rb::connection::Connection;
     use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
-    use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, CreateWindowAux, EventMask, Window, WindowClass};
+    use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, CreateWindowAux, EventMask, Property, Window, WindowClass};
     use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
 
-    use super::LONGEST;
+    use super::{Picture, LONGEST};
     use crate::model::{AppEvent, Tx};
 
     x11rb::atom_manager! {
         Atoms: AtomsCookie {
-            CLIPBOARD, TARGETS, UTF8_STRING, ISLAND_COPY,
+            CLIPBOARD, TARGETS, UTF8_STRING, INCR, ISLAND_COPY,
+            PLAIN: b"text/plain;charset=utf-8",
+            PNG: b"image/png",
             // what KeePassXC, KDE and others set on passwords
             HINT: b"x-kde-passwordManagerHint",
         }
     }
 
+    /// A picture may be this large (bytes, as PNG).
+    const LARGEST: usize = 32 << 20;
+    /// So long a program may take to say anything.
+    const PATIENCE: Duration = Duration::from_secs(1);
+    /// And so long for all of a large one.
+    const AT_MOST: Duration = Duration::from_secs(10);
+
     struct Reader {
         conn: RustConnection,
-        window: Window,
+        root: Window,
         a: Atoms,
+        /// Something else was copied while this was being read.
+        again: Cell<bool>,
     }
 
     impl Reader {
-        /// The clipboard in one of its forms. None: it has no such form, or does not answer.
-        fn get(&self, target: Atom) -> Option<(Vec<u8>, Vec<u32>)> {
-            let c = &self.conn;
-            c.convert_selection(self.window, self.a.CLIPBOARD, target, self.a.ISLAND_COPY, x11rb::CURRENT_TIME).ok()?;
+        /// The clipboard in one of its forms. None: it has no such form, is longer than `most`, or
+        /// the program does not answer.
+        fn get(&self, target: Atom, most: usize) -> Option<(Vec<u8>, Vec<u32>)> {
+            // (a window for each, so that late answers to an earlier question can't get into this one)
+            let window = self.conn.generate_id().ok()?;
+            self.conn.create_window(0, window, self.root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE)).ok()?;
+            let got = self.ask(window, target, most);
+            let _ = self.conn.destroy_window(window);
+            let _ = self.conn.flush();
+            got
+        }
+
+        fn ask(&self, window: Window, target: Atom, most: usize) -> Option<(Vec<u8>, Vec<u32>)> {
+            let (c, a) = (&self.conn, &self.a);
+            let part = || c.get_property(true, window, a.ISLAND_COPY, AtomEnum::ANY, 0, most as u32 / 4 + 1).ok()?.reply().ok();
+            c.convert_selection(window, a.CLIPBOARD, target, a.ISLAND_COPY, x11rb::CURRENT_TIME).ok()?;
             c.flush().ok()?;
-            let until = Instant::now() + Duration::from_secs(1);
+            let start = Instant::now();
+            let mut heard = start;
+            // a large one comes in parts, each when the one before it is taken away; an empty one is the end
+            let mut parts: Option<Vec<u8>> = None;
             loop {
                 match c.poll_for_event().ok()? {
-                    Some(Event::SelectionNotify(e)) if e.target == target => {
+                    Some(Event::SelectionNotify(e)) if e.requestor == window => {
                         if e.property == x11rb::NONE {
                             return None;
                         }
-                        let r = c.get_property(true, self.window, e.property, AtomEnum::ANY, 0, LONGEST as u32 / 4 + 1).ok()?.reply().ok()?;
-                        // (very long ones come in parts, as INCR: those are not kept anyway)
-                        let numbers = r.value32().map(Iterator::collect).unwrap_or_default();
-                        return (r.type_ == target || r.type_ == u32::from(AtomEnum::ATOM)).then_some((r.value, numbers));
+                        let r = part()?;
+                        if r.type_ != a.INCR {
+                            let numbers = r.value32().map(Iterator::collect).unwrap_or_default();
+                            return (r.bytes_after == 0 && r.value.len() <= most).then_some((r.value, numbers));
+                        }
+                        (parts, heard) = (Some(Vec::new()), Instant::now());
                     }
+                    Some(Event::PropertyNotify(e)) if e.window == window && e.atom == a.ISLAND_COPY && e.state == Property::NEW_VALUE => {
+                        // (before the answer: it is read when that comes)
+                        let Some(all) = &mut parts else { continue };
+                        let r = part()?;
+                        if r.value.is_empty() {
+                            return Some((parts?, Vec::new()));
+                        }
+                        if r.bytes_after > 0 || all.len() + r.value.len() > most {
+                            return None;
+                        }
+                        all.extend(r.value);
+                        heard = Instant::now();
+                    }
+                    Some(Event::XfixesSelectionNotify(_)) => self.again.set(true),
                     Some(_) => {}
-                    None if Instant::now() > until => return None,
+                    None if heard.elapsed() > PATIENCE || start.elapsed() > AT_MOST => return None,
                     None => std::thread::sleep(Duration::from_millis(5)),
                 }
             }
         }
 
-        fn text(&self) -> Option<String> {
-            let targets = self.get(self.a.TARGETS)?.1;
-            if targets.contains(&self.a.HINT) || !targets.contains(&self.a.UTF8_STRING) {
+        fn read(&self) -> Option<AppEvent> {
+            let a = &self.a;
+            let targets = self.get(a.TARGETS, LONGEST)?.1;
+            if targets.contains(&a.HINT) {
                 return None;
             }
-            String::from_utf8(self.get(self.a.UTF8_STRING)?.0).ok()
+            // (a table's cells are there as a picture, too: then the text is what is meant)
+            if let Some(form) = [a.UTF8_STRING, a.PLAIN].into_iter().find(|f| targets.contains(f)) {
+                let text = String::from_utf8(self.get(form, LONGEST)?.0).ok()?;
+                if !text.trim().is_empty() {
+                    return Some(AppEvent::Copied(text));
+                }
+            }
+            if !targets.contains(&a.PNG) || self.again.get() {
+                return None;
+            }
+            let png = self.get(a.PNG, LARGEST)?.0;
+            // (not worth the work when there is something newer already)
+            (!self.again.get()).then(|| Picture::of(png)).flatten().map(|p| AppEvent::CopiedPicture(Arc::new(p)))
         }
     }
 
@@ -189,22 +318,23 @@ mod system {
         let (conn, screen) = x11rb::connect(None)?;
         let root = conn.setup().roots[screen].root;
         let a = Atoms::new(&conn)?.reply()?;
-        let window = conn.generate_id()?;
-        conn.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE))?;
         conn.xfixes_query_version(5, 0)?.reply()?;
-        conn.xfixes_select_selection_input(window, a.CLIPBOARD, SelectionEventMask::SET_SELECTION_OWNER)?;
+        conn.xfixes_select_selection_input(root, a.CLIPBOARD, SelectionEventMask::SET_SELECTION_OWNER)?;
         conn.flush()?;
-        let r = Reader { conn, window, a };
+        let r = Reader { conn, root, a, again: Cell::new(false) };
+        // first what is there already
         loop {
-            let e = r.conn.wait_for_event()?;
-            if !matches!(e, Event::XfixesSelectionNotify(_)) || !on.load(Ordering::Relaxed) {
-                continue;
-            }
-            if let Some(text) = r.text() {
-                if tx.send_event(AppEvent::Copied(text)).is_err() {
+            if on.load(Ordering::Relaxed) {
+                let got = r.read();
+                if r.again.take() {
+                    // it may be of either program, and only the first was asked whether it is a secret
+                    continue;
+                }
+                if got.is_some_and(|e| tx.send_event(e).is_err()) {
                     return Ok(());
                 }
             }
+            while !matches!(r.conn.wait_for_event()?, Event::XfixesSelectionNotify(_)) {}
         }
     }
 }
@@ -212,6 +342,7 @@ mod system {
 #[cfg(windows)]
 mod system {
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use windows::core::{w, PCWSTR};
@@ -221,6 +352,7 @@ mod system {
     };
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
+    use super::Picture;
     use crate::model::{AppEvent, Tx};
 
     /// Asking for the number of the last copy costs nothing.
@@ -255,16 +387,27 @@ mod system {
         }
     }
 
+    fn read() -> Option<AppEvent> {
+        let mut c = arboard::Clipboard::new().ok()?;
+        if let Some(text) = c.get_text().ok().filter(|t| !t.trim().is_empty()) {
+            return Some(AppEvent::Copied(text));
+        }
+        let img = c.get_image().ok()?;
+        let img = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())?;
+        Picture::of_pixels(&img).map(|p| AppEvent::CopiedPicture(Arc::new(p)))
+    }
+
     pub fn run(tx: &Tx, on: &AtomicBool) -> Result<(), Box<dyn std::error::Error>> {
-        let mut last = unsafe { GetClipboardSequenceNumber() };
+        // (no copy has this number: what is there already is read, too)
+        let mut last = 0;
         loop {
-            std::thread::sleep(EVERY);
             let now = unsafe { GetClipboardSequenceNumber() };
             if std::mem::replace(&mut last, now) == now || !on.load(Ordering::Relaxed) || secret() {
+                std::thread::sleep(EVERY);
                 continue;
             }
-            let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) else { continue };
-            if tx.send_event(AppEvent::Copied(text)).is_err() {
+            let Some(e) = read() else { continue };
+            if tx.send_event(e).is_err() {
                 return Ok(());
             }
         }
@@ -287,6 +430,42 @@ mod tests {
             assert_eq!(kind(s), k, "{s}");
         }
         assert_eq!(colour("#f80"), colour("rgb(255 136 0)"));
+    }
+
+    fn png(w: u32, h: u32, c: u8) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(w, h, image::Rgba([c, 90, 30, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn pictures_beside_texts() {
+        let mut h = History::default();
+        let one = |c| Arc::new(Picture::of(png(400, 100, c)).unwrap());
+        h.add_picture(one(1));
+        assert!(h.items.is_empty(), "off");
+        h.turn(true);
+        h.add_picture(one(1));
+        h.add("400 × 100".into());
+        h.add_picture(one(2));
+        h.add_picture(one(1));
+        let kinds: Vec<_> = h.items.iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, [Kind::Picture, Kind::Picture, Kind::Text], "the same once more moves up");
+        let p = h.items[0].picture.clone().unwrap();
+        assert_eq!((p.size, p.small.width(), p.small.height()), ((400, 100), 192, 48));
+        assert_eq!(pixels(&p.png).unwrap().get_pixel(0, 0).0, [1, 90, 30, 255]);
+        assert!(Picture::of(b"no picture".to_vec()).is_none());
+
+        // so many large ones do not fit
+        for c in 10..14 {
+            let p = Picture::of(png(4, 4, c)).unwrap();
+            h.add_picture(Arc::new(Picture { png: vec![0; ROOM / 2], ..p }));
+        }
+        assert_eq!(h.items.iter().filter(|c| c.picture.is_some()).count(), 2);
+        assert_eq!(h.items.len(), 3, "the text stays");
+        let p = Picture::of(png(4, 4, 99)).unwrap();
+        h.add_picture(Arc::new(Picture { png: vec![0; ROOM + 1], ..p }));
+        assert_eq!((h.items.len(), h.items[0].kind), (2, Kind::Picture), "the latest is kept in any case");
     }
 
     #[test]
