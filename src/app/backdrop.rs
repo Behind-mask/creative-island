@@ -16,7 +16,8 @@ use crate::ui::theme::{self, Style, Theme};
 /// Liquid glass, and the pixel of the window where its corner is.
 pub(super) type Pane = (Arc<glass::Sheet>, (i32, i32));
 
-/// How often the windows behind are looked at, where something changes: while glass is open over them, and else.
+/// How often the windows behind are looked at, where something changes: while glass is open over them, and else. (Not
+/// more often for the Settings: for them it is the whole screen.)
 const OPEN: Duration = Duration::from_millis(125);
 const CLOSED: Duration = Duration::from_secs(1);
 
@@ -153,9 +154,10 @@ impl App {
         e.watch.live(Some(if open { OPEN } else { CLOSED }));
     }
 
-    /// What was asked for is there.
-    pub(super) fn backdrop_is(&mut self, part: Area, b: &Option<Behind>) {
-        if let Some(e) = self.backdrop.front.as_mut().filter(|e| e.part == part && !glass::same(&e.behind, b)) {
+    /// What was asked for is there; `live`: with the windows on the wallpaper. The Settings make both look at the
+    /// whole screen, so the part alone does not tell whose it is.
+    pub(super) fn backdrop_is(&mut self, part: Area, live: bool, b: &Option<Behind>) {
+        if let Some(e) = self.backdrop.front.as_mut().filter(|e| live && e.part == part && !glass::same(&e.behind, b)) {
             e.behind = b.clone();
             let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             self.search_looks(&th);
@@ -164,7 +166,7 @@ impl App {
             self.settings_looks();
             self.notch_glass(false);
         }
-        let Some(e) = self.backdrop.eyes.iter_mut().find(|e| e.part == part && !glass::same(&e.behind, b)) else { return };
+        let Some(e) = self.backdrop.eyes.iter_mut().find(|e| !live && e.part == part && !glass::same(&e.behind, b)) else { return };
         e.behind = b.clone();
         self.backdrop.ready = None;
         self.windows_again();

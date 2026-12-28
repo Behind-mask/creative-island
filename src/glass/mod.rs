@@ -68,7 +68,7 @@ impl Watch {
         let _ = std::thread::Builder::new().name("glass".into()).spawn(move || {
             crate::control::prepare_thread();
             let mut news = News::default();
-            imp::watch(&handle, &mut |part, small, again| news.tell(part, small, again, &mut |b| tx.send_event(AppEvent::Behind(part, b)).is_ok()));
+            imp::watch(&handle, &mut |part, small, again, live| news.tell(part, small, again, &mut |b| tx.send_event(AppEvent::Behind(part, live, b)).is_ok()));
         });
         Watch(stop)
     }

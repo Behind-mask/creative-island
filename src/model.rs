@@ -213,8 +213,9 @@ pub enum AppEvent {
     IconIs(String, Option<std::sync::Arc<crate::shell::Art>>),
     /// Something the system was asked for did not work.
     Failed(String),
-    /// What is behind the part of the screen that `glass::Watch` was asked for; None: nobody knows.
-    Behind(crate::shell::Area, Option<crate::glass::Behind>),
+    /// What is behind the part of the screen that `glass::Watch` was asked for, and whether with the windows
+    /// on the wallpaper (several may look at the same part, for one or the other); None: nobody knows.
+    Behind(crate::shell::Area, bool, Option<crate::glass::Behind>),
     /// How the window with this number looks now, for the preview (Linux).
     #[cfg_attr(windows, allow(dead_code))]
     Thumb(u64, std::sync::Arc<tiny_skia::Pixmap>),

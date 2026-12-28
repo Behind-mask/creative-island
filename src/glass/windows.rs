@@ -71,7 +71,7 @@ thread_local! {
     static NEWS: Cell<bool> = const { Cell::new(false) };
 }
 
-pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool) -> Told) {
+pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool, bool) -> Told) {
     let mut m = MSG::default();
     unsafe {
         let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE); // (from now on it can be sent messages)
@@ -104,7 +104,7 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool) -> To
             }
             if due.is_none_or(|d| d <= now) {
                 last = Some(now);
-                if tell(part, eyes.0.picture(part), std::mem::take(&mut again)) == Told::Over {
+                if tell(part, eyes.0.picture(part), std::mem::take(&mut again), false) == Told::Over {
                     return;
                 }
                 due = Some(Instant::now() + RARELY);
