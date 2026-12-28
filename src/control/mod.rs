@@ -7,6 +7,8 @@ pub mod bluetooth;
 pub mod brightness;
 #[cfg(unix)]
 mod bus;
+#[cfg(unix)]
+mod dark;
 pub mod fault;
 pub mod power;
 pub mod quick;
