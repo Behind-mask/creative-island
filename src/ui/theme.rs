@@ -258,7 +258,9 @@ impl Theme {
                 edge_alpha: 0.12,
                 // (the darker what is written, the less white the glass needs)
                 text: rgb(0x0B0C0F),
-                dim: rgb(0x23262D),
+                dim: rgb(0x282B33),
+                // (what is marked in a field lies on it)
+                info: rgb(0x1268D8),
                 level: rgb(0x1E2026),
                 accents: Accents {
                     music: rgb(0x4A1D34),
