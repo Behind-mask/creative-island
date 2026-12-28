@@ -43,6 +43,10 @@ While it is closed, the pill shows:
 | **Meetings** | your next meeting from a calendar link: a bar fills up in the ten minutes before it, then a **Join** button for Zoom, Teams, Meet… |
 | **Reminders** | to drink water, of a note of your own, of tasks and of prayer times, with buttons to answer them |
 
+![The closed pill while music plays: a small cover at the left, green bars at the right](compact.png)
+![The pill after the volume changed: a loudspeaker, a level bar and the number 40](volume.png)
+![The pill with a running timer: an alarm clock and six seconds left](timer.png)
+
 The pages:
 
 | | |

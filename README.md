@@ -10,7 +10,7 @@
 
 [Download](https://github.com/Behind-mask/creative-island/releases/latest) · [User guide](docs/GUIDE.md) · [Report a problem](https://github.com/Behind-mask/creative-island/issues)
 
-![The opened notch: a song with its cover, progress bar and keys](docs/open.png)
+<img src="docs/open.png" width="800" alt="The opened notch in the Glass theme: a turning record, the song, its progress and the player's buttons">
 
 </div>
 
@@ -38,6 +38,10 @@ Choose one of four themes, **Glass**, **Gradient**, **Matte** or **Colour**, eac
 English, Indonesian, Malay, Arabic, Russian, Spanish and Portuguese.
 
 Some features differ between Windows and Linux: see [Platform support](#platform-support).
+
+| Control Center (Gradient theme) | Focus (Glass theme) |
+|---|---|
+| ![Tiles for Wi-Fi, Bluetooth, music, brightness and more](docs/control-center.png) | ![A timer set to 25 minutes on a ruler](docs/focus.png) |
 
 ## Installation
 
