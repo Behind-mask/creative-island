@@ -406,7 +406,7 @@ shines through, nearly no colour), **Matte** (plain and solid, one touch of colo
 on a block of colour).
 
 With **Glass** the pill and its pages are clear, too: what is behind them is only a little blurred, and dimmed just as much
-as white letters need where it is bright. The pill, the widgets and the Dock bend what is behind them at their edge, as thick
+as white letters need where it is bright (in the light look: lit as much as dark letters need where it is dark). The pill, the widgets and the Dock bend what is behind them at their edge, as thick
 glass does, and so does each tile and button on them; the light comes from the upper left. A light follows the pointer, and
 what you press gives way a little. Search, the Settings, the teleprompter and Standby, with more to read on them, are dimmed more. On Linux with a
 compositor (Xfce's own will do) you see the windows that are really behind the pill, the Dock, Search, the Settings and the
