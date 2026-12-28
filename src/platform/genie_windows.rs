@@ -2777,9 +2777,6 @@ impl Drop for Thumbnail {
     }
 }
 
-#[path = "behind_windows.rs"]
-pub mod under;
-
 #[cfg(test)]
 #[path = "genie_windows_tests.rs"]
 mod tests;
