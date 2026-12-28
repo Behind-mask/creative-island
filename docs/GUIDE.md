@@ -311,8 +311,12 @@ are the only ones that are written to a file.
 
 **Phone** shows a code to scan with the phone's camera. The phone then sends files to your
 *Downloads* folder, or takes those on the shelf when you choose **Send**. Both must be in the same
-network. The app only listens there while that page is open, for ten minutes at most, and only the
-address in the code works. The connection is not encrypted, so don't use it in a network you don't trust.
+network. The app only listens there while that page is open, for ten minutes at most.
+
+Names and contents are encrypted with a key that is only in the code (and in the link, if you copy it: give it to nobody
+else). So nobody who listens in the network can read them. The phone's page itself comes over plain HTTP, and someone who can
+change what goes through the network could change it: in a network you don't trust, better don't use it. The phone puts a file
+from the computer together before it saves it; very large ones may be too much for its browser.
 
 ## Finance
 
