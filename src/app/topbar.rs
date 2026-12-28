@@ -142,9 +142,7 @@ impl App {
 
     /// Where it belongs, whether it is to be seen, and what is on it.
     fn look_at_bar(&mut self, el: &ActiveEventLoop, b: &mut Bar, now: Instant) {
-        let Some(mon) = el.primary_monitor().or_else(|| el.available_monitors().next()) else { return };
-        let (p, s, scale) = (mon.position(), mon.size(), mon.scale_factor());
-        let screen = Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 };
+        let Some((screen, scale)) = platform::screens::all(el).first().map(|s| (s.area, s.scale)) else { return };
         let high = (HIGH as f64 * scale).round() as i32;
         self.bar_facts(b);
         let Some(s) = self.surfaces.get_mut(&b.id) else { return };

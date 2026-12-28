@@ -288,17 +288,7 @@ fn menu_place((x, y): (f64, f64), (w, h): (i32, i32), screen: Area) -> Area {
 }
 
 fn screens(el: &ActiveEventLoop) -> Vec<Screen> {
-    let main = el.primary_monitor().or_else(|| el.available_monitors().next());
-    let mut all: Vec<Screen> = Vec::new();
-    for m in main.into_iter().chain(el.available_monitors()) {
-        let (p, s) = (m.position(), m.size());
-        let a = Area { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 };
-        // (two that show the same)
-        if a.w > 0 && !all.iter().any(|o| o.all == a) {
-            all.push(Screen { name: platform::screen_name(&m), all: a, free: platform::work_area(a), scale: m.scale_factor() });
-        }
-    }
-    all
+    platform::screens::all(el).into_iter().map(|s| Screen { name: s.name, all: s.area, free: platform::work_area(s.area), scale: s.scale }).collect()
 }
 
 impl Host {

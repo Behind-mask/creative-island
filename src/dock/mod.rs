@@ -1265,6 +1265,12 @@ impl Dock {
         };
     }
 
+    /// The window in use is on this screen, or nobody knows where it is.
+    pub fn in_use_on(&self, screen: Area) -> bool {
+        let used = self.state.windows.iter().find(|w| Some(w.id) == self.state.front);
+        used.is_none_or(|w| w.area.meets(&screen))
+    }
+
     /// A program fills the whole screen: not even the edge calls the Dock.
     pub fn set_full(&mut self, full: bool) {
         self.full = full;

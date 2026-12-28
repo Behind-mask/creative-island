@@ -256,6 +256,15 @@ pub fn screen_name(m: &winit::monitor::MonitorHandle) -> String {
     if there && !path.is_empty() { path } else { name }
 }
 
+/// A stop for the pointer between two screens: none here.
+pub struct Stop;
+
+impl Stop {
+    pub fn new(_: crate::shell::Area, _: super::reserve::Side) -> Option<Stop> {
+        None
+    }
+}
+
 /// Leave the window out of pictures of the screen, or no longer.
 pub fn leave_out(window: &Window, out: bool) {
     let Some(h) = hwnd(window) else { return };

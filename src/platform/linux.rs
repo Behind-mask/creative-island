@@ -304,6 +304,71 @@ pub fn screen_name(m: &winit::monitor::MonitorHandle) -> String {
     m.name().unwrap_or_default()
 }
 
+/// The screens as the X server has them now; those that are known when it does not say.
+pub(super) fn screens(known: Vec<super::screens::Screen>) -> Vec<super::screens::Screen> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use x11rb::protocol::randr::ConnectionExt as _;
+    type Now = Vec<(String, crate::shell::Area, bool)>;
+    // (asked for with every step of a movement: they do not change that often)
+    const LOOK: Duration = Duration::from_millis(500);
+    static SEEN: Mutex<Option<(Instant, Now)>> = Mutex::new(None);
+    let ask = || -> Option<Now> {
+        let x = x()?;
+        let all = x.conn.randr_get_monitors(x.root, true).ok()?.reply().ok()?.monitors;
+        Some(all.iter().map(|m| {
+            let name = x.conn.get_atom_name(m.name).ok().and_then(|c| c.reply().ok()).map_or(String::new(), |r| String::from_utf8_lossy(&r.name).into_owned());
+            (name, crate::shell::Area { x: m.x.into(), y: m.y.into(), w: m.width.into(), h: m.height.into() }, m.primary)
+        }).collect())
+    };
+    let Ok(mut seen) = SEEN.lock() else { return known };
+    if seen.as_ref().is_none_or(|(t, _)| t.elapsed() >= LOOK) {
+        *seen = Some((Instant::now(), ask().unwrap_or_default()));
+    }
+    let now = seen.as_ref().map(|s| s.1.clone()).unwrap_or_default();
+    if now.is_empty() { known } else { super::screens::with_known(now, &known) }
+}
+
+/// The pointer does not get past this line, but for the way back. Until it is dropped.
+pub struct Stop(u32);
+
+impl Stop {
+    /// Along this side of `area`, which it does not leave there.
+    pub fn new(area: crate::shell::Area, side: super::reserve::Side) -> Option<Stop> {
+        use super::reserve::Side;
+        use x11rb::protocol::xfixes::{BarrierDirections as To, ConnectionExt as _};
+        static THERE: OnceLock<bool> = OnceLock::new();
+        let x = x()?;
+        // (they came with version 5)
+        if !*THERE.get_or_init(|| x.conn.xfixes_query_version(5, 0).ok().and_then(|c| c.reply().ok()).is_some_and(|v| v.major_version >= 5)) {
+            return None;
+        }
+        let n = |v: i32| v.clamp(0, u16::MAX.into()) as u16;
+        let (left, top, right, end) = (n(area.x), n(area.y), n(area.x + area.w), n(area.y + area.h));
+        let (from, to, back) = match side {
+            Side::Top => ((left, top), (right, top), To::POSITIVE_Y),
+            Side::Bottom => ((left, end), (right, end), To::NEGATIVE_Y),
+            Side::Left => ((left, top), (left, end), To::POSITIVE_X),
+            Side::Right => ((right, top), (right, end), To::NEGATIVE_X),
+        };
+        let id = x.conn.generate_id().ok()?;
+        x.conn.xfixes_create_pointer_barrier(id, x.root, from.0, from.1, to.0, to.1, back, &[]).ok()?.check().ok()?;
+        Some(Stop(id))
+    }
+}
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        use x11rb::protocol::xfixes::ConnectionExt as _;
+        if let Some(x) = x() {
+            if let Ok(done) = x.conn.xfixes_delete_pointer_barrier(self.0) {
+                done.ignore_error();
+            }
+            let _ = x.conn.flush();
+        }
+    }
+}
+
 /// Lay these right below each other: that is up to the window manager here.
 pub fn stack(_: &[&Window]) {}
 

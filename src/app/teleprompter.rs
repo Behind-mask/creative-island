@@ -51,21 +51,20 @@ impl App {
             eprintln!("creative-island: {w}");
         }
         let prompter = Prompter::new(file, &mut self.text);
-        let mut all: Vec<_> = el.primary_monitor().into_iter().collect();
-        all.extend(el.available_monitors());
+        let all = platform::screens::all(el);
         // where it was, when its middle is on a screen there; or in the middle of the main one
         let was = prompter.file.get().at.and_then(|at| {
-            let there = |m: &&winit::monitor::MonitorHandle| {
-                let (p, s, a) = (m.position(), m.size(), place(at, m.scale_factor()));
+            let there = |m: &&platform::screens::Screen| {
+                let a = place(at, m.scale);
                 let (x, y) = (at.0.saturating_add(a.w as i32 / 2), at.1.saturating_add(a.h as i32 / 2));
-                (p.x..p.x + s.width as i32).contains(&x) && (p.y..p.y + s.height as i32).contains(&y)
+                m.has((x as f64, y as f64))
             };
-            all.iter().find(there).map(|m| (at, m.scale_factor()))
+            all.iter().find(there).map(|m| (at, m.scale))
         });
         let Some((at, scale)) = was.or_else(|| {
             let m = all.first()?;
-            let (p, k) = (m.position(), m.scale_factor());
-            Some(((p.x + (m.size().width as i32 - place((0, 0), k).w as i32) / 2, p.y + (DOWN * k) as i32), k))
+            let (p, k) = (m.area, m.scale);
+            Some(((p.x + (p.w - place((0, 0), k).w as i32) / 2, p.y + (DOWN * k) as i32), k))
         }) else { return };
         let mut s = match Surface::overlay(el, "creative-island teleprompter", Some(place(at, scale))) {
             Ok(s) => s,
