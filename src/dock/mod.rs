@@ -823,6 +823,12 @@ impl Dock {
         self.entries.iter().filter(|e| e.pinned).map(|e| e.program.key.clone()).collect()
     }
 
+    /// The keys of all programs here but this one.
+    pub fn others(&self, key: &str) -> Vec<String> {
+        let all = self.entries.iter().flat_map(|e| std::iter::once(&e.program).chain(&e.members));
+        all.filter(|p| !same(&p.key, key)).map(|p| p.key.clone()).collect()
+    }
+
     fn entry(&mut self, key: &str) -> Option<&mut Entry> {
         self.entries.iter_mut().find(|e| e.program.key == key)
     }
@@ -2503,6 +2509,7 @@ mod tests {
         r.d.set_one(true);
         r.d.set_pins(&["x", "a"].map(String::from), &[program("x"), program("a")]);
         r.ms(600);
+        assert!(r.d.others("x").contains(&"a".to_string()) && !r.d.others("x").contains(&"x".to_string()));
         assert!(r.d.sleeper("x").is_some_and(|p| p.key == "x") && r.d.sleeper("a").is_none() && r.d.sleeper("y").is_none());
         // the pointer rests on it, or it is pressed at once
         let (x, y) = r.point(0);

@@ -57,6 +57,8 @@ pub struct Launch {
     pub face: Option<Face>,
     /// Where its window was the last time.
     pub place: Option<Area>,
+    /// The other programs in the Dock: their windows are none of this one.
+    pub others: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,6 +151,11 @@ impl Start {
         if let Stage::Meets(m) = &mut self.stage {
             (m.sent, m.covers) = (now, covers);
         }
+    }
+
+    /// The window is there, and the card has no picture of it yet.
+    pub fn wants_picture(&self) -> bool {
+        matches!(self.stage, Stage::Meets(m) if m.picture.is_none())
     }
 
     /// The card has the picture of the window.

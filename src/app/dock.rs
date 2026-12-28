@@ -304,7 +304,7 @@ impl Docked {
         let p = self.dock.sleeper(key)?;
         let rests = self.on_screen(self.dock.icon_at_rest(&p.key)?);
         let icon = self.dock.icon_now(&p.key).map_or(rests, |r| self.on_screen(r));
-        Some(Launch { id: number(), key: p.key.clone(), icon, rests, face: self.dock.face(p).map(Face), place: places.of(&p.key, everywhere) })
+        Some(Launch { id: number(), key: p.key.clone(), icon, rests, face: self.dock.face(p).map(Face), place: places.of(&p.key, everywhere), others: self.dock.others(&p.key) })
     }
 }
 
@@ -955,6 +955,7 @@ impl App {
             if d.genie.is_some() {
                 d.places.look(&s, &programs(&self.settings.dock_pins), &d.everywhere);
             }
+            d.places.forget(&programs(&self.settings.dock_pins));
             (d.state, d.news) = (Some(s), true);
         }
     }
@@ -1131,6 +1132,9 @@ impl App {
                     if d.all.iter().all(|o| o.ready) {
                         shell::ask_programs(programs(&pins), self.tx.clone());
                     }
+                }
+                if let Some(d) = &mut self.dock {
+                    d.places.forget(&programs(&pins));
                 }
                 self.change_settings(Settings { dock_pins: pins, dock_order: order, ..self.settings.clone() });
             }

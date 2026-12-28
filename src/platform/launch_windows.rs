@@ -181,12 +181,17 @@ impl Worker {
     /// It is started now.
     pub(super) fn begin(&mut self, l: Launch) {
         let now = Instant::now();
+        // (what was laid out for this one)
+        let primed = self.starts.primed.take_if(|p| (&p.launch.key, p.launch.place) == (&l.key, l.place));
         // (two at once: the last one has the card)
         if let Some(s) = &self.starts.one {
             self.starts.earlier.push((s.launch.key.clone(), now));
-            self.start_gives_way();
+            self.drop_start();
         }
         if self.layout.look != Look::Card || !allowed() {
+            if let Some(p) = primed {
+                self.keep(p.card.table);
+            }
             return;
         }
         // (first of all: its window may come soon)
@@ -195,7 +200,6 @@ impl Worker {
         let hook = |from, to| Hook(unsafe { SetWinEventHook(from, to, None, Some(appears), 0, 0, WINEVENT_OUTOFCONTEXT) });
         let hooks = [hook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW), hook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED), hook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH)];
         let clock = number(unsafe { GetSystemTimePreciseAsFileTime() });
-        let primed = self.starts.primed.take_if(|p| (&p.launch.key, p.launch.place) == (&l.key, l.place));
         self.unprime();
         // (a quick one has its window while a card is laid out: that would be taken for an old one)
         let there = primed.is_none().then(seen_now);
@@ -242,6 +246,15 @@ impl Worker {
         let what = s.start.gives_way();
         self.start_does(what);
         self.starts.one = None;
+    }
+
+    /// The same, and what follows needs the veil for itself.
+    pub(super) fn drop_start(&mut self) {
+        let one = self.starts.any();
+        self.start_gives_way();
+        if one {
+            self.cover();
+        }
     }
 
     /// Its card fades, or goes back.
@@ -383,7 +396,11 @@ impl Worker {
     /// Whether this is the picture of a window that has just opened; then it is on its card now.
     pub(super) fn start_picture(&mut self, id: u64, shot: &Option<Shot>) -> bool {
         let Some(s) = self.starts.one.as_mut().filter(|s| s.window == Some(id)) else { return false };
-        // (it lets nobody take one, or has painted nothing: then it is shown when its time is up)
+        // (it lets nobody take one, or has painted nothing: then it is shown when its time is up. One is enough:
+        // another would fade in anew)
+        if !s.start.wants_picture() {
+            return true;
+        }
         if let (Some(shot), Some(c), Some(d)) = (shot.as_ref().filter(|s| !s.is_empty()), &mut s.card, &self.deck) {
             if d.show_app(c, &shot.canvas).is_ok() {
                 s.start.pictured(Instant::now());
@@ -516,7 +533,8 @@ impl Starting {
     }
 
     fn is_heir(&self, id: u64) -> bool {
-        unsafe { GetForegroundWindow() }.0 as u64 == id && born(handle(id)).is_some_and(|t| t > self.clock)
+        let other = || self.launch.others.iter().any(|k| belongs(id, k));
+        unsafe { GetForegroundWindow() }.0 as u64 == id && born(handle(id)).is_some_and(|t| t > self.clock) && !other()
     }
 }
 

@@ -224,7 +224,7 @@ fn face() -> Face {
 
 fn launch(place: Option<Area>) -> Launch {
     let key = format!("file:{}", std::env::current_exe().unwrap().display());
-    Launch { id: crate::launch::number(), key, icon: ICON, rests: ICON, face: Some(face()), place }
+    Launch { id: crate::launch::number(), key, icon: ICON, rests: ICON, face: Some(face()), place, others: Vec::new() }
 }
 
 /// How many of our windows of this test someone can see.
@@ -398,6 +398,43 @@ fn real_start() {
         let w = s.run(&made(wait, ""), Some(Area { x: 900, y: 300, w: 500, h: 300 }), WINDOW, 2800, true, nothing);
         tell("elsewhere", &w);
         assert_eq!((w.order(0).last(), w.order(1).last(), w.ways(), shown()), (Some(&Window), Some(&Window), vec![Way::Out], 0));
+    }
+}
+
+/// The pointer stays on the icon, so a click would put the window away: its picture is asked for while the card
+/// is still out. The click does so then, and again when the window is back.
+#[test]
+#[ignore = "shows windows"]
+fn real_start_then_put_away() {
+    let s = Stage::new("start-away");
+    let its = || unsafe { FindWindowExW(None, None, w!("creative-island launch test"), None) }.ok().filter(|h| !h.is_invalid());
+    for (looks, clicks) in [(250.0, 1500.0), (250.0, 420.0), (120.0, 330.0)] {
+        let (mut set, mut told, mut clicked, mut away) = (false, false, None, None);
+        s.run(&made("", ""), Some(WINDOW), WINDOW, 3600, true, |t, _| {
+            let Some(h) = its().filter(|h| visible(*h).is_some_and(|a| a.w > 0) && unsafe { IsWindowVisible(*h) }.as_bool()) else { return };
+            let id = h.0 as u64;
+            if !std::mem::replace(&mut set, true) {
+                let area = visible(h).unwrap_or_default();
+                s.g.set(Layout { look: Look::Card, spots: vec![crate::genie::Spot { id, minimised: false, area, icon: ICON }], ..Default::default() });
+                away = None;
+                clicked = Some(t);
+            }
+            let since = t - clicked.unwrap_or(t);
+            if since > looks && !std::mem::replace(&mut told, true) {
+                s.g.expect(id, Way::In);
+            }
+            if since > clicks && away.is_none() {
+                s.g.minimise(id);
+                away = Some(t);
+            }
+            if away.is_some_and(|a| t > a + 1000.0) {
+                assert!(unsafe { IsIconic(h) }.as_bool(), "{looks} {clicks}: it is put away");
+            }
+        });
+        assert!(away.is_some());
+        s.g.set(Layout { look: Look::Card, ..Default::default() });
+        // (what was laid out for a click is kept for a while, too faint to be seen)
+        assert!(until(KEPT + Duration::from_millis(500), || shown() == 0), "nothing is left");
     }
 }
 

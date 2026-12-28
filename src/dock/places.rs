@@ -70,6 +70,12 @@ impl Places {
         self.open.retain(|k, _| runs(k) && pins.iter().any(|p| p.eq_ignore_ascii_case(k)));
     }
 
+    /// Only these are pinned: nothing is known of any other.
+    pub fn forget(&mut self, pins: &[String]) {
+        self.open.retain(|k, _| pins.iter().any(|p| p.eq_ignore_ascii_case(k)));
+        self.write(&[], pins);
+    }
+
     /// Write down where these are; and forget those that are not pinned any more.
     fn write(&mut self, keys: &[String], pins: &[String]) {
         let pinned = |k: &String| pins.iter().any(|p| p.eq_ignore_ascii_case(k));
@@ -152,9 +158,17 @@ mod tests {
         full.windows[0].full = true;
         p.look(&full, &pins, &[SCREEN]);
         assert_eq!(p.of("file:a", &[SCREEN]), Some(SCREEN));
-        // no longer pinned: forgotten
+        // no longer pinned: forgotten, also when nobody looks at windows
         p.look(&full, &[], &[SCREEN]);
         assert_eq!(at(&d).of("file:a", &[SCREEN]), None);
+        p.look(&full, &pins, &[SCREEN]);
+        assert!(at(&d).of("file:a", &[SCREEN]).is_some());
+        p.forget(&pins);
+        assert!(at(&d).of("file:a", &[SCREEN]).is_some());
+        p.forget(&[]);
+        drop(p);
+        assert_eq!(at(&d).of("file:a", &[SCREEN]), None);
+        let mut p = at(&d);
         let mut other = one(Area { x: 1, y: 2, w: 800, h: 500 });
         other.windows[0].program = "file:c".into();
         p.look(&other, &["file:c".to_string()], &[SCREEN]);

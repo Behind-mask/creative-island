@@ -1074,7 +1074,7 @@ impl Worker {
     fn message(&mut self, m: &MSG) {
         self.stops |= m.message == WM_QUIT;
         if m.message == SOON && m.hwnd.is_invalid() {
-            self.start_gives_way();
+            self.drop_start();
             self.hold_still(None);
             if self.holds.is_some() && self.up && !super::desktop_in_front() {
                 let _ = unsafe { DwmFlush() };
@@ -1087,7 +1087,7 @@ impl Worker {
             unsafe { SetTimer(None, 0, WIDGETS.as_millis() as u32 + 1, None) };
         }
         if m.hwnd.is_invalid() && [SWITCHES, SETTLE].contains(&m.message) {
-            self.start_gives_way();
+            self.drop_start();
             self.finish();
             if self.idle() && allowed() && !super::keys::elsewhere() {
                 // (Tab goes down some time before Alt is let go)
@@ -1128,7 +1128,7 @@ impl Worker {
             return;
         }
         if let Some(down) = (m.message == WM_INPUT).then(|| self.touchpad.swiped(m.lParam)).flatten() {
-            self.start_gives_way();
+            self.drop_start();
             self.hold_still(Some(if down { Way::In } else { Way::Out }));
         }
         if m.message == WM_TIMER && m.hwnd.is_invalid() {
@@ -1158,7 +1158,7 @@ impl Worker {
                 Order::Aim(icons) => self.aims = icons,
                 Order::Expect(id, way) => self.expect(Flight { id, way, gone: false }),
                 Order::Fly(id, way) => {
-                    self.start_gives_way();
+                    self.drop_start();
                     self.go(Flight { id, way, gone: false });
                 }
                 Order::Prime(l) => self.prime(l),
@@ -1925,7 +1925,9 @@ impl Worker {
     }
 
     fn show_picture(&mut self, id: u64, shot: Option<Shot>) {
-        if self.start_picture(id, &shot) {
+        // (someone may want to put it away again already, and waits for a picture, too)
+        let wanted = self.expected.is_some_and(|e| e.id == id) || self.waiting.iter().any(|w| w.0.id == id);
+        if self.start_picture(id, &shot) && !wanted {
             return;
         }
         // (its card did not wait for it)

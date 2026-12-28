@@ -32,6 +32,11 @@ impl Run {
         s
     }
 
+    /// Something plays from now on, by the clock of the test: the real one is far ahead of it on a slow computer.
+    pub(super) fn play(&mut self) {
+        self.i.set_media(Some(MediaInfo { position_at: self.t, ..media(true) }));
+    }
+
     /// Time goes by; one frame each 16 ms. Returns the last step.
     pub(super) fn ms(&mut self, ms: u64) -> Step {
         for _ in 0..ms / 16 {
@@ -2978,7 +2983,7 @@ fn part_frames_match_whole_ones() {
 #[test]
 fn the_still_part_of_a_page_is_kept() {
     let mut r = Run::new(Island::new());
-    r.i.set_media(Some(media(true)));
+    r.play();
     r.open();
     r.i.go(PageId::Music);
     r.ms(600);
@@ -3010,7 +3015,7 @@ fn the_still_part_of_a_page_is_kept() {
 /// The Music page with a plain cover, on a screen with 60 pictures a second.
 fn playing() -> Run {
     let mut r = Run::new(Island::new());
-    r.i.set_media(Some(media(true)));
+    r.play();
     r.i.cx.vinyl = false;
     r.open();
     r.i.go(PageId::Music);
@@ -3048,6 +3053,8 @@ fn only_the_times_come_to_the_wave() {
     }
 }
 
+// (on Linux it has 15 frames a second)
+#[cfg(windows)]
 #[test]
 fn the_wave_glides_with_the_screen() {
     let mut r = playing();
@@ -3069,6 +3076,7 @@ fn the_wave_glides_with_the_screen() {
     assert!(frames_of(&mut r, 2000).len() <= 32);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_pause_lets_the_wave_come_to_rest() {
     let mut r = playing();
