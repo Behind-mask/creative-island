@@ -959,6 +959,8 @@
   "lyrics.failed": "الكلمات غير متاحة الآن",
   "option.lyrics": "عرض كلمات الأغاني",
   "option.lyrics_hint": "يُرسل عنوان الأغنية وفنانها إلى LRCLIB عند فتح صفحة الموسيقى أو الاستعداد",
+  "option.pill_lyrics": "كلمات الأغنية في الكبسولة المغلقة",
+  "option.pill_lyrics_hint": "السطر الذي يُغنّى بجانب الغلاف. يُرسل عنوان كل أغنية وفنانها إلى LRCLIB أثناء تشغيلها",
   "option.clipboard_history": "سجل الحافظة",
   "currency": "العملة",
   "currency.auto": "تلقائي: {code}",

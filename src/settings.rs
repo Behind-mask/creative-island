@@ -23,6 +23,8 @@ pub struct Settings {
     pub music_look: String,
     /// Show the song's words. Its title and artist go to LRCLIB, while the Music page is open.
     pub lyrics: bool,
+    /// ... and also in the closed pill, with `lyrics`: then for every song that plays.
+    pub pill_lyrics: bool,
     /// What Home shows: "daily" or "work".
     pub home_layout: String,
     /// The widgets there in their order, with their size: "music medium". Empty: the usual ones.
@@ -233,6 +235,7 @@ impl Default for Settings {
             show_media: true,
             music_look: "vinyl".into(),
             lyrics: false,
+            pill_lyrics: false,
             home_layout: "daily".into(),
             home_daily: Vec::new(),
             home_work: Vec::new(),

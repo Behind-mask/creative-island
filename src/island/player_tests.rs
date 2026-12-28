@@ -263,3 +263,114 @@ fn player_load() {
         }
     }
 }
+
+// -- the words in the closed pill ---------------------------------------------
+
+/// The closed pill with a song, 70 seconds into it.
+fn pill(th: Theme, art: Option<Art>, scale: f32) -> (Run, Pixmap) {
+    let mut r = Run::new(Island::new());
+    r.i.set_theme(th);
+    (r.i.cx.lyrics.on, r.i.cx.lyrics.pill) = (true, true);
+    r.i.win = r.i.window_size();
+    let (w, h) = ((r.i.win.0 * scale) as u32, (r.i.win.1 * scale) as u32);
+    let wall = wall(w, h);
+    r.i.set_glass(glass_over(&wall, crate::shell::Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th));
+    song(&mut r, "Paper Boats", art);
+    r.ms(900);
+    (r, wall)
+}
+
+fn sung(r: &Run) -> Option<&str> {
+    r.i.sung.as_ref().map(|s| s.text.as_str())
+}
+
+#[test]
+fn the_closed_pill_shows_what_is_sung() {
+    let (mut r, _) = pill(Theme::of(Style::Matte, true), None, 1.0);
+    assert_eq!(r.i.mode, Some(Mode::Live));
+    assert_eq!((r.i.cur[0], r.i.cur[1]), SINGS);
+    assert_eq!(sung(&r), Some("Hold the morning in your hands a little longer than before"));
+    r.ms(3300);
+    assert_eq!(sung(&r), Some("And every window on the hill is saying your name"));
+    assert!(r.i.sung.as_ref().unwrap().before.is_some() && r.i.moving, "one goes as the other comes");
+    r.ms(500);
+    assert!(r.i.sung.as_ref().unwrap().before.is_none() && !r.i.moving);
+    // nothing is sung for long: the small pill
+    r.ms(16_000);
+    assert_eq!((sung(&r), r.i.cur[0]), (None, COMPACT.0));
+}
+
+#[test]
+fn other_things_come_before_the_words() {
+    let (mut r, _) = pill(Theme::of(Style::Matte, true), None, 1.0);
+    r.i.start_timer(60.0);
+    r.ms(900);
+    assert_eq!((sung(&r), r.i.cur[0]), (None, COMPACT.0));
+    r.i.cancel_timer();
+    r.ms(900);
+    assert!(sung(&r).is_some());
+    // it stops: at rest
+    r.i.set_media(Some(MediaInfo { playing: false, artist: "The Harbour Lights".into(), title: "Paper Boats".into(), ..media(false) }));
+    r.ms(900);
+    assert_eq!((sung(&r), r.i.mode), (None, Some(Mode::Idle)));
+}
+
+#[test]
+fn a_song_is_only_asked_about_with_the_page_closed_when_that_is_wanted() {
+    let mut r = Run::new(Island::new());
+    r.i.cx.lyrics.on = true;
+    r.play();
+    r.ms(500);
+    assert!(r.i.cx.lyrics_ask.is_none(), "only on the page");
+    r.i.fullscreen = true;
+    r.i.cx.lyrics.pill = true;
+    r.ms(500);
+    assert!(r.i.cx.lyrics_ask.is_none(), "nobody sees the pill");
+    r.i.fullscreen = false;
+    r.ms(500);
+    assert_eq!(r.i.cx.lyrics_ask.take().map(|s| s.title), Some("Sunset".into()));
+    r.ms(500);
+    assert!(r.i.cx.lyrics_ask.is_none(), "once");
+    assert_eq!((sung(&r), r.i.cur[0]), (None, COMPACT.0), "none yet");
+}
+
+#[test]
+fn the_pill_takes_the_colour_of_the_cover_with_the_words() {
+    let (mut r, _) = pill(Theme::of(Style::Glass, true), Some(evening()), 1.0);
+    assert!(r.i.dye.to.is_some());
+    r.i.start_timer(60.0);
+    r.ms(1500);
+    assert!(r.i.dye.to.is_none(), "and gives it back");
+}
+
+/// UI_GALLERY=/some/folder cargo test pill_words_gallery -- --ignored
+#[test]
+#[ignore]
+fn pill_words_gallery() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    const S: f32 = 2.0;
+    let blue = || cover((0.10, 0.45, 0.95), (0.02, 0.10, 0.35), (0.75, 0.95, 1.0));
+    let texts = ["Hold the morning in your hands a little longer than before", "Stay", "And if the river ever asks you where the summer went with all of its lanterns, tell it we were only passing through on our way to the sea", "خذ الصباح بين يديك قليلا أطول من قبل"];
+    for (name, th) in crate::ui::theme::all() {
+        let mut all = Pixmap::new(960, 8 * 130).unwrap();
+        for n in 0..8 {
+            let (mut r, wall) = pill(th, match n { 6 => None, 7 => Some(blue()), _ => Some(evening()) }, S);
+            if (1..4).contains(&n) {
+                r.i.sung.as_mut().unwrap().text = texts[n].into();
+            } else if n == 4 || n == 5 {
+                // on the way to the next words
+                while r.i.sung.as_ref().is_none_or(|s| s.before.is_none()) {
+                    r.t += Duration::from_millis(16);
+                    r.step();
+                }
+                for _ in 0..if n == 4 { 2 } else { 7 } {
+                    r.t += Duration::from_millis(16);
+                    r.step();
+                }
+            }
+            let pm = picture(&mut r, Some(&wall), S);
+            all.draw_pixmap(0, n as i32 * 130, pm.as_ref(), &Default::default(), Default::default(), None);
+        }
+        image::save_buffer(dir.join(format!("words-{name}.png").replace(' ', "-")), all.data(), all.width(), all.height(), image::ColorType::Rgba8).unwrap();
+    }
+}

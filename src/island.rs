@@ -38,6 +38,9 @@ use crate::ui::{away, blend, hit_at, Hit, Rect, Ui};
 const IDLE: (f32, f32) = (126.0, 24.0); // at rest
 const SLIM: (f32, f32) = (72.0, 8.0); // at rest for long
 const COMPACT: (f32, f32) = (232.0, 26.0); // something live
+const SINGS: (f32, f32) = (330.0, 40.0); // ... with the words of the song
+const SONG_LINE: f32 = 15.0;
+const TURNS: Duration = Duration::from_millis(320); // the next words come
 const EVENT_W: f32 = 440.0; // the widest message
 const BELL_W: f32 = 460.0; // ... with buttons
 const RESULT_W: f32 = 620.0; // ... with our own title beside wide ones
@@ -85,6 +88,28 @@ const WHEEL_REST: Duration = Duration::from_millis(250); // one page per turn of
 
 pub fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// The words of the song in the closed pill.
+struct Sung {
+    text: String,
+    since: Instant,
+    before: Option<String>, // they go as these come
+}
+
+/// Words of a song in the middle of `r`, `down` from there: in one line or two, a little smaller
+/// when there are many.
+fn song_line(p: &mut Painter, text: &str, r: Rect, down: f32, rgb: Rgb, a: f32) {
+    let sizes = [10.0, 9.0, 8.0];
+    let size = sizes.into_iter().find(|s| p.wrapped_bold(text, r.w, 3, *s).len() < 3).unwrap_or(8.0);
+    let lines = p.wrapped_bold(text, r.w, 2, size);
+    let step = SONG_LINE * size / 10.0;
+    let back = crate::standby::rtl(text);
+    let (x, align) = if back { (r.x + r.w, Align::Right) } else { (r.x, Align::Left) };
+    let top = r.y + (r.h - step * lines.len() as f32) / 2.0 + down;
+    for (i, line) in lines.iter().enumerate() {
+        p.text(line, x, top + step * i as f32 - 0.05 * size, size, true, rgb, a, Some(r.w), align);
+    }
 }
 
 /// A finger on the notch.
@@ -227,6 +252,7 @@ pub struct Island {
     event: Option<Announcement>,
     /// The seconds its clock shows, while there is one.
     agent_second: Option<u64>,
+    sung: Option<Sung>,
     /// What agents ask leave for, until it has an answer.
     asked: Vec<Announcement>,
     waiting: VecDeque<Announcement>, // reminders, one after the other
@@ -578,6 +604,7 @@ impl Island {
             hud: None,
             event: None,
             agent_second: None,
+            sung: None,
             asked: Vec::new(),
             waiting: VecDeque::new(),
             expanded: false,
@@ -1796,6 +1823,38 @@ impl Island {
         self.cx.agents.working().filter(|_| self.cx.timer.done.is_none() && self.meeting().is_none() && !self.cx.timer.busy())
     }
 
+    /// The closed pill is about the music, and has nothing to show before it.
+    fn music_in_pill(&self) -> bool {
+        let busy = self.cx.timer.done.is_some() || self.meeting().is_some() || self.cx.timer.busy() || self.cx.agents.working().is_some();
+        self.cx.playing() && !busy && !self.fullscreen
+    }
+
+    /// The words that are sung now, for the closed pill. True: they change just now.
+    fn sings(&mut self, now: Instant) -> bool {
+        use crate::lyrics::State;
+        if !self.cx.lyrics.pill || !self.music_in_pill() {
+            self.dirty |= self.sung.take().is_some();
+            return false;
+        }
+        self.cx.ask_words();
+        let text = match (self.cx.words(), &self.cx.media) {
+            (Some(State::Found(l)), Some(m)) => l.heard(m.position_now(now)),
+            _ => None,
+        };
+        if text != self.sung.as_ref().map(|s| s.text.as_str()) {
+            let text = text.map(String::from);
+            let before = self.sung.take().map(|s| s.text);
+            self.sung = text.map(|text| Sung { text, since: now, before });
+            self.dirty = true;
+        }
+        let turns = !self.cx.calm && self.sung.as_ref().is_some_and(|s| s.before.is_some() && now < s.since + TURNS);
+        if let Some(s) = self.sung.as_mut().filter(|s| !turns && s.before.is_some()) {
+            s.before = None;
+            self.dirty = true;
+        }
+        turns && self.mode == Some(Mode::Live)
+    }
+
     /// The line round the notch while an agent works, waits or is done.
     fn agent_edge(&self) -> Option<Rgb> {
         match self.content? {
@@ -1830,7 +1889,7 @@ impl Island {
         let timer = &self.cx.timer;
         let live = timer.busy() || self.meeting().is_some() || self.cx.playing() || self.cx.agents.working().is_some();
         if live && !self.fullscreen {
-            return (Some(Mode::Live), COMPACT);
+            return (Some(Mode::Live), if self.sung.is_some() { SINGS } else { COMPACT });
         }
         if self.clock && !self.fullscreen {
             return (Some(Mode::Idle), if self.idle.face() == Face::Slim { SLIM } else { IDLE });
@@ -1998,6 +2057,7 @@ impl Island {
             Glance::Tasks => tasks,
         });
 
+        let turns = self.sings(now);
         let (mode, size) = self.decide(now);
         // (it was open and at rest, on this page)
         let stands = mode == Some(Mode::Open) && self.mode == mode && self.slide == 0.0;
@@ -2089,6 +2149,9 @@ impl Island {
             } else if to == 0.0 {
                 self.push = None;
             }
+        }
+        if turns {
+            (self.dirty, moving) = (true, true);
         }
         let light = self.light_goes_on(now);
         if self.dyes(now, dt) {
@@ -2211,9 +2274,15 @@ impl Island {
 
     /// The colours in the glass are those of the open page's cover. True: they change just now.
     fn dyes(&mut self, now: Instant, dt: f32) -> bool {
-        let open = self.mode == Some(Mode::Open) && self.glass.is_some() && self.theme.style.is_clear();
+        let clear = self.glass.is_some() && self.theme.style.is_clear();
+        // (or of the song whose words are in the closed pill)
+        let sings = clear && self.mode == Some(Mode::Live) && self.sung.is_some();
+        let open = self.mode == Some(Mode::Open) && clear;
         let page = self.page;
         let mut art = self.pages.iter().find(|p| open && p.id() == page).and_then(|p| p.cover(&self.cx));
+        if sings {
+            art = self.cx.media.as_ref().and_then(|m| m.art.clone());
+        }
         let same = |c: &Option<Cover>, art: &Option<std::sync::Arc<Pixmap>>| match (c, art) {
             (Some(c), Some(a)) => std::sync::Arc::ptr_eq(&c.art, a),
             (None, None) => true,
@@ -2239,7 +2308,7 @@ impl Island {
             }
             self.dirty = true;
         }
-        if let Some(c) = d.to.as_mut().filter(|_| open) {
+        if let Some(c) = d.to.as_mut().filter(|_| open || sings) {
             c.size = (self.target[0], self.target[1]);
         }
         let changes = d.left > 0.0;
@@ -3164,6 +3233,21 @@ impl Island {
             p.icon(Icon::Prompt, l, cy - 8.0, 16.0, th.alarm, a);
             let time = p.text(&mmss(s.time(self.cx.now).as_secs_f64()), r, cy - 8.0, 10.5, true, th.alarm, a, None, Align::Right);
             p.text(s.tool.name(), l + 24.0, cy - 8.0, 10.0, true, th.text, a, Some(r - l - 34.0 - time), Align::Left);
+        } else if let Some(s) = &self.sung {
+            self.art(p, x + 8.0, cy - 12.0, 24.0, 6.0, a);
+            self.bars(p, x + w - BARS_END, cy - 7.0, 14.0, a, th.good);
+            let place = Rect::new(x + 42.0, y, w - 42.0 - BARS_END - 10.0, h);
+            let k = if s.before.is_some() { self.cx.now.saturating_duration_since(s.since).as_secs_f32() / TURNS.as_secs_f32() } else { 1.0 };
+            let left = (1.0 - k.clamp(0.0, 1.0)).powi(3);
+            let Some(before) = s.before.as_ref().filter(|_| left > 0.0) else {
+                song_line(p, &s.text, place, 0.0, th.text, a);
+                return;
+            };
+            // the old ones go up and the new ones come from below, inside the pill
+            p.below(place.x, y, place.w, h, y, |p| {
+                song_line(p, before, place, (left - 1.0) * h * 0.7, th.text, a * (2.0 * left - 1.0).max(0.0));
+                song_line(p, &s.text, place, left * h * 0.7, th.text, a * (1.0 - left));
+            });
         } else {
             self.art(p, l - 2.0, cy - 9.0, 18.0, 5.0, a);
             self.bars(p, x + w - BARS_END, cy - 7.0, 14.0, a, th.good);

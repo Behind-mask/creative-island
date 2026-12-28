@@ -24,7 +24,7 @@ It is a single native program written in Rust, with no account, no advertising a
 
 | | |
 |---|---|
-| **Now playing** | Cover, progress bar and controls for Spotify, browsers, VLC and other players, as a record, a cover or a cassette, with optional synchronised lyrics |
+| **Now playing** | Cover, progress bar and controls for Spotify, browsers, VLC and other players, as a record, a cover or a cassette, with optional synchronised lyrics, on the page and in the closed pill |
 | **Meetings and calendar** | Your next meeting from Google, Outlook or iCloud calendar links, with a **Join** button for Zoom, Teams and Meet |
 | **Focus** | Timer, Pomodoro cycle and stopwatch, together with tasks and reminders |
 | **Control Center** | Wi-Fi, Bluetooth, brightness, sound for each program, screenshots and more, on tiles you can arrange |

@@ -959,6 +959,8 @@
   "lyrics.failed": "Lirik sedang tidak tersedia",
   "option.lyrics": "Tampilkan lirik",
   "option.lyrics_hint": "Judul dan artis lagu dikirim ke LRCLIB, saat halaman Musik atau Standby terbuka",
+  "option.pill_lyrics": "Lirik di pil yang tertutup",
+  "option.pill_lyrics_hint": "Baris yang dinyanyikan, di samping sampul. Judul dan artis setiap lagu dikirim ke LRCLIB saat diputar",
   "option.clipboard_history": "Riwayat papan klip",
   "currency": "Mata uang",
   "currency.auto": "Otomatis: {code}",

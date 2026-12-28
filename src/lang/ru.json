@@ -959,6 +959,8 @@
   "lyrics.failed": "Текст сейчас недоступен",
   "option.lyrics": "Показывать текст песен",
   "option.lyrics_hint": "Название и исполнитель уходят в LRCLIB, пока открыта страница «Музыка» или Standby",
+  "option.pill_lyrics": "Текст песни в закрытом островке",
+  "option.pill_lyrics_hint": "Строка, которая звучит, рядом с обложкой. Название и исполнитель каждой песни уходят в LRCLIB, пока она играет",
   "option.clipboard_history": "История буфера обмена",
   "currency": "Валюта",
   "currency.auto": "Авто: {code}",
