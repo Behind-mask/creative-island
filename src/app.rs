@@ -111,6 +111,7 @@ pub struct App {
     key_faults: Vec<Fault>,
     keys_wait: bool, // off while a new one is chosen
     settings_window: Option<(WindowId, SettingsWindow)>,
+    settings_glass: bool, // what is behind the Settings is to be looked up before they are drawn
     show_section: Option<settings_window::Section>, // open the Settings there
     select: Option<(WindowId, Over)>, // someone chooses what to take a picture of, or a colour
     pick_at: Option<Instant>, // ... is to be asked for a colour then
@@ -274,6 +275,7 @@ impl App {
             key_faults: Vec::new(),
             keys_wait: false,
             settings_window: None,
+            settings_glass: true,
             show_section: None,
             select: None,
             pick_at: None,
@@ -777,6 +779,8 @@ impl App {
                 self.autostart = sys::autostart_enabled();
                 self.settings_window = Some((s.id(), SettingsWindow::new()));
                 self.surfaces.insert(s.id(), s);
+                self.look_behind(el);
+                self.settings_glass = true;
             }
             Err(e) => eprintln!("creative-island: could not open the settings: {e}"),
         }
@@ -790,6 +794,35 @@ impl App {
         self.settings_window_changed();
         self.text.forget();
         platform::give_memory_back();
+    }
+
+    /// Where the Settings are, as much of them as is on their screen, and that screen (pixels).
+    fn settings_at(&self) -> Option<(crate::shell::Area, crate::shell::Area)> {
+        let w = &self.surfaces.get(&self.settings_window.as_ref()?.0)?.window;
+        let (p, s, m) = (w.inner_position().ok()?, w.inner_size(), w.current_monitor()?);
+        let screen = crate::shell::Area { x: m.position().x, y: m.position().y, w: m.size().width as i32, h: m.size().height as i32 };
+        let (x, y) = (p.x.max(screen.x), p.y.max(screen.y));
+        let (right, low) = ((p.x + s.width as i32).min(screen.x + screen.w), (p.y + s.height as i32).min(screen.y + screen.h));
+        (right > x && low > y).then_some((crate::shell::Area { x, y, w: right - x, h: low - y }, screen))
+    }
+
+    /// The theme, what is behind them or their place is another one.
+    fn settings_looks(&mut self) {
+        self.settings_glass = true;
+        self.refresh_settings_window();
+    }
+
+    /// What is behind them now.
+    fn settings_behind(&mut self) {
+        let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+        let glass = self.settings_at().and_then(|(at, _)| {
+            let (sheet, (x, y)) = self.backdrop.pane(&th, at)?;
+            let p = self.surfaces.get(&self.settings_window.as_ref()?.0)?.window.inner_position().ok()?;
+            Some((sheet, (x + at.x - p.x, y + at.y - p.y)))
+        });
+        if let Some((_, w)) = &mut self.settings_window {
+            w.glass = glass;
+        }
     }
 
     /// Something it shows is different now.
@@ -840,6 +873,9 @@ impl App {
     }
 
     fn paint_settings(&mut self) {
+        if std::mem::take(&mut self.settings_glass) {
+            self.settings_behind();
+        }
         let shown = shown(&self.settings, &self.island, &self.key_faults, self.autostart, &self.calendars, self.system_dark, &self.ask_key, self.widgets.rows(), &self.updates.state);
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };
@@ -859,6 +895,10 @@ impl App {
     }
 
     fn settings_event(&mut self, ev: WindowEvent) {
+        // (elsewhere, something else is behind it)
+        if matches!(ev, WindowEvent::Moved(_) | WindowEvent::Resized(_)) && theme::Style::of(&self.settings.style) == theme::Style::Glass {
+            self.settings_looks();
+        }
         let now = Instant::now();
         let Some((id, w)) = &mut self.settings_window else { return };
         let Some(s) = self.surfaces.get_mut(id) else { return };

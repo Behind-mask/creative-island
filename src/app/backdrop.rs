@@ -1,4 +1,4 @@
-//! What is behind windows of glass that come and go (Search, the teleprompter, Standby): the
+//! What is behind windows of glass that come and go (Search, the teleprompter, Standby, the Settings): the
 //! wallpaper, blurred, and on Linux the other programs' windows on it. It is looked at before one of them
 //! opens, so that none has to wait for it.
 
@@ -123,6 +123,9 @@ impl App {
             if let Some(m) = el.primary_monitor().or_else(|| el.available_monitors().next()) {
                 self.backdrop.ask(area(&m), &all, &self.tx);
             }
+            if let Some((_, screen)) = self.settings_at() {
+                self.backdrop.ask(screen, &all, &self.tx);
+            }
         }
         self.notch_glass(false);
         self.backdrop.search = self.search_place(el);
@@ -140,7 +143,8 @@ impl App {
             return;
         }
         let Some((notch, _)) = self.backdrop.notch else { return };
-        let others = [self.search_at().or(self.backdrop.search), self.teleprompter_at()];
+        // (the Settings can be moved about: all of their screen is there then)
+        let others = [self.search_at().or(self.backdrop.search), self.teleprompter_at(), self.settings_at().map(|(_, screen)| screen)];
         let part = others.into_iter().flatten().fold(notch, |a, b| {
             let (x, y) = (a.x.min(b.x), a.y.min(b.y));
             Area { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
@@ -160,6 +164,7 @@ impl App {
             let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             self.search_looks(&th);
             self.teleprompter_looks(&th);
+            self.settings_looks();
             self.notch_glass(false);
         }
         let Some(e) = self.backdrop.eyes.iter_mut().find(|e| e.part == part && !glass::same(&e.behind, b)) else { return };
@@ -190,6 +195,7 @@ impl App {
         self.search_looks(&th);
         self.teleprompter_looks(&th);
         self.standby_looks();
+        self.settings_looks();
         self.note_again();
         self.notch_glass(true);
         if self.select.is_some() {
