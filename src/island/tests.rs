@@ -3828,31 +3828,148 @@ fn a_task_from_writing_to_deleting() {
     assert!(r.i.cx.tasks.list(r.i.cx.time).is_empty());
 }
 
+/// What is to be done is on its own page: the calendar only says how much that is, on that day.
 #[test]
-fn a_task_for_a_day_of_the_calendar() {
+fn the_calendar_has_events_and_only_counts_the_tasks() {
     let mut r = Run::new(Island::new());
+    let day = crate::days::from_key("2026-10-14").unwrap();
+    for (text, done) in [("Dentist", false), ("Post", false), ("Bread", true)] {
+        r.i.cx.tasks.save(r.t, r.i.cx.time, None, text, None, Some(crate::days::at(day, 540)));
+        let id = r.i.cx.tasks.on(day).find(|t| t.0.text == text).unwrap().0.id;
+        r.i.cx.tasks.set_done(r.t, r.i.cx.time, id, done);
+    }
     r.open();
     r.i.go(PageId::Calendar);
     r.ms(400);
     assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-09-01"));
+    assert!(r.i.hits.iter().all(|h| !h.label.contains("task")), "nothing today");
     r.press("Next month");
     r.ms(50);
     assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-10-01"));
-    r.press(&crate::i18n::date(&crate::days::from_key("2026-10-14").unwrap()));
+    r.press(&crate::i18n::date(&day));
     r.ms(50);
-    r.press("Task");
+    r.press("2 tasks");
     r.ms(400);
     assert_eq!(r.i.page(), PageId::Tasks);
-    r.type_in("Dentist");
-    r.press("Save");
-    let due = r.i.cx.tasks.list(r.i.cx.time)[0].due.unwrap();
-    assert_eq!((crate::days::key(crate::days::date(due)), crate::days::minute(due)), ("2026-10-14".into(), 540));
     r.i.go(PageId::Calendar);
     r.ms(400);
     assert_eq!(r.i.wants_month(false), crate::days::from_key("2026-09-01"), "today again");
     r.i.arrange_pages(&[], &["tasks".into()], "");
+    r.press("Next month");
     r.ms(50);
-    assert!(r.i.hits.iter().all(|h| h.label != "Task"), "no place to write it");
+    r.press(&crate::i18n::date(&day));
+    r.ms(50);
+    assert!(r.i.hits.iter().all(|h| h.label != "2 tasks"), "there is no such page");
+}
+
+/// Home as it is and while it is arranged, the tasks and the calendar, in all themes (UI_LOOK, UI_PAPER):
+/// UI_GALLERY=/some/folder cargo test home_gallery -- --ignored
+#[test]
+#[ignore]
+fn home_gallery() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    std::thread::scope(|s| crate::ui::theme::all().into_iter().for_each(|(name, th)| _ = s.spawn({ let dir = &dir; move || {
+        let mut r = Run::new(Island::new());
+        r.i.fixed_window = true;
+        r.i.set_theme(th);
+        let save = |r: &mut Run, what: &str| {
+            r.i.win = r.i.window_size();
+            r.frames(700);
+            let mut pm = wall((r.i.win.0 * 1.5) as u32, (r.i.win.1 * 1.5) as u32);
+            let part = crate::shell::Area { x: 0, y: 0, w: pm.width() as i32, h: pm.height() as i32 };
+            if th.style.is_clear() {
+                r.i.set_glass(glass_over(&pm, part, &th));
+            }
+            // (the small pictures come a few at a time)
+            (0..6).for_each(|_| r.i.paint(&mut Painter::new(pm.clone().as_mut(), 1.5, &mut r.text), true));
+            r.i.paint(&mut Painter::new(pm.as_mut(), 1.5, &mut r.text), true);
+            image::save_buffer(dir.join(format!("{name}-{what}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+        };
+        let mut art = Pixmap::new(300, 300).unwrap();
+        let mut p = Painter::new(art.as_mut(), 1.0, &mut r.text);
+        p.gradient_rect(0.0, 0.0, 300.0, 300.0, 0.0, (0.25, 0.16, 0.45), (0.95, 0.52, 0.35), 1.0);
+        p.circle(190.0, 130.0, 60.0, (1.0, 0.85, 0.6), 1.0);
+        r.i.set_media(Some(MediaInfo { art: Some(std::sync::Arc::new(art)), ..media(true) }));
+        cities(&mut r);
+        r.i.cx.battery = Some((0.84, false));
+        (r.i.cx.load.processor, r.i.cx.load.memory) = (Some(0.37), Some(0.62));
+        r.open();
+        r.i.go(PageId::Home);
+        save(&mut r, "home");
+        click(&mut r, "Arrange the tiles");
+        save(&mut r, "home-edit");
+        carry(&mut r, "Water", (-250.0, 40.0), false);
+        save(&mut r, "home-carry");
+        r.i.release(false);
+        click(&mut r, "Work");
+        click(&mut r, "Done");
+        save(&mut r, "work-empty");
+        r.i.go(PageId::Tasks);
+        save(&mut r, "tasks-empty");
+        r.i.go(PageId::Calendar);
+        save(&mut r, "calendar-empty");
+        let t = r.i.cx.time;
+        for (i, text) in ["Finish the report", "Buy milk", "Call grandma", "Water the plants", "Book the train"].into_iter().enumerate() {
+            r.i.cx.tasks.save(r.t, t, None, text, None, (i < 3).then_some(t + 3600.0 * (i as f64 + 1.0)));
+        }
+        save(&mut r, "calendar");
+        r.i.go(PageId::Tasks);
+        save(&mut r, "tasks");
+        r.i.go(PageId::Home);
+        save(&mut r, "work");
+    } })));
+}
+
+/// Home is a row of widgets that everyone chooses: moved, resized, taken out and added; one for every day, one for work.
+#[test]
+fn home_is_arranged() {
+    let mut r = Run::new(Island::new());
+    r.i.fixed_window = true;
+    r.open();
+    r.i.win = r.i.window_size();
+    r.i.go(PageId::Home);
+    r.frames(700);
+    let (usual, month) = (r.i.pill_rect(), crate::i18n::t("widget.month"));
+    let list = |o: Option<Outcome>| match o { Some(Outcome::Home(work, all)) => (work, all), o => panic!("{o:?}") };
+    click(&mut r, "Arrange the tiles");
+    r.frames(700);
+    let wide = r.i.pill_rect();
+    assert!(wide.3 > usual.3 + 80.0 && r.i.hits.iter().all(|h| h.label != "+200 ml"), "nothing on them can be pressed now");
+    // it is full: nothing more can be added, nor made larger
+    let full = |r: &mut Run, label: &str| { let h = hit(r, label); let (x, y) = (h.x + h.w / 2.0, h.y + h.h / 2.0); r.i.press(x, y, false, &mut r.text); r.i.release(true).1 };
+    assert!(matches!(full(&mut r, "Clock"), Some(Outcome::Say(_))) && matches!(full(&mut r, "Resize Water"), Some(Outcome::Say(_))));
+    assert_eq!(list(click(&mut r, "Remove Water")), (false, vec!["music medium".into(), "month small".into(), "weather small".into()]));
+    r.frames(600);
+    // pressed it goes to the end, dragged to where it is let go
+    let out = full(&mut r, "Clock");
+    assert_eq!(list(out).1.last().unwrap(), "clock small");
+    r.frames(600);
+    let out = carry(&mut r, "Clock", (-900.0, 0.0), true);
+    assert_eq!(list(out).1, ["clock small", "music medium", "month small", "weather small"]);
+    // its corner, and out of the row
+    let out = full(&mut r, "Resize Music");
+    assert_eq!(list(out).1[1], "music small");
+    r.frames(400);
+    let out = carry(&mut r, "Resize Music", (150.0, 0.0), true);
+    assert_eq!(list(out).1[1], "music medium");
+    let out = carry(&mut r, month, (0.0, 260.0), true);
+    assert_eq!(list(out).1, ["clock small", "music medium", "weather small"]);
+    // called off: as it was
+    carry(&mut r, "Clock", (400.0, 0.0), false);
+    r.i.release(false);
+    r.frames(400);
+    assert_eq!(super::super::pages::home::written(&r.i.cx.home[0]), ["clock small", "music medium", "weather small"]);
+    // the other one is its own
+    assert_eq!(click(&mut r, "Work"), Some(Outcome::Work(true)));
+    r.frames(300);
+    assert_eq!(list(click(&mut r, "Remove Computer")).0, true);
+    click(&mut r, "Done");
+    r.frames(700);
+    assert!((r.i.pill_rect().3 - usual.3).abs() < 1.0);
+    click(&mut r, "Daily");
+    r.frames(300);
+    let tile = |r: &Run, name: &str| r.i.hits.iter().any(|h| h.label == name && h.rect.h > 100.0);
+    assert!(tile(&r, "Weather") && !tile(&r, "Water"), "{:?}", r.i.hits.iter().map(|h| h.label.clone()).collect::<Vec<_>>());
 }
 
 #[test]

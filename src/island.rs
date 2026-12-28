@@ -737,6 +737,10 @@ impl Island {
     pub fn asks(&mut self) -> Vec<crate::online::Ask> {
         if self.expanded {
             self.cx.refresh(self.page);
+            let page = self.page;
+            if let Some(p) = self.pages.iter_mut().find(|p| p.id() == page) {
+                p.refresh(&mut self.cx);
+            }
         }
         self.cx.refresh_prayer();
         std::mem::take(&mut self.cx.asks)
@@ -922,6 +926,15 @@ impl Island {
         if new != self.cx.tiles {
             self.release(false);
             self.cx.tiles = new;
+        }
+    }
+
+    /// The same for Home.
+    pub fn set_home(&mut self, daily: &[String], work: &[String]) {
+        let new = pages::home::read(daily, work);
+        if new != self.cx.home {
+            self.release(false);
+            (self.cx.home, self.dirty) = (new, true);
         }
     }
 
@@ -2488,10 +2501,6 @@ impl Island {
                 self.go(p);
                 return None;
             }
-            Some(Outcome::On(p, then)) => {
-                self.go(p);
-                return if self.page == p { self.act(*then) } else { None };
-            }
             Some(Outcome::Back) => {
                 if self.pinned {
                     self.go(self.before);
@@ -3097,14 +3106,21 @@ impl Island {
         let mid = x + pw / 2.0;
         let tabs = self.has_tabs();
         let mut buttons = x + pw - 14.0; // where they begin
+        let mut names = x + 14.0; // where the row of pages may begin
         if !bare {
+        let own = self.current().header_left(&mut ui, &self.cx, x + rim.side.min(30.0), cy);
+        if own > 0.0 {
+            names = x + rim.side.min(30.0) + own + 10.0;
+        }
         if !tabs {
         let date = day(self.cx.time);
         // the date's left end
         let left = match self.current().header_from(&self.cx) {
             Some(from) => x + from - SIDE + rim.side + if self.cx.battery.is_some() { 28.0 } else { 0.0 },
             None => {
-                ui.label(self.page.title(), x + 30.0, cy, 10.5, true, theme.text, None, Align::Left);
+                if own == 0.0 {
+                    ui.label(self.page.title(), x + 30.0, cy, 10.5, true, theme.text, None, Align::Left);
+                }
                 mid - 20.0 - ui.p.text_width(&date, 10.5, false) / 2.0
             }
         };
@@ -3150,7 +3166,7 @@ impl Island {
             let wide = if tabs {
                 let signs: Vec<_> = self.shown.iter().map(|p| (p.icon(), p.title())).collect();
                 let open: Vec<f32> = self.tabs.iter().map(|t| t.1).collect();
-                ui.tabs(mid, cy, (x + 14.0, buttons - 8.0), &signs, &open, at, |i| Action::GoTo(self.shown[i]));
+                ui.tabs(mid, cy, (names, buttons - 8.0), &signs, &open, at, |i| Action::GoTo(self.shown[i]));
                 status(&mut ui, &self.cx, mid, low)
             } else {
                 0.0

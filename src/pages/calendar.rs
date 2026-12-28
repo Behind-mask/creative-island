@@ -1,8 +1,9 @@
-//! A month and what is on the chosen day: events from the calendars and tasks.
+//! A month and what is on the chosen day: events from the calendars. What is to be done then is on the Tasks
+//! page; here is only how much that is.
 
 use chrono::{Datelike, NaiveDate};
 
-use super::{clock_time, tasks, Action, Cx, Outcome, Page, PageId};
+use super::{clock_time, Action, Cx, Outcome, Page, PageId};
 use crate::calendar::weeks;
 use crate::days;
 use crate::draw::{Align, Icon, Rgb};
@@ -172,7 +173,11 @@ impl Page for Calendar {
         }
 
         let (x, right) = (area.x + 250.0, area.x + area.w);
-        let list = agenda(cx, chosen);
+        let mut list: Vec<Line> = cx.calendar.on(chosen).map(Line::Event).collect();
+        list.sort_by(|a, b| {
+            let (a, b) = (a.order(), b.order());
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+        });
         let count = if list.is_empty() { String::new() } else { tn("events", list.len() as u64) };
         let cw = ui.label(&count, right - 4.0, area.y + 12.0, 9.5, false, th.dim, None, Align::Right);
         ui.label(&near_day(chosen, today), x, area.y + 12.0, 12.0, true, th.text, Some(right - x - cw - 16.0), Align::Left);
@@ -185,11 +190,12 @@ impl Page for Calendar {
         }
         let cy = area.y + 155.0;
         let mut bx = x;
-        if cx.pages.contains(&PageId::Tasks) {
-            bx += ui.tint_icon_button(bx, cy, 30.0, Icon::Plus, t("calendar.task"), th.text, Action::TaskOn(chosen)) + 8.0;
+        let tasks = cx.tasks.on(chosen).filter(|(t, _)| t.done.is_none()).count();
+        if tasks > 0 && cx.pages.contains(&PageId::Tasks) {
+            bx += ui.tint_icon_button(bx, cy, 30.0, Icon::Done, &tn("calendar.tasks", tasks as u64), th.text, Action::GoTo(PageId::Tasks)) + 8.0;
         }
         if !cx.calendar.any {
-            let label = t("calendar.add");
+            let label = t("calendar.connect");
             let w = ui.p.text_width(label, 9.5, true) + 28.0;
             ui.button(Rect::new(bx, cy - 15.0, w, 30.0), label, Action::Settings(Section::Calendar));
         }
@@ -212,12 +218,6 @@ impl Page for Calendar {
                 cx.calendar.turned = Some(days::month(d, 0));
             }
             Action::Lines(by) => self.from = self.from.saturating_add_signed(by as isize * ROWS as isize),
-            Action::TaskOn(d) => {
-                // the next full hour of today, or nine in the morning
-                let next = (cx.time / 3600.0).floor() * 3600.0 + 3600.0;
-                let at = if days::date(cx.time) == d { next } else { days::at(d, 9 * 60) };
-                return Some(Outcome::On(PageId::Tasks, Box::new(Action::Tasks(tasks::Do::NewOn(at)))));
-            }
             _ => {}
         }
         None

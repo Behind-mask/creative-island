@@ -19,13 +19,13 @@ icons at its top, the arrows or the wheel. On a touch screen, swipe left or righ
 
 | | |
 |---|---|
-| **Home** | *Daily*: music, the next days, the weather and water. *Work*: processor, memory and tasks instead of the last two |
+| **Home** | a row of widgets you choose, one for every day and one for work (at the top left). The pen lets you drag them, take them out, pull a corner to resize them, and add others from the small pictures below |
 | **Music** | what's playing, as a record, a cover or a cassette, with a progress bar to drag |
 | **Focus** | a timer, a Pomodoro cycle and a stopwatch; they go on after a restart |
 | **Water** | today's glasses, your goal and the last seven days |
 | **Shelf** | drop files on the pill and drag them out again later, somewhere else; what you copied lately; files to and from your phone |
 | **Tasks** | a to-do list with start and due times, and **Focus** to begin a Pomodoro on one |
-| **Calendar** | a month and what is on each day, from calendar links and `.ics` files, with your tasks |
+| **Calendar** | a month and what is on each day, from calendar links and `.ics` files; how many tasks are due that day, and a click opens them |
 | **Prayer** | the next of the five prayers with a countdown, and the day's times |
 | **Finance** | what you earned and spent this month; type "coffee 25k" and it's sorted in |
 | **Control Center** | Tiles you arrange as you like: Wi-Fi and Bluetooth with what they are connected to, what is playing, the brightness of your screens, the volume, and everything from Windows' quick settings: airplane mode, night light, energy saver, hotspot, dark mode, live captions and more. On Windows **Win+A** opens it. The arrow on the volume opens the outputs and a slider for each program. Open Wi-Fi or Bluetooth to connect to a network, type its password, or connect and pair a device |
@@ -489,6 +489,8 @@ The window keeps the settings in a small text file, which you can also edit by h
   "prayer_before": 0,
   "prayer_sound": "tone",
   "home_layout": "daily",
+  "home_daily": [],
+  "home_work": [],
   "open_on": "hover",
   "page_order": ["home", "music", "focus", "water", "shelf", "tasks", "calendar", "prayer", "finance", "reminder", "weather"],
   "hidden_pages": [],
@@ -524,7 +526,7 @@ usual ones, for example `{ "claude": "claude-sonnet-5-6" }`. `currency` is `auto
 `water_goal` and `water_glass` are in millilitres, `water_every` in minutes. `active_from` and
 `active_to` are the hours in which water and your own note may remind you (22.5 is half past
 ten in the evening). `prayer_before` reminds so many minutes early as well (0: not);
-`prayer_sound` is `tone`, `none` or the path of a sound file. `home_layout` is `daily` or `work`.
+`prayer_sound` is `tone`, `none` or the path of a sound file. `home_layout` is `daily` or `work`; `home_daily` and `home_work` are the widgets there in their order, as `"music medium"` (empty: the usual ones).
 
 `open_on` is `hover` (rest the pointer on the pill, or click it) or `click`. `page_order` and
 `hidden_pages` arrange the pages of the opened notch; `page_arrows` puts the arrows to the other pages
