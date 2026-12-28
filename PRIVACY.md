@@ -53,7 +53,7 @@ Connections to these services are encrypted. The exceptions are calendar links a
 
 | What | Where | For how long |
 |---|---|---|
-| Settings, with your calendar links and short words for Search | the settings file | until you change them |
+| Settings, with your calendar links, short words for Search, and the commands an AI agent may always run | the settings file | until you change them |
 | Tasks, water, your note, notes in widgets, cities, money, prayer times, the teleprompter's text, the list of files on the shelf, imported calendars | the data folder | until you delete them; finished tasks go after 30 days, water after 400 days |
 | The last forecast for your cities | the data folder | seven days |
 | What you opened with Search (not what you typed) | `search.json` in the data folder | until you press the button for it in **Settings → Search**; can be turned off |
@@ -61,7 +61,7 @@ Connections to these services are encrypted. The exceptions are calendar links a
 | Keys for Ask | your system's key store | until you remove them in **Settings → Ask** |
 | Voice memos and screenshots | your music and pictures folders | until you delete them |
 | Favourites of the clipboard history: only what you gave a star | `clips.json` and the folder `clips` in the data folder | until you take the star away |
-| The rest of the clipboard history (off at first), notifications, Ask's conversations | in memory only | gone when the program quits |
+| The rest of the clipboard history (off at first), notifications, Ask's conversations, what AI agents do (off at first) | in memory only | gone when the program quits |
 
 The folders: settings are in `%APPDATA%\creative-island` (Windows) or `~/.config/creative-island` (Linux), data in
 `%LOCALAPPDATA%\creative-island` or `~/.local/share/creative-island`.

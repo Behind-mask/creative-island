@@ -160,6 +160,8 @@ pub enum Command {
 
 #[derive(Debug)]
 pub enum AppEvent {
+    /// What an agent that writes code is doing.
+    Agent(crate::agents::Heard),
     Update(crate::update::News),
     Media(Option<MediaInfo>),
     /// `changed`: false for the first reading.

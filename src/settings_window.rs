@@ -169,6 +169,8 @@ enum Act {
     Record(&'static str),
     NoKeys(&'static str),
     RemoveCalendar(usize),
+    /// What an agent may do without a question.
+    AskAgain(usize),
     /// A short word of Search's.
     RemoveWord(String),
     AddLink,
@@ -350,6 +352,11 @@ impl SettingsWindow {
             Act::RemoveCalendar(i) => save(shown, |s| {
                 if i < s.calendars.len() {
                     s.calendars.remove(i);
+                }
+            }),
+            Act::AskAgain(i) => save(shown, |s| {
+                if i < s.agent_always.len() {
+                    s.agent_always.remove(i);
                 }
             }),
             Act::AddLink => Some(Ask::AddCalendar(self.link.text())),
@@ -1397,6 +1404,29 @@ fn ask(rows: &mut Rows, shown: &Shown) {
     let (right, cy) = rows.row(t("ask.key_page"), Some(p.page().trim_start_matches("https://")), None, w);
     rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::Ask(Ask::OpenUrl(p.page().into())));
     rows.note(t("ask.privacy"));
+
+    let s = shown.settings;
+    rows.heading(t("page.agents"));
+    use crate::agents::Tool;
+    for (tool, on, flag) in [(Tool::Claude, s.agent_claude, Act::Flip(|s| &mut s.agent_claude)), (Tool::Codex, s.agent_codex, Act::Flip(|s| &mut s.agent_codex))] {
+        let hint = if tool == Tool::Codex { t("agents.codex_hint") } else { t("agents.claude_hint") };
+        let (right, cy) = rows.row(tool.name(), Some(hint), None, 40.0);
+        rows.ui.switch(right, cy, on, tool.name(), Some(flag));
+    }
+    rows.switch("option.agent_sound", None, s.agent_sound, Act::Flip(|s| &mut s.agent_sound));
+    rows.note(t("agents.privacy"));
+    if s.agent_always.is_empty() {
+        return;
+    }
+    rows.heading(t("agents.always_list"));
+    for (i, a) in s.agent_always.iter().enumerate() {
+        let label = t("calendar.remove");
+        let w = rows.ui.p.text_width(label, 9.5, true) + 28.0;
+        let who = Tool::from_key(&a.agent).map_or("?", Tool::name);
+        let (right, cy) = rows.row(&crate::agents::brief(&a.command), Some(&format!("{who} · {}", crate::agents::brief(&a.folder))), None, w);
+        rows.ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), label, Act::AskAgain(i));
+    }
+    rows.note(t("agents.always_note"));
 }
 
 fn currency(rows: &mut Rows, shown: &Shown) {
@@ -1640,6 +1670,7 @@ mod tests {
         let mut t = T::new();
         t.s.calendars = vec!["https://a.b/c.ics".into()];
         t.s.clipboard_history = true;
+        t.s.agent_always = vec![crate::agents::Always { agent: "claude".into(), folder: "/home/me/garden".into(), command: "npm test".into() }];
         let all = |s: &Settings| {
             let mut v = Vec::new();
             names(&serde_json::to_value(s).unwrap(), "", &mut v);
@@ -1696,6 +1727,7 @@ mod tests {
             let mut t = T::new();
             t.size = (size.0 as f32, 1100.0);
             t.s.calendars = vec!["https://calendar.google.com/calendar/ical/x/basic.ics".into()];
+            t.s.agent_always = vec![crate::agents::Always { agent: "claude".into(), folder: "/home/me/garden".into(), command: "npm test".into() }];
             for l in Lang::ALL {
                 t.s.language = l.code().into();
                 i18n::choose(l.code());
@@ -2055,6 +2087,7 @@ mod tests {
         let mut t = T::new();
         t.size = (780.0, 720.0);
         t.s.calendars = vec!["https://calendar.google.com/calendar/ical/x/basic.ics".into()];
+        t.s.agent_always = vec![crate::agents::Always { agent: "claude".into(), folder: "/home/me/garden".into(), command: "npm test".into() }];
         for l in Lang::ALL {
             t.s.language = l.code().into();
             i18n::choose(l.code());

@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use cosmic_text::{
+use cosmic_text::{FeatureTag, FontFeatures,
     Attrs, Buffer, Color, Editor, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping,
     SwashCache, Weight, Wrap,
 };
@@ -126,6 +126,10 @@ pub enum Icon {
     /// A crescent and a star.
     Crescent,
     Stopwatch,
+    /// Where one types commands.
+    Prompt,
+    ChevronUp,
+    ChevronDown,
     // the outlines of some that are filled, for the row of pages
     NoteLine,
     DropLine,
@@ -212,6 +216,9 @@ pub struct TextEngine {
     lines: HashMap<LineKey, Buffer>,
     /// What is not bold is thin from now on (`Painter::thin`).
     thin: bool,
+    /// All letters are equally wide from now on (`Painter::mono`), in this font. None: the system's own.
+    mono: bool,
+    mono_family: Option<String>,
     /// Whether the font has thin letters of its own. None: nobody has looked yet.
     has_thin: Option<bool>,
     /// What is written from now on, for screen readers. None: nobody listens.
@@ -233,12 +240,12 @@ impl TextEngine {
             "Inter", "SF Pro Text", "SF Pro", "Helvetica Neue", "Segoe UI Variable Text",
             "Segoe UI", "Roboto", "Noto Sans", "Ubuntu", "Cantarell", "DejaVu Sans",
         ];
-        let family = wanted.iter().find_map(|w| {
-            fonts.db().faces().find_map(|f| {
-                f.families.iter().find(|(n, _)| n == w).map(|(n, _)| n.clone())
-            })
-        });
-        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), thin: false, has_thin: None, said: None, #[cfg(test)] cut: Vec::new() }
+        let mono = ["JetBrains Mono", "Cascadia Mono", "Cascadia Code", "SF Mono", "Consolas", "Noto Sans Mono", "Ubuntu Mono", "DejaVu Sans Mono", "Liberation Mono"];
+        let first = |wanted: &[&str]| {
+            wanted.iter().find_map(|w| fonts.db().faces().find_map(|f| f.families.iter().find(|(n, _)| n == w).map(|(n, _)| n.clone())))
+        };
+        let (family, mono_family) = (first(&wanted), first(&mono));
+        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), thin: false, mono: false, mono_family, has_thin: None, said: None, #[cfg(test)] cut: Vec::new() }
     }
 
     /// Let go of the letters and lines kept from earlier frames.
@@ -279,7 +286,7 @@ impl TextEngine {
 
     /// A line of text, laid out. Give it back with `keep`.
     fn buffer(&mut self, s: &str, px: f32, bold: bool, max_w: Option<f32>) -> (LineKey, Buffer) {
-        let key = (s.to_string(), px.to_bits(), self.weight(bold).0, max_w.map(f32::to_bits));
+        let key = (s.to_string(), px.to_bits(), self.weight(bold).0 | if self.mono { 1 << 15 } else { 0 }, max_w.map(f32::to_bits));
         let buf = self.lines.remove(&key).unwrap_or_else(|| self.layout(s, px, bold, max_w, false));
         (key, buf)
     }
@@ -307,11 +314,18 @@ impl TextEngine {
             buf.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
         }
         buf.set_size(max_w, None);
-        let fam = match &self.family {
-            Some(f) => Family::Name(f.as_str()),
-            None => Family::SansSerif,
+        let fam = match (self.mono, &self.family, &self.mono_family) {
+            (true, _, Some(f)) | (false, Some(f), _) => Family::Name(f.as_str()),
+            (true, ..) => Family::Monospace,
+            _ => Family::SansSerif,
         };
-        let attrs = Attrs::new().family(fam).weight(weight);
+        let mut attrs = Attrs::new().family(fam).weight(weight);
+        if self.mono {
+            // (no signs that become one, as "!=" in some fonts: a command is to look like what it is)
+            let mut f = FontFeatures::new();
+            f.disable(FeatureTag::STANDARD_LIGATURES).disable(FeatureTag::CONTEXTUAL_LIGATURES).disable(FeatureTag::CONTEXTUAL_ALTERNATES);
+            attrs = attrs.font_features(f);
+        }
         let s = &*marked(s);
         // at the left also when it reads from right to left: the caller says where it goes
         buf.set_text(s, &attrs, Shaping::Advanced, Some(cosmic_text::Align::Left));
@@ -354,6 +368,21 @@ impl TextEngine {
             }
         }
         out
+    }
+
+    /// As `split`, in letters that are all equally wide.
+    pub fn split_mono(&mut self, s: &str, px: f32, max_w: f32, max: usize) -> Vec<String> {
+        let was = std::mem::replace(&mut self.mono, true);
+        let lines = self.split(s, px, false, max_w, max);
+        self.mono = was;
+        lines
+    }
+
+    pub fn width_mono(&mut self, s: &str, size: f32) -> f32 {
+        let was = std::mem::replace(&mut self.mono, true);
+        let w = self.width(s, size, false);
+        self.mono = was;
+        w
     }
 
     /// Width in points of one line of text at `size` (typographic points, as before).
@@ -1017,6 +1046,19 @@ impl<'a> Painter<'a> {
         r
     }
 
+    /// Commands and code: what is written and measured in `f` has letters that are all equally wide.
+    pub fn mono<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let was = self.set_mono(true);
+        let r = f(self);
+        self.set_mono(was);
+        r
+    }
+
+    /// Returns how it was.
+    pub fn set_mono(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.text.mono, on)
+    }
+
     pub fn text_width(&mut self, s: &str, size: f32, bold: bool) -> f32 {
         self.text.width(s, size, bold)
     }
@@ -1310,6 +1352,12 @@ impl<'a> Painter<'a> {
                 self.stroke(rounded(x + 1.8 * k, y + 3.6 * k, 12.4 * k, 9.6 * k, 2.2 * k), 1.4 * k, rgb, a);
                 self.stroke(lines(&[&[(14.0, 6.9), (10.6, 6.9), (10.6, 9.9), (14.0, 9.9)]]), 1.3 * k, rgb, a);
             }
+            Icon::Prompt => {
+                self.stroke(rounded(x + 1.6 * k, y + 2.8 * k, 12.8 * k, 10.4 * k, 2.4 * k), 1.4 * k, rgb, a);
+                self.stroke(lines(&[&[(4.6, 6.0), (6.8, 8.0), (4.6, 10.0)], &[(8.4, 10.2), (11.2, 10.2)]]), 1.4 * k, rgb, a);
+            }
+            Icon::ChevronUp => self.stroke(lines(&[&[(4.0, 10.0), (8.0, 6.0), (12.0, 10.0)]]), 1.8 * k, rgb, a),
+            Icon::ChevronDown => self.stroke(lines(&[&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]]), 1.8 * k, rgb, a),
             Icon::Tray => {
                 self.stroke(lines(&[&[(1.8, 9.2), (4.2, 3.4), (11.8, 3.4), (14.2, 9.2), (14.2, 13.0), (1.8, 13.0), (1.8, 9.2), (5.4, 9.2), (6.4, 10.9), (9.6, 10.9), (10.6, 9.2), (14.2, 9.2)]]), 1.4 * k, rgb, a);
             }

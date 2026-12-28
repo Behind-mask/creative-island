@@ -170,6 +170,13 @@ pub struct Settings {
     pub ask_provider: String,
     /// Other models than the usual ones, by service: {"claude": "claude-sonnet-5-6"}.
     pub ask_models: BTreeMap<String, String>,
+    /// These agents tell what they do (with entries in their own settings: `agents::hooks`).
+    pub agent_claude: bool,
+    pub agent_codex: bool,
+    /// A sound when one is done or asks something.
+    pub agent_sound: bool,
+    /// Commands they may run without a question.
+    pub agent_always: Vec<crate::agents::Always>,
     /// Remember what was copied, in memory only.
     pub clipboard_history: bool,
     /// Win+V opens it instead of Windows' own (Windows only).
@@ -302,6 +309,10 @@ impl Default for Settings {
             prayer_sound: "tone".into(),
             ask_provider: "gemini".into(),
             ask_models: BTreeMap::new(),
+            agent_claude: false,
+            agent_codex: false,
+            agent_sound: true,
+            agent_always: Vec::new(),
             clipboard_history: false,
             clipboard_win_v: true,
             currency: "auto".into(),
@@ -340,6 +351,17 @@ pub fn modified() -> Option<SystemTime> {
 }
 
 impl Settings {
+    pub fn agent(&mut self, tool: crate::agents::Tool) -> &mut bool {
+        match tool {
+            crate::agents::Tool::Claude => &mut self.agent_claude,
+            crate::agents::Tool::Codex => &mut self.agent_codex,
+        }
+    }
+
+    pub fn any_agent(&self) -> bool {
+        self.agent_claude || self.agent_codex
+    }
+
     /// The sound file for prayers, when one was chosen.
     pub fn prayer_file(&self) -> Option<&str> {
         Some(self.prayer_sound.as_str()).filter(|s| !matches!(*s, "" | "tone" | "none"))

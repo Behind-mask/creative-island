@@ -102,6 +102,10 @@ a turning record), `cover` or `cassette`. `lyrics` shows the song's words.
 `ask_provider` is `gemini`, `openai`, `claude` or `openrouter`. `ask_models` chooses other models than the
 usual ones, for example `{ "claude": "claude-sonnet-5-6" }`. `currency` is `auto` or a code such as `EUR`.
 
+`agent_claude` and `agent_codex` tell whether the agents' hooks were added: change them in the settings window, which also
+adds and removes them. `agent_sound` is the sound when one is done or asks, and
+`agent_always` the commands you always allow: agent, folder and command.
+
 `water_goal` and `water_glass` are in millilitres, `water_every` in minutes. `active_from` and
 `active_to` are the hours in which water and your own note may remind you (22.5 is half past
 ten in the evening). `prayer_before` reminds so many minutes early as well (0: not);

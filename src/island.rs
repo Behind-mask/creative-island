@@ -48,6 +48,11 @@ const RESULT: Duration = Duration::from_secs(12);
 const NOTE_WAITS: Duration = Duration::from_secs(600); // for a page to close; later it is no news any more
 const NOTES: usize = 5; // so many wait
 const NOTE_LINE: f32 = 15.0; // a second line of text
+const ASK_W: f32 = 420.0; // what an agent asks leave for,
+const ASK_HEAD: f32 = 52.0; // ... from the top to the box with it,
+const ASK_LINE: f32 = 15.0;
+const ASK_LINES: usize = 5; // ... of which there are so many at most
+const TOLD: Duration = Duration::from_secs(10); // an agent is done
 const LOW: f32 = 50.0; // what is no higher is a pill, not a page
 const CLOSED_WIN: (f32, f32) = (480.0, 60.0); // the window while closed, without the gap above
 const RADIUS: f32 = 40.0; // of the opened notch
@@ -138,6 +143,7 @@ struct Hud {
     until: Instant,
 }
 
+#[derive(Clone)]
 struct Announcement {
     icon: Icon,
     colour: Rgb,
@@ -149,8 +155,19 @@ struct Announcement {
     buttons: Vec<(&'static str, f32, Action)>,
     /// From another program.
     note: Option<NoteLook>,
+    /// From an agent that writes code.
+    agent: Option<AgentLook>,
 }
 
+#[derive(Clone)]
+enum AgentLook {
+    Asks { id: u64, place: String, lines: Vec<(crate::agents::Kind, String)>, runs: bool, readable: bool, always: bool },
+    /// It is done, or has a question that is answered there: where, what is said about it (what is most important first),
+    /// and how long it took.
+    Tells { place: String, first: String, then: String, time: String },
+}
+
+#[derive(Clone)]
 struct NoteLook {
     /// Another program told it; otherwise it came of something one has just done here.
     told: bool,
@@ -161,7 +178,15 @@ struct NoteLook {
 }
 
 impl Announcement {
+    /// The question it is about.
+    fn asks(&self) -> Option<u64> {
+        if let Some(AgentLook::Asks { id, .. }) = self.agent { Some(id) } else { None }
+    }
+
     fn height(&self) -> f32 {
+        if let Some(AgentLook::Asks { lines, .. }) = &self.agent {
+            return ASK_HEAD + lines.len() as f32 * ASK_LINE + 14.0 + 10.0 + pages::agents::BUTTON + 14.0;
+        }
         44.0 + if self.note.as_ref().is_some_and(|n| n.lines.len() > 1) { NOTE_LINE } else { 0.0 }
     }
 }
@@ -200,6 +225,10 @@ pub struct Island {
     dirty: bool,
     hud: Option<Hud>,
     event: Option<Announcement>,
+    /// The seconds its clock shows, while there is one.
+    agent_second: Option<u64>,
+    /// What agents ask leave for, until it has an answer.
+    asked: Vec<Announcement>,
     waiting: VecDeque<Announcement>, // reminders, one after the other
     notes: VecDeque<Announcement>, // from other programs; `until` is when they came
     low: f32, // the height up to which it counts as a pill: more while a long note is there
@@ -532,7 +561,7 @@ impl Island {
     fn with_pages(pages: Vec<Box<dyn Page>>) -> Island {
         let now = Instant::now();
         let have: Vec<PageId> = pages.iter().map(|p| p.id()).collect();
-        let shown = pages::arrange(&have, &[], &[]);
+        let shown = pages::arrange(&have, &[], &[PageId::Agents.key().into()]);
         let mut cx = Cx::new(now, unix_now());
         cx.pages = shown.clone();
         let start = [IDLE.0, IDLE.1, IDLE.1 / 2.0, 3.0];
@@ -548,6 +577,8 @@ impl Island {
             dirty: true,
             hud: None,
             event: None,
+            agent_second: None,
+            asked: Vec::new(),
             waiting: VecDeque::new(),
             expanded: false,
             was_open: false,
@@ -714,6 +745,7 @@ impl Island {
     fn open(&mut self) {
         self.expanded = true;
         self.leave_since = None;
+        let agent = self.agent_in_pill().is_some() && !self.fullscreen && self.shown.contains(&PageId::Agents);
         if !self.shown.contains(&self.page) {
             self.page = if self.shown.contains(&self.before) { self.before } else { self.shown[0] };
         }
@@ -728,6 +760,9 @@ impl Island {
                 None
             };
             self.page = fits.filter(|p| self.shown.contains(p)).unwrap_or(self.shown[0]);
+        }
+        if agent {
+            self.page = PageId::Agents;
         }
         self.slide = 0.0;
         self.dirty = true;
@@ -1557,6 +1592,7 @@ impl Island {
             until: Instant::now() + EVENT,
             buttons: Vec::new(),
             note: None,
+            agent: None,
         });
         self.dirty = true;
     }
@@ -1568,7 +1604,7 @@ impl Island {
         let room = buttons.iter().map(|(_, w, _)| w + 8.0).sum::<f32>();
         let width = 58.0 + text.width(&b.title, 10.0, true).max(text.width(&b.body, 9.0, false)) + 14.0 + room;
         self.waiting.push_back(Announcement {
-            icon: b.icon, colour: b.colour, title: b.title, body: b.body, width: width.min(BELL_W), until: Instant::now(), buttons, note: None,
+            icon: b.icon, colour: b.colour, title: b.title, body: b.body, width: width.min(BELL_W), until: Instant::now(), buttons, note: None, agent: None,
         });
         self.dirty = true;
     }
@@ -1623,7 +1659,91 @@ impl Island {
         Announcement {
             icon, colour: BLUE, title, body: String::new(),
             width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, widest), until: self.cx.now, buttons,
-            note: Some(NoteLook { told: false, app, art, lines }),
+            note: Some(NoteLook { told: false, app, art, lines }), agent: None,
+        }
+    }
+
+    /// What an agent tells. Returns whether that is worth a sound.
+    pub fn agent(&mut self, h: crate::agents::Heard, text: &mut TextEngine) -> bool {
+        use crate::agents::{does, Does, News};
+        self.dirty = true;
+        // (whoever has asked for something new knows that the last thing is done)
+        if matches!(h.what, crate::agents::What::Prompt(_)) {
+            let old = |e: &Announcement| matches!(e.agent, Some(AgentLook::Tells { .. }));
+            self.waiting.retain(|e| !old(e));
+            self.event = self.event.take().filter(|e| !old(e));
+        }
+        match self.cx.agents.hear(self.cx.now, h) {
+            None => false,
+            Some(News::Asks(id)) => {
+                let Some(a) = self.cx.agents.asks.iter().find(|a| a.id == id) else { return false };
+                // (letters are as wide as they are: a little room is left, as they are not quite as wide at each size)
+                let mut lines: Vec<_> = Vec::new();
+                for (kind, l) in a.lines.iter().take(ASK_LINES + 1) {
+                    lines.extend(text.split_mono(l, pt(9.0), ASK_W - 32.0 - 28.0 - 14.0 - 8.0, ASK_LINES + 2).into_iter().map(|l| (*kind, l)));
+                }
+                // (nobody is to say yes to what they can't read here)
+                let readable = a.whole && lines.len() <= ASK_LINES;
+                if !readable {
+                    lines.truncate(ASK_LINES - 1);
+                    lines.push((crate::agents::Kind::Said, "…".into()));
+                    // (the last one of many may hold all the rest)
+                    let most = ((ASK_W - 82.0) / text.width_mono("0", 9.0)) as usize;
+                    lines.iter_mut().filter(|l| l.1.chars().count() > most).for_each(|l| l.1 = l.1.chars().take(most - 1).chain(['…']).collect());
+                }
+                let look = AgentLook::Asks { id, place: a.place.clone(), lines, runs: does(&a.name) == Does::Runs, readable, always: a.always.is_some() };
+                let title = pages::agents::wants(a.tool, &a.name);
+                self.asked.push(Announcement {
+                    icon: Icon::Prompt, colour: self.theme.alarm, title, body: String::new(), width: ASK_W, until: a.until, buttons: Vec::new(), note: None,
+                    agent: Some(look),
+                });
+                true
+            }
+            Some(News::Question(tool, place)) => {
+                let first = tf("agents.question", &[("name", tool.name())]);
+                self.agent_tells(place, first, String::new(), String::new(), self.theme.alarm, text)
+            }
+            Some(News::Done(tool, place, about, took)) => {
+                let place = if place.is_empty() { tool.name().into() } else { place };
+                self.agent_tells(place, t("agents.finished").into(), about, mmss(took.as_secs_f64()), self.theme.info, text)
+            }
+        }
+    }
+
+    fn agent_tells(&mut self, place: String, first: String, then: String, time: String, colour: Rgb, text: &mut TextEngine) -> bool {
+        if self.expanded && self.page == PageId::Agents {
+            return true;
+        }
+        let head = text.width(&place, 10.5, true) + 20.0 + text.width(&time, 9.5, true);
+        let below = text.width(&first, 9.0, true) + if then.is_empty() { 0.0 } else { text.width(&format!(" · {then}"), 9.0, false) };
+        let title = format!("{place}: {first}");
+        self.waiting.push_back(Announcement {
+            icon: Icon::Prompt, colour, title, body: then.clone(), width: (48.0 + head.max(below) + 22.0).clamp(COMPACT.0 + 60.0, BELL_W), until: self.cx.now,
+            buttons: Vec::new(), note: None, agent: Some(AgentLook::Tells { place, first, then, time }),
+        });
+        true
+    }
+
+    /// Questions come and go: the first one is in the pill, unless the page with it is open.
+    fn step_asked(&mut self, now: Instant) {
+        self.dirty |= self.cx.agents.tidy(now);
+        let all = &self.cx.agents.asks;
+        self.asked.retain(|a| all.iter().any(|b| Some(b.id) == a.asks()));
+        let front = self.cx.agents.front().map(|a| a.id);
+        let page = self.expanded && self.page == PageId::Agents;
+        if self.event.as_ref().is_some_and(|e| e.asks().is_some() && (page || e.asks() != front)) {
+            self.event = None;
+            self.dirty = true;
+        }
+        let Some(id) = front else { return };
+        if !page && self.event.is_none() && !self.types() {
+            self.event = self.asked.iter().find(|a| a.asks() == front).cloned();
+            self.dirty = true;
+        }
+        // (from when it can really be seen)
+        let there = if page { self.mode == Some(Mode::Open) } else { self.mode == Some(Mode::Event) && self.event.as_ref().is_some_and(|e| e.asks() == front) };
+        if there {
+            self.cx.agents.shown(now, id, page);
         }
     }
 
@@ -1671,6 +1791,31 @@ impl Island {
 
     // -- what to show -----------------------------------------------------
 
+    /// The agent whose work the closed pill shows, when nothing has to be there before it.
+    fn agent_in_pill(&self) -> Option<&crate::agents::Session> {
+        self.cx.agents.working().filter(|_| self.cx.timer.done.is_none() && self.meeting().is_none() && !self.cx.timer.busy())
+    }
+
+    /// The line round the notch while an agent works, waits or is done.
+    fn agent_edge(&self) -> Option<Rgb> {
+        match self.content? {
+            Mode::Event => self.event.as_ref().filter(|e| e.agent.is_some()).map(|e| e.colour),
+            Mode::Live => self.agent_in_pill().map(|_| self.theme.alarm),
+            Mode::Open if self.page == PageId::Agents && self.cx.agents.working().is_some() => Some(self.theme.alarm),
+            _ => None,
+        }
+    }
+
+    fn draw_agent_edge(&self, p: &mut Painter) {
+        let Some(rgb) = self.agent_edge() else { return };
+        let (x, y, w, h, r) = self.pill_rect();
+        // (at the edge of the screen it is open above)
+        let (y, h) = if self.top < 0.5 || self.content == Some(Mode::Open) { (y - r, h + r) } else { (y, h) };
+        for (i, width, a) in [(0.7, 1.4, 0.95), (2.0, 4.0, 0.16), (3.5, 7.0, 0.07)] {
+            p.frame(x + i, y + i, w - 2.0 * i, h - 2.0 * i, (r - i).max(1.0), width, rgb, a * self.alpha);
+        }
+    }
+
     fn decide(&self, now: Instant) -> (Option<Mode>, (f32, f32)) {
         if self.hud.as_ref().is_some_and(|h| h.until > now) {
             return (Some(Mode::Hud), ((COMPACT.0 + 60.0).max(290.0), 30.0));
@@ -1683,7 +1828,7 @@ impl Island {
             return (Some(Mode::Open), (w, h));
         }
         let timer = &self.cx.timer;
-        let live = timer.busy() || self.meeting().is_some() || self.cx.playing();
+        let live = timer.busy() || self.meeting().is_some() || self.cx.playing() || self.cx.agents.working().is_some();
         if live && !self.fullscreen {
             return (Some(Mode::Live), COMPACT);
         }
@@ -1707,6 +1852,7 @@ impl Island {
             Some(Mode::Idle) => self.idle.frame_every(),
             _ if self.cx.timer.end().is_some() || self.cx.timer.stopwatch.running() => Some(focus::TICK),
             Some(Mode::Live) if self.meeting().is_some() => Some(MEETING_TICK),
+            Some(Mode::Live) if self.agent_in_pill().is_some() => None, // (once a second: `step`)
             Some(Mode::Live) if self.cx.playing() => Some(if self.cx.frugal { BARS * 2 } else { BARS }),
             _ => None,
         }
@@ -1724,7 +1870,7 @@ impl Island {
 
     /// Nothing but the bars moves on the pill.
     fn only_bars(&self) -> bool {
-        let busy = self.meeting().is_some() || self.cx.timer.busy();
+        let busy = self.meeting().is_some() || self.cx.timer.busy() || self.cx.agents.working().is_some();
         self.mode == Some(Mode::Live) && self.content == self.mode && self.cx.playing() && !busy && self.cx.timer.done.is_none() && self.alpha == 1.0
     }
 
@@ -1772,7 +1918,7 @@ impl Island {
             self.hud = None;
             self.dirty = true;
         }
-        if let Some(e) = self.event.as_mut().filter(|e| self.inside && (!e.buttons.is_empty() || e.note.is_some())) {
+        if let Some(e) = self.event.as_mut().filter(|e| self.inside && e.asks().is_none() && (!e.buttons.is_empty() || e.note.is_some() || e.agent.is_some())) {
             e.until = e.until.max(now + BELL_LEFT); // someone is reading it
         }
         if self.event.as_ref().is_some_and(|e| e.until <= now) {
@@ -1782,9 +1928,16 @@ impl Island {
         if self.fullscreen {
             self.no_notes(); // (also those that came before it)
         }
+        self.step_asked(now);
+        // its clock
+        let second = self.cx.agents.working().filter(|_| self.agent_edge().is_some() && self.event.is_none()).map(|s| s.time(now).as_secs());
+        if second != self.agent_second {
+            self.agent_second = second;
+            self.dirty = true;
+        }
         if self.event.is_none() && !self.types() {
             if let Some(b) = self.waiting.pop_front() {
-                self.event = Some(Announcement { until: now + BELL, ..b });
+                self.event = Some(Announcement { until: now + if b.agent.is_some() { TOLD } else { BELL }, ..b });
                 self.dirty = true;
             } else if !self.expanded && self.hud.is_none() {
                 self.notes.retain(|n| now < n.until + NOTE_WAITS);
@@ -1860,7 +2013,7 @@ impl Island {
         self.mode = mode;
         let (radius, gap) = if mode == Some(Mode::Open) { (RADIUS, 0.0) } else { ((size.1 / 2.0).min(24.0), self.top) };
         if mode == Some(Mode::Event) && size.1 > 44.0 {
-            self.low = LOW + NOTE_LINE;
+            self.low = LOW + size.1 - 44.0;
         } else if self.expanded || self.cur[1] <= 44.0 {
             self.low = LOW;
         }
@@ -2023,6 +2176,14 @@ impl Island {
         }
         if let Some(e) = &self.event {
             soonest(e.until);
+        }
+        if let Some(a) = self.cx.agents.asks.iter().map(|a| a.until).min() {
+            soonest(a);
+        }
+        if let Some(s) = self.cx.agents.working() {
+            // (one that has stopped without a word is to be found out also when its clock is not seen)
+            let gone = s.time(now);
+            soonest(now + if self.agent_second.is_some() { Duration::from_secs(gone.as_secs() + 1) - gone } else { Duration::from_secs(30) });
         }
         if let Some(e) = self.cx.timer.end() {
             soonest(e);
@@ -2442,7 +2603,10 @@ impl Island {
                 None
             }
             Some(Mode::Event) => {
-                let what = hit_at(&self.hits, x, y).map(|h| h.action(x, y));
+                let mut what = hit_at(&self.hits, x, y).map(|h| h.action(x, y));
+                if what.is_none() && self.event.as_ref().is_some_and(|e| e.agent.is_some()) {
+                    what = Some(Action::GoTo(PageId::Agents)); // (a question can't be waved away: someone waits)
+                }
                 self.answer(what)
             }
             _ if self.cx.timer.done.is_some() => {
@@ -2469,6 +2633,9 @@ impl Island {
 
     fn act(&mut self, a: Action) -> Option<Outcome> {
         self.dirty = true;
+        if let Action::Agents(pages::agents::Do::Always(id)) = a {
+            return self.cx.agents.answer_always(self.cx.now, id).map(Outcome::AllowAlways);
+        }
         if self.cx.act(&a) {
             return None;
         }
@@ -2778,6 +2945,7 @@ impl Island {
             }
             p.round_rect(x, y, w, h, r, self.theme.pill, alpha);
         }
+        self.draw_agent_edge(p);
         let Some(content) = self.content else { return };
         // while it grows: a picture of the page, made before anything has moved far
         let grows = content == Mode::Open && self.mode == self.content && ((tw - w).abs() > 0.5 || (th - h).abs() > 0.5) && !whole && !self.flows;
@@ -2992,6 +3160,10 @@ impl Island {
             p.icon(Icon::Alarm, l, cy - 8.0, 16.0, th.alarm, a);
             let time = mmss(self.cx.timer.stopwatch.read(self.cx.now));
             p.text(&time, r, cy - 8.0, 10.5, true, th.alarm, a, None, Align::Right);
+        } else if let Some(s) = self.agent_in_pill() {
+            p.icon(Icon::Prompt, l, cy - 8.0, 16.0, th.alarm, a);
+            let time = p.text(&mmss(s.time(self.cx.now).as_secs_f64()), r, cy - 8.0, 10.5, true, th.alarm, a, None, Align::Right);
+            p.text(s.tool.name(), l + 24.0, cy - 8.0, 10.0, true, th.text, a, Some(r - l - 34.0 - time), Align::Left);
         } else {
             self.art(p, l - 2.0, cy - 9.0, 18.0, 5.0, a);
             self.bars(p, x + w - BARS_END, cy - 7.0, 14.0, a, th.good);
@@ -3035,6 +3207,12 @@ impl Island {
         let Some(ev) = &self.event else { return };
         let th = &self.theme;
         let cy = y + h / 2.0;
+        if let Some(look) = &ev.agent {
+            let mut ui = Ui::new(p, th, a, self.pointer);
+            draw_agent(&mut ui, ev, look, Rect::new(x, y, w, h));
+            self.hits = std::mem::take(&mut ui.hits);
+            return;
+        }
         let mut ui = Ui::new(p, th, a, self.pointer);
         let mut right = x + w - 8.0;
         let (back, on) = message_colours(th, ev.colour);
@@ -3220,6 +3398,39 @@ fn status(ui: &mut Ui<Action>, cx: &Cx, mid: f32, cy: f32) -> f32 {
 }
 
 /// The plate of a message's sign and button, and what is written on it.
+/// What an agent asks leave for, or that it is done.
+fn draw_agent(ui: &mut Ui<Action>, ev: &Announcement, look: &AgentLook, r: Rect) {
+    let th = *ui.theme;
+    let (back, on) = message_colours(&th, ev.colour);
+    match look {
+        AgentLook::Asks { id, place, lines, runs, readable, always } => {
+            ui.p.circle(r.x + 32.0, r.y + 29.0, 14.0, back, ui.a);
+            ui.p.icon(ev.icon, r.x + 24.0, r.y + 21.0, 16.0, on, ui.a);
+            let room = r.w - 58.0 - 18.0;
+            let size = ui.fitting(&ev.title, 11.0, true, room);
+            ui.label(&ev.title, r.x + 58.0, r.y + 21.0, size, true, th.text, Some(room), Align::Left);
+            ui.label(place, r.x + 58.0, r.y + 38.0, 9.0, false, th.pill_dim, Some(room), Align::Left);
+            let b = Rect::new(r.x + 16.0, r.y + ASK_HEAD, r.w - 32.0, lines.len() as f32 * ASK_LINE + 14.0);
+            ui.face(b, 12.0, false, 1.0);
+            pages::agents::lines(ui, lines, *runs, true, b.x + 14.0, b.y + 7.0);
+            pages::agents::answers(ui, *id, *always, *readable, false, (r.x + 24.0, r.x + r.w - 16.0), r.y + r.h - 14.0 - pages::agents::BUTTON / 2.0);
+        }
+        AgentLook::Tells { place, first, then, time } => {
+            let (cy, x) = (r.y + r.h / 2.0, r.x + 48.0);
+            ui.p.circle(r.x + 25.0, cy, 14.0, back, ui.a);
+            ui.p.icon(ev.icon, r.x + 17.0, cy - 8.0, 16.0, on, ui.a);
+            let right = r.x + r.w - 18.0;
+            let tw = ui.label(time, right, cy - 7.5, 9.5, true, ev.colour, None, Align::Right);
+            ui.label(place, x, cy - 7.5, 10.5, true, th.text, Some(right - x - tw - 8.0), Align::Left);
+            let fw = ui.label(first, x, cy + 8.5, 9.0, true, th.text, Some(right - x), Align::Left);
+            if !then.is_empty() {
+                ui.label(&format!(" · {then}"), x + fw, cy + 8.5, 9.0, false, th.pill_dim, Some(right - x - fw), Align::Left);
+            }
+            ui.click(r, &ev.title, Action::GoTo(PageId::Agents));
+        }
+    }
+}
+
 fn message_colours(th: &Theme, c: Rgb) -> (Rgb, Rgb) {
     match th.blocks {
         _ if th.style.is_clear() => (th.level, th.on_level),
@@ -3236,6 +3447,8 @@ mod tests;
 mod player_tests;
 #[cfg(test)]
 mod connected;
+#[cfg(test)]
+mod agent_tests;
 #[cfg(test)]
 mod by_keyboard;
 #[cfg(all(test, windows, target_arch = "x86_64"))]

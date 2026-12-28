@@ -3,6 +3,7 @@
 //!
 //! A new page is one file here and one line in `all`.
 
+pub mod agents;
 pub mod ask;
 pub mod calendar;
 mod cassette;
@@ -71,6 +72,8 @@ pub enum PageId {
     Control,
     Reminder,
     Weather,
+    /// Only there when someone has connected an agent.
+    Agents,
     /// Not one of the row: it opens with its button, a shortcut or a command.
     Ask,
     /// Nor is this: turning the pages must not turn on the camera.
@@ -84,9 +87,9 @@ impl PageId {
     }
 
     /// Those with a dot.
-    pub const ALL: [PageId; 12] = [
+    pub const ALL: [PageId; 13] = [
         PageId::Home, PageId::Music, PageId::Focus, PageId::Water, PageId::Shelf, PageId::Tasks,
-        PageId::Calendar, PageId::Prayer, PageId::Finance, PageId::Control, PageId::Reminder, PageId::Weather,
+        PageId::Calendar, PageId::Prayer, PageId::Finance, PageId::Control, PageId::Reminder, PageId::Weather, PageId::Agents,
     ];
 
     /// Its name in the settings file.
@@ -104,6 +107,7 @@ impl PageId {
             PageId::Control => "control",
             PageId::Reminder => "reminder",
             PageId::Weather => "weather",
+            PageId::Agents => "agents",
             PageId::Ask => "ask",
             PageId::Mirror => "mirror",
         }
@@ -128,6 +132,7 @@ impl PageId {
             PageId::Control => Icon::Sliders,
             PageId::Reminder => Icon::BellLine,
             PageId::Weather => Icon::CloudLine,
+            PageId::Agents => Icon::Prompt,
             PageId::Ask => Icon::Search,
             PageId::Mirror => Icon::Camera,
         }
@@ -142,7 +147,7 @@ impl PageId {
             PageId::Calendar => Section::Calendar,
             PageId::Prayer => Section::Prayer,
             PageId::Shelf | PageId::Finance => Section::Shelf,
-            PageId::Ask => Section::Ask,
+            PageId::Ask | PageId::Agents => Section::Ask,
             _ => Section::General,
         }
     }
@@ -161,6 +166,7 @@ impl PageId {
             PageId::Control => "page.control",
             PageId::Reminder => "page.reminder",
             PageId::Weather => "page.weather",
+            PageId::Agents => "page.agents",
             PageId::Ask => "ask",
             PageId::Mirror => "mirror",
         })
@@ -237,6 +243,7 @@ pub enum Action {
     /// Open the program a notification came from.
     OpenApp(String),
     Ask(ask::Do),
+    Agents(agents::Do),
     Shelf(shelf::Do),
     Transfer(transfer::Do),
     Finance(finance::Do),
@@ -301,6 +308,8 @@ pub enum Outcome {
     /// Listen to what someone says.
     Listen,
     AddEvent(crate::ask::Plan),
+    /// An agent may run this from now on.
+    AllowAlways(crate::agents::Always),
     /// Something went wrong.
     Say(String),
 }
@@ -353,6 +362,7 @@ pub struct Cx {
     /// A question for the lyrics' services; the app takes it on.
     pub lyrics_ask: Option<crate::lyrics::Song>,
     pub talk: crate::ask::Talk,
+    pub agents: crate::agents::Agents,
     pub finance: crate::finance::Finance,
     pub shelf: crate::shelf::Shelf,
     pub clips: crate::clipboard::History,
@@ -385,7 +395,7 @@ impl Cx {
         Cx {
             now, only_still: false, calm: false, frugal: false, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
             remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, home: home::read(&[], &[]), vinyl: true,
-            cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
+            cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), agents: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
             transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0, glass: false, tabs: false, tools: Default::default(),
         }
     }
@@ -505,6 +515,7 @@ impl Cx {
             Action::TaskDone(id, on) => self.tasks.set_done(self.now, self.time, *id, *on),
             Action::Snooze(k) => self.remind.snooze(*k, self.time),
             Action::Dismiss => {}
+            Action::Agents(agents::Do::Answer(id, v)) => _ = self.agents.answer(self.now, *id, *v),
             Action::Tool(d) => self.tools.act(self.now, self.time, d),
             _ => return false,
         }
@@ -673,6 +684,7 @@ pub fn all() -> Vec<Box<dyn Page>> {
         Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()), Box::new(weather::Weather::new()), Box::new(prayer::Prayer::new()),
         Box::new(control::Control::default()),
         Box::new(shelf::Shelf::default()), Box::new(finance::Finance::default()), Box::new(ask::Ask::new()),
+        Box::new(agents::Agents::default()),
         Box::new(mirror::Mirror),
     ]
 }
