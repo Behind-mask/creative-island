@@ -4075,6 +4075,31 @@ fn home_shares_what_the_pages_have() {
     }
 }
 
+/// What can be pressed on a widget does something on Home, too, as it does on the desktop.
+#[test]
+fn everything_on_home_can_be_pressed() {
+    let mut r = Run::new(Island::new());
+    let all = || crate::widgets::KINDS.iter().map(|k| k.key).chain(["clips"]);
+    for (key, size) in all().flat_map(|k| [(k, "small"), (k, "medium")]) {
+        let tile = vec![format!("{key} {size}")];
+        r.i.set_home(&tile, &[]);
+        if super::super::pages::home::written(&r.i.cx.home[0]) != tile {
+            continue; // (it has no such size, or is not for Home)
+        }
+        r.i.open_on(PageId::Home);
+        r.ms(400);
+        let on = |r: &Run| { let p = r.i.pill_rect(); r.i.hits.iter().filter(|h| h.rect.y > p.1 + 45.0).map(|h| h.action(h.rect.x, h.rect.y)).collect::<Vec<_>>() };
+        for a in on(&r) {
+            r.i.set_media(Some(media(true)));
+            let page = r.i.page();
+            let out = r.i.act(a.clone());
+            assert!(out.is_some() || r.i.page() != page || matches!(a, Action::Drink | Action::TaskDone(..) | Action::Tool(_)), "{key} {size}: {a:?}");
+            assert_eq!(out == Some(Outcome::TaskManager), !r.i.expanded && key == "system");
+            r.i.open_on(PageId::Home);
+        }
+    }
+}
+
 /// How much of the time goes into drawing Home, at rest and under a pointer that moves:
 /// cargo test home_load -- --ignored --nocapture
 #[test]

@@ -518,6 +518,7 @@ impl Page for Home {
         match a {
             Action::Home(d) => self.act_on(d, cx),
             Action::Media(c) => Some(Outcome::Media(c)),
+            Action::TaskManager => Some(Outcome::TaskManager),
             Action::Shelf(super::shelf::Do::Copy(id)) => super::shelf::again(cx, id),
             Action::Work(on) => {
                 self.drop_held(false, cx);

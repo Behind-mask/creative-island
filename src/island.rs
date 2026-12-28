@@ -2496,7 +2496,7 @@ impl Island {
             Some(Outcome::Settings(_)) => (self.expanded, self.pinned) = (false, false), // (or it would cover them)
             Some(Outcome::OpenUrl(_) | Outcome::Panel(_) | Outcome::Pick(_) | Outcome::OpenPath(_) | Outcome::Start(_)) => self.expanded = false,
             // (what Windows shows then is not to be covered)
-            Some(Outcome::Control(crate::control::Do::Cast | crate::control::Do::Project)) => self.expanded = false,
+            Some(Outcome::TaskManager | Outcome::Control(crate::control::Do::Cast | crate::control::Do::Project)) => self.expanded = false,
             Some(Outcome::GoTo(p)) => {
                 self.go(p);
                 return None;
