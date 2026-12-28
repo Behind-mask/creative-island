@@ -2,11 +2,11 @@
 
 use tiny_skia::Pixmap;
 
-use super::{blur, Sheet};
+use super::Sheet;
 use crate::ui::theme::Theme;
 
 /// So much of the glass has the cover's colours; the rest is still what is behind it.
-const MUCH: f32 = 0.74;
+const MUCH: f32 = 0.86;
 /// They change so slowly that this many each way will do.
 const FEW: usize = 40;
 
@@ -30,38 +30,70 @@ fn between(at: f32, n: usize) -> (usize, usize, f32) {
     (v as usize, (v as usize + 1).min(n - 1), v.fract())
 }
 
+/// So that no shape is left; at the edges it goes on as it is there.
+fn soften(all: &mut [[f32; 4]], side: usize) {
+    const FAR: isize = 9;
+    let much: Vec<f32> = (-FAR..=FAR).map(|d| (-(d * d) as f32 / 40.0).exp()).collect();
+    let all_of_it: f32 = much.iter().sum();
+    for step in [1, side] {
+        let old = all.to_vec();
+        for (i, to) in all.iter_mut().enumerate() {
+            let at = (i / step % side) as isize;
+            let from = i - at as usize * step;
+            *to = [0.0; 4];
+            for (d, k) in (-FAR..=FAR).zip(&much) {
+                let o = old[from + (at + d).clamp(0, side as isize - 1) as usize * step];
+                (0..4).for_each(|i| to[i] += o[i] * k / all_of_it);
+            }
+        }
+    }
+}
+
 impl Colours {
     pub fn of(cover: &Pixmap, t: &Theme) -> Option<Colours> {
-        const SIDE: u32 = 32;
-        let mut soft = Pixmap::new(SIDE, SIDE)?;
-        let (w, h) = (cover.width(), cover.height());
+        const SIDE: usize = 32;
+        let (w, h) = (cover.width() as usize, cover.height() as usize);
         // (each is the middle of what it stands for; of a large cover some of that is enough)
-        for (i, to) in soft.data_mut().chunks_exact_mut(4).enumerate() {
-            let part = |i: u32, all: u32| (i * all / SIDE, ((i + 1) * all / SIDE).clamp(i * all / SIDE + 1, all));
-            let ((x0, x1), (y0, y1)) = (part(i as u32 % SIDE, w), part(i as u32 / SIDE, h));
-            let (mut sum, mut n) = ([0u32; 3], 0);
-            for y in (y0..y1).step_by(((y1 - y0) / 4).max(1) as usize) {
-                for x in (x0..x1).step_by(((x1 - x0) / 4).max(1) as usize) {
-                    let c = &cover.data()[((y * w + x) * 4) as usize..];
-                    (0..3).for_each(|i| sum[i] += c[i] as u32);
-                    n += 1;
+        let mut few = vec![[0.0f32; 4]; SIDE * SIDE];
+        for (i, to) in few.iter_mut().enumerate() {
+            let part = |i: usize, all: usize| (i * all / SIDE, ((i + 1) * all / SIDE).clamp(i * all / SIDE + 1, all));
+            let ((x0, x1), (y0, y1)) = (part(i % SIDE, w), part(i / SIDE, h));
+            for y in (y0..y1).step_by(((y1 - y0) / 4).max(1)) {
+                for x in (x0..x1).step_by(((x1 - x0) / 4).max(1)) {
+                    let c = &cover.data()[(y * w + x) * 4..];
+                    let c = [c[0], c[1], c[2]].map(|v| v as f32 / 255.0);
+                    // (colours count most, and black hardly at all: a dark cover has its colours, too)
+                    let (high, low) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+                    let k = 0.006 + 0.10 * high * high + (high - low).powi(2);
+                    (0..3).for_each(|i| to[i] += c[i] * k);
+                    to[3] += k;
                 }
             }
-            let c = sum.map(|v| (v / n) as u8);
-            to.copy_from_slice(&[c[0], c[1], c[2], 255]);
         }
-        blur(&mut soft, 7);
+        // (where there is hardly anything but black, the glass has the colour of the whole)
+        let whole = few.iter().fold([0.0f32; 4], |a, c| std::array::from_fn(|i| a[i] + c[i])).map(|v| v / few.len() as f32);
+        soften(&mut few, SIDE);
+        few.iter_mut().for_each(|c| (0..4).for_each(|i| c[i] += whole[i] * 0.9));
         // white letters have 4.5 to 1 on it also where a tile makes it lighter, and so has the dim writing; in
         // the light look it is the dark letters
         let dim = luminance([t.dim.0, t.dim.1, t.dim.2]) + 0.05;
         let (most, least) = (dim / 4.6 - 0.05, dim * 4.9 - 0.05);
         let all = (0..FEW * FEW).map(|i| {
             let (x, y) = (((i % FEW) as f32 + 0.5) / FEW as f32, ((i / FEW) as f32 + 0.5) / FEW as f32);
-            let ((x0, x1, kx), (y0, y1, ky)) = (between(x, SIDE as usize), between(y, SIDE as usize));
-            let px = |x: usize, y: usize, i: usize| soft.data()[(y * SIDE as usize + x) * 4 + i] as f32 / 255.0;
+            let ((x0, x1, kx), (y0, y1, ky)) = (between(x, SIDE), between(y, SIDE));
+            let px = |x: usize, y: usize, i: usize| few[y * SIDE + x][i] / few[y * SIDE + x][3];
             let c = [0, 1, 2].map(|i| lerp(lerp(px(x0, y0, i), px(x1, y0, i), kx), lerp(px(x0, y1, i), px(x1, y1, i), kx), ky));
             let grey = (c[0] + c[1] + c[2]) / 3.0;
             let c = c.map(|v| (grey + (v - grey) * 1.35).clamp(0.0, 1.0));
+            // as bright as glass is: what is nearly black on the cover would be a hole, or grey in the light look
+            let high = c[0].max(c[1]).max(c[2]).max(0.02);
+            let to = if t.is_dark() { 0.42 + 0.58 * high } else { 0.80 + 0.20 * high };
+            let c = c.map(|v| v * to / high);
+            // (and no louder than that: strong colours over all of it would be garish, in the light look above all)
+            let (high, low) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+            let most_colour = high * if t.is_dark() { 0.64 } else { 0.30 };
+            let calm = (most_colour / (high - low).max(0.001)).min(1.0);
+            let c = c.map(|v| high - (high - v) * calm);
             if t.is_dark() {
                 // (a little darker below, where the light does not get to)
                 let c = c.map(|v| v * lerp(0.74, 0.62, y));
@@ -76,7 +108,7 @@ impl Colours {
                 }
                 c.map(|v| v * k)
             } else {
-                let mut k = 0.35;
+                let mut k = 0.12;
                 while k < 1.0 && luminance(c.map(|v| lerp(v, 1.0, k))) < least {
                     k += 0.02;
                 }
@@ -158,6 +190,23 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A cover that is nearly black, with something green on it: the glass is green, not grey.
+    #[test]
+    fn a_dark_cover_has_its_colours_too() {
+        for dark in [true, false] {
+            let t = Theme::of(Style::Glass, dark);
+            let c = Colours::of(&plain(200, 200, |x, y| if (120..180).contains(&x) && (40..80).contains(&y) { [60, 170, 40] } else { [16, 14, 15] }), &t).unwrap();
+            let s = c.on(&plain(100, 60, |_, _| [128; 3]).into(), (0.0, 0.0, 100.0, 60.0));
+            for c in s.soft.data().chunks_exact(4).step_by(501) {
+                assert!(c[1] as i32 > c[0] as i32 + 20 && c[1] as i32 > c[2] as i32 + 20, "{dark}: {c:?}");
+            }
+            // (and one without any stays grey)
+            let c = Colours::of(&plain(200, 200, |x, _| [(x / 2) as u8; 3]), &t).unwrap();
+            let s = c.on(&plain(100, 60, |_, _| [128; 3]).into(), (0.0, 0.0, 100.0, 60.0));
+            assert!(s.soft.data().chunks_exact(4).all(|c| c[0].abs_diff(c[1]) < 3 && c[1].abs_diff(c[2]) < 3));
         }
     }
 

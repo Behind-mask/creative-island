@@ -1,5 +1,5 @@
 //! What is behind a part of the screen, blurred: for a Dock that looks like glass.
-//!   Windows: the wallpaper, as Windows' own windows have it behind them
+//!   Windows: the wallpaper, as Windows' own windows have it behind them, and the windows on it
 //!   Linux:   the wallpaper, if whoever painted it left word where it is (X11)
 
 #[cfg_attr(windows, path = "windows.rs")]
@@ -71,7 +71,7 @@ impl Watch {
     }
 
     /// Not only the wallpaper, but the windows on it too, looked at this often at most when something changes
-    /// there. None: only the wallpaper. (On Windows it is always that.)
+    /// there. None: only the wallpaper.
     pub fn live(&self, every: Option<Duration>) {
         self.0.live(every);
     }

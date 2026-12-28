@@ -1,5 +1,5 @@
 //! What is behind windows of glass that come and go (Search, the teleprompter, Standby, the Settings): the
-//! wallpaper, blurred, and on Linux the other programs' windows on it. It is looked at before one of them
+//! wallpaper, blurred, and the other programs' windows on it. It is looked at before one of them
 //! opens, so that none has to wait for it.
 
 use std::sync::Arc;
@@ -17,8 +17,9 @@ use crate::ui::theme::{self, Style, Theme};
 pub(super) type Pane = (Arc<glass::Sheet>, (i32, i32));
 
 /// How often the windows behind are looked at, where something changes: while glass is open over them, and else.
-const OPEN: Duration = Duration::from_millis(125);
-const CLOSED: Duration = Duration::from_secs(1);
+const OPEN: Duration = Duration::from_millis(if cfg!(windows) { 200 } else { 125 });
+/// (as soon as one opens they are looked at anew)
+const CLOSED: Duration = Duration::from_secs(if cfg!(windows) { 3 } else { 1 });
 
 /// Whether the middle of `at` is on this screen.
 fn on(screen: &Area, at: Area) -> bool {
@@ -139,7 +140,7 @@ impl App {
     /// Ask for the windows that are behind ours. To be called whenever one of ours may have opened: asking for
     /// the same costs nothing.
     pub(super) fn look_through(&mut self) {
-        if cfg!(windows) || self.backdrop.eyes.is_empty() {
+        if self.backdrop.eyes.is_empty() {
             return;
         }
         let Some((notch, _)) = self.backdrop.notch else { return };
@@ -153,6 +154,12 @@ impl App {
         let tx = &self.tx;
         let e = self.backdrop.front.get_or_insert_with(|| Eye { part, behind: None, watch: glass::Watch::start(tx.clone()) });
         e.part = part;
+        // (nothing of ours is seen over a film: it is not to cost that anything)
+        if cfg!(windows) && self.island.fullscreen && !open {
+            e.watch.live(None);
+            e.watch.ask(Area::default());
+            return;
+        }
         e.watch.ask(part);
         e.watch.live(Some(if open { OPEN } else { CLOSED }));
     }

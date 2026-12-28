@@ -164,10 +164,19 @@ fn player_gallery() {
     let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
     let white = cover((0.97, 0.97, 0.96), (0.90, 0.91, 0.93), (1.0, 0.8, 0.2));
     let blue = cover((0.10, 0.45, 0.95), (0.02, 0.10, 0.35), (0.75, 0.95, 1.0));
-    let covers = [("evening", Some(evening())), ("white", Some(white)), ("blue", Some(blue)), ("none", None)];
+    // (nearly black, with some skin and a little green)
+    let mut dark = Pixmap::new(300, 300).unwrap();
+    let mut text = TextEngine::new();
+    let mut p = Painter::new(dark.as_mut(), 1.0, &mut text);
+    p.gradient_rect(0.0, 0.0, 300.0, 300.0, 0.0, (0.06, 0.03, 0.04), (0.03, 0.05, 0.03), 1.0);
+    p.circle(130.0, 110.0, 55.0, (0.62, 0.47, 0.36), 1.0);
+    p.round_rect(210.0, 80.0, 70.0, 26.0, 6.0, (0.35, 0.68, 0.16), 1.0);
+    p.round_rect(60.0, 190.0, 160.0, 90.0, 40.0, (0.24, 0.26, 0.15), 1.0);
+    let dark: Art = dark.into();
+    let covers = [("dark", Some(dark)), ("evening", Some(evening())), ("white", Some(white)), ("blue", Some(blue)), ("none", None)];
     let looks: [(&str, fn(&mut Cx)); 4] = [("words", |_| ()), ("alone", |c| c.lyrics.on = false), ("record", |c| c.vinyl = true), ("cassette", |c| (c.vinyl, c.cassette) = (true, true))];
     for dark in [true, false] {
-        let mut all = Pixmap::new(2 * 1530, 7 * 440).unwrap();
+        let mut all = Pixmap::new(2 * 1530, 8 * 440).unwrap();
         for (n, (name, art, look)) in covers.iter().map(|(n, a)| (*n, a.clone(), looks[0].1)).chain(looks[1..].iter().map(|(n, f)| (*n, Some(evening()), *f))).enumerate() {
             let (mut r, wall) = player(Theme::of(Style::Glass, dark), art, true, 1.5);
             look(&mut r.i.cx);
