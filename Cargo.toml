@@ -1,6 +1,6 @@
 [package]
 name = "creative-island"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "A pill at the top of the screen for music, timers, volume and meetings (Windows, Linux)"
 license = "MIT"
