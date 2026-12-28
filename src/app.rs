@@ -1758,6 +1758,7 @@ impl ApplicationHandler<AppEvent> for App {
                 *st = Stats { since: Some(now), motion: std::mem::take(&mut st.motion), ..Stats::default() };
             }
         }
+        self.look_through();
         if now >= self.next_slow {
             self.slow(el);
             self.next_slow = now + SLOW;

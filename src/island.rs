@@ -21,7 +21,7 @@ use tiny_skia::Pixmap;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use crate::battery::{Alert, Reading};
-use crate::draw::{hex_rgb, mmss, pt, Align, Icon, NotchLook, NotchPart, Through, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
+use crate::draw::{hex_rgb, Back, mmss, pt, Align, Icon, NotchLook, NotchPart, Through, Painter, Rgb, TextEngine, BLACK, BLUE, WHITE};
 use crate::i18n::{duration, t, tf};
 use crate::idle::{Face, Glance, Idle, Times};
 use crate::model::{MediaInfo, Meeting};
@@ -243,6 +243,13 @@ pub struct Island {
     glass: Option<Glass>,
     /// The pixel of the screen where the window's corner is.
     corner: (i32, i32),
+    /// How dark its shadow is: more over what is full of things, less over a plain light one.
+    shade: f32,
+    /// The light in the glass that follows the pointer (page's measures), how strong it is, and when it goes on.
+    spot: (f32, f32, f32),
+    spot_next: Instant,
+    /// What was pressed last (page's measures), how far it gives way, and how fast.
+    push: Option<(Rect, f32, f32)>,
     /// How much each page of the row is the current one, and how fast that changes.
     tabs: Vec<(PageId, f32, f32)>,
     /// It opens: the page comes into sight as the notch grows.
@@ -300,6 +307,18 @@ pub struct Island {
 }
 
 pub type Glass = (std::sync::Arc<crate::glass::Sheet>, (i32, i32));
+
+/// How dark a shadow over this must be to be seen: 0.7 over a plain light place, up to 1.8 where there is much.
+fn busy(of: &Pixmap) -> f32 {
+    let (w, n) = (of.width() as usize, of.data().len() / 4);
+    let some: Vec<f32> = (0..n).step_by((w * 12 + 12).max(1)).chain((n / 2..n).step_by(w * 9 + 31)).map(|i| {
+        let c = &of.data()[i * 4..];
+        (0.3 * c[0] as f32 + 0.6 * c[1] as f32 + 0.1 * c[2] as f32) / 255.0
+    }).collect();
+    let mean = some.iter().sum::<f32>() / some.len().max(1) as f32;
+    let far = (some.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / some.len().max(1) as f32).sqrt();
+    (1.1 - 0.8 * mean + 6.0 * far).clamp(0.7, 1.8)
+}
 
 /// The notch as it was before another page, or none, was shown.
 struct Old {
@@ -485,7 +504,7 @@ impl Island {
             speed: [0.0; 4],
             moving: false,
             still: None,
-            glass: None, corner: (0, 0),
+            glass: None, corner: (0, 0), shade: 1.0, spot: (0.0, 0.0, 0.0), spot_next: now, push: None,
             tabs: Vec::new(),
             opening: false, keep_old: false, old: None,
             changed: true,
@@ -604,6 +623,10 @@ impl Island {
             return closed;
         }
         self.room(self.fixed_window)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.mode == Some(Mode::Open)
     }
 
     /// Room for all of it, whatever it shows.
@@ -1282,6 +1305,7 @@ impl Island {
         if self.glass.is_none() && g.is_none() {
             return;
         }
+        self.shade = g.as_ref().map_or(1.0, |(s, _)| busy(&s.soft));
         self.glass = g;
         (self.only_moving, self.dirty) = (false, true);
         self.beneath.clear();
@@ -1805,6 +1829,19 @@ impl Island {
                 (*at, *speed) = (to, 0.0);
             }
         }
+        if self.theme.style != Style::Glass {
+            self.push = None;
+        }
+        if let Some((_, at, speed)) = &mut self.push {
+            let to = if self.cx.press.is_some() { 1.0 } else { 0.0 };
+            if (to - *at).abs() > 0.02 || speed.abs() > 0.2 {
+                (*at, *speed) = crate::ui::spring(*at, *speed, to, 38.0, first);
+                (self.dirty, moving) = (true, true);
+            } else if to == 0.0 {
+                self.push = None;
+            }
+        }
+        let light = self.light_goes_on(now);
         if let Some(o) = &mut self.old {
             o.a -= dt / if o.way == 0.0 { 0.10 } else { 0.13 };
             if o.a <= 0.0 {
@@ -1871,6 +1908,9 @@ impl Island {
                 wake = t.max(now + Duration::from_millis(5));
             }
         };
+        if light {
+            soonest(self.spot_next);
+        }
         if let Some(s) = self.hover_since {
             soonest(s + HOVER_OPEN);
         }
@@ -1905,6 +1945,37 @@ impl Island {
             soonest(now + Duration::from_secs(20)); // meetings come and go
         }
         Step { visible, redraw, wake, chime, notice, bells, opened, closed, moving }
+    }
+
+    /// The light in the glass follows the pointer, a little behind it. True: it has not arrived.
+    fn light_goes_on(&mut self, now: Instant) -> bool {
+        const EVERY: Duration = Duration::from_millis(33);
+        if self.theme.style != Style::Glass || self.mode != Some(Mode::Open) {
+            self.spot.2 = 0.0;
+            return false;
+        }
+        let f = self.fitted(self.current()).2;
+        let on = self.pointer.filter(|(x, y)| self.hits.iter().any(|h| h.rect.contains(*x, *y))).map(|(x, y)| (x / f, y / f));
+        let to = if self.cx.press.is_some() { 1.0 } else { 0.7 };
+        let there = match on {
+            Some((x, y)) => (x - self.spot.0).hypot(y - self.spot.1) < 3.0 && (self.spot.2 - to).abs() < 0.03,
+            None => self.spot.2 == 0.0,
+        };
+        if there {
+            return false;
+        }
+        if now >= self.spot_next {
+            self.spot_next = now + EVERY;
+            match on {
+                Some((x, y)) => {
+                    let k = if self.spot.2 == 0.0 { 1.0 } else { 0.6 };
+                    self.spot = (self.spot.0 + (x - self.spot.0) * k, self.spot.1 + (y - self.spot.1) * k, self.spot.2 + (to - self.spot.2) * 0.4);
+                }
+                None => self.spot.2 = if self.spot.2 < 0.1 { 0.0 } else { self.spot.2 * 0.6 },
+            }
+            self.dirty = true;
+        }
+        true
     }
 
     /// For CREATIVE_ISLAND_DEBUG: the animation's state.
@@ -2031,6 +2102,7 @@ impl Island {
         // (what is pressed may show it)
         self.cx.press = hit.as_ref().filter(|h| !h.is_drag()).map(|_| (x / f, y / f));
         self.dirty |= self.cx.press.is_some();
+        self.push = hit.as_ref().filter(|h| !h.is_drag()).map(|h| (Rect::new(h.rect.x / f, h.rect.y / f, h.rect.w / f, h.rect.h / f), 0.0, 0.0));
         self.held = hit.filter(|h| h.is_drag());
         self.pull(x, y, e)
     }
@@ -2451,10 +2523,21 @@ impl Island {
         Some((x0 as f32 / s, y0 as f32 / s, w as f32 / s, h as f32 / s))
     }
 
+    /// The light under the pointer, and what gives way there: for a page of glass.
+    #[allow(clippy::type_complexity)]
+    fn light_and_push(&self) -> (Option<(f32, f32, f32)>, Option<(Rect, f32)>) {
+        if self.theme.style != Style::Glass {
+            return (None, None);
+        }
+        (Some(self.spot).filter(|s| s.2 > 0.0), self.push.map(|(r, k, _)| (r, k)))
+    }
+
     /// What moves on the page, and the arrows beside it: they lie above. In the page's own measures.
     fn draw_over(&mut self, p: &mut Painter, f: f32, area: Rect) {
         let theme = self.theme;
+        p.behind = self.back();
         let mut ui = Ui::new(p, &theme, 1.0, self.pointer.map(|(x, y)| (x / f, y / f)));
+        (ui.spot, ui.push) = self.light_and_push();
         let page = self.page;
         if let Some(p) = self.pages.iter_mut().find(|p| p.id() == page) {
             p.draw_moving(&mut ui, &self.cx, area);
@@ -2588,8 +2671,8 @@ impl Island {
     fn look<'a>(&self, open: f32, tint: Option<Rgb>, seen: Option<&'a Glass>) -> NotchLook<'a> {
         let t = &self.theme;
         let glass = t.style == Style::Glass;
-        // glass goes from dark at the screen's edge to a smoky grey. (Behind it is the wallpaper, as behind the
-        // Dock, not other programs' windows: those change all the time. Where nobody knows it, it is solid.)
+        // glass goes from dark at the screen's edge to a smoky grey. (Where nobody knows what is
+        // behind it, it is solid.)
         let (top, bottom) = if glass { if t.is_dark() { (t.bg_top, blend(t.bg_bottom, WHITE, 0.08)) } else { (blend(t.bg_top, BLACK, 0.03), blend(t.bg_bottom, BLACK, 0.05)) } } else { (t.bg_top, t.bg_bottom) };
         // weak enough for every text on it; and only glass takes on a colour
         let tint = tint.filter(|_| glass);
@@ -2598,13 +2681,23 @@ impl Island {
         let mix = |c: Rgb| (part(t.pill.0, c.0), part(t.pill.1, c.1), part(t.pill.2, c.2));
         // (the closed pill is darker: its signs have strong colours)
         // (its own colour is only to be seen when it takes on that of a record's cover)
-        let much = if tint.is_some() { (part(0.55, 0.84), part(0.55, 0.92)) } else { (part(0.55, 0.96), part(0.55, 1.0)) };
+        let much = if tint.is_some() { (part(0.55, 0.86), part(0.55, 0.94)) } else { (part(0.55, 1.0), part(0.55, 1.0)) };
         let through = seen.map(|(sheet, at)| Through { sheet, at: (at.0 - self.corner.0, at.1 - self.corner.1), much });
         let edge_a = if through.is_some() { if t.is_dark() { part(0.40, 0.66) } else { 0.95 } } else { part(t.pill_edge_alpha, t.edge_alpha) };
         NotchLook {
             glass: through,
-            top: mix(dyed(top, 0.08)), bottom: mix(dyed(bottom, 0.16)), edge: if seen.is_some() { WHITE } else { t.edge }, edge_a, shadow: 1.0, a: self.alpha,
+            top: mix(dyed(top, 0.08)), bottom: mix(dyed(bottom, 0.16)), edge: if seen.is_some() { WHITE } else { t.edge }, edge_a, shadow: self.shade, a: self.alpha,
         }
+    }
+
+    /// What is behind an open page, for the edges of the tiles on it.
+    fn back(&mut self) -> Option<Back> {
+        let g = self.glass.clone().filter(|_| self.theme.style == Style::Glass)?;
+        let page = self.page;
+        let tint = self.pages.iter_mut().find(|p| p.id() == page).and_then(|p| p.tint(&self.cx));
+        let l = self.look(1.0, tint, Some(&g));
+        let t = l.glass?;
+        Some(Back { at: t.at, much: (t.much.0 + t.much.1) / 2.0, own: blend(l.top, l.bottom, 0.5), sheet: g.0.clone() })
     }
 
     /// Four little bars bouncing to the music.
@@ -2827,7 +2920,9 @@ impl Island {
         // (while it still grows, the page is already where it will be)
         let (x, y) = ((x + w / 2.0) / f - pw / 2.0, y / f);
         let theme = self.theme;
+        p.behind = self.back();
         let mut ui = Ui::new(p, &theme, a, self.pointer.map(|(x, y)| (x / f, y / f)));
+        (ui.spot, ui.push) = self.light_and_push();
 
         let (bare, rim) = (self.current().bare(), self.rim(self.current()));
         let cy = y + 24.0;

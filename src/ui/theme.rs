@@ -218,7 +218,7 @@ impl Theme {
                 bg_top: rgb(0x0A0B0E),
                 bg_bottom: rgb(0x171A20),
                 edge_alpha: 0.16,
-                dim: rgb(0xD8DAE1),
+                dim: rgb(0xE8EAF0),
                 faint: rgb(0x757783),
                 control: rgb(0x2E3138),
                 control_hover: rgb(0x3E424B),
@@ -229,7 +229,7 @@ impl Theme {
                     water: rgb(0xD9ECFF),
                     prayer: rgb(0xDCEFFF),
                     tasks: rgb(0xD5F5E3),
-                    calendar: rgb(0xFFB4AE),
+                    calendar: rgb(0xFFC8C3),
                     shelf: rgb(0xE6DFFF),
                     income: rgb(0xD2F5EC),
                     expense: rgb(0xFFDCC9),
@@ -300,9 +300,13 @@ pub fn liquid(p: &mut Painter, th: &Theme, (x, y, w, h): (f32, f32, f32, f32), r
     match behind.filter(|_| th.style == Style::Glass) {
         Some(b) => {
             p.plate_liquid(x, y, w, h, round, b);
+            p.behind = Some(crate::draw::Back { sheet: b.0.clone().into(), at: b.1, own: (0.0, 0.0, 0.0), much: 1.0 });
             p.rim(x, y, w, h, round, (1.0, 1.0, 1.0), if th.is_dark() { 0.44 } else { 0.95 });
         }
-        None => plate(p, th, (x, y, w, h), round, None),
+        None => {
+            p.behind = None;
+            plate(p, th, (x, y, w, h), round, None);
+        }
     }
 }
 

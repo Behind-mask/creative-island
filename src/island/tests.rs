@@ -1305,6 +1305,30 @@ fn the_picture_of_a_page_makes_way_for_it() {
     assert!(whole.data() == pm.data());
 }
 
+/// The light in the glass follows the pointer and then rests; other themes have none. What is pressed gives way.
+#[test]
+fn glass_answers_to_the_pointer() {
+    for (style, glass) in [(Style::Glass, true), (Style::Matte, false)] {
+        let mut r = Run::new(Island::new());
+        r.i.set_theme(Theme::of(style, true));
+        r.open();
+        r.frames(1500);
+        let h = hit(&r, "Settings…");
+        let (x, y) = (h.x + h.w / 2.0, h.y + h.h / 2.0);
+        r.i.set_pointer(Some((x, y)), r.t);
+        r.frames(1200);
+        assert_eq!(r.i.spot.2 > 0.6, glass, "{style:?}: {:?}", r.i.spot);
+        assert!(!r.step().redraw, "it rests");
+        r.i.press(x, y, false, &mut r.text);
+        r.frames(800);
+        assert_eq!(r.i.push.is_some_and(|p| p.1 > 0.9), glass, "{style:?} gives way");
+        r.i.release(true);
+        r.i.set_pointer(None, r.t);
+        r.frames(1200);
+        assert!(r.i.push.is_none() && r.i.spot.2 == 0.0, "{style:?}: gone");
+    }
+}
+
 /// How long each frame of opening takes: cargo test --release opening_times -- --ignored --nocapture
 #[test]
 #[ignore]
@@ -3441,7 +3465,9 @@ fn another_theme_at_once() {
             for i in 0..all.len() {
                 // (as it is when it was never another)
                 let (other, same) = (look(&[all[(i + 1) % all.len()].1, all[i].1]), look(&[all[i].1, all[i].1]));
-                let off = other.data().iter().zip(same.data()).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+                // (the water moves, and may have been painted a few milliseconds later)
+                let most = if page == PageId::Water { 16 } else { 8 };
+                let off = other.data().iter().zip(same.data()).filter(|(a, b)| a.abs_diff(**b) > most).count();
                 assert_eq!(off, 0, "{page:?} {} after {wait} ms", all[i].0);
             }
         }

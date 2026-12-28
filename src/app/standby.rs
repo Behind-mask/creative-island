@@ -93,8 +93,7 @@ impl App {
     /// The theme, or what is behind it, is another one.
     pub(super) fn standby_looks(&mut self) {
         let Some(b) = &mut self.standby else { return };
-        let th = Theme { share: standby::SHARE, ..Theme::of(theme::Style::of(&self.settings.style), true) };
-        b.behind = self.backdrop.pane(&th, b.at);
+        b.behind = self.backdrop.whole(&Theme::of(theme::Style::of(&self.settings.style), true), b.at);
         self.paint_standby();
     }
 
@@ -104,7 +103,7 @@ impl App {
         let (cx, style) = (&self.island.cx, Style::from_key(&self.settings.standby_lyrics));
         let Some(s) = self.surfaces.get_mut(&id) else { return };
         s.paint(true, &mut self.text, |p, _, size| {
-            standby::draw(p, look, b.behind.as_ref().map(|b| &*b.0), cx, style, size);
+            standby::draw(p, look, b.behind.as_ref().map(|b| (&*b.0, b.1)), cx, style, size);
             (0.0, 0.0, size.0, size.1)
         });
     }

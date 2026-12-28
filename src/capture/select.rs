@@ -47,6 +47,12 @@ pub struct Select {
 
 /// A part of a picture behind glass of this theme.
 pub fn frosted(from: &Pixmap, part: Area, th: &Theme) -> Option<Pixmap> {
+    let (over, share) = glass::tint(th);
+    glass::pane(&behind(from, part, 4)?, over, share)
+}
+
+/// A part of a picture as it is behind glass, blurred by `soft`.
+pub fn behind(from: &Pixmap, part: Area, soft: usize) -> Option<glass::Behind> {
     const S: i32 = glass::SMALLER as i32;
     let (w, h) = (from.width() as i32, from.height() as i32);
     if part.w <= 0 || part.h <= 0 {
@@ -63,10 +69,10 @@ pub fn frosted(from: &Pixmap, part: Area, th: &Theme) -> Option<Pixmap> {
         }
         c.copy_from_slice(&[(sum[0] / (S * S) as u32) as u8, (sum[1] / (S * S) as u32) as u8, (sum[2] / (S * S) as u32) as u8, 255]);
     }
-    glass::blur(&mut small, 4);
-    let (over, share) = glass::tint(th);
+    let sharp = small.clone();
+    glass::blur(&mut small, soft);
     let part = crate::shell::Area { x: part.x, y: part.y, w: part.w, h: part.h };
-    glass::pane(&glass::Behind::new(part, std::sync::Arc::new(small)), over, share)
+    Some(glass::Behind { sharp: std::sync::Arc::new(sharp), ..glass::Behind::new(part, std::sync::Arc::new(small)) })
 }
 
 /// The line round what would be taken, on a picture that is dark there; and what its size stands on.

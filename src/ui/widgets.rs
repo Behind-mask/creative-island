@@ -15,8 +15,8 @@ const OVER: f32 = 0.16;
 /// Controls on glass are a veil of white: how much of it.
 pub fn veil(th: &Theme, over: bool) -> f32 {
     match (th.is_dark(), over) {
-        (true, false) => 0.10,
-        (true, true) => 0.17,
+        (true, false) => 0.05,
+        (true, true) => 0.12,
         (false, false) => 0.66,
         (false, true) => 1.0,
     }
@@ -44,11 +44,21 @@ impl<A> Ui<'_, '_, A> {
         let th = self.theme;
         if th.style == Style::Glass {
             // (the light comes from above: stronger there, and so is the line round it)
-            let (v, line) = (veil(th, over) * much * self.a, if th.is_dark() { (0.26, 0.05) } else { (0.10, 0.14) });
-            let k = much.min(1.0) * self.a;
-            return self.p.sheen(r.x, r.y, r.w, r.h, radius, (v * 1.25, v * 0.75), th.edge, (line.0 * k, line.1 * k));
+            let v = veil(th, over) * much;
+            return self.glass(r, radius, (v * 1.25, v * 0.75), much.min(1.0));
         }
         self.p.round_rect(r.x, r.y, r.w, r.h, radius, if over { th.control_hover } else { th.control }, much * self.a);
+    }
+
+    /// A piece of glass, `much` of it: it has a light in it under the pointer, and gives way when it is pressed.
+    fn glass(&mut self, r: Rect, radius: f32, veil: (f32, f32), much: f32) {
+        let th = self.theme;
+        let by = self.push.filter(|(p, _)| r.x >= p.x - 3.0 && r.y >= p.y - 3.0 && r.x + r.w <= p.x + p.w + 3.0 && r.y + r.h <= p.y + p.h + 3.0).map_or(0.0, |(_, k)| k * 2.0);
+        let r = Rect::new(r.x + by, r.y + by, r.w - 2.0 * by, r.h - 2.0 * by);
+        let spot = self.spot.filter(|(x, y, _)| r.contains(*x, *y)).map(|(x, y, k)| (x, y, k * if th.is_dark() { 0.16 } else { 0.5 }));
+        // (in the light look the edge is white, too: it is light, not a line)
+        let line = if th.is_dark() { 0.85 } else { 1.0 };
+        self.p.sheen(r.x, r.y, r.w, r.h, radius, veil, crate::draw::WHITE, line * much, spot, self.a);
     }
 
     /// Between two parts of a page. On glass it fades away at its ends.
@@ -95,8 +105,14 @@ impl<A> Ui<'_, '_, A> {
         }
         // (the light glass theme's colours are dark: less of them is enough)
         let k = if self.theme.style == Style::Glass && !self.theme.is_dark() { 0.6 } else { 1.0 };
+        let clear = self.theme.style == Style::Glass && self.theme.is_dark();
+        if clear {
+            self.glass(r, radius, (0.0, 0.0), 1.0);
+        }
         self.p.round_rect(r.x, r.y, r.w, r.h, radius, accent, self.a * k * if self.hovered(r) { over } else { 0.24 });
-        self.hairline(r, radius, 1.0);
+        if !clear {
+            self.hairline(r, radius, 1.0);
+        }
     }
 
     /// How full something is: a thin bar around `cy`, in the matte theme a row of fine upright ticks.
@@ -375,7 +391,11 @@ impl<A> Ui<'_, '_, A> {
         }).collect();
         let pill = if sum > 0.0 { Rect::new(pill.0 / sum, cy - H / 2.0, pill.1 / sum, H) } else { Rect::new(0.0, 0.0, 0.0, 0.0) };
         if sum > 0.0 {
-            self.face(pill, H / 2.0, true, 1.0);
+            // (between two pages it is a drop: longer and a little higher, until it has arrived)
+            let on_its_way = (4.0 * (0..items.len()).map(|i| open(i) * (1.0 - open(i))).sum::<f32>() / 2.0).min(1.0);
+            let (dx, dy) = if self.theme.style == Style::Glass { (9.0 * on_its_way, 2.5 * on_its_way) } else { (0.0, 0.0) };
+            let drop = Rect::new(pill.x - dx, pill.y - dy, pill.w + 2.0 * dx, pill.h + 2.0 * dy);
+            self.face(drop, drop.h / 2.0, true, 1.0);
         }
         let text = self.theme.text;
         for (i, ((icon, name), r)) in items.iter().zip(&places).enumerate() {

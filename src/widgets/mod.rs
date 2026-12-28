@@ -648,10 +648,8 @@ pub mod tests {
         let small = image::imageops::thumbnail(&image::RgbaImage::from_raw(w, h, paper.data().to_vec()).unwrap(), w.div_ceil(4), h.div_ceil(4));
         let mut soft = Pixmap::new(small.width(), small.height()).unwrap();
         soft.data_mut().copy_from_slice(&small);
-        let mut small_picture = soft.clone();
-        glass::blur(&mut small_picture, 1);
-        glass::blur(&mut soft, 5);
-        let sharp = small_picture;
+        let sharp = soft.clone();
+        glass::blur(&mut soft, glass::SOFT);
         let behind = Behind { sharp: std::sync::Arc::new(sharp), ..Behind::new(Area { x: 0, y: 0, w: w as i32, h: h as i32 }, std::sync::Arc::new(soft)) };
         for (look, th) in theme::all() {
             let mut wall = paper.clone();

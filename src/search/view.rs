@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tiny_skia::Pixmap;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::rank::Used;
@@ -145,7 +144,7 @@ pub struct View {
     pressed: Option<(Act, Instant)>,
     hits: Vec<Hit<usize>>,
     /// What is behind the window, blurred, and the pixel where that begins; only glass wants it.
-    pub glass: Option<(Arc<Pixmap>, (i32, i32))>,
+    pub glass: Option<(Arc<crate::glass::Sheet>, (i32, i32))>,
     pub dirty: bool,
 }
 
@@ -163,11 +162,11 @@ fn mark_of(th: &Theme) -> (Rgb, f32, Block) {
     (th.text, 0.09, Block { fill: th.text, text: th.text, dim })
 }
 
-/// The theme for the field: words that are marked in it are to be read on glass as well.
+/// The theme for the field: its caret is to be seen on glass as well.
 fn field_theme(th: &Theme) -> Theme {
     let mut f = *th;
     if th.style == Style::Glass {
-        f.accents.control = if th.is_dark() { theme::rgb(0x94979D) } else { theme::rgb(0x5A5E68) };
+        f.accents.control = if th.is_dark() { theme::rgb(0xE4E5EA) } else { theme::rgb(0x5A5E68) };
     }
     f
 }
@@ -695,7 +694,7 @@ impl View {
         self.dirty = false;
         let m = self.plate();
         p.clear((0.0, 0.0, SIZE.0, SIZE.1));
-        theme::plate(p, th, (m.x, m.y, m.w, m.h), 26.0, self.glass.as_ref().map(|g| (&*g.0, g.1)));
+        theme::liquid(p, th, (m.x, m.y, m.w, m.h), 26.0, self.glass.as_ref().map(|g| (&*g.0, g.1)));
         let mut ui = Ui::new(p, th, 1.0, self.pointer);
         ui.p.icon(Icon::Search, m.x + 22.0, m.y + 22.0, 22.0, th.dim, 1.0);
         let chosen = self.items.get(self.at).filter(|_| !self.typed.trim().is_empty()).cloned();
@@ -942,6 +941,7 @@ fn draw_key(ui: &mut Ui<usize>, key: &str, what: &str, right: f32, cy: f32, (tex
 
 #[cfg(test)]
 pub mod tests {
+    use tiny_skia::Pixmap;
     use super::*;
     use crate::i18n::{self, Lang};
     use crate::pages::PageId;
@@ -1459,22 +1459,22 @@ pub mod tests {
     }
 
     /// Words can be read on the plate, on the chosen line and where they are marked, in every look; on
-    /// glass over a white wallpaper (a black one in the light look).
+    /// glass over any wallpaper.
     #[test]
     fn can_be_read_on_the_mark() {
         let over = |a: Rgb, k: f32, b: Rgb| (a.0 * k + b.0 * (1.0 - k), a.1 * k + b.1 * (1.0 - k), a.2 * k + b.2 * (1.0 - k));
         for (name, th) in theme::all() {
-            let paper = if th.is_dark() { (1.0, 1.0, 1.0) } else { (0.0, 0.0, 0.0) };
-            let plate = if th.style == Style::Glass { over(crate::glass::tint(&th).0, th.share, paper) } else { th.bg_bottom };
-            let (rgb, a, b) = mark_of(&th);
-            let row = over(rgb, a, plate);
-            for (what, c, on) in [("title", b.text, row), ("less", b.dim, row), ("plain", th.text, plate), ("dim", th.dim, plate)] {
-                assert!(contrast(c, on) >= 4.5, "{name} {what}: {}", contrast(c, on));
+            let glass = th.style == Style::Glass;
+            for plate in if glass { crate::glass::PLAIN.map(|c| crate::glass::over_plain(c, &th)).to_vec() } else { vec![th.bg_bottom] } {
+                let (rgb, a, b) = mark_of(&th);
+                let row = over(rgb, a, plate);
+                for (what, c, on) in [("title", b.text, row), ("less", b.dim, row), ("plain", th.text, plate), ("dim", th.dim, plate)] {
+                    assert!(contrast(c, on) >= 4.5, "{name} {what}: {}", contrast(c, on));
+                }
+                let marked = over(if glass { th.info } else { th.accents.control }, 130.0 / 255.0, plate);
+                assert!(contrast(th.text, marked) >= 4.5, "{name} marked: {}", contrast(th.text, marked));
+                assert!(contrast(field_theme(&th).accents.control, plate) >= 3.0, "{name} caret");
             }
-            let marked = over(field_theme(&th).accents.control, 130.0 / 255.0, plate);
-            assert!(contrast(th.text, marked) >= 4.5, "{name} marked: {}", contrast(th.text, marked));
-            // (it blinks, and over any other wallpaper it is well above 3)
-            assert!(contrast(field_theme(&th).accents.control, plate) >= 2.5, "{name} caret");
         }
     }
 
@@ -1500,7 +1500,7 @@ pub mod tests {
                 let (w, h) = (SIZE.0 as u32 * 2, SIZE.1 as u32 * 2);
                 let mut all = crate::settings_window::paper(&mut r.e, w, h, th.is_dark());
                 let part = crate::capture::Area { x: 0, y: 0, w: w as i32, h: h as i32 };
-                r.v.glass = crate::capture::select::frosted(&all, part, &th).filter(|_| th.style == Style::Glass).map(|g| (Arc::new(g), (0, 0)));
+                r.v.glass = crate::capture::select::behind(&all, part, crate::glass::SOFT).filter(|_| th.style == Style::Glass).and_then(|b| crate::glass::calm(&b, &th)).map(|g| (Arc::new(g), (0, 0)));
                 let mut pm = Pixmap::new(w, h).unwrap();
                 r.v.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.e), &th, Instant::now());
                 all.draw_pixmap(0, 0, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
