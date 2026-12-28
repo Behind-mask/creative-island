@@ -659,7 +659,7 @@ What only one of the two systems has:
 
 | | Windows 10/11 | Linux (X11) |
 |---|---|---|
-| **Control Center** | everything the page describes | Wi-Fi, Bluetooth, airplane mode, brightness, sound, microphone, screenshot, mirror, lock, sleep, and dark mode on Xfce and GNOME (with the light or dark theme of the same family, if it is installed). No hotspot, night light, energy saver, captions, cast or other quick settings |
+| **Control Center** | everything the page describes | Wi-Fi, Bluetooth, airplane mode, brightness, sound, microphone, screenshot, mirror, lock, sleep, and dark mode on Xfce and GNOME (with the light or dark theme of the same family, if it is installed, and Xfce's panels). No hotspot, night light, energy saver, captions, cast or other quick settings |
 | **Notifications** | instead of Windows' own popup | as well as the desktop's own popup |
 | **Speaking** instead of typing | yes | no: Linux has no such service |
 | **Search** | files by name and by their words, Windows' settings, uninstalling | programs, windows and the files used lately |
