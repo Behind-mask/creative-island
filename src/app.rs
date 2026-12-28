@@ -1676,9 +1676,12 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::IconIs(key, icon) => self.icon_is(key, icon),
             AppEvent::Failed(why) => self.announce(t("control.failed"), &why, "info", ""),
             AppEvent::NotOpened(why) => self.announce(t("drop.not_opened"), &why, "info", ""),
-            AppEvent::Behind(part, b) => {
-                self.widgets.behind_is(part, &b);
-                self.backdrop_is(part, &b);
+            AppEvent::Behind(part, live, b) => {
+                // (the widgets lie on the wallpaper, below every window)
+                if !live {
+                    self.widgets.behind_is(part, &b);
+                }
+                self.backdrop_is(part, live, &b);
                 self.behind_is(part, b);
             }
             AppEvent::Tool(n) => self.tool_news(n),
