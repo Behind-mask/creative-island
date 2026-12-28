@@ -301,7 +301,7 @@ answer suggests a task or an event, it is only saved when you click it.
 ### Shelf, clipboard and phone
 
 The shelf remembers where files are; it doesn't copy them. **Clipboard history** is off until you turn it
-on. It is kept in memory only and is gone when the app quits; what password managers mark as secret
+on. It keeps texts and pictures in memory only, and they are gone when the app quits; what password managers mark as secret
 is left out.
 
 **Phone** shows a code to scan with the phone's camera. The phone then sends files to your

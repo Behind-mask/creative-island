@@ -50,6 +50,10 @@ fn copied(r: &mut Run) {
     for s in ["Mind the gap between the train and the platform, please, and hold on", "#ff8800", "let x = map.get(&key)?;\nreturn x;", "https://example.org/a/long/address?with=things", "See you at 10:30"] {
         r.i.cx.clips.add(s.into());
     }
+    let mut pm = tiny_skia::Pixmap::new(320, 200).unwrap();
+    pm.fill(tiny_skia::Color::from_rgba8(40, 120, 200, 255));
+    let p = crate::clipboard::Picture::of(pm.encode_png().unwrap()).unwrap();
+    r.i.cx.clips.add_picture(std::sync::Arc::new(p));
     r.i.touch();
 }
 
@@ -295,6 +299,9 @@ fn the_clipboard_beside_it() {
     r.press("Colours");
     r.ms(50);
     assert_eq!(r.press("#ff8800"), Some(Outcome::Copy("#ff8800".into())));
+    r.press("All");
+    r.ms(50);
+    assert!(matches!(r.press("Picture, 320 × 200"), Some(Outcome::CopyPicture(p)) if p.size == (320, 200)));
     r.press("Clear");
     assert!(r.i.cx.clips.items.is_empty());
 }

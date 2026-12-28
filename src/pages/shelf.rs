@@ -145,12 +145,38 @@ impl Shelf {
     }
 }
 
+/// Copy it once more.
+pub fn again(cx: &Cx, id: u64) -> Option<Outcome> {
+    cx.clips.get(id).map(|c| match &c.picture {
+        Some(p) => Outcome::CopyPicture(p.clone()),
+        None => Outcome::Copy(c.text.clone()),
+    })
+}
+
 /// Something that was copied; a click copies it again.
 pub fn clip(ui: &mut Ui<Action>, item: &crate::clipboard::Copied, r: Rect, lines: usize) {
     let th = *ui.theme;
     let over = ui.hovered(r);
     ui.face(r, 12.0, over, 0.9);
     let cy = r.y + r.h / 2.0;
+    if let Some(p) = &item.picture {
+        // all of it, however wide or high it is
+        let (pw, ph) = (p.small.width() as f32, p.small.height() as f32);
+        let (bw, bh) = (r.h * 1.3, r.h - 10.0);
+        let k = (bw / pw).min(bh / ph);
+        let (w, h) = ((pw * k).max(2.0), (ph * k).max(2.0));
+        ui.p.picture(&p.small, r.x + 8.0 + (bw - w) / 2.0, cy - h / 2.0, w, h, 5.0_f32.min(w / 2.0).min(h / 2.0), ui.a);
+        let (x, name) = (r.x + bw + 18.0, t("clip.picture"));
+        let room = r.x + r.w - 28.0 - x;
+        if lines > 1 {
+            ui.label(name, x, cy - 8.0, 9.5, true, th.text, Some(room), Align::Left);
+            ui.label(&item.text, x, cy + 8.0, 8.5, false, th.dim, Some(room), Align::Left);
+        } else {
+            ui.label(&item.text, x, cy, 9.5, false, th.text, Some(room), Align::Left);
+        }
+        ui.click(r, &format!("{name}, {}", item.text), Action::Shelf(Do::Copy(item.id)));
+        return;
+    }
     // (a long text is not laid out for one line of it)
     let text: String = item.text.split_whitespace().take(40).collect::<Vec<_>>().join(" ").chars().take(160).collect();
     match (item.kind, colour(&item.text)) {
@@ -206,7 +232,7 @@ impl Page for Shelf {
                     button(ui, &mut right, t("shelf.clear"), Do::Clear);
                     // which ones to show
                     let kinds = [(None, "clip.all"), (Some(Copied::Text), "clip.text"), (Some(Copied::Link), "clip.links"),
-                                 (Some(Copied::Colour), "clip.colours"), (Some(Copied::Code), "clip.code")];
+                                 (Some(Copied::Colour), "clip.colours"), (Some(Copied::Code), "clip.code"), (Some(Copied::Picture), "clip.pictures")];
                     let mut x = area.x + 2.0 * w + 10.0;
                     for (k, name) in kinds {
                         let kw = ui.p.text_width(t(name), 8.5, true) + 14.0;
@@ -256,7 +282,7 @@ impl Page for Shelf {
             Do::Turn(by) => self.from = self.from.saturating_add_signed(by as isize),
             Do::Phone => return Some(Outcome::Transfer),
             Do::Only(k) => (self.only, self.from) = (k, 0),
-            Do::Copy(id) => return cx.clips.get(id).map(|c| Outcome::Copy(c.text.clone())),
+            Do::Copy(id) => return again(cx, id),
             Do::Forget(id) => cx.clips.remove(id),
             Do::History(on) => return Some(Outcome::ClipboardHistory(on)),
         }

@@ -260,6 +260,8 @@ pub enum AppEvent {
     AskKey(&'static str, crate::ask::Kept),
     /// Someone copied this text.
     Copied(String),
+    /// Or this picture.
+    CopiedPicture(Arc<crate::clipboard::Picture>),
     /// What someone said, or why nobody could listen.
     #[cfg_attr(unix, allow(dead_code))] // nothing listens there
     Heard(Result<String, String>),
