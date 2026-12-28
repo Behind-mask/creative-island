@@ -1214,6 +1214,7 @@ impl App {
     fn render(&mut self, full: bool) {
         let Some(n) = self.notch.and_then(|id| self.surfaces.get_mut(&id)) else { return };
         let island = &mut self.island;
+        island.stands_at((n.pos.0 as i32, n.pos.1 as i32));
         let took = n.paint(full, &mut self.text, |p, full, size| {
             island.win = size;
             island.draw(p, full)

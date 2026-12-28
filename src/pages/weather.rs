@@ -112,7 +112,7 @@ impl Page for Weather {
             }
         });
         if plain {
-            ui.p.round_rect(area.x + 230.0, area.y + 4.0, 1.0, area.h - 8.0, 0.0, th.faint, ui.a);
+            ui.divider(area.x + 230.0, area.y + 4.0, area.h - 8.0);
         }
         let x0 = area.x + 250.0;
         let Some(f) = f else {

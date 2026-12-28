@@ -15,7 +15,7 @@ is going on:
 | **Reminders** | to drink water, of a note of your own, of tasks and of prayer times, with buttons to answer them |
 
 Rest the pointer on the pill (or tap it) and it opens on one of its pages. Turn them with the
-arrows, the dots or the wheel. On a touch screen, swipe left or right to turn them and up to close:
+icons at its top, the arrows or the wheel. On a touch screen, swipe left or right to turn them and up to close:
 
 | | |
 |---|---|
@@ -403,6 +403,10 @@ Under **Appearance** you choose one of three themes for the whole app, each dark
 shines through, nearly no colour), **Matte** (plain and solid, one touch of colour) and **Colour** (what matters stands
 on a block of colour).
 
+With **Glass** the pill and its pages are clear, too: as clear as everything on them can still be read, so more over a dark
+wallpaper than over a bright one. What shows through is the wallpaper, not other windows. On Linux that needs a desktop
+that says where its wallpaper is, or a compositor (Xfce's own will do); without either, glass is a plain colour.
+
 The app speaks English, Indonesian, Malay, Arabic, Russian, Spanish and Portuguese, and follows
 your system's language unless you choose one. Arabic is written from right to left; the layout
 stays as it is. *All but the English texts were written by a machine and have not been read by
@@ -514,7 +518,7 @@ ten in the evening). `prayer_before` reminds so many minutes early as well (0: n
 
 `open_on` is `hover` (rest the pointer on the pill, or click it) or `click`. `page_order` and
 `hidden_pages` arrange the pages of the opened notch; `page_arrows` puts the arrows to the other pages
-at the `"sides"`, at the `"bottom"` beside the dots, or leaves them out (`"hidden"`); `page_dots` is the row of dots; `show_keys` tells of Caps Lock,
+at the `"sides"`, at the `"bottom"` beside the day and time, or leaves them out (`"hidden"`); `page_dots` is the row of page icons at the top; `show_keys` tells of Caps Lock,
 Num Lock and another keyboard language (Windows); with `open_last_page` it opens on the
 page you used last.
 

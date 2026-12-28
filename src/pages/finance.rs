@@ -60,7 +60,7 @@ impl Finance {
 
     fn list(&self, ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
         let th = *ui.theme;
-        ui.p.round_rect(r.x, r.y + 2.0, 1.0, r.h - 4.0, 0.0, th.faint, ui.a);
+        ui.divider(r.x, r.y + 2.0, r.h - 4.0);
         let (today, cur) = (days::date(cx.time), cx.finance.currency);
         let all = cx.finance.latest();
         if all.is_empty() {

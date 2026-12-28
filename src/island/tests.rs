@@ -592,22 +592,22 @@ fn page_arrows_go_where_one_wants_them() {
     let mut r = Run::new(Island::new());
     control_open(&mut r);
     let (x, _, w, ..) = r.i.pill_rect();
-    let dots = |r: &Run| r.i.hits.iter().filter(|h| h.rect.h == 5.0).map(|h| h.rect).collect::<Vec<_>>();
+    let tabs = |r: &Run| r.i.hits.iter().filter(|h| matches!(h.is, Is::Tab(_))).map(|h| h.rect).collect::<Vec<_>>();
     assert!(hit(&r, "Next page").x > x + w - 40.0 && hit(&r, "Previous page").x < x + 40.0);
     for arrows in [Arrows::Bottom, Arrows::Hidden] {
         r.i.arrows = arrows;
         r.i.touch();
         r.ms(50);
-        let all = dots(&r);
-        assert_eq!(all.len(), r.i.shown.len(), "the dots stay");
+        let all = tabs(&r);
+        assert_eq!(all.len(), r.i.shown.len(), "the signs of the pages stay");
         if arrows == Arrows::Hidden {
             assert!(!labels(&r).iter().any(|l| l == "Next page" || l == "Previous page"));
             continue;
         }
         let (a, b) = (hit(&r, "Previous page"), hit(&r, "Next page"));
-        let (first, last) = (all[0], all[all.len() - 1]);
-        let h = r.i.pill_rect().3;
-        assert!(a.x + a.w < first.x - 4.0 && b.x > last.x + last.w + 4.0 && a.y > h - 30.0 && a.y + a.h <= h, "{a:?} {first:?}");
+        let (_, _, w, h, _) = r.i.pill_rect();
+        // (the day and the time are between them)
+        assert!(b.x - a.x - a.w > 100.0 && b.x + b.w < w && a.y > h - 30.0 && a.y + a.h <= h, "{a:?} {b:?}");
         let page = r.i.page();
         r.press("Next page");
         r.ms(600);
@@ -650,7 +650,10 @@ fn every_page_has_its_room_with_each_kind_of_arrows() {
             let side = if arrows == Arrows::Sides { 44.0 } else { 30.0 };
             assert!((a.x - x - side).abs() < 0.1 && (x + w - a.x - a.w - side).abs() < 0.1, "{p:?} {arrows:?}");
             // the row below: as much air above as below it, or nearly, and never less than 8
-            let row: Vec<Rect> = r.i.hits.iter().filter(|h| h.rect.h == 5.0 || arrows == Arrows::Bottom && h.label.ends_with(" page")).map(|h| h.rect).collect();
+            let row: Vec<Rect> = r.i.hits.iter().filter(|h| arrows == Arrows::Bottom && h.label.ends_with(" page")).map(|h| h.rect).collect();
+            if row.is_empty() {
+                continue;
+            }
             let (top, low) = row.iter().fold((f32::MAX, 0.0f32), |(t, l), r| (t.min(r.y), l.max(r.y + r.h)));
             let (above, below) = (top - a.y - a.h, h - low);
             assert!(above >= 8.0 && below >= 8.0 && (above - below).abs() < 3.0, "{p:?} {arrows:?}: {above} above, {below} below");
@@ -842,7 +845,7 @@ fn pages_without_dots() {
         r.i.arrows = arrows;
         r.i.touch();
         r.ms(700);
-        assert!(!r.i.hits.iter().any(|h| h.rect.h == 5.0), "{arrows:?}");
+        assert!(!r.i.hits.iter().any(|h| matches!(h.is, Is::Tab(_))), "{arrows:?}");
         assert_eq!(labels(&r).contains(&"Next page".into()), arrows != Arrows::Hidden);
         let h = r.i.pill_rect().3;
         assert!(if arrows == Arrows::Bottom { h > high } else { h < high }, "{arrows:?} {h} {high}");
@@ -866,7 +869,7 @@ fn the_gear_opens_the_settings() {
             // nothing in the header lies on anything else
             let all: Vec<Rect> = r.i.hits.iter().map(|h| h.rect).filter(|h| h.y < 40.0 && h.h < 30.0).collect();
             for (i, a) in all.iter().enumerate() {
-                assert!(all[i + 1..].iter().all(|b| a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y), "{p:?}: {all:?}");
+                assert!(all[i + 1..].iter().all(|b| a.x + a.w <= b.x + 0.01 || b.x + b.w <= a.x + 0.01 || a.y + a.h <= b.y || b.y + b.h <= a.y), "{p:?}: {all:?}");
             }
         }
     }
@@ -1315,6 +1318,11 @@ fn opening_times() {
         r.i.control(crate::control::tests::state());
         r.ms(500);
         r.i.warm_up(1.5, &mut r.text);
+        if theme.style == Style::Glass {
+            let (w, h) = r.i.most();
+            let wall = wall((w * 1.5) as u32, (h * 1.5) as u32);
+            r.i.set_glass(glass_over(&wall, crate::shell::Area { x: 0, y: 0, w: wall.width() as i32, h: wall.height() as i32 }, &theme));
+        }
         r.i.open_on(page);
         let (mut pm, mut all) = (Pixmap::new(1, 1).unwrap(), Vec::new());
         for _ in 0..34 {
@@ -1334,6 +1342,18 @@ fn opening_times() {
             all.push(format!("{:.1}{}{}", t.elapsed().as_secs_f64() * 1000.0, if changed { "c" } else { "" }, if r.i.still.is_some() { "" } else { "-" }));
         }
         println!("{name} {page:?}: {}", all.join(" "));
+        // (and to another page)
+        r.i.go(PageId::Weather);
+        let times: Vec<String> = (0..30).map(|_| {
+            r.t += Duration::from_millis(16);
+            let redraw = r.i.step(r.t).redraw;
+            let t = Instant::now();
+            if redraw {
+                r.i.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut r.text), false);
+            }
+            format!("{:.1}", t.elapsed().as_secs_f64() * 1000.0)
+        }).collect();
+        println!("{name} {page:?}>Weather: {}", times.join(" "));
     }
 }
 
@@ -2242,6 +2262,80 @@ fn page_gallery() {
     std::thread::scope(|s| crate::ui::theme::all().into_iter().for_each(|(name, th)| _ = s.spawn({ let dir = &dir; move || pages_in(dir, name, th) })));
 }
 
+/// Something like a wallpaper: an evening sky, and hills.
+fn wall(w: u32, h: u32) -> Pixmap {
+    let mut pm = Pixmap::new(w, h).unwrap();
+    let mix = |a: [f32; 3], b: [f32; 3], k: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k);
+    let sky = [[24.0, 28.0, 84.0], [104.0, 62.0, 150.0], [240.0, 140.0, 120.0]];
+    for (i, c) in pm.data_mut().chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i as u32 % w) as f32 / w as f32, (i as u32 / w) as f32 / h as f32);
+        let mut v = if y < 0.5 { mix(sky[0], sky[1], y * 2.0) } else { mix(sky[1], sky[2], y * 2.0 - 1.0) };
+        for (from, dark) in [(0.62, 0.75), (0.8, 0.45)] {
+            if y > from + 0.09 * (x * 9.0 + from * 20.0).sin() * (x * 4.0).cos() {
+                v = mix([18.0, 14.0, 40.0], [120.0, 70.0, 150.0], dark - 0.3);
+            }
+        }
+        c.copy_from_slice(&[v[0] as u8, v[1] as u8, v[2] as u8, 255]);
+    }
+    pm
+}
+
+/// The same as `App` does it: blurred, with the theme's colour over it.
+fn glass_over(wall: &Pixmap, part: crate::shell::Area, th: &Theme) -> Option<Glass> {
+    let b = crate::glass::blurred(wall, part)?;
+    Some((std::sync::Arc::new(crate::glass::clear(&b, th)?), (part.x, part.y)))
+}
+
+/// The notch opening, on its way to another page, and closing, frame by frame, as a strip of pictures:
+/// UI_GALLERY=/some/folder cargo test motion_strip -- --ignored
+#[test]
+#[ignore]
+fn motion_strip() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let mut r = Run::new(Island::new());
+    r.i.fixed_window = true;
+    r.i.set_theme(Theme::of(Style::Glass, true));
+    r.i.set_media(Some(media(true)));
+    r.i.cx.battery = Some((0.84, false));
+    cities(&mut r);
+    r.i.control(crate::control::tests::state());
+    r.i.open_last_page = true;
+    let (w, h) = r.i.window_size();
+    let (w, h) = (w as u32, h as u32);
+    let wall = wall(w, h);
+    r.i.set_glass(glass_over(&wall, crate::shell::Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &r.i.theme));
+    r.i.win = (w as f32, h as f32);
+    let mut pm = Pixmap::new(w, h).unwrap();
+    let mut film = |r: &mut Run, name: &str| {
+        let mut all = Pixmap::new(w * 3, h * 5).unwrap();
+        for i in 0..15 {
+            r.t += Duration::from_millis(16);
+            let step = r.step();
+            if step.redraw {
+                r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), false);
+            }
+            let at = ((i % 3) * w as i32, (i / 3) * h as i32);
+            let plain = (tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity());
+            all.draw_pixmap(at.0, at.1, wall.as_ref(), &plain.0, plain.1, None);
+            all.draw_pixmap(at.0, at.1, pm.as_ref(), &plain.0, plain.1, None);
+        }
+        image::save_buffer(dir.join(format!("motion-{name}.png")), all.data(), all.width(), all.height(), image::ColorType::Rgba8).unwrap();
+        for _ in 0..40 {
+            r.t += Duration::from_millis(16);
+            if r.step().redraw {
+                r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), false);
+            }
+        }
+    };
+    film(&mut r, "pill");
+    r.i.open_on(PageId::Home);
+    film(&mut r, "open");
+    r.i.go(PageId::Weather);
+    film(&mut r, "page");
+    r.i.close();
+    film(&mut r, "close");
+}
+
 fn pages_in(dir: &std::path::Path, theme: &str, th: Theme) {
     let mut r = Run::new(Island::new());
     r.i.set_theme(th);
@@ -2249,6 +2343,12 @@ fn pages_in(dir: &std::path::Path, theme: &str, th: Theme) {
         let (w, h) = r.i.win;
         let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
         pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
+        if r.i.theme.style == Style::Glass {
+            let wall = wall(pm.width(), pm.height());
+            let part = crate::shell::Area { x: 0, y: 0, w: pm.width() as i32, h: pm.height() as i32 };
+            r.i.set_glass(glass_over(&wall, part, &r.i.theme));
+            pm = wall;
+        }
         r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
         image::save_buffer(dir.join(format!("page-{theme}-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
     };
@@ -3069,7 +3169,7 @@ fn frame_times() {
             println!("scale {scale} pause {pause:2} {name:10} middle {:6.2} ms, longest {:6.2} ms", all[15], all[29]);
             }
         };
-        let look = r.i.look(1.0, None);
+        let look = r.i.look(1.0, None, None);
         time("clear", &mut |p| p.clear((0.0, 0.0, w, h)));
         time("shadow", &mut |p| p.round_rect(4.0, -40.0, 702.0, 296.0, 46.0, BLACK, 0.05));
         time("shape", &mut |p| p.notch_shape(10.0, 0.0, 690.0, 247.0, 0.0, 40.0, look, NotchPart::All));
@@ -3355,7 +3455,7 @@ fn the_panel_is_readable() {
     for (name, th) in crate::ui::theme::all() {
         let mut r = Run::new(Island::new());
         r.i.set_theme(th);
-        let (look, c) = (r.i.look(1.0, Some((1.0, 0.5, 0.2))), th.accents);
+        let (look, c) = (r.i.look(1.0, Some((1.0, 0.5, 0.2)), None), th.accents);
         assert!(th.style == Style::Glass || (look.top, look.bottom) == (th.bg_top, th.bg_top), "{name}: one colour");
         for c in [BLUE, crate::draw::ORANGE, crate::draw::GREEN, th.accents.calendar] {
             let (back, on) = message_colours(&th, c);

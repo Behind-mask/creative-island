@@ -3,7 +3,7 @@
 use super::access::Is;
 use super::theme::{Style, Theme};
 use super::{away, Axis, Rect, Ui};
-use crate::draw::{Align, Icon, Rgb, WHITE};
+use crate::draw::{Align, Icon, Rgb};
 
 /// How strong the tone behind an icon in the same colour is under the pointer.
 pub const HOVERED_TINT: f32 = 0.30;
@@ -43,10 +43,21 @@ impl<A> Ui<'_, '_, A> {
     pub fn face(&mut self, r: Rect, radius: f32, over: bool, much: f32) {
         let th = self.theme;
         if th.style == Style::Glass {
-            self.p.round_rect(r.x, r.y, r.w, r.h, radius, WHITE, veil(th, over) * much * self.a);
-            return self.hairline(r, radius, much);
+            // (the light comes from above: stronger there, and so is the line round it)
+            let (v, line) = (veil(th, over) * much * self.a, if th.is_dark() { (0.26, 0.05) } else { (0.10, 0.14) });
+            let k = much.min(1.0) * self.a;
+            return self.p.sheen(r.x, r.y, r.w, r.h, radius, (v * 1.25, v * 0.75), th.edge, (line.0 * k, line.1 * k));
         }
         self.p.round_rect(r.x, r.y, r.w, r.h, radius, if over { th.control_hover } else { th.control }, much * self.a);
+    }
+
+    /// Between two parts of a page. On glass it fades away at its ends.
+    pub fn divider(&mut self, x: f32, y: f32, h: f32) {
+        let th = self.theme;
+        match th.style {
+            Style::Glass => self.p.divider(x, y, h, th.edge, 0.16 * self.a),
+            _ => self.p.round_rect(x, y, 1.0, h, 0.0, th.faint, self.a),
+        }
     }
 
     /// The thin line round what is on glass; nothing in the other themes.
@@ -336,23 +347,69 @@ impl<A> Ui<'_, '_, A> {
         }
     }
 
-    /// Page dots centred on (cx, cy); the current page's is a short bar. Returns how wide they are.
-    pub fn dots(&mut self, cx: f32, cy: f32, names: &[&str], current: usize, act: impl Fn(usize) -> A) -> f32 {
-        const D: f32 = 5.0;
-        const BAR: f32 = 20.0;
-        const GAP: f32 = 7.0;
-        let n = names.len() as f32;
-        let total = n * D + (n - 1.0) * GAP + if current < names.len() { BAR - D } else { 0.0 };
-        let mut x = cx - total / 2.0;
-        for (i, name) in names.iter().enumerate() {
-            let w = if i == current { BAR } else { D };
-            let r = Rect::new(x, cy - D / 2.0, w, D);
-            let c = if i == current { self.theme.text } else { self.theme.faint };
-            self.p.round_rect(r.x, r.y, r.w, r.h, D / 2.0, c, self.a);
-            self.click_is(r, name, Is::Tab(i == current), act(i));
-            x += w + GAP;
+    /// A sign for each page around `cx`, between `from` and `to`; the current page's is a pill with its
+    /// name. `open`: how much each of them is that (all together 1), so the pill glides from one to the
+    /// other. Returns where they begin and end.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tabs(&mut self, cx: f32, cy: f32, (from, to): (f32, f32), items: &[(Icon, &str)], open: &[f32], current: usize, act: impl Fn(usize) -> A) -> (f32, f32) {
+        const STEP: f32 = 31.0;
+        const LEAST: f32 = 20.0;
+        const H: f32 = 28.0;
+        const SIGN: f32 = 14.0;
+        const SIZE: f32 = 9.5;
+        let n = items.len() as f32;
+        let open = |i: usize| open.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        // (a very long name must leave room for the signs)
+        let most = (to - from - n * LEAST - 16.0).max(20.0);
+        let names: Vec<f32> = items.iter().map(|(_, name)| self.p.text_width(name, SIZE, true).min(most)).collect();
+        let more: f32 = names.iter().enumerate().map(|(i, w)| open(i) * (w + 14.0)).sum();
+        let step = ((to - from - more) / n.max(1.0)).clamp(LEAST, STEP);
+        let all = step * n + more;
+        let left = (cx - all / 2.0).min(to - all).max(from);
+        let (mut x, mut pill, mut sum) = (left, (0.0, 0.0), 0.0);
+        let places: Vec<Rect> = names.iter().enumerate().map(|(i, name)| {
+            let w = step + open(i) * (name + 14.0);
+            (pill, sum) = ((pill.0 + open(i) * x, pill.1 + open(i) * (step + name + 14.0)), sum + open(i));
+            x += w;
+            Rect::new(x - w, cy - H / 2.0, w, H)
+        }).collect();
+        let pill = if sum > 0.0 { Rect::new(pill.0 / sum, cy - H / 2.0, pill.1 / sum, H) } else { Rect::new(0.0, 0.0, 0.0, 0.0) };
+        if sum > 0.0 {
+            self.face(pill, H / 2.0, true, 1.0);
         }
-        total
+        let text = self.theme.text;
+        for (i, ((icon, name), r)) in items.iter().zip(&places).enumerate() {
+            let (on, over) = (open(i), self.hovered(*r));
+            if over && i != current {
+                self.face(Rect::new(r.x + 1.0, r.y, r.w - 2.0, r.h), H / 2.0, false, 0.7 * (1.0 - on));
+            }
+            // (the sign moves to the left end of the pill)
+            let x = r.x + (step - SIGN) / 2.0 + 3.0 * on;
+            let strong = if over { 1.0 } else { 0.70 + 0.30 * on };
+            self.p.icon(*icon, x, cy - SIGN / 2.0, SIGN, text, self.a * strong);
+            // (a name is only to be seen where the pill is)
+            let there = 1.0 - (pill.x - r.x).abs().max((pill.x + pill.w - r.x - r.w).abs()) / 24.0;
+            if on > 0.6 && there > 0.0 {
+                let a = self.a;
+                self.a *= there;
+                self.label(name, x + SIGN + 7.0, cy, SIZE, true, text, Some(names[i] + 1.0), Align::Left);
+                self.a = a;
+            }
+            self.click_is(*r, name, Is::Tab(i == current), act(i));
+        }
+        (left, left + all)
+    }
+
+    /// A button that is only its sign until the pointer is on it.
+    pub fn quiet_button(&mut self, icon: Icon, cx: f32, cy: f32, d: f32, label: &str, act: A) {
+        let r = Rect::new(cx - d / 2.0, cy - d / 2.0, d, d);
+        let over = self.hovered(r);
+        if over {
+            self.surface(r, d / 2.0);
+        }
+        let (s, c) = (d * 0.5, if over { self.theme.text } else { self.theme.dim });
+        self.p.icon(icon, cx - s / 2.0, cy - s / 2.0, s, c, self.a);
+        self.click(r, label, act);
     }
 
     /// A row of a list: an icon in the accent colour, a title and a dim text at the right.
@@ -405,6 +462,7 @@ impl<A> Ui<'_, '_, A> {
 #[cfg(test)]
 mod tests {
     use tiny_skia::Pixmap;
+    use crate::draw::WHITE;
 
     use super::*;
     use crate::draw::{Painter, TextEngine};
@@ -449,7 +507,7 @@ mod tests {
     #[test]
     fn every_dot_can_be_hit() {
         let names = ["1", "2", "3", "4", "5"];
-        let (_, hits) = with_ui(|ui| _ = ui.dots(150.0, 50.0, &names, 1, Do::Pick));
+        let (_, hits) = with_ui(|ui| _ = ui.tabs(150.0, 50.0, (0.0, 300.0), &names.map(|n| (Icon::Note, n)), &[0.0, 1.0, 0.0], 1, Do::Pick));
         for (i, h) in hits.iter().enumerate() {
             let x = h.rect.x + h.rect.w / 2.0;
             assert_eq!(act(&hits, x, 50.0), Some(Do::Pick(i)));
@@ -553,7 +611,7 @@ mod tests {
             pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
             let mut p = Painter::new(pm.as_mut(), s, &mut text);
             p.notch_shape(10.0, 0.0, 690.0, 330.0, 0.0, 40.0, crate::draw::NotchLook {
-                top: theme.bg_top, bottom: theme.bg_bottom, edge: theme.edge, edge_a: theme.edge_alpha, shadow: 0.0, a: 1.0,
+                glass: None, top: theme.bg_top, bottom: theme.bg_bottom, edge: theme.edge, edge_a: theme.edge_alpha, shadow: 0.0, a: 1.0,
             }, crate::draw::NotchPart::All);
             let mut ui: Ui<Do> = Ui::new(&mut p, &theme, 1.0, Some((60.0, 65.0)));
             let c = theme.accents;
@@ -583,7 +641,7 @@ mod tests {
                 let (x, y) = (40.0 + 42.0 * (i % 15) as f32, 250.0 + 32.0 * (i / 15) as f32);
                 ui.p.icon(ic, x, y, 22.0, theme.text, 1.0);
             }
-            ui.dots(355.0, 318.0, &["a", "b", "c", "d", "e"], 1, Do::Pick);
+            ui.tabs(355.0, 310.0, (40.0, 670.0), &["a", "Music", "c", "d", "e"].map(|n| (Icon::Note, n)), &[0.0, 1.0, 0.0, 0.0, 0.0], 1, Do::Pick);
             image::save_buffer(dir.join(format!("ui-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
         }
     }

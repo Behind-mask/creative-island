@@ -15,6 +15,13 @@ use crate::ui::theme::{self, Style, Theme};
 /// A picture, and the pixel of the window where its corner is.
 pub(super) type Pane = (Arc<Pixmap>, (i32, i32));
 
+
+/// Whether the middle of `at` is on this screen.
+fn on(screen: &Area, at: Area) -> bool {
+    let (x, y) = (at.x + at.w / 2, at.y + at.h / 2);
+    (screen.x..screen.x + screen.w).contains(&x) && (screen.y..screen.y + screen.h).contains(&y)
+}
+
 /// One screen that is looked at.
 struct Eye {
     part: Area,
@@ -29,6 +36,8 @@ pub(super) struct Backdrop {
     eyes: Vec<Eye>,
     /// Made before it is needed: Search opens at once.
     ready: Option<(Area, (Style, bool), Pane)>,
+    /// What the notch has now: for this part of the screen, in this theme.
+    notch: Option<(Area, (Style, bool))>,
 }
 
 impl Backdrop {
@@ -49,11 +58,19 @@ impl Backdrop {
         if let Some((_, _, p)) = self.ready.as_ref().filter(|r| r.0 == at && r.1 == th.key()) {
             return Some(p.clone());
         }
-        let (x, y) = (at.x + at.w / 2, at.y + at.h / 2);
-        let on = |p: &Area| (p.x..p.x + p.w).contains(&x) && (p.y..p.y + p.h).contains(&y);
-        let b = self.eyes.iter().find(|e| on(&e.part))?.behind.as_ref()?;
+        let b = self.eyes.iter().find(|e| on(&e.part, at))?.behind.as_ref()?;
         let (b, (over, share)) = (b.cut(at)?, glass::tint(th));
         Some((Arc::new(glass::pane(&b, over, share)?), (b.part.x - at.x, b.part.y - at.y)))
+    }
+
+    /// For the notch, which hangs over other windows: as clear as it can be read. With the pixel of
+    /// the screen where the picture's corner is.
+    fn clear(&self, th: &Theme, at: Area) -> Option<Pane> {
+        if th.style != Style::Glass {
+            return None;
+        }
+        let b = self.eyes.iter().find(|e| on(&e.part, at))?.behind.as_ref()?.cut(at)?;
+        Some((Arc::new(glass::clear(&b, th)?), (b.part.x, b.part.y)))
     }
 
     fn prepare(&mut self, th: &Theme, at: Area) {
@@ -81,7 +98,12 @@ impl App {
         if let Some(m) = self.pointers_screen(el) {
             let all: Vec<_> = el.available_monitors().map(|m| area(&m)).collect();
             self.backdrop.ask(area(&m), &all, &self.tx);
+            // (the notch has its own screen)
+            if let Some(m) = el.primary_monitor().or_else(|| el.available_monitors().next()) {
+                self.backdrop.ask(area(&m), &all, &self.tx);
+            }
         }
+        self.notch_glass(false);
         if let Some(at) = self.search_place(el) {
             let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             self.backdrop.prepare(&th, at);
@@ -96,6 +118,20 @@ impl App {
         self.windows_again();
     }
 
+    /// Give the notch what is behind it; `again`: also when it has that for this place and theme.
+    fn notch_glass(&mut self, again: bool) {
+        let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
+        let (w, h) = self.island.most();
+        let Some(n) = self.notch() else { return };
+        let (size, scale) = (n.window.inner_size(), n.scale);
+        let px = |v: f32| (v as f64 * scale).ceil() as i32;
+        let at = Area { x: n.pos.0 as i32 + size.width as i32 / 2 - px(w) / 2, y: n.pos.1 as i32, w: px(w), h: px(h) };
+        if again || self.backdrop.notch != Some((at, th.key())) {
+            self.backdrop.notch = Some((at, th.key()));
+            self.island.set_glass(self.backdrop.clear(&th, at));
+        }
+    }
+
     /// Draw everything of these windows again: the theme, or what is behind them, is another one.
     pub(super) fn windows_again(&mut self) {
         let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
@@ -103,6 +139,7 @@ impl App {
         self.teleprompter_looks(&th);
         self.standby_looks();
         self.note_again();
+        self.notch_glass(true);
         if self.select.is_some() {
             self.paint_select(true);
         }

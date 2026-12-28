@@ -654,9 +654,8 @@ pub mod tests {
             for (k, size, (x, y)) in &all {
                 let (x, y) = (px(16.0 + 176.0 * *x as f32), px(16.0 + 176.0 * *y as f32));
                 let (w, h) = (size.points().0 as f32, size.points().1 as f32);
-                let (over, share) = glass::tint(&th);
                 let cut = behind.cut(Area { x, y, w: px(w), h: px(h) }).unwrap();
-                let pane = glass::pane(&cut, over, share).unwrap();
+                let pane = glass::clear(&cut, &th).unwrap();
                 let mut one = (k.make)();
                 match k.key {
                     "notes" => one.set("Milk, bread, eggs\n\nAsk about the key for the garden house\nThursday: pay the rent"),

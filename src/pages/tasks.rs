@@ -180,7 +180,7 @@ impl Page for Tasks {
         }
         let r = Rect::new(area.x + 146.0, area.y + 2.0, area.w - 146.0, 172.0);
         if ui.block(green).is_none() {
-            ui.p.round_rect(r.x + 4.0, r.y + 4.0, 1.0, r.h - 8.0, 0.0, th.faint, ui.a);
+            ui.divider(r.x + 4.0, r.y + 4.0, r.h - 8.0);
         }
         if list.is_empty() {
             let mid = r.x + r.w / 2.0;
