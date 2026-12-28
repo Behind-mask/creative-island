@@ -312,6 +312,9 @@ impl Surface {
             several.into_iter().map(pixels).collect()
         };
         let drawing = ms(t);
+        if !full && (w <= 0.0 || h <= 0.0) {
+            return Some(Took { drawing, all: drawing }); // (nothing has changed)
+        }
         presenter.present(pm, &damage, at.map(|a| (a.x, a.y)));
         Some(Took { drawing, all: ms(t) })
     }

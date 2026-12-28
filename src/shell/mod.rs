@@ -246,6 +246,11 @@ pub fn open(key: &str) {
     imp::open(key);
 }
 
+/// The same, without waiting until the system has done so.
+pub fn open_aside(key: &str) {
+    imp::open_aside(key);
+}
+
 /// What stands in a window's title.
 pub fn title(id: u64) -> String {
     imp::title(id)

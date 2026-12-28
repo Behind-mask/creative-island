@@ -431,9 +431,25 @@ pub fn fullscreen_app(own: Option<&Window>) -> bool {
 
 /// (a program may not put itself before others here)
 pub fn urgent() {}
+pub fn hurry(_much: super::Haste) {}
 
 /// There is no simple way to wait for the screen here: the timer has to do.
 pub fn next_frame() -> bool {
+    false
+}
+
+/// ... nor to know when it shows its pictures.
+pub fn rhythm() -> Option<crate::rhythm::Rhythm> {
+    None
+}
+
+/// Desktops have no common switch for this.
+pub fn animates() -> bool {
+    true
+}
+
+/// (what moves goes slower here anyway)
+pub fn saves_power() -> bool {
     false
 }
 

@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 
 use super::*;
 use crate::card::{plate, Card, LASTS};
+use crate::launch::{FADES, SWAPS};
 use crate::shell::Art;
 
 /// A curve is made of so many parts.
@@ -21,6 +22,16 @@ const PARTS: usize = 21;
 const PLAIN: i32 = 8;
 /// Hardly anything: less than one step of the screen's brightness.
 const FAINT: f32 = 0.0019;
+
+/// What a card shows of the app.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Shows {
+    /// Its picture is there, or comes on the way (see `Table::fill`).
+    Now,
+    Later,
+    /// Its program only starts: a plain card with the icon, until `show_app`.
+    Icon,
+}
 
 /// What all cards need.
 pub(super) struct Deck {
@@ -57,6 +68,8 @@ pub(super) struct Played {
     /// Round corners of the window.
     round: f64,
     pub front: bool,
+    /// Since when a card that waited shows the app.
+    shown: Option<i64>,
 }
 
 impl Deck {
@@ -68,6 +81,13 @@ impl Deck {
     fn time(&self) -> Result<(i64, f64)> {
         let s = unsafe { self.device.GetFrameStatistics() }?;
         Ok((s.currentTime, s.timeFrequency.max(1) as f64))
+    }
+
+    /// When Windows made its last picture of the screen (seconds).
+    #[cfg(test)]
+    pub fn last_picture(&self) -> Result<f64> {
+        let s = unsafe { self.device.GetFrameStatistics() }?;
+        Ok(s.lastFrameTime as f64 / s.timeFrequency.max(1) as f64)
     }
 
     /// It takes a moment, so tables are kept.
@@ -97,8 +117,8 @@ impl Deck {
     }
 
     /// The app on a table, at rest where it sets out. Nobody sees it yet: see `fade`. `wait`: until Windows has
-    /// it ready. `there`: the shot has a picture; else that comes later, see `fill`.
-    pub fn lay(&self, mut table: Table, shot: &Shot, there: bool, icon: Area, art: Option<&Art>, way: Way, wait: bool) -> Result<Played> {
+    /// it ready.
+    pub fn lay(&self, mut table: Table, shot: &Shot, shows: Shows, icon: Area, art: Option<&Art>, way: Way, wait: bool) -> Result<Played> {
         let all = all_screens();
         table.corner = (all.x, all.y);
         table.sky.lie(all);
@@ -110,8 +130,10 @@ impl Deck {
         let none = windows::core::Error::from_thread;
         let made = art.map(|a| (a.large(), plate(a.large())));
         // (an icon with a shape of its own: what is around it is like the app)
-        let below = shot.canvas.picture().filter(|_| there).and_then(|p| p.pixel(p.width() / 2, p.height().saturating_sub(3)));
-        let below = below.map_or([36, 36, 40], |c| [c.blue(), c.green(), c.red()]);
+        let below = shot.canvas.picture().filter(|_| shows == Shows::Now).and_then(|p| p.pixel(p.width() / 2, p.height().saturating_sub(3)));
+        // (one that starts will most likely be as light as Windows is)
+        let light = shows == Shows::Icon && crate::platform::is_dark() == Some(false);
+        let below = below.map_or(if light { [243; 3] } else { [36, 36, 40] }, |c| [c.blue(), c.green(), c.red()]);
         let sides = made.as_ref().and_then(|(_, m)| m.sides.clone()).unwrap_or_else(|| vec![below]);
         let mut plain = Canvas::new(PLAIN, sides.len() as i32).ok_or_else(none)?;
         for (row, c) in plain.bytes().chunks_exact_mut(PLAIN as usize * 4).zip(&sides) {
@@ -167,9 +189,10 @@ impl Deck {
         let corner = made.as_ref().map_or(0.24, |m| m.1.corner) as f64;
         let on = |i: Rect| Rect::new(i.x + part.x * i.w, i.y + part.y * i.h, part.w * i.w, part.h * i.h);
         let icon = on(here(icon));
-        let card = Card::rest(icon, here(shot.at), corner * icon.w as f64, way == Way::In);
+        let mut card = Card::rest(icon, here(shot.at), corner * icon.w as f64, way == Way::In);
+        card.waits = shows == Shows::Icon;
         let (since, _) = self.time()?;
-        let played = Played { table, card, since, sets_out: false, wide, plain: sides.len() as f64, plated: made.is_some_and(|m| m.1.sides.is_some()), part, round: 8.0 * shot.point as f64, front: way == Way::Out };
+        let played = Played { table, card, since, sets_out: false, wide, plain: sides.len() as f64, plated: made.is_some_and(|m| m.1.sides.is_some()), part, round: 8.0 * shot.point as f64, front: way == Way::Out, shown: None };
         self.play(&played)?;
         // (Windows gets the pictures ready only when they are to be seen, and takes several pictures of the
         // screen for that: so it is shown already, too faint for anybody to see)
@@ -255,21 +278,79 @@ impl Deck {
             } else {
                 p.table.body.SetEffect(&seen(&|t| c.card_seen(t))?)?;
             }
-            // (the app comes on the icon's colour, and the icon goes)
-            app.SetEffect(&seen(&|t| 1.0 - c.icon_seen(t))?)?;
-            icon.SetEffect(&seen(&|t| c.icon_seen(t))?)?;
-            fine.SetEffect(&seen(&|t| c.fine_seen(t))?)?;
+            // (the app comes on the icon's colour, and the icon goes. On one that waited that has a time of its own)
+            let begins = p.shown.map_or(from, |s| s.max(from));
+            let second = if p.shown.is_some() { self.time()?.1 } else { 1.0 };
+            let (gone, old) = ((begins - from) as f64 / second, p.shown.map(|s| (begins - s) as f64 / second));
+            let app_seen = |t: f64| match old {
+                Some(old) => softly((t + old) / SWAPS.as_secs_f64()),
+                None if c.waits => 0.0,
+                None => 1.0 - c.icon_seen(t),
+            };
+            let left = |t: f64| if c.waits { 1.0 - app_seen(t) } else { 1.0 };
+            let seen = |f: &dyn Fn(f64) -> f64| -> Result<IDCompositionEffectGroup> {
+                let e = d.CreateEffectGroup()?;
+                e.SetOpacity(&self.curve(begins, f)?)?;
+                Ok(e)
+            };
+            app.SetEffect(&seen(&app_seen)?)?;
+            icon.SetEffect(&seen(&|t| left(t) * c.icon_seen(t + gone))?)?;
+            fine.SetEffect(&seen(&|t| left(t) * c.fine_seen(t + gone))?)?;
             d.Commit()
         }
     }
 
     /// Its icon is here now: before it sets out.
     pub fn aim(&self, p: &mut Played, icon: Area, app: Area, way: Way) -> Result<()> {
-        let at = |a: Area| Rect::new((a.x - p.table.corner.0) as f32, (a.y - p.table.corner.1) as f32, a.w as f32, a.h as f32);
-        let i = at(icon);
-        let i = Rect::new(i.x + p.part.x * i.w, i.y + p.part.y * i.h, p.part.w * i.w, p.part.h * i.h);
-        p.card = p.card.aimed(i, at(app), way == Way::In);
+        p.card = p.card.aimed(p.icon(icon), p.table.on(app), way == Way::In);
         self.play(p)
+    }
+
+    /// How long ago it was told where to go (seconds), and what time it is.
+    fn gone(&self, p: &Played) -> Result<(f64, i64)> {
+        let (now, second) = self.time()?;
+        Ok(((now - p.since).max(0) as f64 / second, now))
+    }
+
+    /// The window is here: the card goes on to there from where it is.
+    pub fn send(&self, p: &mut Played, app: Area) -> Result<()> {
+        let (t, now) = self.gone(p)?;
+        p.card = p.card.sent(t, p.table.on(app), p.round);
+        (p.since, p.sets_out) = (now, true);
+        self.play(p)
+    }
+
+    /// Back into its icon, which is here now.
+    pub fn call_back(&self, p: &mut Played, icon: Area) -> Result<()> {
+        let (t, now) = self.gone(p)?;
+        p.card = p.card.called_back(t, p.icon(icon), p.round);
+        (p.since, p.sets_out) = (now, true);
+        self.play(p)
+    }
+
+    /// The picture of the app is there: it takes the place of the plain card, wherever that is.
+    pub fn show_app(&self, p: &mut Played, app: &Canvas) -> Result<()> {
+        p.table.fill(app);
+        p.wide[0] = app.size.0.max(1) as f64;
+        p.shown = Some(self.time()?.0);
+        self.play(p)
+    }
+
+    /// Where it is now on the desktop: left, upper edge, width and height.
+    pub fn place(&self, p: &Played) -> Result<(f64, f64, f64, f64)> {
+        let (x, y, w, h) = p.card.at(self.gone(p)?.0);
+        Ok((x + p.table.corner.0 as f64, y + p.table.corner.1 as f64, w, h))
+    }
+
+    /// Windows lets it fade: see `launch::FADES`.
+    pub fn vanish(&self, t: &Table) -> Result<()> {
+        let from = self.time()?.0;
+        unsafe {
+            let e = self.device.CreateEffectGroup()?;
+            e.SetOpacity(&self.curve(from, |t| 1.0 - softly(t / FADES.as_secs_f64()))?)?;
+            t.card.SetEffect(&e)?;
+            self.device.Commit()
+        }
     }
 
     /// Whether the card goes the right way; it turns around when it does not. Returns whether it has to be put
@@ -282,7 +363,8 @@ impl Deck {
             (p.since, p.sets_out) = (now, true);
             self.play(p)?;
         }
-        let front = p.card.is_front((now - p.since).max(0) as f64 / second);
+        // (one that opens and is behind it stays there, also when it is sent on to a larger window)
+        let front = p.card.is_front((now - p.since).max(0) as f64 / second) && (p.front || !open);
         Ok(std::mem::replace(&mut p.front, front) != front)
     }
 
@@ -297,7 +379,31 @@ impl Deck {
     }
 }
 
+/// From 0 to 1, without a jolt at either end.
+fn softly(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+impl Played {
+    /// It opens, and does not go back.
+    pub fn is_open(&self) -> bool {
+        self.card.open
+    }
+
+    /// The part of the icon that has something on it, as the card counts.
+    fn icon(&self, a: Area) -> Rect {
+        let i = self.table.on(a);
+        Rect::new(i.x + self.part.x * i.w, i.y + self.part.y * i.h, self.part.w * i.w, self.part.h * i.h)
+    }
+}
+
 impl Table {
+    /// A place on the desktop, as it is on this.
+    fn on(&self, a: Area) -> Rect {
+        Rect::new((a.x - self.corner.0) as f32, (a.y - self.corner.1) as f32, a.w as f32, a.h as f32)
+    }
+
     /// The picture of the app has come, perhaps while the card is on its way.
     pub fn fill(&self, app: &Canvas) {
         let (w, h) = (app.size.0 as i32, app.size.1 as i32);

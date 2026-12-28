@@ -28,6 +28,7 @@ use crate::model::{MediaInfo, Meeting};
 use crate::focus::{self, phase_word};
 use crate::pages::{self, clock_time, day, Action, Cx, Outcome, Page, PageId, SPINNER};
 use crate::remind::{self, Bell};
+use crate::rhythm::{self, Rhythm};
 use crate::timer::{Phase, Plan};
 use crate::ui::access::{self, Field, Is, Said, Scene, Stop, What, Wish};
 use crate::ui::textfield::{Clip, TextField, Typed};
@@ -64,6 +65,8 @@ const LEAVE_CLOSE: Duration = Duration::from_millis(450);
 const SAME_SPOT: f32 = 12.0; // a hand at rest moves the pointer less than this
 /// On Linux they only bounce by themselves; on Windows they follow the sound, in step with the screen.
 const BARS: Duration = Duration::from_millis(if cfg!(windows) { 16 } else { 33 });
+/// While the pill moves.
+const FRAME: Duration = Duration::from_millis(16);
 const BARS_END: f32 = 26.0; // from the pill's right end to their left one
 const LINES: f32 = 48.0; // a list moves this far with one turn of the wheel
 const ROLL_REST: Duration = Duration::from_millis(500); // at its end the wheel stops this long
@@ -280,6 +283,8 @@ pub struct Island {
     epoch: Option<(Instant, f64)>, // the time of day follows the test's clock
     /// Open by resting the pointer on it, not only by a click.
     pub open_on_hover: bool,
+    /// When the screen shows its pictures, if that is known.
+    pub rhythm: Option<Rhythm>,
     /// Open on the page used last, not on the one that fits what is going on.
     pub open_last_page: bool,
     pub arrows: Arrows,
@@ -412,6 +417,16 @@ fn union(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> (f32, f32, f32, f3
     (x0, y0, x1 - x0, y1 - y0)
 }
 
+/// The whole pixels of the window that `r` is on, in the page's own measures (`f` to a window point):
+/// left, top, width, height.
+fn pixels(p: &Painter, f: f32, r: Rect) -> Option<(usize, usize, usize, usize)> {
+    let s = p.scale * f;
+    let (low, high) = (|v: f32| (v * s).floor().max(0.0) as usize, |v: f32, most: u32| ((v * s).ceil().max(0.0) as usize).min(most as usize));
+    let (x0, y0) = (low(r.x), low(r.y));
+    let (x1, y1) = (high(r.x + r.w, p.pm.width()), high(r.y + r.h, p.pm.height()));
+    (x0 < x1 && y0 < y1).then(|| (x0, y0, x1 - x0, y1 - y0))
+}
+
 /// A turning ring's middle, in the page's own measures, and the picture behind it.
 struct Under {
     middle: (f32, f32),
@@ -422,7 +437,9 @@ struct Under {
 
 /// A moving part of a page, and the picture behind it.
 struct Beneath {
+    /// The part, or the place it moves about in; and that in whole pixels: left, top.
     part: Rect,
+    at: (usize, usize),
     /// What the page said (`Page::behind`).
     look: u32,
     what: Pixmap,
@@ -525,7 +542,7 @@ impl Island {
             #[cfg(test)]
             epoch: None,
             fullscreen: false,
-            open_on_hover: true,
+            open_on_hover: true, rhythm: None,
             open_last_page: false, arrows: Arrows::Sides, dots: true,
             top: 3.0,
             notes: VecDeque::new(),
@@ -1625,9 +1642,19 @@ impl Island {
             Some(Mode::Idle) => self.idle.frame_every(),
             _ if self.cx.timer.end().is_some() || self.cx.timer.stopwatch.running() => Some(focus::TICK),
             Some(Mode::Live) if self.meeting().is_some() => Some(MEETING_TICK),
-            Some(Mode::Live) if self.cx.playing() => Some(BARS),
+            Some(Mode::Live) if self.cx.playing() => Some(if self.cx.frugal { BARS * 2 } else { BARS }),
             _ => None,
         }
+    }
+
+    /// Whether frames come so often that they should keep to the screen's rhythm.
+    pub fn keeps_time(&self) -> bool {
+        self.moving || self.frame_every().is_some_and(|e| e < rhythm::RARE)
+    }
+
+    /// Something glides on the open page.
+    pub fn glides(&self) -> bool {
+        self.expanded && self.frame_every().is_some_and(|e| e < Duration::from_millis(40))
     }
 
     /// Nothing but the bars moves on the pill.
@@ -1798,7 +1825,10 @@ impl Island {
         let room = [self.win.0 - 8.0, self.win.1 - 2.0, f32::MAX, f32::MAX];
         for i in 0..4 {
             let to = self.target[i].min(room[i]);
-            if (to - self.cur[i]).abs() > 0.3 || self.speed[i].abs() > 20.0 {
+            if self.cx.calm {
+                self.dirty |= self.cur[i] != to;
+                (self.cur[i], self.speed[i]) = (to, 0.0);
+            } else if (to - self.cur[i]).abs() > 0.3 || self.speed[i].abs() > 20.0 {
                 (self.cur[i], self.speed[i]) = spring(self.cur[i], self.speed[i], to, first);
                 moving = true;
             } else {
@@ -1810,7 +1840,7 @@ impl Island {
         }
         if self.slide != 0.0 {
             self.slide -= self.slide * k;
-            if self.slide.abs() < 0.02 {
+            if self.slide.abs() < 0.02 || self.cx.calm {
                 self.slide = 0.0;
             }
             self.dirty = true;
@@ -1853,7 +1883,10 @@ impl Island {
             self.stay = None; // it is on the new page: from now on only that one counts
         }
         let da = self.target_alpha - self.alpha;
-        if da.abs() > 0.02 {
+        if self.cx.calm {
+            self.dirty |= da != 0.0;
+            self.alpha = self.target_alpha;
+        } else if da.abs() > 0.02 {
             self.alpha += da * (k * 1.4).min(1.0);
             moving = true;
         } else {
@@ -1883,22 +1916,18 @@ impl Island {
             self.leave_page();
         }
 
-        // frames: 60 a second while moving, slower when only the bars or a countdown move,
-        // and right away when something changed (whatever else wakes the app)
-        let every = if moving { Some(Duration::from_millis(16)) } else { self.frame_every() };
+        // frames: 60 a second while moving, perhaps slower when only something on the page or the
+        // pill does, and right away when something changed (whatever else wakes the app)
+        let every = if moving { Some(FRAME) } else { self.frame_every() };
         if let Some(e) = every {
-            self.next_frame = self.next_frame.min(now + e); // (it may have begun to move with the last frame)
+            self.next_frame = self.next_frame.min(rhythm::next(self.rhythm, now, now, e)); // (it may have begun to move with the last frame)
         }
         let redraw = self.dirty || (every.is_some() && now >= self.next_frame);
         if redraw {
             self.only_moving = !self.dirty && !moving && (self.mode == Some(Mode::Open) || self.only_bars());
             self.changed |= std::mem::take(&mut self.dirty);
-            // (in step with the frame before, or waking up a little late adds up)
-            let due = self.next_frame;
-            self.next_frame = match every {
-                Some(e) if self.only_moving && now < due + e / 2 => due + e,
-                e => now + e.unwrap_or(Duration::from_secs(3600)),
-            };
+            let due = if self.only_moving { self.next_frame } else { now };
+            self.next_frame = every.map_or(now + Duration::from_secs(3600), |e| rhythm::next(self.rhythm, due, now, e));
         } else if every.is_none() {
             self.next_frame = now + Duration::from_secs(3600); // nothing moves: no frames due
         }
@@ -2435,14 +2464,18 @@ impl Island {
         let (pw, ph) = self.framed(self.current(), self.current().size(&self.cx));
         let area = page_area(self.current(), self.rim(self.current()), (x + w / 2.0) / f - pw / 2.0, y / f, pw, ph);
         let rects = self.current().moving_parts(&self.cx, area);
+        let grounds = self.current().grounds(&self.cx, area);
         // (one that began or ended needs the page around it, too)
         if self.current().spinners(&self.cx).len() != self.under.len() {
             return None;
         }
+        if rects.is_empty() && self.under.is_empty() && self.current().apart() {
+            return Some((0.0, 0.0, 0.0, 0.0));
+        }
         let mut all = std::mem::take(&mut self.parts);
         all.resize_with(rects.len(), || Pixmap::new(1, 1).expect("not empty"));
         self.in_part = true;
-        let done = rects.into_iter().zip(&mut all).map(|(r, to)| self.draw_rect(p, f, r, to, area)).collect::<Option<Vec<_>>>();
+        let done = rects.into_iter().zip(&mut all).map(|(r, to)| self.draw_rect(p, f, r, &grounds, to, area)).collect::<Option<Vec<_>>>();
         self.in_part = false;
         self.parts = all;
         let turned = self.turn_rings(p, f);
@@ -2477,16 +2510,10 @@ impl Island {
     }
 
     /// Paint what is inside `r`, in the page's own measures (`f` to a window point).
-    fn draw_rect(&mut self, p: &mut Painter, f: f32, r: Rect, part: &mut Pixmap, area: Rect) -> Option<(f32, f32, f32, f32)> {
+    fn draw_rect(&mut self, p: &mut Painter, f: f32, r: Rect, grounds: &[Rect], part: &mut Pixmap, area: Rect) -> Option<(f32, f32, f32, f32)> {
         // whole pixels, inside the window
-        let s = p.scale * f;
-        let (x0, y0) = ((r.x * s).floor().max(0.0) as usize, (r.y * s).floor().max(0.0) as usize);
-        let (full, high) = (p.pm.width() as usize, p.pm.height() as usize);
-        let (x1, y1) = ((((r.x + r.w) * s).ceil().max(0.0) as usize).min(full), (((r.y + r.h) * s).ceil().max(0.0) as usize).min(high));
-        if x0 >= x1 || y0 >= y1 {
-            return None;
-        }
-        let (w, h) = (x1 - x0, y1 - y0);
+        let full = p.pm.width() as usize;
+        let (x0, y0, w, h) = pixels(p, f, r)?;
         if (part.width() as usize, part.height() as usize) == (w, h) {
             part.data_mut().fill(0);
         } else {
@@ -2494,22 +2521,13 @@ impl Island {
         }
         let at = (x0 as i32, y0 as i32);
         if self.current().apart() {
-            let look = self.current().behind(&self.cx);
-            self.beneath.retain(|b| b.look == look);
-            let i = match self.beneath.iter().position(|b| b.part == r && (b.what.width(), b.what.height()) == (w as u32, h as u32)) {
-                Some(i) => i,
-                None => {
-                    let mut what = Pixmap::new(w as u32, h as u32)?;
-                    let (hits, fields) = (self.hits.clone(), self.fields.clone());
-                    self.cx.only_still = true;
-                    self.paint(&mut Painter::part(what.as_mut(), at, p.scale, p.text), true);
-                    self.cx.only_still = false;
-                    (self.hits, self.fields) = (hits, fields);
-                    self.beneath.push(Beneath { part: r, look, what });
-                    self.beneath.len() - 1
-                }
-            };
-            part.data_mut().copy_from_slice(self.beneath[i].what.data());
+            let ground = grounds.iter().copied().find(|g| pixels(p, f, *g).is_some_and(|(x, y, gw, gh)| x <= x0 && y <= y0 && x0 + w <= x + gw && y0 + h <= y + gh));
+            let b = self.keep_beneath(p, f, ground.unwrap_or(r))?;
+            let (wide, dx, dy) = (b.what.width() as usize, x0 - b.at.0, y0 - b.at.1);
+            for (i, row) in part.data_mut().chunks_exact_mut(w * 4).enumerate() {
+                let from = ((dy + i) * wide + dx) * 4;
+                row.copy_from_slice(b.what.data().get(from..from + w * 4)?);
+            }
             self.draw_over(&mut Painter::part(part.as_mut(), at, p.scale * f, p.text), f, area);
         } else {
             self.paint(&mut Painter::part(part.as_mut(), at, p.scale, p.text), true);
@@ -2532,6 +2550,28 @@ impl Island {
         (Some(self.spot).filter(|s| s.2 > 0.0), self.push.map(|(r, k, _)| (r, k)))
     }
 
+    /// The picture of what stands still in `r`, made once.
+    fn keep_beneath(&mut self, p: &mut Painter, f: f32, r: Rect) -> Option<&Beneath> {
+        let (x, y, w, h) = pixels(p, f, r)?;
+        let look = self.current().behind(&self.cx);
+        self.beneath.retain(|b| b.look == look);
+        let there = self.beneath.iter().position(|b| b.part == r && b.at == (x, y) && (b.what.width(), b.what.height()) == (w as u32, h as u32));
+        let i = match there {
+            Some(i) => i,
+            None => {
+                let mut what = Pixmap::new(w as u32, h as u32)?;
+                let (hits, fields) = (self.hits.clone(), self.fields.clone());
+                self.cx.only_still = true;
+                self.paint(&mut Painter::part(what.as_mut(), (x as i32, y as i32), p.scale, p.text), true);
+                self.cx.only_still = false;
+                (self.hits, self.fields) = (hits, fields);
+                self.beneath.push(Beneath { part: r, at: (x, y), look, what });
+                self.beneath.len() - 1
+            }
+        };
+        self.beneath.get(i)
+    }
+
     /// What moves on the page, and the arrows beside it: they lie above. In the page's own measures.
     fn draw_over(&mut self, p: &mut Painter, f: f32, area: Rect) {
         let theme = self.theme;
@@ -2544,7 +2584,11 @@ impl Island {
         }
         if self.arrows == Arrows::Sides && self.in_row(self.current()) {
             let side = self.rim(self.current()).side;
-            arrows(&mut ui, side_arrows(area.x - side, area.w + 2.0 * side, area));
+            let (left, right, cy, d) = side_arrows(area.x - side, area.w + 2.0 * side, area);
+            // (most parts are beside neither)
+            if [left, right].iter().any(|x| ui.p.shows(x - d / 2.0 - 1.0, cy - d / 2.0 - 1.0, d + 2.0, d + 2.0)) {
+                arrows(&mut ui, (left, right, cy, d));
+            }
         }
         self.draw_spot(p, f, 1.0);
     }
@@ -3052,3 +3096,5 @@ mod tests;
 mod connected;
 #[cfg(test)]
 mod by_keyboard;
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod smooth;

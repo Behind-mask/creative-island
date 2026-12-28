@@ -32,6 +32,11 @@ impl Run {
         s
     }
 
+    /// Something plays from now on, by the clock of the test: the real one is far ahead of it on a slow computer.
+    pub(super) fn play(&mut self) {
+        self.i.set_media(Some(MediaInfo { position_at: self.t, ..media(true) }));
+    }
+
     /// Time goes by; one frame each 16 ms. Returns the last step.
     pub(super) fn ms(&mut self, ms: u64) -> Step {
         for _ in 0..ms / 16 {
@@ -3102,7 +3107,7 @@ fn part_frames_match_whole_ones() {
 #[test]
 fn the_still_part_of_a_page_is_kept() {
     let mut r = Run::new(Island::new());
-    r.i.set_media(Some(media(true)));
+    r.play();
     r.open();
     r.i.go(PageId::Music);
     r.ms(600);
@@ -3116,16 +3121,125 @@ fn the_still_part_of_a_page_is_kept() {
         p.changed.len()
     };
     frame(&mut r);
-    assert_eq!(frame(&mut r), 2, "the record and the row with the wave, each for itself");
+    assert_eq!(frame(&mut r), 4, "the wave, the record's label and the light on both its sides, each for itself");
+    assert_eq!(r.i.beneath.len(), 3, "all of the record is kept as one, and the row with the times");
     let hits = r.i.hits.len();
     let kept: Vec<_> = r.i.beneath.iter().map(|b| b.what.data().as_ptr()).collect();
-    assert_eq!(frame(&mut r), 2);
+    for _ in 0..60 {
+        assert_eq!(frame(&mut r), 4);
+    }
     assert_eq!(kept, r.i.beneath.iter().map(|b| b.what.data().as_ptr()).collect::<Vec<_>>());
     assert_eq!(r.i.hits.len(), hits, "all can still be clicked");
     assert!(r.i.hits.iter().any(|h| h.label == t("music.progress")) && r.i.hits.iter().any(|h| h.label == t("shell.next_page")));
     r.i.touch();
     assert_eq!(frame(&mut r), 0, "all of it");
     assert!(r.i.beneath.is_empty());
+}
+
+/// The Music page with a plain cover, on a screen with 60 pictures a second.
+fn playing() -> Run {
+    let mut r = Run::new(Island::new());
+    r.play();
+    r.i.cx.vinyl = false;
+    r.open();
+    r.i.go(PageId::Music);
+    r.ms(600);
+    r.i.rhythm = Some(crate::rhythm::Rhythm { at: r.t, every: Duration::from_micros(16_667) });
+    r
+}
+
+/// Run it as the app does, for so many milliseconds. Returns when frames came, and how much of the window
+/// each painted (points).
+fn frames_of(r: &mut Run, ms: u64) -> Vec<(Instant, f32)> {
+    let mut pm = Pixmap::new(r.i.win.0 as u32, r.i.win.1 as u32).unwrap();
+    let (end, mut all) = (r.t + Duration::from_millis(ms), Vec::new());
+    while r.t < end {
+        let s = r.step();
+        if s.redraw {
+            let d = r.i.draw(&mut Painter::new(pm.as_mut(), 1.0, &mut r.text), false);
+            all.push((r.t, d.2 * d.3));
+        }
+        r.t = s.wake.max(r.t + Duration::from_millis(1));
+    }
+    all
+}
+
+/// Whenever it is looked, no more than the times come to the wave.
+#[test]
+fn only_the_times_come_to_the_wave() {
+    for late in (0..1000).step_by(90) {
+        let mut r = playing();
+        r.t += Duration::from_millis(late);
+        frames_of(&mut r, 100);
+        let all = frames_of(&mut r, 2000);
+        let more = all.iter().filter(|f| f.1 >= 7000.0).count();
+        assert!((3..=6).contains(&more) && all.iter().all(|f| f.1 < 12_000.0), "{late} ms later: {more}");
+    }
+}
+
+// (on Linux it has 15 frames a second)
+#[cfg(windows)]
+#[test]
+fn the_wave_glides_with_the_screen() {
+    let mut r = playing();
+    frames_of(&mut r, 100);
+    let all = frames_of(&mut r, 2000);
+    assert!((119..=121).contains(&all.len()), "{} frames", all.len());
+    for w in all.windows(2) {
+        assert!((w[1].0 - w[0].0).abs_diff(Duration::from_micros(16_667)) < Duration::from_micros(50), "evenly");
+    }
+    // (the time that has gone and the one that is left change at moments of their own: three times each at most)
+    let bar = all.iter().filter(|f| f.1 < 7000.0).count();
+    assert!(bar >= all.len() - 6 && all.iter().all(|f| f.1 < 12_000.0), "only the bar, and each second its times: {bar}");
+    // the record has every other picture; both have fewer when the battery is to last
+    r.i.cx.vinyl = true;
+    r.i.touch();
+    assert!((59..=62).contains(&frames_of(&mut r, 2000).len()));
+    r.i.cx.frugal = true;
+    r.i.touch();
+    assert!(frames_of(&mut r, 2000).len() <= 32);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_pause_lets_the_wave_come_to_rest() {
+    let mut r = playing();
+    frames_of(&mut r, 1000);
+    let now = r.t;
+    if let Some(m) = &mut r.i.cx.media {
+        (m.position, m.position_at, m.playing) = (m.position_now(now), now, false);
+    }
+    r.i.touch();
+    let n = frames_of(&mut r, 1000).len();
+    assert!((20..32).contains(&n), "for less than half a second: {n}");
+    assert!(frames_of(&mut r, 3000).len() <= 1, "nothing to do any more");
+    if let Some(m) = &mut r.i.cx.media {
+        (m.position_at, m.playing) = (r.t, true);
+    }
+    r.i.touch();
+    assert!(frames_of(&mut r, 1000).len() > 55);
+}
+
+/// Windows' "Animation effects" are off: it is open at once, and nothing glides; the times go on.
+#[test]
+fn nothing_moves_that_need_not() {
+    let mut r = playing();
+    r.i.fixed_window = true;
+    r.i.close();
+    r.ms(1000);
+    r.i.cx.calm = true;
+    r.i.open_on(PageId::Music);
+    let s = r.step();
+    assert!(s.redraw && !s.moving);
+    let (w, h, _) = r.i.fitted(r.i.current());
+    assert_eq!((r.i.cur[0], r.i.cur[1], r.i.alpha), (w, h, 1.0));
+    frames_of(&mut r, 500);
+    let all = frames_of(&mut r, 3000);
+    assert!(all.len() <= 13, "{} looks", all.len());
+    assert!((2..=6).contains(&all.iter().filter(|f| f.1 > 0.0).count()), "the two times, each second");
+    r.i.turn(1);
+    r.step();
+    assert_eq!(r.i.slide, 0.0);
 }
 
 /// How long a frame of the Control Center takes while its tiles move, and while one plays:
@@ -3580,7 +3694,7 @@ fn the_record_turns_only_while_it_plays() {
         r.i.set_media(Some(media(playing)));
         r.ms(600);
         let before = look(&mut r);
-        r.ms(1200);
+        r.frames(500);
         before != look(&mut r)
     };
     assert!(moved(true, true));

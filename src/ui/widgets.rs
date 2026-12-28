@@ -462,15 +462,12 @@ impl<A> Ui<'_, '_, A> {
             self.p.polyline(&[(at, cy), (r.x + r.w, cy)], 3.0, faint, self.a);
         }
         let height = (r.h / 2.0 - 2.0).clamp(0.0, 3.5);
-        let n = ((at - r.x) / 1.5).ceil() as usize;
-        if n > 0 {
-            let pts: Vec<(f32, f32)> = (0..=n).map(|i| {
-                let x = r.x + (at - r.x) * i as f32 / n as f32;
+        if at > r.x {
+            self.p.wavy(r.x, at, 3.0, rgb, self.a, |x| {
                 // calm near both ends, so it meets the handle
                 let calm = ((x - r.x).min(at - x) / 10.0).clamp(0.0, 1.0);
-                (x, cy + height * calm * ((x - r.x) / LENGTH * std::f32::consts::TAU + phase).sin())
-            }).collect();
-            self.p.polyline(&pts, 3.0, rgb, self.a);
+                cy + height * calm * ((x - r.x) / LENGTH * std::f32::consts::TAU + phase).sin()
+            });
         }
         if let Some(act) = act {
             self.p.circle(at, cy, 6.0, rgb, self.a);

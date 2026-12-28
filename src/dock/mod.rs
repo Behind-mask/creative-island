@@ -4,6 +4,7 @@
 pub mod add;
 mod by_keyboard;
 pub mod layout;
+pub mod places;
 pub mod modules;
 
 use std::collections::HashMap;
@@ -14,6 +15,7 @@ use tiny_skia::Pixmap;
 
 use crate::draw::{Painter, TextEngine};
 use crate::genie::Way;
+use crate::launch::is_launch;
 use crate::i18n::t;
 use crate::jumps::{Jump, Kind};
 use crate::pages::Action;
@@ -129,6 +131,8 @@ pub enum Act {
     Window(Do),
     /// Start the program with this key, or show it if it runs without a window.
     Open(String),
+    /// The program with this launch was just started: its card is to go back.
+    Recall(u64),
     /// `pins` are others now, or in another order.
     Pins,
     /// Open the Settings.
@@ -466,6 +470,10 @@ pub struct Dock {
     flights: Vec<(u64, Way)>,
     told: Option<Instant>,
     here: Vec<(u64, Way, String)>,
+    /// Launches (see `crate::launch`), and the programs that are started with them.
+    launches: Vec<(u64, String)>,
+    /// The program a click would start now, and since when.
+    would: Option<(String, Instant)>,
     /// Programs whose icon is away with a window.
     lent: Vec<String>,
     /// See `set_one`.
@@ -813,6 +821,12 @@ impl Dock {
     /// The keys of the pinned ones, as they stand.
     pub fn pins(&self) -> Vec<String> {
         self.entries.iter().filter(|e| e.pinned).map(|e| e.program.key.clone()).collect()
+    }
+
+    /// The keys of all programs here but this one.
+    pub fn others(&self, key: &str) -> Vec<String> {
+        let all = self.entries.iter().flat_map(|e| std::iter::once(&e.program).chain(&e.members));
+        all.filter(|p| !same(&p.key, key)).map(|p| p.key.clone()).collect()
     }
 
     fn entry(&mut self, key: &str) -> Option<&mut Entry> {
@@ -1557,7 +1571,11 @@ impl Dock {
     fn show_or_start(&mut self, key: String) -> Option<Act> {
         match self.click_on(&key) {
             Some(d) => Some(Act::Window(d)),
-            None => self.start(key),
+            // (its card is out: that goes back, and the program is not started twice)
+            None => match self.here.iter().find(|h| is_launch(h.0) && same(&h.2, &key)) {
+                Some(h) => Some(Act::Recall(h.0)),
+                None => self.start(key),
+            },
         }
     }
 
@@ -1711,6 +1729,11 @@ impl Dock {
             if !e.starts && e.since.is_none() {
                 continue;
             }
+            // (a card has grown out of it: it need not hop as well)
+            if self.here.iter().any(|h| is_launch(h.0) && e.has(&h.2)) {
+                (e.since, e.lift) = (None, 0.0);
+                continue;
+            }
             let since = *e.since.get_or_insert(now);
             let t = now.saturating_duration_since(since).as_secs_f32();
             e.starts &= t < HOP.2;
@@ -1748,7 +1771,12 @@ impl Dock {
         if self.aims.map(|(d, _)| d) != next {
             self.aims = next.map(|d| (d, now));
         }
-        let aims = self.aims.map(|(_, since)| since + AIMS).filter(|t| now < *t);
+        let would = self.sleeps_there();
+        if self.would.as_ref().map(|w| &w.0) != would.as_ref() {
+            self.would = would.map(|k| (k, now));
+        }
+        let since = [self.aims.map(|a| a.1), self.would.as_ref().map(|w| w.1)].into_iter().flatten();
+        let aims = since.map(|t| t + AIMS).filter(|t| now < *t).min();
         self.last = moving.then_some(now);
         let visible = self.away.at < 1.0;
         let redraw = (moving || std::mem::take(&mut self.dirty)) && visible;
@@ -1767,7 +1795,8 @@ impl Dock {
             let Some((_, way)) = all.iter().find(|(i, _)| i == id) else { continue };
             // (one whose window or icon has gone meanwhile still flies there)
             let key = before(*id).map(|(.., k)| k.clone()).or_else(|| {
-                let k = &self.state.windows.iter().find(|w| w.id == *id)?.program;
+                let k = self.launches.iter().find(|l| l.0 == *id).map(|l| &l.1);
+                let k = k.or_else(|| Some(&self.state.windows.iter().find(|w| w.id == *id)?.program))?;
                 self.entries.iter().any(|e| e.has(k)).then(|| k.clone())
             });
             if let Some(k) = key {
@@ -1823,12 +1852,43 @@ impl Dock {
             return Vec::new();
         }
         let icons = self.all().0;
-        let place = |key: &str| {
-            let s = icons[self.entries.iter().position(|e| e.has(key))?];
-            let foot = self.high() - BELOW - DOTS - 5.0;
-            Some(self.edge.out(Rect::new(s.x - s.size / 2.0, foot - s.size, s.size, s.size), self.high()))
-        };
-        self.state.windows.iter().filter_map(|w| Some((w.id, place(&w.program)?))).collect()
+        let place = |key: &str| self.place_of(key, &icons);
+        let launches = self.launches.iter().filter_map(|(id, k)| Some((*id, place(k)?)));
+        self.state.windows.iter().filter_map(|w| Some((w.id, place(&w.program)?))).chain(launches).collect()
+    }
+
+    /// The same for one program, whether it has a window or not.
+    pub fn icon_now(&self, key: &str) -> Option<Rect> {
+        if self.grown.at <= 0.0 { None } else { self.place_of(key, &self.all().0) }
+    }
+
+    fn place_of(&self, key: &str, icons: &[Spot]) -> Option<Rect> {
+        let s = icons[self.entries.iter().position(|e| e.has(key))?];
+        let foot = self.high() - BELOW - DOTS - 5.0;
+        Some(self.edge.out(Rect::new(s.x - s.size / 2.0, foot - s.size, s.size, s.size), self.high()))
+    }
+
+    /// This program is being started, and a card may grow out of its icon.
+    pub fn launches(&mut self, id: u64, key: &str) {
+        self.launches.retain(|l| !same(&l.1, key));
+        self.launches.push((id, key.into()));
+        // (more than a few at once nobody starts)
+        let many = self.launches.len().saturating_sub(8);
+        self.launches.drain(..many);
+    }
+
+    /// The program with this key that has an icon here and no window, and its own icon.
+    pub fn sleeper(&self, key: &str) -> Option<&Program> {
+        let e = self.entries.iter().find(|e| e.has(key))?;
+        let p = e.members.iter().find(|m| same(&m.key, key)).or(Some(&e.program).filter(|_| e.is_program()))?;
+        self.state.of(&p.key).next().is_none().then_some(p)
+    }
+
+    /// The program that is likely to be started next: the pointer has been on it for a moment, or presses it.
+    pub fn would_start(&self, now: Instant) -> Option<&str> {
+        let (key, since) = self.would.as_ref()?;
+        let pressed = self.pressed.as_ref().is_some_and(|p| p.0 == *key);
+        (pressed || now >= *since + AIMS).then_some(key)
     }
 
     /// The icon a program has here.
@@ -1845,7 +1905,7 @@ impl Dock {
 
     /// The icon that waits for a window grows a little. Returns until when at most.
     fn catch(&mut self, now: Instant) -> Option<Instant> {
-        let until = self.told? + FLIGHT;
+        let until = self.told? + if self.here.iter().any(|h| is_launch(h.0)) { 2 * FLIGHT } else { FLIGHT };
         if now >= until {
             // (nobody knows what became of them: no icon swings for that)
             self.here.iter_mut().for_each(|(_, way, _)| *way = Way::Out);
@@ -1883,6 +1943,13 @@ impl Dock {
         }
         let e = self.entries.get(self.icon_at(x, y)?).filter(|e| e.is_program())?;
         self.click_on(&e.program.key)
+    }
+
+    /// The program without a window whose icon the pointer is on.
+    fn sleeps_there(&self) -> Option<String> {
+        let (x, y) = self.pointer.filter(|(x, y)| !self.files && !self.shifted && self.dragged.is_none() && self.part_at(*x, *y).is_none())?;
+        let e = self.entries.get(self.icon_at(x, y)?).filter(|e| e.is_program() && e.windows == 0 && !e.starts)?;
+        Some(e.program.key.clone())
     }
 
     /// The same, once the pointer has been there for a moment: a click is likely.
@@ -2432,6 +2499,57 @@ mod tests {
         r.d.set_pointer(Some((a.0 - 20.0, a.1)), r.t);
         r.ms(600);
         assert!(r.d.dragged.is_some() && held(&r) == [0.0; 3]);
+    }
+
+    /// A program that starts as a card: its icon is away with that and doesn't hop, a second click calls it back,
+    /// and once the card has given up the icon hops.
+    #[test]
+    fn a_program_grows_out_of_its_icon() {
+        let mut r = Run::new(three());
+        r.d.set_one(true);
+        r.d.set_pins(&["x", "a"].map(String::from), &[program("x"), program("a")]);
+        r.ms(600);
+        assert!(r.d.others("x").contains(&"a".to_string()) && !r.d.others("x").contains(&"x".to_string()));
+        assert!(r.d.sleeper("x").is_some_and(|p| p.key == "x") && r.d.sleeper("a").is_none() && r.d.sleeper("y").is_none());
+        // the pointer rests on it, or it is pressed at once
+        let (x, y) = r.point(0);
+        assert_eq!(r.d.would_start(r.t), Some("x"));
+        r.d.set_pointer(None, r.t);
+        r.ms(300);
+        assert_eq!(r.d.would_start(r.t), None);
+        r.d.set_pointer(Some((x, y)), r.t);
+        r.d.step(r.t);
+        assert_eq!(r.d.would_start(r.t), None);
+        r.d.press();
+        assert_eq!(r.d.would_start(r.t), Some("x"));
+        assert_eq!(r.d.release(), Some(Act::Open("x".into())));
+        let id = crate::launch::number();
+        r.d.launches(id, "x");
+        r.d.flies(&[(id, Way::Out)], &[id], r.t);
+        r.d.lend(&[id]);
+        r.ms(200);
+        assert_eq!((r.d.lent.clone(), r.d.entries[0].lift), (vec!["x".to_string()], 0.0));
+        assert!(r.d.places().iter().any(|p| p.0 == id) && r.d.icon_now("x") == r.d.places().iter().find(|p| p.0 == id).map(|p| p.1));
+        assert_eq!(r.d.click(x, y), Some(Act::Recall(id)));
+        // it goes back, and is there again
+        r.d.flies(&[(id, Way::In)], &[id], r.t);
+        r.ms(300);
+        assert_eq!(r.d.entries[0].lift, 0.0);
+        r.d.lend(&[]);
+        r.d.flies(&[], &[], r.t);
+        r.ms(200);
+        assert!(r.d.entries[0].lift > 2.0 && r.d.lent.is_empty());
+        assert_eq!(r.d.click(x, y), Some(Act::Open("x".into())), "as if it had never been");
+        // its window is there while the card still flies: a click means that
+        r.d.flies(&[(id, Way::Out)], &[id], r.t);
+        let mut more = three();
+        more.windows.push(win(9, "x", false));
+        more.programs.push(program("x"));
+        more.front = Some(9);
+        r.d.set(more);
+        r.ms(100);
+        assert_eq!(r.d.click(x, y), window(Do::Minimise(9)));
+        assert!(r.d.sleeper("x").is_none());
     }
 
     /// With cards there is only one icon: it is away with the window, comes back as large as it was brought, and

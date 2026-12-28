@@ -95,6 +95,8 @@ fn an_unpainted_window_is_blank() {
         Shot { canvas, turned: None, edge: Edge::Bottom, look: Look::Card, at: Area { x: 0, y: 0, w: 640, h: 400 }, point: 1.0, taken: Instant::now(), room: None }
     };
     assert!(shot(false).is_blank() && !shot(true).is_blank());
+    // (of a program that has just opened its title alone says nothing)
+    assert!(shot(false).is_empty() && !shot(true).is_empty() && Shot { point: 3.0, ..shot(true) }.is_empty());
 }
 
 /// Only a press that begins on the button is one: not a drag across it, nor one that is held.
