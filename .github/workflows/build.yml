@@ -73,12 +73,12 @@ jobs:
           case "${{ runner.os }}" in
             Linux)
               mkdir -p pkg/creative-island
-              cp target/release/creative-island packaging/linux/creative-island.desktop $TEXTS pkg/creative-island/
+              cp -r target/release/creative-island packaging/linux/creative-island.desktop $TEXTS docs pkg/creative-island/
               tar -C pkg -czf dist/creative-island-$VERSION-${{ matrix.name }}.tar.gz creative-island
               ;;
             Windows)
               mkdir -p pkg
-              cp target/release/creative-island.exe $TEXTS pkg/
+              cp -r target/release/creative-island.exe $TEXTS docs pkg/
               (cd pkg && 7z a ../dist/creative-island-$VERSION-${{ matrix.name }}.zip .)
               ;;
           esac

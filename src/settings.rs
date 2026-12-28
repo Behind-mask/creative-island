@@ -440,9 +440,9 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_example_loads_and_saves() {
-        let readme = include_str!("../README.md");
-        let text = readme.split("```json").nth(1).unwrap().split("```").next().unwrap();
+    fn the_example_in_the_docs_loads_and_saves() {
+        let page = include_str!("../docs/CONFIGURATION.md");
+        let text = page.split("```json").nth(1).unwrap().split("```").next().unwrap();
         let s: Settings = serde_json::from_str(text).unwrap();
         assert_eq!(s.calendars, ["https://calendar.google.com/calendar/ical/…/basic.ics"]);
         assert_eq!(s.top_gap, 0.0);
