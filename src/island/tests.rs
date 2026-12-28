@@ -4074,3 +4074,45 @@ fn home_shares_what_the_pages_have() {
         assert_eq!(r.i.page(), p);
     }
 }
+
+/// How much of the time goes into drawing Home, at rest and under a pointer that moves:
+/// cargo test home_load -- --ignored --nocapture
+#[test]
+#[ignore]
+fn home_load() {
+    for (name, th) in [("gradient", Theme::of(Style::Gradient, true)), ("matte", Theme::of(Style::Matte, true))] {
+        let mut r = Run::new(Island::new());
+        r.i.fixed_window = true;
+        r.i.set_theme(th);
+        let mut art = Pixmap::new(300, 300).unwrap();
+        Painter::new(art.as_mut(), 1.0, &mut r.text).gradient_rect(0.0, 0.0, 300.0, 300.0, 0.0, (0.25, 0.16, 0.45), (0.95, 0.52, 0.35), 1.0);
+        r.i.set_media(Some(MediaInfo { art: Some(std::sync::Arc::new(art)), ..media(true) }));
+        cities(&mut r);
+        r.open();
+        r.i.win = r.i.window_size();
+        let (w, h) = ((r.i.win.0 * 1.5) as u32, (r.i.win.1 * 1.5) as u32);
+        if th.style.is_clear() {
+            r.i.set_glass(glass_over(&wall(w, h), crate::shell::Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th));
+        }
+        r.i.go(PageId::Home);
+        r.frames(1500);
+        let mut pm = Pixmap::new(w, h).unwrap();
+        r.i.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut r.text), true);
+        for moves in [false, true] {
+            let (mut spent, mut frames, mut whole) = (Duration::ZERO, 0, 0);
+            for i in 0..300 {
+                r.t += Duration::from_millis(16);
+                if moves {
+                    r.i.set_pointer(Some((r.i.win.0 / 2.0 + 330.0 * (i as f32 / 20.0).sin(), 120.0)), r.t);
+                }
+                if r.i.step(r.t).redraw {
+                    whole += !r.i.only_moving as u32;
+                    let t = Instant::now();
+                    r.i.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut r.text), false);
+                    (spent, frames) = (spent + t.elapsed(), frames + 1);
+                }
+            }
+            println!("{name}, pointer moves {moves}: {frames} frames, {whole} whole, {:.1} ms each, {:.0} % of a core", spent.as_secs_f64() * 1000.0 / frames.max(1) as f64, spent.as_secs_f64() / 4.8 * 100.0);
+        }
+    }
+}
