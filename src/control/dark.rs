@@ -2,7 +2,7 @@
 //!
 //! Programs ask for `color-scheme`. Older ones, and the frames of windows, only know a theme by its
 //! name: so the light or dark one of the same family is chosen as well, if it is installed. Without
-//! one the theme stays as it is.
+//! one the theme stays as it is. Xfce's panels may have a colour of their own, which no theme changes.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -56,7 +56,8 @@ fn here() -> Option<&'static [Part]> {
 
 /// What it prints. None: it is not there, or did not work.
 fn said(program: &str, args: &[&str]) -> Option<String> {
-    let out = crate::sys::quiet(program).args(args).stdout(Stdio::piped()).output().ok().filter(|o| o.status.success())?;
+    // (numbers with a point, whatever the language)
+    let out = crate::sys::quiet(program).env("LC_ALL", "C").args(args).stdout(Stdio::piped()).output().ok().filter(|o| o.status.success())?;
     Some(String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string())
 }
 
@@ -123,6 +124,52 @@ fn partner(now: &str, dark: bool, installed: &[String], before: Option<&str>) ->
     installed.iter().filter(|i| fits(i)).min_by_key(|i| (family(i).1 == Shade::Plain, i.as_str())).cloned()
 }
 
+type Colour = [f64; 4];
+
+/// From what xfconf-query says of a list: a line of words, and then each number on its own.
+fn colour(said: &str) -> Option<Colour> {
+    said.lines().filter_map(|l| l.trim().parse().ok()).collect::<Vec<f64>>().try_into().ok()
+}
+
+/// A panel's own colour in the other mode, just as clear. None: it is right already, cannot be
+/// seen, or is a real colour, which someone wants in both.
+fn turned(now: Colour, dark: bool, before: Option<Colour>) -> Option<Colour> {
+    let [r, g, b, a] = now;
+    let (low, high) = (r.min(g).min(b), r.max(g).max(b));
+    let is_dark = low + high < 1.0;
+    if is_dark == dark || a <= 0.0 || high - low > 0.1 {
+        return None;
+    }
+    let [r, g, b, _] = before.unwrap_or(if dark { [0.13, 0.13, 0.15, a] } else { [0.965, 0.965, 0.975, a] });
+    Some([r, g, b, a])
+}
+
+/// Those of Xfce's panels. They show it at once.
+fn panels(dark: bool) {
+    /// As in `set`: the panel's setting, dark or light, its colour then.
+    static BEFORE: Mutex<Vec<(String, bool, Colour)>> = Mutex::new(Vec::new());
+    let ask = |args: &[&str]| said("xfconf-query", &[&["-c", "xfce4-panel"], args].concat());
+    let Some(list) = ask(&["-l"]) else { return };
+    ask(&["-p", "/panels/dark-mode", "-n", "-t", "bool", "-s", if dark { "true" } else { "false" }]);
+    let mut before = BEFORE.lock().unwrap_or_else(|e| e.into_inner());
+    for p in list.lines().map(str::trim).filter(|l| l.starts_with("/panels/") && l.ends_with("/background-rgba")) {
+        // (1: a colour; else the theme's or a picture)
+        if ask(&["-p", &p.replace("-rgba", "-style")]).as_deref() != Some("1") {
+            continue;
+        }
+        let Some(now) = ask(&["-p", p]).and_then(|s| colour(&s)) else { continue };
+        let last = before.iter().find(|(q, d, _)| q == p && *d == dark).map(|(.., c)| *c);
+        let Some(to) = turned(now, dark, last) else { continue };
+        let to = to.map(|v| v.to_string());
+        let mut args = vec!["-p", p, "-n"];
+        to.iter().for_each(|v| args.extend(["-t", "double", "-s", v]));
+        if ask(&args).is_some() {
+            before.retain(|(q, d, _)| q != p || *d == dark);
+            before.push((p.to_string(), !dark, now));
+        }
+    }
+}
+
 /// The folders themes are in, for "themes" or "icons".
 fn bases(folder: &str) -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -170,6 +217,9 @@ pub fn set(dark: bool) -> Result<(), String> {
             before.push((*part, !dark, now));
         }
     }
+    if parts == XFCE {
+        panels(dark);
+    }
     if good { Ok(()) } else { Err(failed()) }
 }
 
@@ -191,6 +241,18 @@ mod tests {
         let back = |before| partner("Papirus-Dark", false, &all, Some(before));
         assert_eq!([back("Papirus"), back("Papirus-Light"), back("Retro"), back("Papirus-Dark")].map(Option::unwrap), ["Papirus", "Papirus-Light", "Papirus-Light", "Papirus-Light"]);
         assert_eq!(partner("Papirus-Dark", false, &all[..8], Some("Papirus")), None, "it is gone");
+    }
+
+    #[test]
+    fn a_panel_with_a_colour_of_its_own() {
+        let light = colour("Value is an array with 4 items:\n\n0.965000\n0.965000\n0.975000\n0.930000").unwrap();
+        assert_eq!((light, colour("0.5\n0.5"), colour("")), ([0.965, 0.965, 0.975, 0.93], None, None));
+        let dark = turned(light, true, None).unwrap();
+        assert_eq!(dark, [0.13, 0.13, 0.15, 0.93], "just as clear");
+        assert_eq!(turned(dark, false, None), Some(light));
+        assert_eq!(turned(dark, false, Some([0.8, 0.8, 0.8, 0.2])), Some([0.8, 0.8, 0.8, 0.93]), "someone's own");
+        assert_eq!((turned(light, false, None), turned(dark, true, None)), (None, None), "right already");
+        assert_eq!((turned([0.0; 4], false, None), turned([0.1, 0.2, 0.6, 1.0], false, None)), (None, None), "unseen, or blue");
     }
 
     #[test]
