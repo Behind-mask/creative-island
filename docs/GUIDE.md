@@ -295,6 +295,14 @@ The shelf remembers where files are; it doesn't copy them. **Clipboard history**
 on. It keeps texts and pictures in memory only, and they are gone when the app quits; what password managers mark as secret
 is left out.
 
+While it is on, **Win+V** opens it on Windows, instead of Windows' own (**Settings → Shelf** turns that off). On Linux, or
+for other keys, choose a shortcut there, or use `creative-island --clipboard`. Type to search, and click something or press
+**Enter** to paste it straight into the program you came from; **Shift+Enter** only copies it. **Tab** goes through the kinds
+(links, pictures, colours…), the arrow keys through the list, and **Delete** then takes one away.
+
+The **star** (or **Ctrl+D**) makes something a favourite. Favourites stay when you clear the list and when the app quits: they
+are the only ones that are written to a file.
+
 **Phone** shows a code to scan with the phone's camera. The phone then sends files to your
 *Downloads* folder, or takes those on the shelf when you choose **Send**. Both must be in the same
 network. The app only listens there while that page is open, for ten minutes at most, and only the
@@ -387,6 +395,10 @@ Windows that wait are moved beside the screen. Each one's place is written down 
 turn it off, when you quit, and also after a crash: a second, sleeping `creative-island` sees to that.
 
 ## Appearance and language
+
+Times are written as your system writes them, "22:39" or "10:39 PM". On Windows that is the *Short time* in Windows' own
+regional settings, and a change there shows here within a second. On Linux it is GNOME's switch or your locale, read when
+the app starts.
 
 **Settings…** opens a window with everything the app can be told: language, theme, how the pill
 opens and what it does when nothing is going on, the order of the pages, shortcuts, timers and

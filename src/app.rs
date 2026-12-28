@@ -4,6 +4,7 @@
 
 mod backdrop;
 mod by_keyboard;
+mod clips;
 mod dock;
 mod stage;
 mod standby;
@@ -137,6 +138,7 @@ pub struct App {
     /// Where agents that write code tell what they do.
     agents: Option<crate::agents::door::Door>,
     clip_watch: Option<crate::clipboard::Watch>,
+    clips: clips::Clips,
     lyrics_tx: Option<Sender<crate::lyrics::Song>>,
     /// Whether there is a key for this service; None while that is being looked up.
     ask_key: Option<(&'static str, Option<crate::ask::Kept>)>,
@@ -235,6 +237,7 @@ impl App {
             eprintln!("creative-island: {e} (using the defaults)");
         }
         i18n::choose(&settings.language);
+        crate::clock::look();
         let now = Instant::now();
         App {
             tx,
@@ -312,6 +315,7 @@ impl App {
             clipboard: Clipboard(None),
             agents: None,
             clip_watch: None,
+            clips: Default::default(),
             lyrics_tx: None,
             ask_key: None,
             updates: crate::update::Updates::new(updated),
@@ -378,6 +382,7 @@ impl App {
         for w in self.island.cx.load().into_iter().chain(self.load_widgets()) {
             eprintln!("creative-island: {w}");
         }
+        crate::clipboard::read_kept(std::mem::take(&mut self.island.cx.clips.to_read), self.tx.clone());
         self.island.warm_up(self.scale() as f32, &mut self.text);
         for c in std::mem::take(&mut self.pending) {
             self.command(c, el);
@@ -432,6 +437,7 @@ impl App {
         }
         cx.finance.currency = crate::finance::Currency::choose(&s.currency);
         cx.clips.turn(s.clipboard_history);
+        crate::clipboard::read_kept(std::mem::take(&mut cx.clips.to_read), self.tx.clone());
         if s.clipboard_history && self.clip_watch.is_none() {
             self.clip_watch = Some(crate::clipboard::Watch::start(self.tx.clone()));
         }
@@ -542,7 +548,7 @@ impl App {
     fn watch_keys(&self) {
         let (s, free) = (&self.settings, !self.keys_wait);
         let keys = platform::Keys {
-            win_a: free && s.control_win_a && self.island.has(PageId::Control), win_s: free && s.search && s.search_win_s, win: free && s.search && s.search_win,
+            win_a: free && s.control_win_a && self.island.has(PageId::Control), win_s: free && s.search && s.search_win_s, win_v: free && s.clipboard_history && s.clipboard_win_v, win: free && s.search && s.search_win,
             locks: s.show_keys, catch: self.keys_wait,
         };
         platform::watch_keys(keys, &self.tx);
@@ -1167,6 +1173,7 @@ impl App {
             Command::Standby => self.toggle_standby(el),
             Command::Teleprompter => self.toggle_teleprompter(el),
             Command::Search => self.toggle_search(el),
+            Command::Clipboard => self.toggle_clips(el),
             Command::Stage => self.change_settings(Settings { stage: !self.settings.stage, ..self.settings.clone() }),
             Command::TogglePin => {
                 self.island.toggle_pin();
@@ -1231,6 +1238,14 @@ impl App {
             self.island.set_battery(sysinfo::battery());
         }
         self.slow_count = self.slow_count.wrapping_add(1);
+        // (that costs nothing on Windows; elsewhere it is another program that has to be asked)
+        if cfg!(windows) && crate::clock::look() {
+            self.widgets.all_dirty();
+            self.dock_modules_again();
+            self.island.touch();
+            self.windows_again();
+            self.refresh_settings_window();
+        }
         self.run_updates();
         self.look_behind(el);
         if self.slow_count == WARMS {
@@ -1589,6 +1604,8 @@ impl ApplicationHandler<AppEvent> for App {
             self.dock_event(id, ev);
         } else if self.is_widget(id) {
             self.widget_event(id, ev);
+        } else if self.is_clips(id) {
+            self.clips_event(ev);
         } else if self.is_search(id) {
             self.search_event(ev);
         } else if self.is_topbar(id) {
@@ -1625,14 +1642,18 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Copied(text) => {
                 if self.island.cx.clips.on {
                     self.island.cx.clips.add(text);
-                    self.island.touch();
+                    self.clips_changed();
                 }
             }
             AppEvent::CopiedPicture(p) => {
                 if self.island.cx.clips.on {
                     self.island.cx.clips.add_picture(p);
-                    self.island.touch();
+                    self.clips_changed();
                 }
+            }
+            AppEvent::KeptPicture(p) => {
+                self.island.cx.clips.picture_is(p);
+                self.clips_changed();
             }
             AppEvent::Heard(said) => {
                 self.island.heard(said.as_deref().unwrap_or_default(), &mut self.text);
@@ -1830,6 +1851,7 @@ impl ApplicationHandler<AppEvent> for App {
                 Some(Shortcut::Teleprompter) => self.command(Command::Teleprompter, el),
                 Some(Shortcut::Stage) => self.command(Command::Stage, el),
                 Some(Shortcut::Search) => self.command(Command::Search, el),
+                Some(Shortcut::Clipboard) => self.command(Command::Clipboard, el),
                 Some(Shortcut::Dock) => self.toggle_dock_keys(el),
                 Some(Shortcut::Widgets) => self.toggle_widget_keys(),
                 None => {}
@@ -2019,7 +2041,7 @@ impl ApplicationHandler<AppEvent> for App {
         platform::toast::pill_shows(self.island.shows_notes());
         // (with the screen's rhythm the time of its next picture is known, without waiting for it)
         self.moves = step.moving && step.redraw && self.island.rhythm.is_none();
-        for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_tools(el, now), self.run_note(now), self.run_stage(el, now), self.run_topbar(el, now), self.run_search(now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
+        for t in [self.run_dock(el, now), self.run_widgets(el, now), self.run_tools(el, now), self.run_note(now), self.run_stage(el, now), self.run_topbar(el, now), self.run_search(now), self.run_clips(now), self.run_standby(now), self.run_teleprompter(now)].into_iter().flatten() {
             wake = wake.min(t);
         }
         // (after all of them: who is to have it is known now)

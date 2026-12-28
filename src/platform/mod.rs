@@ -39,7 +39,7 @@ mod keys;
 #[cfg(windows)]
 pub mod maker_popup;
 #[cfg(windows)]
-pub use keys::{give_back, pill_tells, take_over, watch_keys, Keys, ALT, CTRL, MARK, SHIFT};
+pub use keys::{give_back, holds_modifier, paste, pill_tells, take_over, watch_keys, Keys, ALT, CTRL, MARK, SHIFT};
 
 /// Something of the laptop's maker is put out of sight now and then.
 #[cfg(windows)]
@@ -62,6 +62,7 @@ pub fn watch_keys(_: Keys, _tx: &crate::model::Tx) {}
 pub struct Keys {
     pub win_a: bool,
     pub win_s: bool,
+    pub win_v: bool,
     pub win: bool,
     pub locks: bool,
     pub catch: bool,

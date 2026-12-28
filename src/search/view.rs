@@ -82,10 +82,10 @@ fn is_final(a: &Act) -> bool {
 
 /// Moves to its place: where it is, and how fast.
 #[derive(Clone, Copy, Default)]
-struct Moves(f32, f32);
+pub struct Moves(pub f32, pub f32);
 
 impl Moves {
-    fn step(&mut self, to: f32, stiff: f32, dt: f32) -> bool {
+    pub fn step(&mut self, to: f32, stiff: f32, dt: f32) -> bool {
         if *self == Moves(to, 0.0) {
             return false;
         }
@@ -149,7 +149,7 @@ pub struct View {
 }
 
 /// What the chosen line stands on (how strongly), and what is written there.
-fn mark_of(th: &Theme) -> (Rgb, f32, Block) {
+pub fn mark_of(th: &Theme) -> (Rgb, f32, Block) {
     if let Some(b) = th.blocks {
         return (b.control.fill, 1.0, b.control);
     }
@@ -163,7 +163,7 @@ fn mark_of(th: &Theme) -> (Rgb, f32, Block) {
 }
 
 /// The theme for the field: its caret is to be seen on glass as well.
-fn field_theme(th: &Theme) -> Theme {
+pub fn field_theme(th: &Theme) -> Theme {
     let mut f = *th;
     if th.style.is_clear() {
         f.accents.control = if th.is_dark() { theme::rgb(0xE4E5EA) } else { theme::rgb(0x5A5E68) };
@@ -931,7 +931,7 @@ impl View {
 }
 
 /// What a key does, and the key, up to `right`. Returns where there is room again.
-fn draw_key(ui: &mut Ui<usize>, key: &str, what: &str, right: f32, cy: f32, (text, dim): (Rgb, Rgb)) -> f32 {
+pub fn draw_key<A>(ui: &mut Ui<A>, key: &str, what: &str, right: f32, cy: f32, (text, dim): (Rgb, Rgb)) -> f32 {
     let w = ui.p.text_width(key, 7.0, true) + 11.0;
     let x = right - w;
     ui.p.frame(x, cy - 8.5, w, 17.0, 5.0, 1.0, text, 0.28);

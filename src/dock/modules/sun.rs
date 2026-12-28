@@ -115,7 +115,7 @@ impl Widget for Card {
         let steps = here(cx).map(|s| (s, part(s, cx.time).map(|v| (v * 200.0) as i32)));
         // (which of them comes next, also where no part of the day has gone)
         let next = here(cx).map(|s| matches!(s, Sun::Rises { up, .. } if cx.time < up));
-        format!("{:?} {steps:?} {next:?}", cx.places.home().map(|c| &c.name))
+        format!("{:?} {steps:?} {next:?} {}", cx.places.home().map(|c| &c.name), crate::clock::mark())
     }
 }
 

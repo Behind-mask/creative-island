@@ -107,6 +107,7 @@ impl App {
         let scale = mon.scale;
         let free = platform::work_area(mon.area);
         self.close_dock_panels();
+        self.close_clips();
         let used = self.search.used.get_or_insert_with(|| Store::load("search", 1).0);
         let c = &self.island.cx.control;
         let known = Known {

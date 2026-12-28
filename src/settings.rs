@@ -179,6 +179,8 @@ pub struct Settings {
     pub agent_always: Vec<crate::agents::Always>,
     /// Remember what was copied, in memory only.
     pub clipboard_history: bool,
+    /// Win+V opens it instead of Windows' own (Windows only).
+    pub clipboard_win_v: bool,
     /// Of new entries in Finance: "auto" (by language) or a code such as "EUR".
     pub currency: String,
     /// Look for a new version once a day. Nothing is downloaded without a click.
@@ -312,6 +314,7 @@ impl Default for Settings {
             agent_sound: true,
             agent_always: Vec::new(),
             clipboard_history: false,
+            clipboard_win_v: true,
             currency: "auto".into(),
             update_check: true,
             others: BTreeMap::new(),

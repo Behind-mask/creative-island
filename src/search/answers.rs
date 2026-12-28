@@ -143,7 +143,7 @@ fn elsewhere(s: &str, time: f64) -> Option<Answer> {
             c.chars().count() > 3 && (wanted == c || wanted.strip_suffix(&c).is_some_and(|b| b.ends_with(' ') && b.split_whitespace().any(|w| words("search.time_words").contains(&w))))
         }).min_by_key(|z| z.name().len())?;
     let there = chrono::DateTime::from_timestamp(time as i64, 0)?.with_timezone(zone);
-    let clock = there.format("%H:%M").to_string();
+    let clock = crate::clock::show(chrono::Timelike::hour(&there) * 60 + chrono::Timelike::minute(&there));
     Some(Answer { title: clock.clone(), about: format!("{} · {}", tf("search.time_in", &[("city", &of(zone))]), crate::i18n::date(&there.date_naive())), copy: clock, maybe: !wanted.contains(' ') })
 }
 

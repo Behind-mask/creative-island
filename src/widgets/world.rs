@@ -29,7 +29,7 @@ fn cities(cx: &Cx, n: usize) -> Vec<(String, u32, i64)> {
 
 fn time(minute: u32, ahead: i64) -> String {
     let more = if ahead == 0 { String::new() } else { format!(" {ahead:+}") };
-    format!("{}{more}", crate::days::hm(minute))
+    format!("{}{more}", crate::clock::show(minute))
 }
 
 /// A small clock, bright by day and dark by night.
@@ -84,7 +84,7 @@ impl Widget for World {
     }
 
     fn looks(&self, cx: &Cx, size: Size) -> String {
-        format!("{:?}", cities(cx, count(size)))
+        format!("{:?} {}", cities(cx, count(size)), crate::clock::mark())
     }
 
     fn wake(&self, cx: &Cx) -> Option<f64> {

@@ -422,7 +422,9 @@ impl Cx {
         self.shelf.load(shelf);
         let (tools, j) = Store::load("dock-tools", 1);
         self.tools.load(tools);
-        [a, b, c, d, e, f, g, h, i, j].into_iter().flatten().collect()
+        let (clips, k) = Store::load("clips", 1);
+        self.clips.load(clips, crate::store::data_dir().join("clips"));
+        [a, b, c, d, e, f, g, h, i, j, k].into_iter().flatten().collect()
     }
 
     /// Bring the files up to date (each at most once a second). Returns what went wrong.
@@ -431,7 +433,7 @@ impl Cx {
         let now = self.now;
         [self.timer.file().flush(now), self.water.file().flush(now), self.note.file().flush(now), self.tasks.file().flush(now),
          self.places.file().flush(now), self.weather.file().flush(now), self.prayer.file().flush(now),
-         self.finance.file().flush(now), self.shelf.file().flush(now), self.tools.file().flush(now)].into_iter().filter_map(Result::err).collect()
+         self.finance.file().flush(now), self.shelf.file().flush(now), self.tools.file().flush(now), self.clips.file().flush(now)].into_iter().filter_map(Result::err).collect()
     }
 
     /// Ask for what the open page needs and is too old.
@@ -732,9 +734,9 @@ fn empty(ui: &mut Ui<Action>, area: Rect, icon: Icon, rgb: Rgb, title: &str, tex
     ui.label(text, cx, cy + 28.0, 9.5, false, dim, Some(area.w), Align::Center);
 }
 
-/// The time of day of a Unix time, here: "14:05".
+/// The time of day of a Unix time, here, as the system writes it: "14:05" or "2:05 PM".
 pub fn clock_time(t: f64) -> String {
-    days::local(t).map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
+    days::local(t).map(|_| crate::clock::show(days::minute(t))).unwrap_or_default()
 }
 
 /// The day of a Unix time, here: "Tue 22 Dec 2026".
