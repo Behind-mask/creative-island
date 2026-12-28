@@ -340,7 +340,7 @@ fn dimmed(v: [f32; 3], over: [f32; 3], k: f32, dark: bool) -> [f32; 3] {
         let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
         // (white is a little less than white: so what lies on the glass is lighter than the glass itself)
         let less = 1.0 - 0.085 * grey.clamp(0.0, 1.0).powi(4);
-        return v.map(|v| (grey + (v - grey) * (1.0 + 1.2 * k)).clamp(0.0, 1.0) * less);
+        return v.map(|v| (grey + (v - grey) * (1.0 + 1.9 * k)).clamp(0.0, 1.0) * less);
     }
     let v = v.map(|v| v * (1.0 - k));
     let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
@@ -395,19 +395,7 @@ fn shares(of: &Pixmap, t: &crate::ui::theme::Theme, least: f32) -> Vec<f32> {
             if read(v, k) { enough = k } else { less = k }
         }
         // (what is a little lighter gets a little more: so shapes are still seen in it)
-        if dark { enough } else { enough + (1.0 - enough) * 0.45 * grey }
-    };
-    // (where much is dark, just enough white to read on is a dull grey: there it is frosted)
-    let frost = if dark { 0.0 } else { frosted(of) };
-    let one = |c: &[u8]| {
-        let k = one(c);
-        if frost <= 0.0 {
-            return k;
-        }
-        let v = lit([c[0], c[1], c[2]]);
-        let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
-        let want = frost + 0.14 * grey;
-        k.max((want - grey) / (1.0 - grey).max(0.01)).min(MOST)
+        if dark { enough } else { enough + (1.0 - enough) * 0.25 * grey }
     };
     let mut all = vec![0u8; of.data().len()];
     // (its bits: so that each thread can write its own lines)
@@ -417,18 +405,6 @@ fn shares(of: &Pixmap, t: &crate::ui::theme::Theme, least: f32) -> Vec<f32> {
     });
     let all: Vec<f32> = all.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
     if dark { all } else { evened(all, of.width() as usize) }
-}
-
-/// How light the light look's glass is at least, over this: 0 where hardly anything is dark.
-fn frosted(of: &Pixmap) -> f32 {
-    let (mut dark, mut n) = (0.0, 0);
-    for c in of.data().chunks_exact(4).step_by(7) {
-        let grey = (0.3 * c[0] as f32 + 0.6 * c[1] as f32 + 0.1 * c[2] as f32) / 255.0;
-        dark += ((0.32 - grey) / 0.20).clamp(0.0, 1.0);
-        n += 1;
-    }
-    let k = ((dark / n.max(1) as f32 - 0.06) / 0.22).clamp(0.0, 1.0);
-    if k > 0.0 { 0.50 + 0.26 * k } else { 0.0 }
 }
 
 /// Where dark letters need more white, what is round it gets some, too: else shades of a dark place would all
@@ -691,13 +667,13 @@ mod tests {
             assert_eq!((p.soft.width(), p.sharp.unwrap().height()), (320, 320));
             // there is no mist in it: what can be read on stays as it is (dark letters need light over what is dark)
             let c = |x: usize| p.soft.data()[(160 * 320 + x) * 4];
-            assert!(if dark { c(20).abs_diff(20) < 3 } else { c(300) > 252 && c(20) > 90 }, "{dark}: {} {}", c(20), c(300));
+            assert!(if dark { c(20).abs_diff(20) < 3 } else { (225..245).contains(&c(300)) && c(20) > 90 }, "{dark}: {} {}", c(20), c(300));
         }
     }
 
-    /// Light is light over everything, also over what is black; and shapes are still seen in it.
+    /// Over what is black there is only as much light in it as dark letters need; and shapes are still seen in it.
     #[test]
-    fn light_glass_is_light_over_the_dark() {
+    fn light_glass_has_no_more_white_than_it_needs() {
         use crate::ui::theme::{Style, Theme};
         let th = Theme::of(Style::Glass, false);
         let made = |v: [u8; 2]| {
@@ -707,9 +683,9 @@ mod tests {
             [40, 280].map(|x| p.data()[(80 * 320 + x) * 4])
         };
         let black = made([0, 0]);
-        assert!(black[0] > 180, "{black:?}");
+        assert!((105..150).contains(&black[0]), "{black:?}");
         let two = made([5, 90]);
-        assert!(two[0] > 160 && two[1] > two[0] + 4, "{two:?}");
+        assert!(two[0] > 105 && two[1] > two[0] + 4, "{two:?}");
         // what is bright stays clear
         let bright = made([170, 200]);
         assert!(bright[0] < 185, "{bright:?}");

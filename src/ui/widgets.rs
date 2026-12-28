@@ -20,8 +20,8 @@ pub fn veil(th: &Theme, over: bool) -> f32 {
     match (th.is_dark(), over) {
         (true, false) => 0.03,
         (true, true) => 0.10,
-        (false, false) => 0.42,
-        (false, true) => 0.85,
+        (false, false) => 0.16,
+        (false, true) => 0.42,
     }
 }
 
