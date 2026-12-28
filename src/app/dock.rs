@@ -357,7 +357,7 @@ impl Docked {
 impl App {
     /// Only the glass theme has any; the others never look at what is behind.
     fn wants_glass(&self) -> bool {
-        self.settings.dock_glass && theme::Style::of(&self.settings.style) == theme::Style::Glass
+        self.settings.dock_glass && theme::Style::of(&self.settings.style).is_clear()
     }
 
     /// Follow the setting, and let the Docks do what is due. Returns when they want to be called

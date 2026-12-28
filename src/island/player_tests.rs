@@ -189,17 +189,17 @@ fn player_gallery() {
     let dark: Art = dark.into();
     let covers = [("dark", Some(dark)), ("evening", Some(evening())), ("white", Some(white)), ("blue", Some(blue)), ("none", None)];
     let looks: [(&str, fn(&mut Cx)); 4] = [("words", |_| ()), ("alone", |c| c.lyrics.on = false), ("record", |c| c.vinyl = true), ("cassette", |c| (c.vinyl, c.cassette) = (true, true))];
-    for dark in [true, false] {
+    for (style, dark) in [Style::Glass, Style::Gradient].into_iter().flat_map(|s| [(s, true), (s, false)]).filter(|(s, d)| crate::ui::theme::all().iter().any(|t| t.1.key() == (*s, *d))) {
         let mut all = Pixmap::new(2 * 1530, 8 * 440).unwrap();
         for (n, (name, art, look)) in covers.iter().map(|(n, a)| (*n, a.clone(), looks[0].1)).chain(looks[1..].iter().map(|(n, f)| (*n, Some(evening()), *f))).enumerate() {
-            let (mut r, wall) = player(Theme::of(Style::Glass, dark), art, true, 1.5);
+            let (mut r, wall) = player(Theme::of(style, dark), art, true, 1.5);
             look(&mut r.i.cx);
             r.ms(900);
             let pm = picture(&mut r, Some(&wall), 1.5);
             println!("{name} {}x{}", pm.width(), pm.height());
             all.draw_pixmap((n as i32 % 2) * 1530, (n as i32 / 2) * 440, pm.as_ref(), &Default::default(), Default::default(), None);
         }
-        image::save_buffer(dir.join(format!("player-{}.png", if dark { "dark" } else { "light" })), all.data(), all.width(), all.height(), image::ColorType::Rgba8).unwrap();
+        image::save_buffer(dir.join(format!("player-{style:?}-{}.png", if dark { "dark" } else { "light" })), all.data(), all.width(), all.height(), image::ColorType::Rgba8).unwrap();
     }
 }
 

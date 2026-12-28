@@ -17,7 +17,7 @@ use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::i18n::{t, tf};
 use crate::shell::Art;
 use crate::ui::textfield::{Clip, TextField, Typed};
-use crate::ui::theme::{self, Block, Style, Theme};
+use crate::ui::theme::{self, Block, Theme};
 use crate::ui::{hit_at, spring, Hit, Rect, Ui};
 
 /// Its window (points): the plate grows and shrinks in it.
@@ -153,7 +153,7 @@ fn mark_of(th: &Theme) -> (Rgb, f32, Block) {
     if let Some(b) = th.blocks {
         return (b.control.fill, 1.0, b.control);
     }
-    if th.style != Style::Glass {
+    if !th.style.is_clear() {
         return (th.control, 1.0, Block { fill: th.control, text: th.text, dim: th.dim });
     }
     // (less important words are stronger there: what is behind may be bright, too)
@@ -165,7 +165,7 @@ fn mark_of(th: &Theme) -> (Rgb, f32, Block) {
 /// The theme for the field: its caret is to be seen on glass as well.
 fn field_theme(th: &Theme) -> Theme {
     let mut f = *th;
-    if th.style == Style::Glass {
+    if th.style.is_clear() {
         f.accents.control = if th.is_dark() { theme::rgb(0xE4E5EA) } else { theme::rgb(0x5A5E68) };
     }
     f
@@ -1464,7 +1464,7 @@ pub mod tests {
     fn can_be_read_on_the_mark() {
         let over = |a: Rgb, k: f32, b: Rgb| (a.0 * k + b.0 * (1.0 - k), a.1 * k + b.1 * (1.0 - k), a.2 * k + b.2 * (1.0 - k));
         for (name, th) in theme::all() {
-            let glass = th.style == Style::Glass;
+            let glass = th.style.is_clear();
             for plate in if glass { crate::glass::PLAIN.map(|c| crate::glass::over_plain(c, &th)).to_vec() } else { vec![th.bg_bottom] } {
                 let (rgb, a, b) = mark_of(&th);
                 let row = over(rgb, a, plate);
@@ -1500,7 +1500,7 @@ pub mod tests {
                 let (w, h) = (SIZE.0 as u32 * 2, SIZE.1 as u32 * 2);
                 let mut all = crate::settings_window::paper(&mut r.e, w, h, th.is_dark());
                 let part = crate::capture::Area { x: 0, y: 0, w: w as i32, h: h as i32 };
-                r.v.glass = crate::capture::select::behind(&all, part, crate::glass::SOFT).filter(|_| th.style == Style::Glass).and_then(|b| crate::glass::calm(&b, &th)).map(|g| (Arc::new(g), (0, 0)));
+                r.v.glass = crate::capture::select::behind(&all, part, crate::glass::SOFT).filter(|_| th.style.is_clear()).and_then(|b| crate::glass::calm(&b, &th)).map(|g| (Arc::new(g), (0, 0)));
                 let mut pm = Pixmap::new(w, h).unwrap();
                 r.v.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.e), &th, Instant::now());
                 all.draw_pixmap(0, 0, pm.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);

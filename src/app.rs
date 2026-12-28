@@ -901,7 +901,7 @@ impl App {
 
     fn settings_event(&mut self, ev: WindowEvent) {
         // (elsewhere, something else is behind it)
-        if matches!(ev, WindowEvent::Moved(_) | WindowEvent::Resized(_)) && theme::Style::of(&self.settings.style) == theme::Style::Glass {
+        if matches!(ev, WindowEvent::Moved(_) | WindowEvent::Resized(_)) && theme::Style::of(&self.settings.style).is_clear() {
             self.settings_looks();
         }
         let now = Instant::now();

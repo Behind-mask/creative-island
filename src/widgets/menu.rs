@@ -7,7 +7,7 @@ use super::Size;
 use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::i18n::t;
 use crate::ui::access::{self, Keys, Scene, Turn, What, Wish};
-use crate::ui::theme::{self, Style, Theme};
+use crate::ui::theme::{self, Theme};
 use crate::ui::{hit_at, Hit, Is, Rect, Ui};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -46,7 +46,7 @@ impl Item {
 pub fn mark(p: &mut Painter, th: &Theme, r: Rect, round: f32) -> (Rgb, Rgb) {
     let (c, a, on) = match th.blocks {
         Some(b) => (b.control.fill, 1.0, (b.control.text, b.control.dim)),
-        None if th.style == Style::Glass => (th.text, 0.10, (th.text, th.dim)),
+        None if th.style.is_clear() => (th.text, 0.10, (th.text, th.dim)),
         None => (th.control, 1.0, (th.text, th.dim)),
     };
     p.round_rect(r.x, r.y, r.w, r.h, round, c, a);

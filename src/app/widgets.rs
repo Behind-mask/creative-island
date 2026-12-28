@@ -526,7 +526,7 @@ impl App {
             }
         }
         if look {
-            h.look_behind(self.settings.widgets_glass && theme::Style::of(&self.settings.style) == theme::Style::Glass && !glass::saving_power(), &self.tx);
+            h.look_behind(self.settings.widgets_glass && theme::Style::of(&self.settings.style).is_clear() && !glass::saving_power(), &self.tx);
             self.island.cx.now = now;
             h.all.iter_mut().for_each(|o| o.widget.refresh(&mut self.island.cx));
             if h.all.iter().any(|o| o.widget.wants_pins()) && h.pins.as_ref() != Some(&self.settings.dock_pins) {
@@ -1053,10 +1053,10 @@ impl App {
         s.keep_place();
         let r = Rect::new(pad as f32 / scale as f32, pad as f32 / scale as f32, w / scale as f32, high / scale as f32);
         s.click_areas(&[r], false);
-        let (key, clear) = (theme.key(), theme.style == theme::Style::Glass);
+        let (key, clear) = (theme.key(), theme.style.is_clear());
         if clear && o.pane.as_ref().is_none_or(|p| p.made.1 != key || !covers(p.made.0, wider(at, pad.min(16)))) {
             let made = wider(at, 110);
-            o.pane = o.behind.as_ref().and_then(|b| b.cut(made)).and_then(|b| Some(Pane { picture: glass::clear(&b, &theme)?, corner: (b.part.x, b.part.y), made: (made, key) }));
+            o.pane = o.behind.as_ref().and_then(|b| glass::clear_part(b, made, &theme)).map(|(picture, corner)| Pane { picture, corner, made: (made, key) });
         }
         let glass = o.pane.as_ref().filter(|_| clear).map(|p| (&p.picture, (p.corner.0 - at.x + pad, p.corner.1 - at.y + pad)));
         let Some(shot) = &o.shot else { return };
@@ -1247,11 +1247,9 @@ impl App {
         let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         let Some(s) = self.surfaces.get_mut(&o.window) else { return };
         let cx = &self.island.cx;
-        let (made, clear) = ((o.at, theme.key()), theme.style == theme::Style::Glass);
+        let (made, clear) = ((o.at, theme.key()), theme.style.is_clear());
         if clear && o.pane.as_ref().is_none_or(|p| p.made != made) {
-            o.pane = o.behind.as_ref().and_then(|b| b.cut(o.at)).and_then(|b| {
-                Some(Pane { picture: glass::clear(&b, &theme)?, corner: (b.part.x, b.part.y), made })
-            });
+            o.pane = o.behind.as_ref().and_then(|b| glass::clear_part(b, o.at, &theme)).map(|(picture, corner)| Pane { picture, corner, made });
         }
         let glass = o.pane.as_ref().filter(|_| clear).map(|p| (&p.picture, (p.corner.0 - o.at.x + o.pad, p.corner.1 - o.at.y + o.pad)));
         let r = plate(o.at, o.pad, s.scale);

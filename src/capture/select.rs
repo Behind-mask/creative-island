@@ -47,6 +47,9 @@ pub struct Select {
 
 /// A part of a picture behind glass of this theme.
 pub fn frosted(from: &Pixmap, part: Area, th: &Theme) -> Option<Pixmap> {
+    if th.style == Style::Gradient {
+        return Some(glass::flat(&behind(from, part, 1)?, th)?.soft.as_ref().clone());
+    }
     let (over, share) = glass::tint(th);
     glass::pane(&behind(from, part, 4)?, over, share)
 }
@@ -79,7 +82,7 @@ pub fn behind(from: &Pixmap, part: Area, soft: usize) -> Option<glass::Behind> {
 fn marks(th: &Theme) -> (Rgb, (Rgb, f32)) {
     match th.blocks {
         Some(b) => (b.control.fill, (b.control.fill, 1.0)),
-        None => (Theme::of(th.style, true).accents.control, (BLACK, if th.style == Style::Glass { 0.62 } else { 0.92 })),
+        None => (Theme::of(th.style, true).accents.control, (BLACK, if th.style.is_clear() { 0.62 } else { 0.92 })),
     }
 }
 
@@ -209,7 +212,7 @@ impl Select {
         for (i, a) in [(5.0, 0.05), (2.5, 0.08)] {
             p.round_rect(r.x - i, r.y - i / 2.0, r.w + 2.0 * i, r.h + 1.5 * i, r.h / 2.0 + i, BLACK, a);
         }
-        if theme.style == Style::Glass {
+        if theme.style.is_clear() {
             let px = |v: f32| (v * self.scale).round() as i32;
             let part = Area { x: px(r.x), y: px(r.y), w: px(r.w), h: px(r.h) };
             if self.frost.as_ref().is_none_or(|f| f.0 != part || f.1 != theme.key()) {
@@ -222,7 +225,7 @@ impl Select {
             Some((_, _, f)) => p.picture(f, r.x, r.y, r.w, r.h, r.h / 2.0, 1.0),
             None => p.round_rect(r.x, r.y, r.w, r.h, r.h / 2.0, theme.bg_bottom, 1.0),
         }
-        if theme.style == Style::Glass {
+        if theme.style.is_clear() {
             theme::rim(p, theme, (r.x, r.y, r.w, r.h), r.h / 2.0);
         } else {
             p.frame(r.x + 0.4, r.y + 0.4, r.w - 0.8, r.h - 0.8, r.h / 2.0 - 0.4, 0.8, theme.edge, theme.edge_alpha);

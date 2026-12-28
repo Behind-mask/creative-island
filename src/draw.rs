@@ -2062,7 +2062,9 @@ impl Painter<'_> {
                     // (more of it where it is bright: there an edge is hard to see)
                     let light = (0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2]) / 255.0;
                     let soft = (1.0 + dist / thick).clamp(0.0, 1.0);
-                    over(&mut c, 0.0, soft * THICK.1 * (0.35 + 0.65 * light));
+                    if line > 0.0 {
+                        over(&mut c, 0.0, soft * THICK.1 * (0.35 + 0.65 * light));
+                    }
                     let shine = line * glint(nx, ny);
                     let inner = (1.0 + dist / glow).clamp(0.0, 1.0);
                     let on = (shine * cover((dist + half).abs() - half)).max(shine * TILE_GLOW.1 * inner * inner).min(1.0);

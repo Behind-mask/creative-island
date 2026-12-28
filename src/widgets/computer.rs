@@ -103,7 +103,7 @@ impl Widget for System {
         for (i, (name, v, c)) in all.into_iter().enumerate() {
             let x = r.x + PAD + (w + gap) * i as f32;
             let on = look::Part::plain(ui, Rect::new(x - PAD, r.y, w + 2.0 * PAD, r.h), c);
-            if th.style == Style::Glass {
+            if th.style.is_clear() {
                 look::ring(ui, (x + w / 2.0, r.y + 66.0, 38.0), 3.0, v.unwrap_or(0.0), on.mark);
                 look::figure(ui, &percent(v), x + w / 2.0, r.y + 73.0, 20.0, 60.0, (on.text, on.dim), Align::Center);
                 ui.small(name, x + w / 2.0, r.y + 132.0, 9.5, on.dim, w);

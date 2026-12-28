@@ -14,12 +14,21 @@ const OVER: f32 = 0.16;
 
 /// Controls on glass are a veil of white: how much of it.
 pub fn veil(th: &Theme, over: bool) -> f32 {
+    if th.style == Style::Gradient {
+        return if over { 0.15 } else { 0.085 };
+    }
     match (th.is_dark(), over) {
         (true, false) => 0.03,
         (true, true) => 0.10,
         (false, false) => 0.14,
         (false, true) => 0.50,
     }
+}
+
+/// How much of an accent there is in a pale tone of it, where the other themes have `k`: white is read on that,
+/// and in the gradient theme what is below is not dark.
+pub fn paler(th: &Theme, k: f32) -> f32 {
+    if th.style == Style::Gradient { k * 0.4 } else { k }
 }
 
 /// Height in window points of a line of text of `size` typographic points.
@@ -42,7 +51,7 @@ impl<A> Ui<'_, '_, A> {
     /// What a control is on, `much` of it: flat, or on glass a veil with a hairline.
     pub fn face(&mut self, r: Rect, radius: f32, over: bool, much: f32) {
         let th = self.theme;
-        if th.style == Style::Glass {
+        if th.style.is_clear() {
             // (the light comes from above: stronger there, and so is the line round it)
             let v = veil(th, over) * much;
             return self.glass(r, radius, (v * 1.25, v * 0.75), much.min(1.0));
@@ -55,6 +64,10 @@ impl<A> Ui<'_, '_, A> {
         let th = self.theme;
         let by = self.push.filter(|(p, _)| r.x >= p.x - 3.0 && r.y >= p.y - 3.0 && r.x + r.w <= p.x + p.w + 3.0 && r.y + r.h <= p.y + p.h + 3.0).map_or(0.0, |(_, k)| k * 2.0);
         let r = Rect::new(r.x + by, r.y + by, r.w - 2.0 * by, r.h - 2.0 * by);
+        if th.style == Style::Gradient {
+            // (a veil that flows from pale to nearly nothing, and no edge)
+            return self.p.sheen(r.x, r.y, r.w, r.h, radius, (veil.0 * 1.15, veil.1 * 0.80), crate::draw::WHITE, 0.0, None, self.a);
+        }
         let spot = self.spot.filter(|(x, y, _)| r.contains(*x, *y)).map(|(x, y, k)| (x, y, k * if th.is_dark() { 0.16 } else { 0.5 }));
         // (in the light look the edge is white, too: it is light, not a line)
         let line = if th.is_dark() { 0.85 } else { 1.0 };
@@ -65,7 +78,7 @@ impl<A> Ui<'_, '_, A> {
     pub fn divider(&mut self, x: f32, y: f32, h: f32) {
         let th = self.theme;
         match th.style {
-            Style::Glass => self.p.divider(x, y, h, th.edge, 0.16 * self.a),
+            Style::Glass | Style::Gradient => self.p.divider(x, y, h, th.edge, 0.16 * self.a),
             _ => self.p.round_rect(x, y, 1.0, h, 0.0, th.faint, self.a),
         }
     }
@@ -104,7 +117,7 @@ impl<A> Ui<'_, '_, A> {
             return self.surface(r, radius);
         }
         // (the light glass theme's colours are dark: less of them is enough)
-        let k = if self.theme.style == Style::Glass && !self.theme.is_dark() { 0.6 } else { 1.0 };
+        let k = paler(self.theme, if self.theme.style == Style::Glass && !self.theme.is_dark() { 0.6 } else { 1.0 });
         let clear = self.theme.style == Style::Glass && self.theme.is_dark();
         if clear {
             self.glass(r, radius, (0.0, 0.0), 1.0);
@@ -393,7 +406,7 @@ impl<A> Ui<'_, '_, A> {
         if sum > 0.0 {
             // (between two pages it is a drop: longer and a little higher, until it has arrived)
             let on_its_way = (4.0 * (0..items.len()).map(|i| open(i) * (1.0 - open(i))).sum::<f32>() / 2.0).min(1.0);
-            let (dx, dy) = if self.theme.style == Style::Glass { (9.0 * on_its_way, 2.5 * on_its_way) } else { (0.0, 0.0) };
+            let (dx, dy) = if self.theme.style.is_clear() { (9.0 * on_its_way, 2.5 * on_its_way) } else { (0.0, 0.0) };
             let drop = Rect::new(pill.x - dx, pill.y - dy, pill.w + 2.0 * dx, pill.h + 2.0 * dy);
             self.face(drop, drop.h / 2.0, true, 1.0);
         }
@@ -574,12 +587,12 @@ mod tests {
             let c = th.accents;
             let accents = [c.music, c.focus, c.water, c.prayer, c.tasks, c.calendar, c.shelf, c.income, c.expense, c.control];
             for bg in [th.bg_top, th.bg_bottom] {
-                let face = |over: bool| if th.style == Style::Glass { blend(bg, WHITE, veil(&th, over)) } else if over { th.control_hover } else { th.control };
+                let face = |over: bool| if th.style.is_clear() { blend(bg, WHITE, veil(&th, over)) } else if over { th.control_hover } else { th.control };
                 is("button", th.text, face(false), 4.5);
                 is("button under the pointer", th.text, face(true), 4.5);
-                is("hint on a card", th.dim, blend(bg, face(false), if th.style == Style::Glass { 1.0 } else { 0.55 }), 4.5);
+                is("hint on a card", th.dim, blend(bg, face(false), if th.style.is_clear() { 1.0 } else { 0.55 }), 4.5);
                 for a in accents {
-                    is("text on a pale button", th.text, blend(bg, a, 0.36), 4.5);
+                    is("text on a pale button", th.text, blend(bg, a, paler(&th, 0.36)), 4.5);
                 }
             }
             let (mut pm, mut text) = (Pixmap::new(4, 4).unwrap(), TextEngine::new());

@@ -1347,7 +1347,7 @@ fn opening_times() {
         r.i.control(crate::control::tests::state());
         r.ms(500);
         r.i.warm_up(1.5, &mut r.text);
-        if theme.style == Style::Glass {
+        if theme.style.is_clear() {
             let (w, h) = r.i.most();
             let wall = wall((w * 1.5) as u32, (h * 1.5) as u32);
             r.i.set_glass(glass_over(&wall, crate::shell::Area { x: 0, y: 0, w: wall.width() as i32, h: wall.height() as i32 }, &theme));
@@ -2293,6 +2293,10 @@ fn page_gallery() {
 
 /// Something like a wallpaper: an evening sky, and hills.
 pub(super) fn wall(w: u32, h: u32) -> Pixmap {
+    // (UI_PAPER: a picture of one's own in its place)
+    if let Some(photo) = std::env::var_os("UI_PAPER") {
+        return crate::model::picture_of(&image::open(photo).unwrap().to_rgba8(), w, h).unwrap();
+    }
     let mut pm = Pixmap::new(w, h).unwrap();
     let mix = |a: [f32; 3], b: [f32; 3], k: f32| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k);
     let sky = [[24.0, 28.0, 84.0], [104.0, 62.0, 150.0], [240.0, 140.0, 120.0]];
@@ -2372,7 +2376,7 @@ fn pages_in(dir: &std::path::Path, theme: &str, th: Theme) {
         let (w, h) = r.i.win;
         let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
         pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
-        if r.i.theme.style == Style::Glass {
+        if r.i.theme.style.is_clear() {
             let wall = wall(pm.width(), pm.height());
             let part = crate::shell::Area { x: 0, y: 0, w: pm.width() as i32, h: pm.height() as i32 };
             r.i.set_glass(glass_over(&wall, part, &r.i.theme));
@@ -2596,6 +2600,11 @@ fn control_gallery() {
             let (w, h) = r.i.win;
             let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
             pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
+            if r.i.theme.style.is_clear() {
+                pm = wall(pm.width(), pm.height());
+                let part = crate::shell::Area { x: 0, y: 0, w: pm.width() as i32, h: pm.height() as i32 };
+                r.i.set_glass(glass_over(&pm, part, &r.i.theme));
+            }
             r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
             // (only the notch: the window is wider)
             let (x, y, w, h, _) = r.i.pill_rect();
@@ -3596,7 +3605,7 @@ fn the_panel_is_readable() {
         let mut r = Run::new(Island::new());
         r.i.set_theme(th);
         let (look, c) = (r.i.look(1.0, Some((1.0, 0.5, 0.2)), None), th.accents);
-        assert!(th.style == Style::Glass || (look.top, look.bottom) == (th.bg_top, th.bg_top), "{name}: one colour");
+        assert!(th.style.is_clear() || (look.top, look.bottom) == (th.bg_top, th.bg_top), "{name}: one colour");
         for c in [BLUE, crate::draw::ORANGE, crate::draw::GREEN, th.accents.calendar] {
             let (back, on) = message_colours(&th, c);
             let k = (lum(back).max(lum(on)) + 0.05) / (lum(back).min(lum(on)) + 0.05);

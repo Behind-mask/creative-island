@@ -13,7 +13,6 @@ use crate::draw::{Align, Icon};
 use crate::i18n::{near_day, t, tf};
 use crate::model::MediaCmd;
 use crate::ui::access::Is;
-use crate::ui::theme::Style;
 use crate::ui::{Rect, Ui};
 use crate::weather::{degrees, look};
 
@@ -218,7 +217,7 @@ impl Page for Home {
         let (main, c) = if cx.work { (3, th.accents.tasks) } else { (2, th.accents.control) };
         let has = ui.block(c).is_some();
         // on glass each of them is a tile; else there are lines between them
-        let tiles = th.style == Style::Glass;
+        let tiles = th.style.is_clear();
         for i in (0..4).filter(|_| tiles) {
             let r = column(area, i);
             ui.card(Rect::new(r.x - 10.0, r.y - 3.0, r.w + 20.0, r.h + 6.0), 18.0);

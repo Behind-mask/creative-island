@@ -416,7 +416,7 @@ fn charge(ui: &mut Ui<Action>, (mid, ring): (f32, f32), b: (f32, bool)) {
             y = 16.0;
             tile::meter(ui, Rect::new(8.5, 29.0, ICON - 17.0, 8.0), b.0, c);
         }
-        Style::Glass => ui.ring(mid, mid, ring - 1.0, 4.2, b.0, c),
+        Style::Glass | Style::Gradient => ui.ring(mid, mid, ring - 1.0, 4.2, b.0, c),
         // (the block itself is as full as the battery: what is not is darker)
         Style::Colour => {
             let round = tile::ROUND * ICON / tile::HIGH;
@@ -427,7 +427,7 @@ fn charge(ui: &mut Ui<Action>, (mid, ring): (f32, f32), b: (f32, bool)) {
         }
     }
     let s = hundred(b.0).to_string();
-    let size = if th.style == Style::Glass { 11.5 } else { 15.0 };
+    let size = if th.style.is_clear() { 11.5 } else { 15.0 };
     let (w, bolt) = (ui.p.text_width(&s, size, false), if b.1 { size * 0.5 } else { 0.0 });
     let x = mid - (w + bolt) / 2.0;
     ui.label(&s, x, y, size, false, th.text, None, crate::draw::Align::Left);
@@ -521,8 +521,9 @@ pub mod tests {
                             if !text.cut.is_empty() {
                                 wrong.push(format!("{} {} {name}: {:?}", l.code(), m.key, std::mem::take(&mut text.cut)));
                             }
-                            // (a block, and a cover, are the same in the dark and in the light)
-                            assert!(th.blocks.is_some() || !lies && m.key == "music" || !before.contains(&one.picture), "{}: {name} is as another theme", m.key);
+                            // (a block, and a cover, are the same in the dark and in the light; in the gradient theme only
+                            // the plate below the tile is another)
+                            assert!(th.blocks.is_some() || th.key() == (Style::Gradient, false) || !lies && m.key == "music" || !before.contains(&one.picture), "{}: {name} is as another theme", m.key);
                             assert!(one.hits.iter().all(|h| h.rect.x >= 0.0 && h.rect.y >= 0.0 && h.rect.x + h.rect.w <= m.wide(lies) && h.rect.y + h.rect.h <= tile::HIGH), "{}", m.key);
                             before.push(one.picture);
                         }
@@ -607,7 +608,7 @@ pub mod tests {
         for (name, th) in theme::all() {
             for (cx, m) in [&busy, &low].into_iter().flat_map(|cx| ALL.iter().map(move |m| (cx, m))) {
                 let on = tile::dressed(m, cx, &th);
-                let under = if th.style == Style::Glass {
+                let under = if th.style.is_clear() {
                     let ((over, share), (c, a)) = (crate::glass::tint(&th), tile::surface(&th));
                     let paper = |v: f32| tile::mix(tile::mix((v, v, v), over, share), c, a);
                     vec![paper(0.0), paper(1.0), tile::mix(th.bg_top, c, a), tile::mix(th.bg_bottom, c, a)]
@@ -618,7 +619,7 @@ pub mod tests {
                 for under in under {
                     for (what, c) in [("text", on.text), ("dim", on.dim), ("calendar", a.calendar), ("prayer", a.prayer), ("tasks", a.tasks), ("water", a.water), ("focus", a.focus), ("control", a.control), ("income", a.income), ("shelf", a.shelf), ("music", a.music)] {
                         // (red is only a sign on glass, no letters: for what warns)
-                        let least = if th.style == Style::Glass && what == "calendar" { 3.0 } else { 4.5 };
+                        let least = if th.style.is_clear() && what == "calendar" { 3.0 } else { 4.5 };
                         assert!(contrast(c, under) >= least, "{name} {}: {what} {}", m.key, contrast(c, under));
                     }
                     assert!(contrast(on.text, on.control) >= 4.5 && contrast(on.text, on.control_hover) >= 4.5, "{name} {}: a key", m.key);

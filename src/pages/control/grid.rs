@@ -605,7 +605,7 @@ impl Grid {
             for x in 0..COLUMNS as u8 {
                 let r = rect_of(area, (x, y), (1, 1));
                 // (through a tile of glass they would be seen)
-                if ui.theme.style != Style::Glass || !places.iter().any(|(_, p)| p.contains(r.x + r.w / 2.0, r.y + r.h / 2.0)) {
+                if !ui.theme.style.is_clear() || !places.iter().any(|(_, p)| p.contains(r.x + r.w / 2.0, r.y + r.h / 2.0)) {
                     ui.face(r, ROUND, false, 0.26);
                 }
             }
@@ -676,7 +676,7 @@ impl Grid {
                 ui.p.round_rect(r.x - by, r.y - by + 4.0, r.w + 2.0 * by, r.h + 2.0 * by, ROUND + by, (0.0, 0.0, 0.0), a * ui.a);
             }
         }
-        if held && ui.theme.style == Style::Glass {
+        if held && ui.theme.style.is_clear() {
             // (nor what is under the one that is carried)
             ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, ui.theme.bg_bottom, ui.a);
         }

@@ -110,7 +110,7 @@ fn come(pos: f64, at: f64) -> f32 {
 /// Always dark, in the theme `look`; `behind`: the glass, and the pixel where its corner is.
 pub fn draw(p: &mut Painter, look: Look, behind: Option<(&Sheet, (i32, i32))>, cx: &Cx, style: Style, (w, h): (f32, f32)) {
     let th = Theme::of(look, true);
-    if !behind.is_some_and(|(g, at)| look == Look::Glass && p.fill_with(&g.soft, at)) {
+    if !behind.is_some_and(|(g, at)| look.is_clear() && p.fill_with(&g.soft, at)) {
         p.clear((0.0, 0.0, w, h));
         p.round_rect(0.0, 0.0, w, h, 0.0, if look == Look::Matte { BACK } else { th.bg_top }, 1.0);
     }
@@ -305,7 +305,7 @@ fn sheet(th: &Theme, line: usize) -> (Rgb, f32, Rgb) {
     match th.style {
         Look::Colour => (SHEETS[line % SHEETS.len()], 1.0, INK),
         Look::Matte => (rgb(0xEDEBE6), 1.0, INK),
-        Look::Glass => (th.text, 0.10, th.text),
+        Look::Glass | Look::Gradient => (th.text, 0.10, th.text),
     }
 }
 
@@ -442,7 +442,7 @@ mod tests {
         for look in Look::ALL {
             let th = Theme::of(look, true);
             let backs = match look {
-                Look::Glass => crate::glass::PLAIN.map(|c| crate::glass::over_plain(c, &th)).to_vec(),
+                Look::Glass | Look::Gradient => crate::glass::PLAIN.map(|c| crate::glass::over_plain(c, &th)).to_vec(),
                 Look::Matte => vec![BACK],
                 Look::Colour => vec![th.bg_top],
             };
