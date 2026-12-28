@@ -506,7 +506,7 @@ pub struct Dock {
     /// The pointer is in the panel.
     above: bool,
     /// What it lies on, and which pixel of the window its corner is at; None: a plain colour.
-    glass: Option<Arc<Pixmap>>,
+    glass: Option<Arc<crate::glass::Sheet>>,
     glass_at: (i32, i32),
     /// Icons for programs instead of their own.
     looks: HashMap<String, Arc<Art>>,
@@ -909,7 +909,7 @@ impl Dock {
         }
     }
 
-    pub fn set_glass(&mut self, picture: Option<Arc<Pixmap>>) {
+    pub fn set_glass(&mut self, picture: Option<Arc<crate::glass::Sheet>>) {
         self.glass = picture;
         self.dirty = true;
     }
@@ -1917,7 +1917,7 @@ impl Dock {
         let (down, w) = (self.down(), b - a);
         let top = h - BELOW - HEIGHT + down;
         let r = on(a, top, w, HEIGHT);
-        theme::plate(p, th, (r.x, r.y, r.w, r.h), ROUND, self.glass.as_deref().map(|g| (g, self.glass_at)));
+        theme::liquid(p, th, (r.x, r.y, r.w, r.h), ROUND, self.glass.as_deref().map(|g| (g, self.glass_at)));
         let foot = h - BELOW - DOTS - 5.0 + down;
         let into = self.target();
         for (e, s) in self.entries.iter().zip(&icons).filter(|(_, s)| s.size > 1.0) {
@@ -3334,7 +3334,7 @@ mod tests {
                     }
                     crate::glass::blur(&mut small, 5);
                     let (over, share) = crate::glass::tint(&th);
-                    r.d.set_glass(crate::glass::pane(&crate::glass::Behind { part, picture: Arc::new(small) }, over, share).map(Arc::new));
+                    r.d.set_glass(crate::glass::pane(&crate::glass::Behind::new(part, Arc::new(small)), over, share).map(|p| Arc::new(p.into())));
                     r.d.set_glass_at((part.x, part.y));
                 }
                 r.d.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut text), &th, true);
@@ -4166,9 +4166,9 @@ mod tests {
                     p
                 };
                 let part = Area { x: 0, y: ph as i32 - 110, w: pw as i32, h: 110 };
-                let b = crate::glass::Behind { part, picture: Arc::new(fill(pw.div_ceil(4), 28, 1.0 - 110.0 / ph as f32)) };
+                let b = crate::glass::Behind::new(part, Arc::new(fill(pw.div_ceil(4), 28, 1.0 - 110.0 / ph as f32)));
                 let (over, share) = crate::glass::tint(&th);
-                r.d.set_glass(crate::glass::pane(&b, over, share).map(Arc::new));
+                r.d.set_glass(crate::glass::pane(&b, over, share).map(|p| Arc::new(p.into())));
                 r.d.set_glass_at((part.x, part.y));
                 r.d.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut text), &th, true);
                 let mut back = fill(pw, ph, 0.0);

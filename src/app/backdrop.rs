@@ -15,7 +15,6 @@ use crate::ui::theme::{self, Style, Theme};
 /// A picture, and the pixel of the window where its corner is.
 pub(super) type Pane = (Arc<Pixmap>, (i32, i32));
 
-
 /// Whether the middle of `at` is on this screen.
 fn on(screen: &Area, at: Area) -> bool {
     let (x, y) = (at.x + at.w / 2, at.y + at.h / 2);
@@ -65,7 +64,7 @@ impl Backdrop {
 
     /// For the notch, which hangs over other windows: as clear as it can be read. With the pixel of
     /// the screen where the picture's corner is.
-    fn clear(&self, th: &Theme, at: Area) -> Option<Pane> {
+    fn clear(&self, th: &Theme, at: Area) -> Option<crate::island::Glass> {
         if th.style != Style::Glass {
             return None;
         }

@@ -404,7 +404,8 @@ shines through, nearly no colour), **Matte** (plain and solid, one touch of colo
 on a block of colour).
 
 With **Glass** the pill and its pages are clear, too: as clear as everything on them can still be read, so more over a dark
-wallpaper than over a bright one. What shows through is the wallpaper, not other windows. On Linux that needs a desktop
+wallpaper than over a bright one. It keeps the wallpaper's colours, and its edge bends what is behind it, as thick glass
+does; so do the widgets and the Dock. What shows through is the wallpaper, not other windows. On Linux that needs a desktop
 that says where its wallpaper is, or a compositor (Xfce's own will do); without either, glass is a plain colour.
 
 The app speaks English, Indonesian, Malay, Arabic, Russian, Spanish and Portuguese, and follows

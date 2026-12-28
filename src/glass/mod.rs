@@ -30,6 +30,22 @@ pub struct Behind {
     pub part: Area,
     /// `SMALLER` times smaller, rounded up: to be drawn `SMALLER` times larger from the part's corner.
     pub picture: Arc<Pixmap>,
+    /// The same, hardly blurred: what the edge of liquid glass bends.
+    pub sharp: Arc<Pixmap>,
+}
+
+/// Glass, ready to be painted: both as large as the part.
+#[derive(Clone, Debug)]
+pub struct Sheet {
+    pub soft: Pixmap,
+    /// What its edge bends. None: the edge is as flat as the rest.
+    pub sharp: Option<Pixmap>,
+}
+
+impl From<Pixmap> for Sheet {
+    fn from(soft: Pixmap) -> Sheet {
+        Sheet { soft, sharp: None }
+    }
 }
 
 /// Ends when it is dropped. It sleeps until it is asked for something.
@@ -84,19 +100,21 @@ impl News {
     /// `small`: sharp, as `shrink` makes it. `again`: something else was asked for in between, so
     /// what was sent may have been thrown away.
     fn tell(&mut self, part: Area, small: Option<Pixmap>, again: bool, send: &mut dyn FnMut(Option<Behind>) -> bool) -> Told {
-        let new = small.map(|mut p| {
+        let new = small.map(|mut sharp| {
+            let mut p = sharp.clone();
             blur(&mut p, SOFT);
-            p
+            blur(&mut sharp, 1); // (bent as much as at the rim, single pixels would be seen)
+            (p, sharp)
         });
         let same = match (&self.0, &new) {
             (Some(None), None) => true,
-            (Some(Some(old)), Some(new)) => old.part == part && alike(&old.picture, new),
+            (Some(Some(old)), Some((new, _))) => old.part == part && alike(&old.picture, new),
             _ => false,
         };
         if same && !again {
             return Told::Same;
         }
-        let new = new.map(|p| Behind { part, picture: Arc::new(p) });
+        let new = new.map(|(p, sharp)| Behind { part, picture: Arc::new(p), sharp: Arc::new(sharp) });
         self.0 = Some(new.clone());
         if send(new) { Told::New } else { Told::Over }
     }
@@ -112,6 +130,11 @@ pub fn same(a: &Option<Behind>, b: &Option<Behind>) -> bool {
 }
 
 impl Behind {
+    /// With nothing sharp to see in it.
+    pub fn new(part: Area, picture: Arc<Pixmap>) -> Behind {
+        Behind { part, sharp: picture.clone(), picture }
+    }
+
     /// Only what is behind `a`, and a little around it: the small picture has no corner just there.
     pub fn cut(&self, a: Area) -> Option<Behind> {
         const S: i32 = SMALLER as i32;
@@ -121,17 +144,17 @@ impl Behind {
             (first, ((from + len).div_euclid(S) + 2).clamp(first + 1, all) - first)
         };
         let ((x, cols), (y, rows)) = (line(a.x - self.part.x, a.w, w), line(a.y - self.part.y, a.h, h));
-        let mut to = Pixmap::new(cols as u32, rows as u32)?;
-        for (i, row) in to.data_mut().chunks_exact_mut(cols as usize * 4).enumerate() {
-            let at = ((y as usize + i) * w as usize + x as usize) * 4;
-            row.copy_from_slice(&self.picture.data()[at..at + row.len()]);
-        }
-        Some(Behind { part: Area { x: self.part.x + x * S, y: self.part.y + y * S, w: cols * S, h: rows * S }, picture: Arc::new(to) })
+        let cut = |of: &Pixmap| {
+            let mut to = Pixmap::new(cols as u32, rows as u32)?;
+            for (i, row) in to.data_mut().chunks_exact_mut(cols as usize * 4).enumerate() {
+                let at = ((y as usize + i) * w as usize + x as usize) * 4;
+                row.copy_from_slice(&of.data()[at..at + row.len()]);
+            }
+            Some(Arc::new(to))
+        };
+        Some(Behind { part: Area { x: self.part.x + x * S, y: self.part.y + y * S, w: cols * S, h: rows * S }, picture: cut(&self.picture)?, sharp: cut(&self.sharp)? })
     }
 }
-
-/// Clear glass, of the notch and the widgets, has at least so much of the theme's own colour.
-const CLEAR: f32 = 0.34;
 
 /// The colour that a theme lays over what is behind, and its share.
 pub fn tint(t: &crate::ui::theme::Theme) -> ((f32, f32, f32), f32) {
@@ -139,53 +162,84 @@ pub fn tint(t: &crate::ui::theme::Theme) -> ((f32, f32, f32), f32) {
     (((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, (a.2 + b.2) / 2.0), t.share)
 }
 
-/// The same as `pane`, as clear as everything on it can still be read: over what is calm or dark there
-/// is little of the theme's own colour, over what is bright up to the theme's share. Each height has
-/// its own, so a bright cloud does not darken all of it.
-pub fn clear(b: &Behind, t: &crate::ui::theme::Theme) -> Option<Pixmap> {
-    let (over, most) = tint(t);
-    let shares = shares(b, t);
-    let last = shares.len() - 1;
-    pane_by(b, over, |y| {
-        let at = ((y as f32 + 0.5) / SMALLER as f32 - 0.5).clamp(0.0, last as f32);
-        let (a, c) = (shares[at as usize], shares[(at as usize + 1).min(last)]);
-        (a + (c - a) * at.fract()).min(most)
-    })
+/// Liquid glass: brighter than what is behind it and with more colour, as if light were in it. Only where
+/// something on it could not be read is there more of the theme's own colour, and just as much as it takes.
+pub fn clear(b: &Behind, t: &crate::ui::theme::Theme) -> Option<Sheet> {
+    let share = shares(&b.picture, t);
+    let over = tint(t).0;
+    let large = |of: &Pixmap| {
+        let mut to = of.clone();
+        for (c, k) in to.data_mut().chunks_exact_mut(4).zip(&share) {
+            let v = lit([c[0], c[1], c[2]], t.is_dark());
+            let v = dimmed(v, [over.0, over.1, over.2], *k, t.is_dark());
+            (0..3).for_each(|i| c[i] = (v[i] * 255.0 + 0.5) as u8);
+        }
+        enlarge(b.part, &to, (0.0, 0.0, 0.0), 0.0, false)
+    };
+    Some(Sheet { soft: large(&b.picture)?, sharp: Some(large(&b.sharp)?) })
 }
 
-/// How much of the theme's colour each line of the small picture needs, without steps between them.
-fn shares(b: &Behind, t: &crate::ui::theme::Theme) -> Vec<f32> {
-    /// So many lines away it is already as strong as it has to be; then it is smoothed over fewer.
-    const NEAR: usize = 9;
-    const SMOOTH: usize = 7;
+/// What is behind as it is seen in liquid glass, 0 to 1.
+fn lit(c: [u8; 3], dark: bool) -> [f32; 3] {
+    let v = c.map(|v| v as f32 / 255.0);
+    let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
+    let light = if dark { 0.09 } else { 0.30 };
+    v.map(|v| (grey + (v - grey) * 1.3).clamp(0.0, 1.0) * (1.0 - light) + light)
+}
+
+/// With `k` of the theme's own colour. In the dark look it only takes light away and leaves more of the
+/// colour, or a bright wallpaper would turn grey.
+fn dimmed(v: [f32; 3], over: [f32; 3], k: f32, dark: bool) -> [f32; 3] {
+    if !dark {
+        return [0, 1, 2].map(|i| over[i] * k + v[i] * (1.0 - k));
+    }
+    let v = v.map(|v| v * (1.0 - k));
+    let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
+    v.map(|v| (grey + (v - grey) * (1.0 + 0.8 * k)).clamp(0.0, 1.0))
+}
+
+/// How much of the theme's colour each pixel of the small picture needs, without steps between them.
+fn shares(of: &Pixmap, t: &crate::ui::theme::Theme) -> Vec<f32> {
+    /// So many pixels away it is already as strong as it has to be; then it is smoothed over no more.
+    const NEAR: usize = 7;
+    /// A tile on the glass makes it lighter by this much.
+    const TILE: f32 = 0.06;
+    let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let line: Vec<f32> = (0..256).map(|v| f(v as f32 / 255.0)).collect();
     let lum = |c: [f32; 3]| {
-        let f = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+        let c = c.map(|v| line[(v * 255.0).ceil().clamp(0.0, 255.0) as usize]);
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
     };
-    let (over, most) = tint(t);
-    let (dark, a) = (t.is_dark(), t.accents);
+    let (dark, a, (over, _)) = (t.is_dark(), t.accents, tint(t));
+    let over = [over.0, over.1, over.2];
     let written = [t.text, t.dim, a.music, a.focus, a.water, a.prayer, a.tasks, a.calendar, a.shelf, a.income, a.expense, a.control].map(|c| lum([c.0, c.1, c.2]));
     // (what is hardest to read there: the darkest writing on the brightest place, or the other way round)
     let hardest = if dark { written.into_iter().fold(1.0, f32::min) } else { written.into_iter().fold(0.0, f32::max) };
-    let need: Vec<f32> = b.picture.data().chunks_exact(b.picture.width() as usize * 4).map(|line| {
-        let worst = line.chunks_exact(4).fold([if dark { 0 } else { 255 << 8 }; 3], |w, c| {
-            let v = stronger([c[0], c[1], c[2]].map(|v| (v as i32) << 8));
-            [0, 1, 2].map(|i| if dark { w[i].max(v[i]) } else { w[i].min(v[i]) })
-        }).map(|v| v as f32 / 65280.0);
-        let mut share = CLEAR;
-        while share < most {
-            let seen = lum([0, 1, 2].map(|i| [over.0, over.1, over.2][i] * share + worst[i] * (1.0 - share)));
-            // (a little more than the 4.5 it takes: tiles make it lighter)
-            if (hardest.max(seen) + 0.05) / (hardest.min(seen) + 0.05) >= 4.8 {
-                break;
-            }
-            share += 0.02;
-        }
-        share.min(most)
+    let tile = if dark { TILE } else { 0.0 };
+    let read = |v: [f32; 3], share: f32| {
+        let seen = lum(dimmed(v, over, share, dark).map(|v| v * (1.0 - tile) + tile));
+        (hardest.max(seen) + 0.05) / (hardest.min(seen) + 0.05) >= 4.55
+    };
+    let (w, h) = (of.width() as usize, of.height() as usize);
+    let mut all: Vec<f32> = of.data().chunks_exact(4).map(|c| {
+        let v = lit([c[0], c[1], c[2]], dark);
+        (0..45).map(|k| k as f32 * 0.02).find(|k| read(v, *k)).unwrap_or(0.90)
     }).collect();
-    let around = |v: &[f32], i: usize, d: usize| i.saturating_sub(d)..(i + d + 1).min(v.len());
-    let wide: Vec<f32> = (0..need.len()).map(|i| need[around(&need, i, NEAR)].iter().copied().fold(0.0, f32::max)).collect();
-    (0..wide.len()).map(|i| { let part = &wide[around(&wide, i, SMOOTH)]; part.iter().sum::<f32>() / part.len() as f32 }).collect()
+    // the strongest around, then the middle of those: never less than it takes
+    let mut both_ways = |each: &dyn Fn(&[f32]) -> f32| {
+        let pass = |line: &[f32]| -> Vec<f32> { (0..line.len()).map(|i| each(&line[i.saturating_sub(NEAR)..(i + NEAR + 1).min(line.len())])).collect() };
+        for row in all.chunks_exact_mut(w) {
+            let new = pass(row);
+            row.copy_from_slice(&new);
+        }
+        for x in 0..w {
+            let new = pass(&(0..h).map(|y| all[y * w + x]).collect::<Vec<_>>());
+            new.into_iter().enumerate().for_each(|(y, v)| all[y * w + x] = v);
+        }
+    };
+    both_ways(&|v| v.iter().copied().fold(0.0, f32::max));
+    both_ways(&|v| v.iter().sum::<f32>() / v.len() as f32);
+    all
 }
 
 /// What is behind, in 256ths, with a little more colour: or it would only look dirty.
@@ -197,14 +251,14 @@ fn stronger(v: [i32; 3]) -> [i32; 3] {
 /// The picture in its full size with a colour over it, `share` of it (0 to 1), ready to be laid
 /// under the Dock. What is behind shines a little stronger, or it would only look dirty.
 pub fn pane(b: &Behind, over: (f32, f32, f32), share: f32) -> Option<Pixmap> {
-    pane_by(b, over, |_| share)
+    enlarge(b.part, &b.picture, over, share, true)
 }
 
-/// `share`: for each line, from above.
-fn pane_by(b: &Behind, over: (f32, f32, f32), share: impl Fn(usize) -> f32) -> Option<Pixmap> {
-    let (w, h) = (b.part.w.max(1) as usize, b.part.h.max(1) as usize);
+/// `SMALLER` times larger. `vivid`: with a little more colour.
+fn enlarge(part: Area, small: &Pixmap, over: (f32, f32, f32), share: f32, vivid: bool) -> Option<Pixmap> {
+    let (w, h) = (part.w.max(1) as usize, part.h.max(1) as usize);
     let mut to = Pixmap::new(w as u32, h as u32)?;
-    let (sw, sh) = (b.picture.width() as usize, b.picture.height() as usize);
+    let (sw, sh) = (small.width() as usize, small.height() as usize);
     // where a pixel lies between two of the small picture, in 256ths
     let between = |i: usize, most: usize| {
         let at = ((i as f32 + 0.5) / SMALLER as f32 - 0.5).clamp(0.0, (most - 1) as f32);
@@ -213,15 +267,14 @@ fn pane_by(b: &Behind, over: (f32, f32, f32), share: impl Fn(usize) -> f32) -> O
     let columns: Vec<_> = (0..w).map(|x| between(x, sw)).collect();
     // (lines first, so that each pixel needs only two of them)
     let mut line = vec![[0i32; 3]; sw];
-    let small = b.picture.data();
+    let small = small.data();
+    let (over, rest) = ([over.0, over.1, over.2].map(|v| (v * 255.0 * share * 256.0) as i32), ((1.0 - share) * 256.0) as i32);
     for (y, row) in to.data_mut().chunks_exact_mut(w * 4).enumerate() {
         let (a, c, k) = between(y, sh);
-        let share = share(y);
-        let (over, rest) = ([over.0, over.1, over.2].map(|v| (v * 255.0 * share * 256.0) as i32), ((1.0 - share) * 256.0) as i32);
         for (x, l) in line.iter_mut().enumerate() {
             let (p, q) = (&small[(a * sw + x) * 4..], &small[(c * sw + x) * 4..]);
             let v = [0, 1, 2].map(|i| p[i] as i32 * (256 - k) + q[i] as i32 * k);
-            *l = stronger(v);
+            *l = if vivid { stronger(v) } else { v };
         }
         for (to, (a, c, k)) in row.chunks_exact_mut(4).zip(&columns) {
             for i in 0..3 {
@@ -324,9 +377,11 @@ fn soften(line: &mut [[u32; 3]], radius: usize, room: &mut Vec<[u32; 3]>) {
 /// A picture as if it had been behind this part.
 #[cfg(test)]
 pub fn blurred(of: &Pixmap, part: Area) -> Option<Behind> {
-    let mut small = shrink(of.data(), (of.width(), of.height()), of.width() as usize * 4, false)?;
+    let mut sharp = shrink(of.data(), (of.width(), of.height()), of.width() as usize * 4, false)?;
+    let mut small = sharp.clone();
     blur(&mut small, SOFT);
-    Some(Behind { part, picture: Arc::new(small) })
+    blur(&mut sharp, 1);
+    Some(Behind { part, picture: Arc::new(small), sharp: Arc::new(sharp) })
 }
 
 #[cfg(test)]
@@ -355,25 +410,25 @@ mod tests {
     #[test]
     fn clear_glass_can_be_read() {
         use crate::ui::theme::{Style, Theme};
-        let mut small = Pixmap::new(60, 80).unwrap();
+        let mut small = Pixmap::new(80, 80).unwrap();
         for (i, c) in small.data_mut().chunks_exact_mut(4).enumerate() {
-            // (dark above, white below; and a bright spot)
-            let v = if i / 60 > 50 || (i / 60 == 20 && i % 60 == 7) { 255 } else { 20 };
+            // (dark at the left, white at the right)
+            let v = if i % 80 > 45 { 255 } else { 20 };
             c.copy_from_slice(&[v, v, v, 255]);
         }
-        let b = Behind { part: Area { x: 0, y: 0, w: 240, h: 320 }, picture: Arc::new(small) };
+        let b = Behind::new(Area { x: 0, y: 0, w: 320, h: 320 }, Arc::new(small));
         for dark in [true, false] {
             let th = Theme::of(Style::Glass, dark);
-            let (shares, most) = (shares(&b, &th), tint(&th).1);
-            let (easy, hard) = if dark { (0, 79) } else { (79, 0) };
-            assert!(shares[easy] < most - 0.1 && shares[easy] < shares[hard], "{dark}: {} {}", shares[easy], shares[hard]);
-            assert!(shares.iter().all(|s| (CLEAR - 1e-4..=most + 1e-4).contains(s)));
-            assert!(shares.windows(2).all(|w| (w[0] - w[1]).abs() < 0.06), "no steps");
-            if dark {
-                assert!(shares[20] > shares[0] + 0.05, "the bright spot counts");
-            }
+            let all = shares(&b.picture, &th);
+            let row = &all[40 * 80..41 * 80];
+            let (easy, hard) = if dark { (row[5], row[75]) } else { (row[75], row[5]) };
+            assert!(easy < 0.01 && hard > 0.4, "{dark}: {easy} {hard}");
+            assert!(row.windows(2).all(|w| (w[0] - w[1]).abs() < 0.08), "no steps");
             let p = clear(&b, &th).unwrap();
-            assert_eq!((p.width(), p.height()), (240, 320));
+            assert_eq!((p.soft.width(), p.sharp.unwrap().height()), (320, 320));
+            // in liquid glass there is light, also over what is dark
+            let c = p.soft.data()[(160 * 320 + 20) * 4];
+            assert!(if dark { c > 35 && c < 70 } else { c > 90 }, "{dark}: {c}");
         }
     }
 
@@ -452,7 +507,7 @@ mod tests {
     #[test]
     fn a_pane_of_glass() {
         let part = Area { x: 5, y: 9, w: 39, h: 18 };
-        let grey = |v| Behind { part, picture: Arc::new(plain(10, 5, (v, v, v))) };
+        let grey = |v| Behind::new(part, Arc::new(plain(10, 5, (v, v, v))));
         let at = |p: &Pixmap, x, y| { let c = p.pixel(x, y).unwrap(); [c.red(), c.green(), c.blue(), c.alpha()] };
         let p = pane(&grey(200), (0.0, 0.0, 0.0), 0.5).unwrap();
         assert_eq!((p.width(), p.height()), (39, 18));
@@ -461,7 +516,7 @@ mod tests {
         // from one colour to the other without steps
         let mut two = plain(10, 5, (0, 0, 0));
         two.data_mut().chunks_exact_mut(40).for_each(|l| l[20..].fill(255));
-        let p = pane(&Behind { part, picture: Arc::new(two) }, (0.0, 0.0, 0.0), 0.0).unwrap();
+        let p = pane(&Behind::new(part, Arc::new(two)), (0.0, 0.0, 0.0), 0.0).unwrap();
         let row: Vec<u8> = (0..39).map(|x| at(&p, x, 9)[0]).collect();
         assert!(row[0] == 0 && row[38] >= 253 && row.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] <= 65), "{row:?}");
     }

@@ -569,8 +569,7 @@ impl App {
             g.ask(d.strip);
             let theme = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             if let Some(b) = d.behind.as_ref().filter(|_| d.tinted != Some(theme.key())) {
-                let (over, share) = glass::tint(&theme);
-                d.dock.set_glass(glass::pane(b, over, share).map(Arc::new));
+                d.dock.set_glass(glass::clear(b, &theme).map(Arc::new));
                 d.tinted = Some(theme.key());
             }
         }

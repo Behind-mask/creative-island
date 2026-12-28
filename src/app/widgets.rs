@@ -186,7 +186,7 @@ struct One {
 type Key = (theme::Style, bool);
 
 struct Pane {
-    picture: Pixmap,
+    picture: glass::Sheet,
     /// Where its corner is on the desktop (pixels).
     corner: (i32, i32),
     made: (Area, Key),

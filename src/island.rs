@@ -299,7 +299,7 @@ pub struct Island {
     born: Instant,
 }
 
-pub type Glass = (std::sync::Arc<Pixmap>, (i32, i32));
+pub type Glass = (std::sync::Arc<crate::glass::Sheet>, (i32, i32));
 
 /// The notch as it was before another page, or none, was shown.
 struct Old {
@@ -2597,9 +2597,10 @@ impl Island {
         let part = |from: f32, to: f32| from + (to - from) * open;
         let mix = |c: Rgb| (part(t.pill.0, c.0), part(t.pill.1, c.1), part(t.pill.2, c.2));
         // (the closed pill is darker: its signs have strong colours)
-        let much = (part(0.42, 0.80), part(0.42, 0.95));
-        let through = seen.map(|(picture, at)| Through { picture, at: (at.0 - self.corner.0, at.1 - self.corner.1), much });
-        let edge_a = if through.is_some() { if t.is_dark() { part(0.34, 0.46) } else { 0.85 } } else { part(t.pill_edge_alpha, t.edge_alpha) };
+        // (its own colour is only to be seen when it takes on that of a record's cover)
+        let much = if tint.is_some() { (part(0.55, 0.84), part(0.55, 0.92)) } else { (part(0.55, 0.96), part(0.55, 1.0)) };
+        let through = seen.map(|(sheet, at)| Through { sheet, at: (at.0 - self.corner.0, at.1 - self.corner.1), much });
+        let edge_a = if through.is_some() { if t.is_dark() { part(0.40, 0.66) } else { 0.95 } } else { part(t.pill_edge_alpha, t.edge_alpha) };
         NotchLook {
             glass: through,
             top: mix(dyed(top, 0.08)), bottom: mix(dyed(bottom, 0.16)), edge: if seen.is_some() { WHITE } else { t.edge }, edge_a, shadow: 1.0, a: self.alpha,

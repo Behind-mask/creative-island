@@ -66,7 +66,7 @@ pub fn frosted(from: &Pixmap, part: Area, th: &Theme) -> Option<Pixmap> {
     glass::blur(&mut small, 4);
     let (over, share) = glass::tint(th);
     let part = crate::shell::Area { x: part.x, y: part.y, w: part.w, h: part.h };
-    glass::pane(&glass::Behind { part, picture: std::sync::Arc::new(small) }, over, share)
+    glass::pane(&glass::Behind::new(part, std::sync::Arc::new(small)), over, share)
 }
 
 /// The line round what would be taken, on a picture that is dark there; and what its size stands on.
