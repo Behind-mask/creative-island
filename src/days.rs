@@ -38,14 +38,20 @@ pub fn from_key(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
 }
 
-/// "14:05"
+/// "14:05", whatever the system writes. (What is shown goes through `clock::show`.)
 pub fn hm(minutes: u32) -> String {
     format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
 }
 
-/// "14:05", "4.05" or "1405" as minutes after midnight.
+/// "14:05", "4.05", "1405" or "2:05 PM" as minutes after midnight.
 pub fn parse_hm(s: &str) -> Option<u32> {
     let s = s.trim();
+    let small = s.to_ascii_lowercase();
+    let half = ["am", "a.m.", "pm", "p.m."].iter().position(|w| small.ends_with(w)).map(|i| (i > 1, &s[..s.len() - if i % 2 == 0 { 2 } else { 4 }]));
+    if let Some((after, rest)) = half {
+        let m = parse_hm(rest).filter(|m| (60..13 * 60).contains(m))?;
+        return Some(m % (12 * 60) + if after { 12 * 60 } else { 0 });
+    }
     let (h, m) = match s.split_once([':', '.']) {
         Some(p) => p,
         None if s.len() == 4 && s.is_ascii() => s.split_at(2),
@@ -81,5 +87,9 @@ mod tests {
         assert_eq!(["04:35", "4.05", " 1405 ", "24:00", "7", "x:10", "+1:10"].map(parse_hm),
                    [Some(275), Some(245), Some(845), None, None, None, None]);
         assert_eq!(hm(275), "04:35");
+        for (s, m) in [("10:39 PM", 1359), ("10:39pm", 1359), ("12:05 a.m.", 5), ("12:00 PM", 720), ("1:00 AM", 60)] {
+            assert_eq!(parse_hm(s), Some(m), "{s}");
+        }
+        assert_eq!([parse_hm("13:00 PM"), parse_hm("0:30 AM"), parse_hm("PM")], [None; 3]);
     }
 }

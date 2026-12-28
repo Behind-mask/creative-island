@@ -34,7 +34,7 @@ pub fn width(key: &str) -> f32 {
         "tasks" => 146.0,
         "prayer" => 124.0,
         "water" => 142.0,
-        "sun" => 128.0,
+        "sun" => 138.0,
         "currency" => 122.0,
         "notes" => 152.0,
         _ => HIGH,
@@ -249,7 +249,9 @@ pub fn draw(m: &Module, ui: &mut Ui<Action>, cx: &Cx) {
                             let rises = at == up;
                             let d = if rises { -2.5 } else { 2.5 };
                             ui.p.polyline(&[(x, y - d), (x + 3.5, y + d), (x + 7.0, y - d)], 1.6, c, ui.a);
-                            ui.label(&clock(city.minute(at)), x + 12.0, y, 9.0, rises, if rises { th.text } else { th.dim }, Some(w - 12.0), Align::Left);
+                            let s = clock(city.minute(at));
+                            let size = ui.fitting(&s, 9.0, rises, w - 12.0);
+                            ui.label(&s, x + 12.0, y, size, rises, if rises { th.text } else { th.dim }, Some(w - 12.0), Align::Left);
                         }
                     }
                     sun::Sun::Always(_) => _ = ui.label("24 h", x, MID, 10.0, true, th.text, Some(w), Align::Left),
@@ -321,7 +323,7 @@ pub fn looks(m: &Module, cx: &Cx) -> String {
             format!("{} {} {} {} {} {} {part} {:?}", m.title, m.artist, m.app, m.playing, m.can_next, m.can_prev, m.art.as_ref().map(|a| std::sync::Arc::as_ptr(a) as usize))
         }),
         "weather" => format!("{:?} {:?}", weather(cx), cx.places.home().map(|p| (&p.name, p.day(cx.time)))),
-        "agenda" => format!("{} {:?} {}", days::date(cx.time), next(cx), t("language")),
+        "agenda" => format!("{} {:?} {} {}", days::date(cx.time), next(cx), t("language"), crate::clock::mark()),
         "tasks" => format!("{:?} {:?}", cx.tasks.count(cx.time), cx.tasks.list(cx.time).into_iter().find(|t| t.done.is_none()).map(|t| &t.text)),
         "prayer" => format!("{:?}", next_prayer(cx)),
         "water" => format!("{} {}", cx.water.today(cx.time), cx.water.goal),
@@ -329,7 +331,7 @@ pub fn looks(m: &Module, cx: &Cx) -> String {
         "system" => format!("{:?}", [cx.load.processor, cx.load.memory].map(|v| v.map(|v| (v * 100.0).round() as i32))),
         "sun" => {
             let s = sun::here(cx);
-            format!("{s:?} {:?} {:?}", s.and_then(|s| sun::part(s, cx.time)).map(|v| (v * 100.0) as i32), cx.places.home().map(|p| &p.name))
+            format!("{s:?} {:?} {:?} {}", s.and_then(|s| sun::part(s, cx.time)).map(|v| (v * 100.0) as i32), cx.places.home().map(|p| &p.name), crate::clock::mark())
         }
         "notes" => format!("{:?}", cx.tools.saved().notes.iter().map(|n| &n.text).collect::<Vec<_>>()),
         _ => String::new(),

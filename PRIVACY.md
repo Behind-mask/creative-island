@@ -60,7 +60,8 @@ Connections to these services are encrypted. The exceptions are calendar links a
 | Where the window of each program pinned to the Dock was the last time (four numbers, Windows only), so that it can grow out of its icon | `dock-places.json` in the data folder | until you unpin the program |
 | Keys for Ask | your system's key store | until you remove them in **Settings → Ask** |
 | Voice memos and screenshots | your music and pictures folders | until you delete them |
-| Clipboard history (off at first), notifications, Ask's conversations, what AI agents do (off at first) | in memory only | gone when the program quits |
+| Favourites of the clipboard history: only what you gave a star | `clips.json` and the folder `clips` in the data folder | until you take the star away |
+| The rest of the clipboard history (off at first), notifications, Ask's conversations, what AI agents do (off at first) | in memory only | gone when the program quits |
 
 The folders: settings are in `%APPDATA%\creative-island` (Windows) or `~/.config/creative-island` (Linux), data in
 `%LOCALAPPDATA%\creative-island` or `~/.local/share/creative-island`.

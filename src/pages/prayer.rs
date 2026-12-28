@@ -67,7 +67,7 @@ impl Prayer {
         let th = *ui.theme;
         if std::mem::take(&mut f.fresh) {
             let now = cx.prayer.times(city, city.day(cx.time));
-            f.field.set_text(&now.map(|t| t.map(clock).join(" ")).unwrap_or_default(), ui.p.text);
+            f.field.set_text(&now.map(crate::prayer::to_change).unwrap_or_default(), ui.p.text);
             f.field.focus(true);
         }
         let names: Vec<&str> = (0..5).map(name).collect();

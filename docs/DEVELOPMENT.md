@@ -44,6 +44,8 @@ src/focus.rs, water.rs, tasks.rs, note.rs, weather.rs, place.rs, prayer.rs
                   what the pages know (no drawing)
 src/finance.rs, shelf.rs, clipboard.rs, lyrics.rs
                   the same for money, files, copies and the song's words
+src/clock.rs      how the system writes the time of day: everything that is shown goes through it
+src/clips.rs      the window with what was copied (Win+V)
 src/agents/       what AI agents do: their hooks, and the door they speak to
 src/ask/          one file per service that answers questions
 src/commands.rs, apps.rs   what Ask does by itself

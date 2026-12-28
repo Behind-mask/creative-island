@@ -421,7 +421,7 @@ impl Widget for Card {
     fn looks(&self, cx: &Cx, _: Size) -> String {
         let m = &cx.tools.memo;
         let playing = m.playing.as_ref().map(|p| (&p.path, (cx.time - p.since).floor()));
-        format!("{:?} {playing:?} {:?} {}", m.since.map(|s| (cx.time - s).floor()), m.all, crate::days::date(cx.time))
+        format!("{:?} {playing:?} {:?} {:?}", m.since.map(|s| (cx.time - s).floor()), m.all, (crate::days::date(cx.time), crate::clock::mark()))
     }
 
     fn refresh(&mut self, cx: &mut Cx) {

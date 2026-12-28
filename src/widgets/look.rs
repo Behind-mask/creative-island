@@ -50,7 +50,11 @@ pub fn empty(b: Block) -> Rgb {
 #[allow(clippy::too_many_arguments)]
 pub fn figure(ui: &mut Ui<Action>, s: &str, x: f32, base: f32, size: f32, w: f32, (rgb, dim): (Rgb, Rgb), align: Align) -> f32 {
     let end = s.find(|c: char| !(c.is_ascii_digit() || " .,:°–+-/".contains(c))).unwrap_or(s.len());
-    let (number, unit) = (s[..end].trim(), s[end..].trim());
+    let (mut number, mut unit) = (s[..end].trim(), s[end..].trim());
+    // ("22 h 39": that is one number)
+    if unit.contains(|c: char| c.is_ascii_digit()) && !number.is_empty() {
+        (number, unit) = (s, "");
+    }
     if number.is_empty() {
         let size = ui.fitting(unit, size * 0.6, false, w);
         return ui.label(unit, x, base - size * 0.4, size, false, rgb, Some(w), align);

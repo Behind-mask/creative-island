@@ -97,10 +97,11 @@ fn form(ui: &mut Ui<Action>, cx: &Cx, area: Rect, f: &mut Form) {
         let less = if day > today { on(-1, m) } else { set(None) };
         ui.stepper(x, cy, 190.0, &i18n::near_day(day, today), (t("less"), less), (t("more"), on(1, m)));
         let (h, min) = (m / 60, m % 60);
-        ui.stepper(x + 206.0, cy, 116.0, &format!("{h:02}"), (t("less"), on(0, (h + 23) % 24 * 60 + min)), (t("more"), on(0, (h + 1) % 24 * 60 + min)));
+        let (hour, minute) = crate::clock::apart(m);
+        ui.stepper(x + 206.0, cy, 116.0, &hour, (t("less"), on(0, (h + 23) % 24 * 60 + min)), (t("more"), on(0, (h + 1) % 24 * 60 + min)));
         ui.label(":", x + 330.0, cy, 11.0, true, th.text, None, Align::Center);
         let five = |by: u32| h * 60 + (min / 5 * 5 + by) % 60;
-        ui.stepper(x + 338.0, cy, 116.0, &format!("{min:02}"), (t("less"), on(0, five(55))), (t("more"), on(0, five(5))));
+        ui.stepper(x + 338.0, cy, 116.0, &minute, (t("less"), on(0, five(55))), (t("more"), on(0, five(5))));
     }
     ui.of.clear();
     let y = area.y + 134.0;

@@ -149,6 +149,8 @@ pub enum Command {
     Stage,
     /// Open or close Search.
     Search,
+    /// The same with what was copied.
+    Clipboard,
     /// Keep the notch open, or no longer.
     TogglePin,
     Quit,
@@ -265,6 +267,8 @@ pub enum AppEvent {
     Copied(String),
     /// Or this picture.
     CopiedPicture(Arc<crate::clipboard::Picture>),
+    /// A favourite from the last time.
+    KeptPicture(Arc<crate::clipboard::Picture>),
     /// What someone said, or why nobody could listen.
     #[cfg_attr(unix, allow(dead_code))] // nothing listens there
     Heard(Result<String, String>),

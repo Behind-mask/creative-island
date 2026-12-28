@@ -516,6 +516,7 @@ impl SettingsWindow {
         // (it cannot be for both)
         s.control_win_a &= keys != "Super+A";
         s.search_win_s &= keys != "Super+S";
+        s.clipboard_win_v &= keys != "Super+V";
         s.shortcuts.insert(name.into(), keys);
         self.key_fault = hotkeys::fault(&s.shortcuts, name).map(|why| (name, why));
         (self.key_fault.is_none() && s != *shown.settings).then(|| Ask::Save(Box::new(s)))
@@ -606,7 +607,7 @@ impl SettingsWindow {
             Section::Prayer => prayer(&mut rows, shown),
             Section::Calendar => self.calendar(&mut rows, shown, now),
             Section::Ask => ask(&mut rows, shown),
-            Section::Shelf => shelf(&mut rows, shown),
+            Section::Shelf => self.shelf(&mut rows, shown),
             Section::About => about(&mut rows, shown),
         }
         self.tall = rows.y + self.scroll + EDGE - GAP;
@@ -720,6 +721,19 @@ impl SettingsWindow {
         for name in hotkeys::names() {
             self.shortcut(rows, shown, name);
         }
+    }
+
+    fn shelf(&mut self, rows: &mut Rows, shown: &Shown) {
+        let s = shown.settings;
+        rows.switch("option.clipboard_history", Some("clip.off_hint"), s.clipboard_history, Act::Flip(|s| &mut s.clipboard_history));
+        if s.clipboard_history {
+            if cfg!(windows) {
+                rows.switch("option.win_v", Some("option.win_v_hint"), s.clipboard_win_v, Act::Flip(|s| &mut s.clipboard_win_v));
+            }
+            self.shortcut(rows, shown, "clipboard");
+            rows.note(t("clip.kept_hint"));
+        }
+        currency(rows, shown);
     }
 
     fn search(&mut self, rows: &mut Rows, shown: &Shown) {
@@ -1330,7 +1344,7 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
     rows.number("reminder.every", s.water_every, every, &EVERY, |v| Act::Set(|s| &mut s.water_every, v));
     rows.heading(t("settings.reminders_when"));
     let hours: Vec<f64> = (0..48).map(|i| i as f64 / 2.0).collect();
-    let clock = |h: f64| crate::days::hm((h * 60.0).round().max(0.0) as u32);
+    let clock = |h: f64| crate::clock::show((h * 60.0).round().max(0.0) as u32);
     rows.number("option.active_from", s.active_from, clock(s.active_from), &hours, |v| Act::Set(|s| &mut s.active_from, v));
     rows.number("option.active_to", s.active_to, clock(s.active_to), &hours, |v| Act::Set(|s| &mut s.active_to, v));
     rows.note(t("option.active_hint"));
@@ -1415,10 +1429,9 @@ fn ask(rows: &mut Rows, shown: &Shown) {
     rows.note(t("agents.always_note"));
 }
 
-fn shelf(rows: &mut Rows, shown: &Shown) {
+fn currency(rows: &mut Rows, shown: &Shown) {
     use crate::finance::{Currency, CURRENCIES};
     let s = shown.settings;
-    rows.switch("option.clipboard_history", Some("clip.off_hint"), s.clipboard_history, Act::Flip(|s| &mut s.clipboard_history));
     // 0: by the language
     let code = |i: usize| if i == 0 { "auto" } else { CURRENCIES[i - 1].code };
     let chosen = CURRENCIES.iter().position(|c| c.code.eq_ignore_ascii_case(&s.currency)).map_or(0, |i| i + 1);
@@ -1656,6 +1669,7 @@ mod tests {
     fn every_option_is_there() {
         let mut t = T::new();
         t.s.calendars = vec!["https://a.b/c.ics".into()];
+        t.s.clipboard_history = true;
         t.s.agent_always = vec![crate::agents::Always { agent: "claude".into(), folder: "/home/me/garden".into(), command: "npm test".into() }];
         let all = |s: &Settings| {
             let mut v = Vec::new();
@@ -1682,7 +1696,7 @@ mod tests {
         changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.extend(["dock_background", "dock_genie", "dock_look", "control_win_a", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
+            changed.extend(["dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);
