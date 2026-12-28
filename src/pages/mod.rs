@@ -187,8 +187,6 @@ pub enum Action {
     Today,
     /// More lines of the day's list.
     Lines(i32),
-    /// Write a task for this day.
-    TaskOn(NaiveDate),
     StartTimer(f64),
     PauseTimer,
     FocusTab(Tab),
@@ -214,6 +212,8 @@ pub enum Action {
     Prayer(prayer::Do),
     /// Home for work, or for every day.
     Work(bool),
+    /// With the tiles there.
+    Home(home::Do),
     /// Open the system's own list of what runs.
     TaskManager,
     /// Something in the Control Center.
@@ -258,8 +258,6 @@ pub enum Action {
 pub enum Outcome {
     /// For the shell: this page now.
     GoTo(PageId),
-    /// ... and do this there.
-    On(PageId, Box<Action>),
     Media(MediaCmd),
     Volume(crate::volume::Set),
     TaskManager,
@@ -276,6 +274,8 @@ pub enum Outcome {
     WaterReminders(bool),
     Settings(Section),
     Work(bool),
+    /// What is there now (for work?), for the settings.
+    Home(bool, Vec<String>),
     /// Let someone choose a file.
     Pick(What),
     /// Stop the sound of a reminder.
@@ -343,6 +343,8 @@ pub struct Cx {
     pub control: crate::control::Controls,
     /// Home shows what is for work.
     pub work: bool,
+    /// What is on Home, every day and for work.
+    pub home: home::Rows,
     /// Music shows a record, not only the cover.
     pub vinyl: bool,
     /// ... or a cassette.
@@ -382,7 +384,7 @@ impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
             now, only_still: false, calm: false, frugal: false, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
-            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, vinyl: true,
+            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, home: home::read(&[], &[]), vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
             transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0, glass: false, tabs: false, tools: Default::default(),
         }
@@ -424,15 +426,11 @@ impl Cx {
 
     /// Ask for what the open page needs and is too old.
     pub fn refresh(&mut self, page: PageId) {
-        if page == PageId::Home && self.work {
-            self.load.look(self.now);
-        }
         if page == PageId::Music {
             self.lyrics_ask = self.lyrics.due(self.media.as_ref()).or(self.lyrics_ask.take());
         }
         let city = match page {
             PageId::Weather => self.places.shown(),
-            PageId::Home => self.places.home(),
             _ => None,
         };
         if let Some(p) = city.cloned() {
@@ -577,6 +575,14 @@ pub trait Page {
         Vec::new()
     }
 
+    /// Something of its own at the header's left end, where its name would be, from `x` on. Returns how wide that is.
+    fn header_left(&self, _ui: &mut Ui<Action>, _cx: &Cx, _x: f32, _cy: f32) -> f32 {
+        0.0
+    }
+
+    /// While it is open, from time to time: see to it that what it shows is not too old.
+    fn refresh(&mut self, _cx: &mut Cx) {}
+
     /// Another page is shown now, or the notch has closed.
     fn left(&mut self, _cx: &mut Cx) {}
 
@@ -661,7 +667,7 @@ pub trait Page {
 /// The pages that exist.
 pub fn all() -> Vec<Box<dyn Page>> {
     vec![
-        Box::new(home::Home), Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar::default()),
+        Box::<home::Home>::default(), Box::new(music::Music::default()), Box::new(focus::Focus::default()), Box::new(water::Water), Box::new(calendar::Calendar::default()),
         Box::new(reminder::Reminder::new()), Box::new(tasks::Tasks::new()), Box::new(weather::Weather::new()), Box::new(prayer::Prayer::new()),
         Box::new(control::Control::default()),
         Box::new(shelf::Shelf::default()), Box::new(finance::Finance::default()), Box::new(ask::Ask::new()),

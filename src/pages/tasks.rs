@@ -24,8 +24,6 @@ pub enum Which {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Do {
     New,
-    /// A new one that is due then.
-    NewOn(f64),
     /// Change tasks, or tick them off again.
     Pen,
     Edit(u64),
@@ -149,6 +147,17 @@ impl Page for Tasks {
             return form(ui, cx, area, f);
         }
         let (th, green) = (*ui.theme, ui.theme.accents.tasks);
+        let act = |d: Do| Action::Tasks(d);
+        let list = cx.tasks.list(cx.time);
+        if list.is_empty() {
+            // (nothing to count: only what one can do here)
+            let (mid, y) = (area.x + area.w / 2.0, area.y + (area.h - 132.0) / 2.0);
+            ui.p.icon(Icon::Done, mid - 19.0, y, 38.0, th.dim, ui.a);
+            ui.label(t("tasks.none"), mid, y + 62.0, 13.0, true, th.text, Some(area.w - 40.0), Align::Center);
+            let w = (ui.p.text_width(t("tasks.new"), 9.5, true) + 52.0).max(120.0);
+            ui.filled_button(Rect::new(mid - w / 2.0, y + 92.0, w, 36.0), t("tasks.new"), green, Some(act(Do::New)));
+            return;
+        }
         let (done, all) = cx.tasks.count(cx.time);
         let (mx, my) = (area.x + 66.0, area.y + 64.0);
         ui.main(Rect::new(area.x, area.y - 2.0, 132.0, 132.0), green, |ui| {
@@ -157,38 +166,23 @@ impl Page for Tasks {
             ui.label(&format!("{done}/{all}"), mx, my - 6.0, 18.0, false, th.text, Some(84.0), Align::Center);
             ui.small(t("tasks.done"), mx, my + 16.0, 8.0, th.dim, 80.0);
         });
-        let list = cx.tasks.list(cx.time);
-        self.from = self.from.min(list.len().saturating_sub(1) / ROWS * ROWS);
-        let (from, cy) = (self.from, area.y + 152.0);
-        let act = |d: Do| Action::Tasks(d);
-        let mut x = area.x + 20.0;
-        ui.round_button(Icon::Plus, x, cy, 32.0, None, t("tasks.new"), act(Do::New));
-        x += 38.0;
-        if !list.is_empty() {
-            if self.pen {
-                ui.icon_button(Icon::Pen, x, cy, 32.0, Some(green), t("tasks.change"), Some(act(Do::Pen)));
-            } else {
-                ui.round_button(Icon::Pen, x, cy, 32.0, None, t("tasks.change"), act(Do::Pen));
-            }
-            x += 38.0;
-        }
-        if list.len() > ROWS {
-            for (icon, name, by, can) in [(Icon::ChevronLeft, "tasks.up", -1, from > 0), (Icon::ChevronRight, "tasks.down", 1, from + ROWS < list.len())] {
-                ui.icon_button(icon, x - 4.0, cy, 28.0, None, t(name), can.then_some(act(Do::Turn(by))));
-                x += 30.0;
-            }
-        }
+        ui.tint_button(Rect::new(area.x + 4.0, area.y + 138.0, 124.0, 32.0), t("tasks.new"), green, act(Do::New));
+        self.from = self.from.min((list.len() - 1) / ROWS * ROWS);
+        let (from, more) = (self.from, list.len() > ROWS);
         let r = Rect::new(area.x + 146.0, area.y + 2.0, area.w - 146.0, 172.0);
         if ui.block(green).is_none() {
             ui.divider(r.x + 4.0, r.y + 4.0, r.h - 8.0);
         }
-        if list.is_empty() {
-            let mid = r.x + r.w / 2.0;
-            ui.label(t("tasks.none"), mid, r.y + r.h / 2.0 - 10.0, 12.0, true, th.text, Some(r.w - 40.0), Align::Center);
-            ui.label(t("tasks.none_hint"), mid, r.y + r.h / 2.0 + 14.0, 9.5, false, th.dim, Some(r.w - 40.0), Align::Center);
-            return;
+        let h = if more { 45.0 } else { 52.0 };
+        if more {
+            // (below the rows: which of them these are, and the others)
+            let (cy, right) = (r.y + r.h - 14.0, r.x + r.w);
+            for (icon, name, by, x, can) in [(Icon::ChevronLeft, "tasks.up", -1, right - 46.0, from > 0), (Icon::ChevronRight, "tasks.down", 1, right - 15.0, from + ROWS < list.len())] {
+                ui.icon_button(icon, x, cy, 28.0, None, t(name), can.then_some(act(Do::Turn(by))));
+            }
+            let which = format!("{}–{} / {}", from + 1, (from + ROWS).min(list.len()), list.len());
+            ui.label(&which, right - 70.0, cy, 9.0, false, th.dim, None, Align::Right);
         }
-        let h = 52.0;
         for (i, task) in list.iter().skip(from).take(ROWS).enumerate() {
             let cy = r.y + 8.0 + h * (i as f32 + 0.5);
             let right = r.x + r.w - 2.0;
@@ -221,13 +215,17 @@ impl Page for Tasks {
         }
     }
 
+    fn header_buttons(&self, cx: &Cx) -> Vec<(Icon, &'static str, bool, Action)> {
+        let any = self.form.is_none() && !cx.tasks.list(cx.time).is_empty();
+        any.then(|| (Icon::Pen, t("tasks.change"), self.pen, Action::Tasks(Do::Pen))).into_iter().collect()
+    }
+
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {
         let Action::Tasks(what) = a else { return None };
         match what {
-            Do::New | Do::NewOn(_) => {
+            Do::New => {
                 let field = TextField::new(t("tasks.what"), false);
-                let due = if let Do::NewOn(at) = what { Some(at) } else { None };
-                self.form = Some(Form { id: None, field, fresh: true, start: None, due });
+                self.form = Some(Form { id: None, field, fresh: true, start: None, due: None });
             }
             Do::Edit(id) => {
                 let task = cx.tasks.get(id)?;

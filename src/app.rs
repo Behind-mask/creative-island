@@ -480,6 +480,9 @@ impl App {
         if old.is_none_or(|o| o.control_tiles != s.control_tiles) {
             self.island.set_tiles(&s.control_tiles);
         }
+        if old.is_none_or(|o| (&o.home_daily, &o.home_work) != (&s.home_daily, &s.home_work)) {
+            self.island.set_home(&s.home_daily, &s.home_work);
+        }
         if !s.hide_in_fullscreen && self.standby.is_none() {
             (self.island.fullscreen, self.filled) = (false, false);
         }
@@ -1359,6 +1362,11 @@ impl App {
                 let home_layout = if on { "work" } else { "daily" }.into();
                 self.change_settings(Settings { home_layout, ..self.settings.clone() });
             }
+            Some(Outcome::Home(work, all)) => {
+                let mut new = self.settings.clone();
+                *(if work { &mut new.home_work } else { &mut new.home_daily }) = all;
+                self.change_settings(new);
+            }
             Some(Outcome::Tiles(control_tiles)) => self.change_settings(Settings { control_tiles, ..self.settings.clone() }),
             Some(Outcome::Silence) => self.play(None),
             Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
@@ -1394,7 +1402,7 @@ impl App {
             Some(Outcome::Listen) => crate::speech::listen(self.tx.clone()),
             Some(Outcome::AddEvent(p)) => self.add_event(&p),
             Some(Outcome::Say(e)) => self.announce(&e, "", "", ""),
-            Some(Outcome::GoTo(_) | Outcome::On(..) | Outcome::Back) | None => {} // (the island did it)
+            Some(Outcome::GoTo(_) | Outcome::Back) | None => {} // (the island did it)
         }
     }
 

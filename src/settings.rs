@@ -25,6 +25,9 @@ pub struct Settings {
     pub lyrics: bool,
     /// What Home shows: "daily" or "work".
     pub home_layout: String,
+    /// The widgets there in their order, with their size: "music medium". Empty: the usual ones.
+    pub home_daily: Vec<String>,
+    pub home_work: Vec<String>,
     /// The Control Center's tiles in their order, with their size: "wifi 2x1". Empty: the usual ones.
     pub control_tiles: Vec<String>,
     /// Win+A opens it instead of Windows' own (Windows only).
@@ -222,6 +225,8 @@ impl Default for Settings {
             music_look: "vinyl".into(),
             lyrics: false,
             home_layout: "daily".into(),
+            home_daily: Vec::new(),
+            home_work: Vec::new(),
             control_tiles: Vec::new(),
             control_win_a: true,
             search: true,
