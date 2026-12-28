@@ -18,7 +18,7 @@ pub(super) type Pane = (Arc<glass::Sheet>, (i32, i32));
 
 /// How often the windows behind are looked at, where something changes: while glass is open over them, and else. (Not
 /// more often for the Settings: for them it is the whole screen.)
-const OPEN: Duration = Duration::from_millis(125);
+const OPEN: Duration = Duration::from_millis(if cfg!(windows) { 200 } else { 125 });
 /// (as soon as one opens they are looked at anew)
 const CLOSED: Duration = Duration::from_secs(if cfg!(windows) { 3 } else { 1 });
 
@@ -50,6 +50,9 @@ pub(super) struct Backdrop {
     notch_has: Option<Behind>,
     /// What the notch has now: for this part of the screen, in this theme.
     notch: Option<(Area, (Style, bool))>,
+    /// Its next glass is being made, beside the app; and something else is there to be seen by now.
+    busy: bool,
+    more: bool,
 }
 
 impl Backdrop {
@@ -198,9 +201,35 @@ impl App {
         let th = glass::suits(seen.as_ref(), th, self.backdrop.notch.is_some_and(|n| n.1 == (Style::Glass, true)));
         self.island.wears(th);
         if again || self.backdrop.notch != Some((at, th.key())) || !glass::same(&self.backdrop.notch_has, &seen) {
+            // (only another picture: nobody waits for it)
+            if let Some(b) = seen.clone().filter(|_| !again && self.backdrop.notch == Some((at, th.key())) && self.backdrop.notch_has.is_some()) {
+                self.backdrop.more = self.backdrop.busy;
+                if !std::mem::replace(&mut self.backdrop.busy, true) {
+                    let tx = self.tx.clone();
+                    let made = std::thread::Builder::new().name("glazier".into()).spawn(move || {
+                        let g = Backdrop::clear(&b, &th);
+                        let _ = tx.send_event(crate::model::AppEvent::Glazed(at, b, th.key(), g));
+                    });
+                    self.backdrop.busy = made.is_ok();
+                }
+                return;
+            }
             self.backdrop.notch = Some((at, th.key()));
             self.island.set_glass(seen.as_ref().and_then(|b| Backdrop::clear(b, &th)));
             self.backdrop.notch_has = seen;
+        }
+    }
+
+    /// The notch's next glass is there.
+    pub(super) fn glazed(&mut self, at: Area, b: Behind, key: (Style, bool), g: Option<crate::island::Glass>) {
+        self.backdrop.busy = false;
+        // (it may have another theme or place by now)
+        if self.backdrop.notch == Some((at, key)) {
+            self.island.set_glass(g);
+            self.backdrop.notch_has = Some(b);
+        }
+        if std::mem::take(&mut self.backdrop.more) {
+            self.notch_glass(false);
         }
     }
 

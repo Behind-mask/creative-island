@@ -21,6 +21,8 @@ pub const SMALLER: u32 = 4;
 /// How far the blur goes, in pixels of the small picture; three times over.
 /// (little: shapes and colours can be made out through clear glass, words can't)
 pub const SOFT: usize = 1;
+/// How much further it goes on light panels of glass.
+const SPREAD: usize = 4;
 /// How much further it goes in the gradient theme: there nothing is to be made out.
 const FAR: usize = 12;
 /// The least contrast of the small and coloured writing on glass: where there is much of it, and on what is
@@ -201,6 +203,20 @@ pub fn clear(b: &Behind, t: &crate::ui::theme::Theme) -> Option<Sheet> {
 
 /// What is seen through its middle, and what its edge bends: each made beside the other.
 fn both(b: &Behind, t: &crate::ui::theme::Theme, least: f32) -> Option<Sheet> {
+    // (on light panels lines of text would be read together with ours: there they are spread until only their
+    // grey is left. Widgets lie on the wallpaper, and stay clear)
+    let spread = (!t.is_dark()).then(|| {
+        let far = |by| {
+            let mut p = b.picture.as_ref().clone();
+            blur(&mut p, by);
+            Arc::new(p)
+        };
+        Behind { picture: far(SPREAD), sharp: far(SPREAD / 2), part: b.part }
+    });
+    plain(spread.as_ref().unwrap_or(b), t, least)
+}
+
+fn plain(b: &Behind, t: &crate::ui::theme::Theme, least: f32) -> Option<Sheet> {
     let (soft, sharp) = std::thread::scope(|s| {
         let sharp = s.spawn(|| coloured(b.part, &b.sharp, t, least));
         (coloured(b.part, &b.picture, t, least), sharp.join().ok().flatten())
@@ -208,14 +224,20 @@ fn both(b: &Behind, t: &crate::ui::theme::Theme, least: f32) -> Option<Sheet> {
     Some(Sheet { soft: soft?.into(), sharp: Some(sharp?.into()), light: !t.is_dark() })
 }
 
-/// Do this with all lines of a picture (`wide` bytes each), on several threads where there are many. `f` gets the
+/// Do this with all lines of a picture (`wide` bytes each), on several threads where that is much. `f` gets the
 /// line's number.
 pub fn lines(data: &mut [u8], wide: usize, f: impl Fn(usize, &mut [u8]) + Sync) {
+    let much = data.len();
+    lines_of(data, wide, much, f);
+}
+
+/// The same where only `much` of them (bytes) is worked on.
+pub fn lines_of(data: &mut [u8], wide: usize, much: usize, f: impl Fn(usize, &mut [u8]) + Sync) {
     /// Less than this (bytes) is quicker on one.
     const FEW: usize = 200_000;
     let wide = wide.max(1);
     let n = data.len() / wide;
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(data.len() / FEW + 1);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(much / FEW + 1);
     if threads < 2 {
         return data.chunks_exact_mut(wide).enumerate().for_each(|(i, l)| f(i, l));
     }
@@ -238,7 +260,7 @@ pub fn clear_part(all: &Behind, at: Area, t: &crate::ui::theme::Theme) -> Option
         }
         _ => all.cut(at)?,
     };
-    let sheet = if t.style == Style::Gradient { smoke(&b, t)?.into() } else { clear(&b, t)? };
+    let sheet = if t.style == Style::Gradient { smoke(&b, t)?.into() } else { plain(&b, t, SEEN)? };
     Some((sheet, (b.part.x, b.part.y)))
 }
 
@@ -370,7 +392,8 @@ fn shares(of: &Pixmap, t: &crate::ui::theme::Theme, least: f32) -> Vec<f32> {
             let k = (less + enough) / 2.0;
             if read(v, k) { enough = k } else { less = k }
         }
-        enough
+        // (what is a little lighter gets a little more: so shapes are still seen in it)
+        if dark { enough } else { enough + (1.0 - enough) * 0.45 * grey }
     };
     let mut all = vec![0u8; of.data().len()];
     // (its bits: so that each thread can write its own lines)
@@ -655,7 +678,7 @@ mod tests {
             let all = shares(&b.picture, &th, SEEN);
             let row = &all[40 * 80..41 * 80];
             let (easy, hard) = if dark { (row[5], row[75]) } else { (row[75], row[5]) };
-            assert!(easy < 0.01 && hard > 0.4, "{dark}: {easy} {hard}");
+            assert!(easy < if dark { 0.01 } else { 0.07 } && hard > 0.4, "{dark}: {easy} {hard}");
             let p = clear(&b, &th).unwrap();
             assert_eq!((p.soft.width(), p.sharp.unwrap().height()), (320, 320));
             // there is no mist in it: what can be read on stays as it is (dark letters need light over what is dark)
@@ -669,6 +692,21 @@ mod tests {
             });
             assert!(dark || seen[1] >= seen[0] + 10, "{seen:?}");
         }
+    }
+
+    #[test]
+    fn light_glass_turns_dark_over_the_dark() {
+        use crate::ui::theme::{Style, Theme};
+        let b = |v| Behind::new(Area { x: 0, y: 0, w: 80, h: 80 }, Arc::new(plain(20, 20, (v, v, v))));
+        let (light, dark) = (Theme::of(Style::Glass, false), Theme::of(Style::Glass, true));
+        let is = |v, t: &Theme, was| suits(Some(&b(v)), *t, was).is_dark();
+        assert!(is(30, &light, false) && !is(240, &light, true));
+        // (in between it stays what it is)
+        assert!(is(122, &light, true) && !is(122, &light, false));
+        // the dark look, the other themes, and what nobody knows
+        let other = Theme::of(Style::Gradient, false);
+        assert!(is(240, &dark, false) && suits(Some(&b(30)), other, false).key() == other.key());
+        assert!(!suits(None, light, true).is_dark());
     }
 
     #[test]

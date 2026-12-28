@@ -415,12 +415,13 @@ shines through, nearly no colour), **Gradient** (smoky grey, the colours behind 
 on a block of colour).
 
 With **Glass** the pill and its pages are clear, too: what is behind them is only a little blurred, and dimmed just as much
-as white letters need where it is bright (in the light look: lit as much as dark letters need where it is dark). The pill, the widgets and the Dock bend what is behind them at their edge, as thick
+as white letters need where it is bright (in the light look: lit as much as dark letters need where it is dark; over something very dark the pill, the Dock and
+each widget are of dark glass until it is lighter there). The pill, the widgets and the Dock bend what is behind them at their edge, as thick
 glass does, and so does each tile and button on them; the light comes from the upper left. A light follows the pointer, and
-what you press gives way a little. Search, the Settings, the teleprompter and Standby, with more to read on them, are dimmed more. On Linux with a
-compositor (Xfce's own will do) you see the windows that are really behind the pill, the Dock, Search, the Settings and the
+what you press gives way a little. Search, the Settings, the teleprompter and Standby, with more to read on them, are dimmed more. On Windows, and on Linux with a
+compositor (Xfce's own will do), you see the windows that are really behind the pill, the Dock, Search, the Settings and the
 teleprompter, once to a few times a second while something changes there; they are only blurred on your screen and kept
-nowhere. On Windows, and behind the widgets and Standby, it is the wallpaper. Where nobody can tell what is there, glass
+nowhere. Behind the widgets and Standby it is the wallpaper. Where nobody can tell what is there, glass
 is a plain colour.
 
 **Gradient** sees the same, but so blurred that only colours are left. Its tiles are a pale veil without an edge, and what is

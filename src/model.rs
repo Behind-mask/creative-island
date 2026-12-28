@@ -218,6 +218,8 @@ pub enum AppEvent {
     /// What is behind the part of the screen that `glass::Watch` was asked for, and whether with the windows
     /// on the wallpaper (several may look at the same part, for one or the other); None: nobody knows.
     Behind(crate::shell::Area, bool, Option<crate::glass::Behind>),
+    /// The notch's next glass: for this place and theme, and what it was made of.
+    Glazed(crate::shell::Area, crate::glass::Behind, (crate::ui::theme::Style, bool), Option<crate::island::Glass>),
     /// How the window with this number looks now, for the preview (Linux).
     #[cfg_attr(windows, allow(dead_code))]
     Thumb(u64, std::sync::Arc<tiny_skia::Pixmap>),

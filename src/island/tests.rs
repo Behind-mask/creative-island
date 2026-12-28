@@ -4228,9 +4228,10 @@ fn glass_desktop() {
                     let (ww, hh) = (size.points().0 as f32, size.points().1 as f32);
                     let (px, py) = ((x * S) as i32, (y * S) as i32);
                     let cut = behind.cut(Area { x: px, y: py, w: (ww * S) as i32, h: (hh * S) as i32 }).unwrap();
-                    let sheet = crate::glass::clear(&cut, &th).unwrap();
+                    let (sheet, corner) = crate::glass::clear_part(&behind, Area { x: px, y: py, w: (ww * S) as i32, h: (hh * S) as i32 }, &th).unwrap();
+                    let _ = &cut;
                     let mut one = Pixmap::new((ww * S) as u32 + 40, (hh * S) as u32 + 40).unwrap();
-                    crate::widgets::draw(&mut Painter::new(one.as_mut(), S, e), &th, &cx, (k.make)().as_mut(), Rect::new(12.0, 12.0, ww, hh), size, None, false, Some((&sheet, (cut.part.x - px + 18, cut.part.y - py + 18))));
+                    crate::widgets::draw(&mut Painter::new(one.as_mut(), S, e), &th, &cx, (k.make)().as_mut(), Rect::new(12.0, 12.0, ww, hh), size, None, false, Some((&sheet, (corner.0 - px + 18, corner.1 - py + 18))));
                     pm.draw_pixmap(px - 18, py - 18, one.as_ref(), &Default::default(), tiny_skia::Transform::identity(), None);
                 }
             }

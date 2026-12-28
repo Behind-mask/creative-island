@@ -69,6 +69,8 @@ fn only_a_shortcut_gives_it_the_keyboard() {
     r.i.close();
     r.ms(600);
     // a message
+    // (it goes by the real time, and a busy computer may be ahead of ours)
+    r.t = r.t.max(std::time::Instant::now());
     r.i.announce("Hello", "", "", "", &mut r.text);
     r.ms(300);
     assert!(!r.i.wants_keyboard());

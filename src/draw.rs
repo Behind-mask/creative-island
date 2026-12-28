@@ -223,9 +223,54 @@ pub struct TextEngine {
     has_thin: Option<bool>,
     /// What is written from now on, for screen readers. None: nobody listens.
     pub said: Option<Vec<crate::ui::access::Said>>,
+    /// Pieces of glass painted lately: most of them stay the same from frame to frame.
+    glass: GlassKept,
     /// Texts that did not fit and got a "…".
     #[cfg(test)]
     pub cut: Vec<String>,
+}
+
+/// Pieces of glass as they were painted, by all that made them so: also by what was there before.
+#[derive(Default)]
+struct GlassKept {
+    all: HashMap<u64, KeptGlass>,
+    used: u64,
+}
+
+struct KeptGlass {
+    pixels: Vec<u8>,
+    /// What was seen in it. (Held, so that nothing else can be at its place.)
+    _of: Option<std::sync::Arc<Pixmap>>,
+    used: u64,
+}
+
+impl GlassKept {
+    /// So many pieces, and none that has not been seen for so long.
+    const MOST: usize = 80;
+    const OLD: u64 = 160;
+
+    fn find(&mut self, key: u64) -> Option<&[u8]> {
+        self.used += 1;
+        let k = self.all.get_mut(&key)?;
+        k.used = self.used;
+        Some(&k.pixels)
+    }
+
+    fn keep(&mut self, key: u64, pixels: Vec<u8>, of: Option<std::sync::Arc<Pixmap>>) {
+        let now = self.used;
+        self.all.retain(|_, k| now - k.used < GlassKept::OLD);
+        if self.all.len() >= GlassKept::MOST {
+            if let Some(k) = self.all.iter().min_by_key(|(_, k)| k.used).map(|(k, _)| *k) {
+                self.all.remove(&k);
+            }
+        }
+        self.all.insert(key, KeptGlass { pixels, _of: of, used: now });
+    }
+}
+
+/// One number for many: quick, and different for what differs.
+fn mixed(h: u64, v: u64) -> u64 {
+    (h ^ v).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29)
 }
 
 /// Text, size in pixels, weight, width: numbers by their bits.
@@ -245,7 +290,7 @@ impl TextEngine {
             wanted.iter().find_map(|w| fonts.db().faces().find_map(|f| f.families.iter().find(|(n, _)| n == w).map(|(n, _)| n.clone())))
         };
         let (family, mono_family) = (first(&wanted), first(&mono));
-        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), thin: false, mono: false, mono_family, has_thin: None, said: None, #[cfg(test)] cut: Vec::new() }
+        TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), glass: GlassKept::default(), thin: false, mono: false, mono_family, has_thin: None, said: None, #[cfg(test)] cut: Vec::new() }
     }
 
     /// Let go of the letters and lines kept from earlier frames.
@@ -1837,7 +1882,11 @@ impl Notch<'_> {
             return c;
         }
         let body = cover(d) * l.a;
-        if body < 1.0 && l.shadow > 0.0 {
+        if body < 1.0 && l.shadow > 0.0 && l.glass.as_ref().is_some_and(|g| g.sheet.light) {
+            // (light glass lies on bright things: a shadow in steps would be seen as lines there)
+            let far = (1.0 - self.distance(px, py, 0.0, true).max(0.0) / (SHADOW_REACH.0 * self.s)).clamp(0.0, 1.0);
+            over(BLACK, 0.17 * far * far * l.shadow * l.a);
+        } else if body < 1.0 && l.shadow > 0.0 {
             for (i, a) in SHADOW {
                 over(BLACK, cover(self.distance(px, py, i * self.s, true)) * a * l.shadow * l.a);
             }
@@ -2138,7 +2187,32 @@ impl Painter<'_> {
         if last <= first {
             return;
         }
-        crate::glass::lines(&mut self.pm.data_mut()[(first * pw) as usize * 4..(last * pw) as usize * 4], pw as usize * 4, |i, row| {
+        let much = ((last - first) * (right - left).max(0)) as usize * 4;
+        let (from, to) = (left as usize * 4, right.max(left) as usize * 4);
+        // (a light under the pointer moves, and what is cut or fades is not worth it)
+        let key = (spot.is_none() && mask.is_none() && a >= 1.0 && to > from).then(|| {
+            let mut k = back.map_or(1, |(b, s)| mixed(mixed(std::sync::Arc::as_ptr(s) as u64, (b.at.0 - self.origin.0) as u32 as u64 | ((b.at.1 - self.origin.1) as u32 as u64) << 32), b.much.to_bits() as u64));
+            let own = back.map_or(BLACK, |(b, _)| b.own);
+            for v in [x0, y0, w, h, r, veil.0, veil.1, edge.0, edge.1, edge.2, line, s, own.0, own.1, own.2] {
+                k = mixed(k, v.to_bits() as u64);
+            }
+            // (the window's edge may cut a piece off)
+            k = mixed(k, to as u64 | (from as u64) << 32);
+            k = mixed(k, light_look as u64 | (first as u64) << 1);
+            for row in self.pm.data_mut().chunks_exact(pw as usize * 4).take(last as usize).skip(first as usize) {
+                k = row[from..to].as_chunks::<8>().0.iter().fold(mixed(k, 7), |k, c| mixed(k, u64::from_ne_bytes(*c)));
+                k = row[from..to].as_chunks::<8>().1.iter().fold(k, |k, c| mixed(k, *c as u64));
+            }
+            k
+        });
+        let sharp = back.map(|(_, s)| s.clone());
+        if let Some(kept) = key.and_then(|k| self.text.glass.find(k)) {
+            for (row, kept) in self.pm.data_mut().chunks_exact_mut(pw as usize * 4).take(last as usize).skip(first as usize).zip(kept.chunks_exact(to - from)) {
+                row[from..to].copy_from_slice(kept);
+            }
+            return;
+        }
+        crate::glass::lines_of(&mut self.pm.data_mut()[(first * pw) as usize * 4..(last * pw) as usize * 4], pw as usize * 4, much, |i, row| {
             let py = first + i as i32;
             let cy = py as f32 + 0.5 - y0;
             let v = (veil.0 + (veil.1 - veil.0) * (cy / h).clamp(0.0, 1.0)).clamp(0.0, 1.0);
@@ -2225,6 +2299,11 @@ impl Painter<'_> {
                 }
             }
         });
+        if let Some(k) = key {
+            let mut all = Vec::with_capacity((to - from) * (last - first) as usize);
+            self.pm.data_mut().chunks_exact(pw as usize * 4).take(last as usize).skip(first as usize).for_each(|row| all.extend_from_slice(&row[from..to]));
+            self.text.glass.keep(k, all, sharp);
+        }
     }
 
     /// A line between two parts of a page, that fades away at both ends.
@@ -2712,6 +2791,41 @@ mod tests {
             assert!(at(60.0, 59.4)[0] > 90, "edge along the bottom");
             assert!(at(10.4, 30.0)[0] > 90, "edge along the side");
         });
+    }
+
+    /// A tile painted before is not painted anew, but only where it would be the same.
+    #[test]
+    fn a_kept_tile_is_the_same_tile() {
+        let picture = |v: u8| std::sync::Arc::new({
+            let mut p = Pixmap::new(200, 120).unwrap();
+            p.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c.copy_from_slice(&[v, (i % 200) as u8, (i / 200 * 2) as u8, 255]));
+            p
+        });
+        for light in [false, true] {
+            let sheets = [20, 200].map(|v| std::sync::Arc::new(Sheet { soft: picture(v), sharp: Some(picture(v / 2)), light }));
+            // which sheet, where it is, the ground, and how much edge
+            let one = |text: &mut TextEngine, (sheet, x, ground, line): (usize, i32, u8, f32)| {
+                let mut pm = Pixmap::new(160, 100).unwrap();
+                pm.fill(tiny_skia::Color::from_rgba8(ground, 60, 90, 255));
+                let mut p = Painter::new(pm.as_mut(), 1.0, text);
+                p.behind = Some(Back { sheet: sheets[sheet].clone(), at: (x, 0), own: BLACK, much: 1.0 });
+                p.sheen(10.0, 10.0, 120.0, 70.0, 18.0, (0.20, 0.08), WHITE, line, None, 1.0);
+                pm.take()
+            };
+            let all = [(0, 0, 40, 0.4), (1, 0, 40, 0.4), (0, -3, 40, 0.4), (0, 0, 41, 0.4), (0, 0, 40, 0.8)];
+            let mut text = TextEngine::new();
+            let first = all.map(|a| one(&mut text, a));
+            assert_eq!(text.glass.all.len(), all.len());
+            for (a, was) in all.into_iter().zip(&first) {
+                assert!(one(&mut text, a) == *was, "kept: {a:?}");
+                assert!(one(&mut TextEngine::new(), a) == *was, "made anew: {a:?}");
+            }
+            assert_eq!(text.glass.all.len(), all.len(), "nothing was made twice");
+            assert!((1..all.len()).all(|i| first[i] != first[0]));
+            // and there is an end to it
+            (0..200).for_each(|g| drop(one(&mut text, (0, 0, g, 0.4))));
+            assert!(text.glass.all.len() <= GlassKept::MOST);
+        }
     }
 
     /// The quick ways of painting glass look like the slow ones.
