@@ -1712,22 +1712,22 @@ struct Thick {
     prism: [f32; 3],
 }
 const DARK_GLASS: Thick = Thick { lens: LENS, tile: TILE_LENS, prism: PRISM };
-const LIGHT_GLASS: Thick = Thick { lens: (24.0, 46.0), tile: (13.0, 24.0), prism: [0.93, 1.0, 1.07] };
+const LIGHT_GLASS: Thick = Thick { lens: (24.0, 46.0), tile: (7.0, 9.0), prism: [0.93, 1.0, 1.07] };
 
 fn thick(s: &Sheet) -> &'static Thick {
     if s.light { &LIGHT_GLASS } else { &DARK_GLASS }
 }
 
-/// The edge of light glass, `d` pixels outside of it (inside: less than 0), that faces (nx, ny): a narrow shade
-/// inside, so that it is seen on white, too; the light that falls in on one side and gathers at the other; and the
-/// line of light round it. `c`: 0 to 255.
+/// The edge of light glass, `d` pixels outside of it (inside: less than 0), that faces (nx, ny): one thin line of
+/// light, brightest where the light comes from and where it leaves, with hardly a shade at its outside, so that it is
+/// seen on white, too; and a breath of light inside. (A wider edge looks like a pressed button.) `c`: 0 to 255.
 fn lit_edge(c: &mut [f32], d: f32, (nx, ny): (f32, f32), s: f32, deep: f32) {
     let k = -(nx * 0.62 + ny * 0.78);
     let (from, out) = (k.max(0.0), (-k).max(0.0));
-    let shade = (1.0 - (d + 3.0 * s).abs() / (2.4 * s)).clamp(0.0, 1.0) * 0.13 * (1.0 - 0.6 * from);
+    let shade = (1.0 - d.abs() / (0.9 * s)).clamp(0.0, 1.0) * (0.05 + 0.09 * out);
     let edge = (1.0 + d / deep).clamp(0.0, 1.0);
-    let glow = edge * edge * edge.sqrt() * (0.13 * from + 0.10 * out);
-    let line = ((1.0 - (d + 0.75 * s).abs() / (0.85 * s)).clamp(0.0, 1.0) * (0.30 + 0.70 * from.powf(1.4) + 0.60 * out.powf(1.8))).min(1.0);
+    let glow = edge * edge * edge * (0.08 * from + 0.05 * out);
+    let line = (1.0 - (d + 0.8 * s).abs() / (0.65 * s)).clamp(0.0, 1.0) * (0.30 + 0.65 * from.powf(1.4) + 0.40 * out.powf(1.8)).min(1.0);
     for c in c {
         let v = *c * (1.0 - shade) + 255.0 * glow;
         *c = (v + (255.0 - v) * line).min(255.0);

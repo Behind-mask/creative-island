@@ -338,7 +338,9 @@ fn dimmed(v: [f32; 3], over: [f32; 3], k: f32, dark: bool) -> [f32; 3] {
     if !dark {
         let v = [0, 1, 2].map(|i| over[i] * k + v[i] * (1.0 - k));
         let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
-        return v.map(|v| (grey + (v - grey) * (1.0 + 1.2 * k)).clamp(0.0, 1.0));
+        // (white is a little less than white: so what lies on the glass is lighter than the glass itself)
+        let less = 1.0 - 0.085 * grey.clamp(0.0, 1.0).powi(4);
+        return v.map(|v| (grey + (v - grey) * (1.0 + 1.2 * k)).clamp(0.0, 1.0) * less);
     }
     let v = v.map(|v| v * (1.0 - k));
     let grey = 0.3 * v[0] + 0.6 * v[1] + 0.1 * v[2];
