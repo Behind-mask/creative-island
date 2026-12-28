@@ -211,3 +211,31 @@ fn player_times() {
         film(&mut r, "home", 24);
     }
 }
+
+/// How much of the time goes into drawing, at rest and under a pointer that moves:
+/// cargo test --release player_load -- --ignored --nocapture
+#[test]
+#[ignore]
+fn player_load() {
+    for (name, art) in [("plain", None), ("cover", Some(evening()))] {
+        let (mut r, _) = player(Theme::of(Style::Glass, true), art, true, 1.5);
+        let mut pm = Pixmap::new((r.i.win.0 * 1.5) as u32, (r.i.win.1 * 1.5) as u32).unwrap();
+        r.i.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut r.text), true);
+        for moves in [false, true] {
+            let (mut spent, mut frames, mut whole) = (Duration::ZERO, 0, 0);
+            for i in 0..300 {
+                r.t += Duration::from_millis(16);
+                if moves {
+                    r.i.set_pointer(Some((r.i.win.0 / 2.0 + 300.0 * (i as f32 / 20.0).sin(), 150.0)), r.t);
+                }
+                if r.i.step(r.t).redraw {
+                    whole += !r.i.only_moving as u32;
+                    let t = Instant::now();
+                    r.i.draw(&mut Painter::new(pm.as_mut(), 1.5, &mut r.text), false);
+                    (spent, frames) = (spent + t.elapsed(), frames + 1);
+                }
+            }
+            println!("{name}, pointer moves {moves}: {frames} frames, {whole} whole, {:.1} % of a core", spent.as_secs_f64() / 4.8 * 100.0);
+        }
+    }
+}
