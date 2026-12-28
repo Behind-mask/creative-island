@@ -113,12 +113,6 @@ impl Backdrop {
 }
 
 impl App {
-    /// The theme for a window of glass with this behind it. `was`: the one it had.
-    pub(super) fn theme_over(&self, b: Option<&Behind>, was: Option<(Style, bool)>) -> Theme {
-        let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
-        glass::suits(b, th, was == Some((Style::Glass, true)))
-    }
-
     /// Once a second, and before a window opens on the pointer's screen.
     pub(super) fn look_behind(&mut self, el: &ActiveEventLoop) {
         if !Style::of(&self.settings.style).is_clear() || glass::saving_power() {
@@ -206,9 +200,6 @@ impl App {
         let px = |v: f32| (v as f64 * scale).ceil() as i32;
         let at = Area { x: n.pos.0 as i32 + size.width as i32 / 2 - px(w) / 2, y: n.pos.1 as i32, w: px(w), h: px(h) };
         let seen = self.backdrop.seen(at);
-        // (over a dark window light glass would be milk)
-        let th = glass::suits(seen.as_ref(), th, self.backdrop.notch.is_some_and(|n| n.1 == (Style::Glass, true)));
-        self.island.wears(th);
         // (while it is closed only what is behind the pill counts: the rest of its glass is made when it opens)
         let near = px(NEAR.0).min(at.w);
         let near = Area { x: at.x + (at.w - near) / 2, y: at.y, w: near, h: px(NEAR.1).min(at.h) };

@@ -1444,13 +1444,6 @@ impl Island {
         self.dirty = true;
     }
 
-    /// The same, if it is another one.
-    pub fn wears(&mut self, t: Theme) {
-        if self.theme.key() != t.key() {
-            self.set_theme(t);
-        }
-    }
-
     /// What is seen through it, with its place on the screen.
     pub fn set_glass(&mut self, g: Option<Glass>) {
         if self.glass.is_none() && g.is_none() {
