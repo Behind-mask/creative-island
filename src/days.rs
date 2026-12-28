@@ -38,7 +38,8 @@ pub fn from_key(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
 }
 
-/// "14:05", whatever the system writes: for files, and what is read again. (`clock::show` is for the eye.)
+/// "14:05", whatever the system writes. (What is shown goes through `clock::show`.)
+#[cfg(test)]
 pub fn hm(minutes: u32) -> String {
     format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
 }

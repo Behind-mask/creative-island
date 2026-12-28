@@ -1,5 +1,5 @@
-//! The time of day as this computer shows it: "22:39" or "10:39 PM". What is saved, sent or compared is
-//! not from here: that is always `days::hm`.
+//! The time of day as this computer shows it: "22:39" or "10:39 PM". What is saved or sent is never
+//! written with this.
 
 /// A piece of the pattern.
 #[derive(Clone, Copy, Debug, PartialEq)]
