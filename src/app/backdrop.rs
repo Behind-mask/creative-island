@@ -53,7 +53,12 @@ pub(super) struct Backdrop {
     /// Its next glass is being made, beside the app; and something else is there to be seen by now.
     busy: bool,
     more: bool,
+    /// The notch was open when it was looked at.
+    open: bool,
 }
+
+/// So much of the screen is behind the closed pill and what it tells (wide, high, in points).
+const NEAR: (f32, f32) = (460.0, 110.0);
 
 impl Backdrop {
     /// Look at this screen, of those that are there. Asking for the same costs nothing.
@@ -156,6 +161,10 @@ impl App {
             let (x, y) = (a.x.min(b.x), a.y.min(b.y));
             Area { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
         });
+        let was = std::mem::replace(&mut self.backdrop.open, self.island.is_open());
+        if !was && self.backdrop.open {
+            self.notch_glass(false);
+        }
         let open = self.island.is_open() || self.search_at().is_some() || self.clips_at().is_some() || self.teleprompter_at().is_some();
         let tx = &self.tx;
         let e = self.backdrop.front.get_or_insert_with(|| Eye { part, behind: None, watch: glass::Watch::start(tx.clone()) });
@@ -200,7 +209,16 @@ impl App {
         // (over a dark window light glass would be milk)
         let th = glass::suits(seen.as_ref(), th, self.backdrop.notch.is_some_and(|n| n.1 == (Style::Glass, true)));
         self.island.wears(th);
-        if again || self.backdrop.notch != Some((at, th.key())) || !glass::same(&self.backdrop.notch_has, &seen) {
+        // (while it is closed only what is behind the pill counts: the rest of its glass is made when it opens)
+        let near = px(NEAR.0).min(at.w);
+        let near = Area { x: at.x + (at.w - near) / 2, y: at.y, w: near, h: px(NEAR.1).min(at.h) };
+        let same = if self.island.is_open() {
+            glass::same(&self.backdrop.notch_has, &seen)
+        } else {
+            let part = |b: &Option<Behind>| b.as_ref().and_then(|b| b.cut(near));
+            glass::same(&part(&self.backdrop.notch_has), &part(&seen))
+        };
+        if again || self.backdrop.notch != Some((at, th.key())) || !same {
             // (only another picture: nobody waits for it)
             if let Some(b) = seen.clone().filter(|_| !again && self.backdrop.notch == Some((at, th.key())) && self.backdrop.notch_has.is_some()) {
                 self.backdrop.more = self.backdrop.busy;
