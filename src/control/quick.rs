@@ -109,14 +109,17 @@ mod night {
     const LENGTH: usize = 18;
     const MARK: usize = 23;
     const ON: [u8; 2] = [0x10, 0];
-    /// What comes next: Windows writes the first of these only sometimes. (Somebody switched it, it seems,
-    /// and not the time of day.) So how long the second part is does not tell whether it is on.
-    const NEXT: [[u8; 2]; 2] = [[0xD0, 0x0A], [0xC6, 0x14]];
+    /// Somebody switched it by hand. Without this, the schedule did: Windows then goes by the time of
+    /// day, and the screen stays as it is, whatever the mark that it is on says.
+    const BY_HAND: [u8; 3] = [0xD0, 0x0A, 2];
+    /// What comes next: who switched it (only sometimes there), or when. So how long the second part is
+    /// does not tell whether it is on.
+    const NEXT: [[u8; 2]; 2] = [[BY_HAND[0], BY_HAND[1]], [0xC6, 0x14]];
 
     pub fn is_on(d: &[u8]) -> Option<bool> {
         let length = *d.get(LENGTH)? as usize;
         let second = d.get(LENGTH + 1..LENGTH + 1 + length)?;
-        if d[..4] != *b"CB\x01\0" || d[WHEN.end..LENGTH] != [0x2A, 0x2B, 0x0E] || length > 0x7D {
+        if d[..4] != *b"CB\x01\0" || d[WHEN.end..LENGTH] != [0x2A, 0x2B, 0x0E] || length > 0x7A {
             return None;
         }
         let rest = second.strip_prefix(b"CB\x01\0")?;
@@ -125,6 +128,7 @@ mod night {
         NEXT.iter().any(|n| next.starts_with(n)).then_some(on)
     }
 
+    /// Always as switched by hand, also when the schedule was the last to do it.
     pub fn turned(d: &[u8], on: bool, now: u64) -> Option<Vec<u8>> {
         let was = is_on(d)?;
         let mut d = d.to_vec();
@@ -135,6 +139,16 @@ mod night {
             d.drain(MARK..MARK + ON.len());
             d[LENGTH] -= ON.len() as u8;
         }
+        let who = if on { MARK + ON.len() } else { MARK };
+        if d[who..].starts_with(&NEXT[0]) {
+            d[who + 2] = BY_HAND[2];
+        } else {
+            d.splice(who..who, BY_HAND);
+            d[LENGTH] += BY_HAND.len() as u8;
+        }
+        // (always later than it was: Windows passes over a second change in the same second)
+        let last = d[WHEN].iter().enumerate().fold(0, |n, (i, b)| n | ((b & 0x7F) as u64) << (7 * i));
+        let now = now.max(last + 1);
         for (i, b) in d[WHEN].iter_mut().enumerate() {
             *b = (now >> (7 * i)) as u8 & 0x7F | if i < 4 { 0x80 } else { 0 };
         }
@@ -559,22 +573,34 @@ mod tests {
         assert_eq!((night::is_on(&on), on.len()), (Some(true), OFF.len() + 2));
         assert_eq!(on[19..25], [0x43, 0x42, 0x01, 0x00, 0x10, 0x00]);
         assert_eq!(on[25..], OFF[23..]);
-        let when = on[10..15].iter().enumerate().fold(0u64, |n, (i, b)| n | ((b & 0x7F) as u64) << (7 * i));
-        assert_eq!(when, 1_790_000_000);
+        let when = |d: &[u8]| d[10..15].iter().enumerate().fold(0u64, |n, (i, b)| n | ((b & 0x7F) as u64) << (7 * i));
+        assert_eq!(when(&on), 1_790_000_000);
+        // clicked twice in one second: the time still goes on, or Windows would not see the second one
+        assert_eq!(when(&night::turned(&on, false, 1_790_000_000).unwrap()), 1_790_000_001);
         assert_eq!(night::turned(&on, true, 5).unwrap().len(), on.len(), "it is on already");
         let off = night::turned(&on, false, 1_790_000_009).unwrap();
         assert_eq!((night::is_on(&off), &off[15..]), (Some(false), &OFF[15..]));
         assert_eq!((on[18], off[18]), (0x15, 0x13));
-        // the shorter one, that Windows writes as well: it is on
+        // the shorter one, that the schedule leaves: it is on, and nobody has switched it by hand
         let short = [
             0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0x81, 0x82, 0x83, 0x84, 0x05, 0x2A, 0x2B, 0x0E, 0x12, 0x43, 0x42, 0x01, 0x00,
             0x10, 0x00, 0xC6, 0x14, 0xBF, 0xF5, 0xAC, 0xFF, 0xAC, 0xFD, 0xE4, 0xEE, 0x01, 0x00, 0x00, 0x00, 0x00,
         ];
         assert_eq!(night::is_on(&short), Some(true));
+        // (Windows does nothing without the note that somebody did: D0 0A 02)
         let off = night::turned(&short, false, 5).unwrap();
-        assert_eq!((night::is_on(&off), off[18], off.len(), &off[23..]), (Some(false), 0x10, 38, &short[25..]));
-        let on = night::turned(&off, true, 5).unwrap();
-        assert_eq!((night::is_on(&on), &on[15..]), (Some(true), &short[15..]));
+        assert_eq!((night::is_on(&off), off[18], off.len()), (Some(false), 0x13, 41));
+        assert_eq!((&off[23..26], &off[26..]), (&[0xD0, 0x0A, 0x02][..], &short[25..]));
+        let on = night::turned(&off, true, 1_790_000_000).unwrap();
+        assert_eq!((night::is_on(&on), on[18], on.len()), (Some(true), 0x15, 43));
+        assert_eq!((&on[23..28], &on[28..]), (&[0x10, 0x00, 0xD0, 0x0A, 0x02][..], &short[25..]));
+        assert_eq!(night::turned(&short, true, 1_790_000_000).unwrap(), on, "also when it is on already");
+        let early = [&short[..18], &[0x10], &short[19..23], &short[25..]].concat();
+        assert_eq!(night::is_on(&early), Some(false), "the schedule has turned it off");
+        assert_eq!(night::turned(&early, true, 1_790_000_000).unwrap(), on);
+        let mut other_hand = off.clone();
+        other_hand[25] = 1;
+        assert_eq!(night::turned(&other_hand, false, 5).unwrap()[15..], off[15..]);
         // anything else is left alone
         let mut other = OFF;
         other[23] = 0x77;
@@ -613,6 +639,23 @@ mod tests {
         let t = std::time::Instant::now();
         let q = look();
         println!("{:?} {:?} in {:?}", Switch::ALL.map(|s| (s, q.get(s))), q.power, t.elapsed());
+    }
+
+    /// Turns night light alone over for some seconds and back, and then quickly there and back. (The
+    /// screen has to follow each time: that is for you to see.)
+    #[test]
+    #[ignore]
+    fn real_night_light() {
+        let was = state_of(Switch::Night).expect("night light");
+        for on in [!was, was] {
+            assert_eq!((set(Switch::Night, on), state_of(Switch::Night)), (Ok(()), Some(on)));
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            assert_eq!(state_of(Switch::Night), Some(on), "Windows leaves it");
+        }
+        for on in [!was, was] {
+            assert_eq!(set(Switch::Night, on), Ok(()));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
     }
 
     /// Turns night light, energy saver, dark mode and the power mode over for a moment, and back:
