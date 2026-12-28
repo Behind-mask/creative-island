@@ -140,12 +140,12 @@ impl App {
         }
         let Some((notch, _)) = self.backdrop.notch else { return };
         // (the Settings can be moved about: all of their screen is there then)
-        let others = [self.search_at().or(self.backdrop.search), self.teleprompter_at(), self.settings_at().map(|(_, screen)| screen)];
+        let others = [self.search_at().or(self.backdrop.search), self.clips_at(), self.teleprompter_at(), self.settings_at().map(|(_, screen)| screen)];
         let part = others.into_iter().flatten().fold(notch, |a, b| {
             let (x, y) = (a.x.min(b.x), a.y.min(b.y));
             Area { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
         });
-        let open = self.island.is_open() || self.search_at().is_some() || self.teleprompter_at().is_some();
+        let open = self.island.is_open() || self.search_at().is_some() || self.clips_at().is_some() || self.teleprompter_at().is_some();
         let tx = &self.tx;
         let e = self.backdrop.front.get_or_insert_with(|| Eye { part, behind: None, watch: glass::Watch::start(tx.clone()) });
         e.part = part;
@@ -159,6 +159,7 @@ impl App {
             e.behind = b.clone();
             let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
             self.search_looks(&th);
+            self.clips_looks(&th);
             self.teleprompter_looks(&th);
             self.settings_looks();
             self.notch_glass(false);
@@ -189,6 +190,7 @@ impl App {
     pub(super) fn windows_again(&mut self) {
         let th = theme::choose(&self.settings.style, &self.settings.theme, self.system_dark);
         self.search_looks(&th);
+        self.clips_looks(&th);
         self.teleprompter_looks(&th);
         self.standby_looks();
         self.settings_looks();

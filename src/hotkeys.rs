@@ -21,16 +21,17 @@ pub enum Shortcut {
     Teleprompter,
     Stage,
     Search,
+    Clipboard,
     /// Give the Dock or the widgets the keyboard, or take it back.
     Dock,
     Widgets,
 }
 
 /// Name in the settings, action, keys when the settings don't say.
-const ALL: [(&str, Shortcut, &str); 10] = [
+const ALL: [(&str, Shortcut, &str); 11] = [
     ("toggle_pin", Shortcut::TogglePin, "Ctrl+Alt+N"), ("open_notch", Shortcut::OpenNotch, ""), ("ask", Shortcut::Ask, ""),
     ("capture", Shortcut::Capture, "Ctrl+Alt+P"), ("standby", Shortcut::Standby, ""), ("teleprompter", Shortcut::Teleprompter, ""),
-    ("stage", Shortcut::Stage, ""), ("search", Shortcut::Search, "Alt+Space"),
+    ("stage", Shortcut::Stage, ""), ("search", Shortcut::Search, "Alt+Space"), ("clipboard", Shortcut::Clipboard, ""),
     ("dock", Shortcut::Dock, ""), ("widgets", Shortcut::Widgets, ""),
 ];
 

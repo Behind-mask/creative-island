@@ -412,7 +412,9 @@ impl Cx {
         self.shelf.load(shelf);
         let (tools, j) = Store::load("dock-tools", 1);
         self.tools.load(tools);
-        [a, b, c, d, e, f, g, h, i, j].into_iter().flatten().collect()
+        let (clips, k) = Store::load("clips", 1);
+        self.clips.load(clips, crate::store::data_dir().join("clips"));
+        [a, b, c, d, e, f, g, h, i, j, k].into_iter().flatten().collect()
     }
 
     /// Bring the files up to date (each at most once a second). Returns what went wrong.
@@ -421,7 +423,7 @@ impl Cx {
         let now = self.now;
         [self.timer.file().flush(now), self.water.file().flush(now), self.note.file().flush(now), self.tasks.file().flush(now),
          self.places.file().flush(now), self.weather.file().flush(now), self.prayer.file().flush(now),
-         self.finance.file().flush(now), self.shelf.file().flush(now), self.tools.file().flush(now)].into_iter().filter_map(Result::err).collect()
+         self.finance.file().flush(now), self.shelf.file().flush(now), self.tools.file().flush(now), self.clips.file().flush(now)].into_iter().filter_map(Result::err).collect()
     }
 
     /// Ask for what the open page needs and is too old.

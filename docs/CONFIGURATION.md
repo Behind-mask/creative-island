@@ -78,8 +78,9 @@ The window keeps the settings in a small text file, which you can also edit by h
   "ask_provider": "gemini",
   "ask_models": {},
   "clipboard_history": false,
+  "clipboard_win_v": true,
   "currency": "auto",
-  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "", "search": "Alt+Space", "dock": "", "widgets": "" }
+  "shortcuts": { "toggle_pin": "Ctrl+Alt+N", "open_notch": "", "ask": "", "capture": "Ctrl+Alt+P", "standby": "", "teleprompter": "", "stage": "", "search": "Alt+Space", "clipboard": "", "dock": "", "widgets": "" }
 }
 ```
 

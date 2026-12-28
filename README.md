@@ -108,6 +108,7 @@ installed it.
 |---|---|
 | **Alt+Space**, or the **Windows key** on Windows | Search |
 | **Win+A** (Windows) | Control Center |
+| **Win+V** (Windows, once the clipboard history is on) | What you copied |
 | **Ctrl+Alt+P** | Screenshot |
 | **Ctrl+Alt+N** | Keep the notch open |
 

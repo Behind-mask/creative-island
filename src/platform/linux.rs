@@ -398,6 +398,68 @@ fn give_focus(to: XWindow) {
     let _ = x.conn.flush();
 }
 
+/// The window that has the keyboard, and the one that gets it back from us.
+pub fn in_front() -> Option<usize> {
+    focused().map(|w| w as usize)
+}
+
+pub fn gets_it_back() -> Option<usize> {
+    BEFORE.lock().ok()?.map(|w| w as usize)
+}
+
+/// Ctrl, Alt, Shift or the Super key is down: with it Ctrl+V would mean something else.
+pub fn holds_modifier() -> bool {
+    use x11rb::protocol::xproto::KeyButMask as K;
+    let mask = || Some(x()?.conn.query_pointer(x()?.root).ok()?.reply().ok()?.mask);
+    mask().is_some_and(|m| m.intersects(K::CONTROL | K::MOD1 | K::MOD4 | K::SHIFT))
+}
+
+/// In terminals Ctrl+V is something else: there it takes Shift, too.
+fn is_terminal(class: &str) -> bool {
+    let c = class.to_lowercase();
+    ["term", "konsole", "kitty", "alacritty", "tilix", "ghostty", "guake", "yakuake"].iter().any(|n| c.contains(n))
+}
+
+/// Ctrl+V, as if somebody pressed it: into the window that has the keyboard. False: that is not possible.
+pub fn paste() -> bool {
+    use x11rb::protocol::xproto::{KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    const CONTROL: u32 = 0xFFE3;
+    const SHIFT: u32 = 0xFFE1;
+    let go = || -> Option<()> {
+        let x = x()?;
+        x.conn.xtest_get_version(2, 2).ok()?.reply().ok()?;
+        let setup = x.conn.setup();
+        let (from, n) = (setup.min_keycode, setup.max_keycode - setup.min_keycode + 1);
+        let map = x.conn.get_keyboard_mapping(from, n).ok()?.reply().ok()?;
+        let code = |sym: u32| map.keysyms.chunks(map.keysyms_per_keycode.max(1) as usize).position(|k| k.contains(&sym)).map(|i| from + i as u8);
+        // (what has the keyboard is often inside the window that has the name)
+        let (mut w, mut terminal) = (focused()?, false);
+        for _ in 0..8 {
+            let class = x.conn.get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64).ok()?.reply().ok()?.value;
+            if !class.is_empty() {
+                terminal = is_terminal(&String::from_utf8_lossy(&class));
+                break;
+            }
+            w = x.conn.query_tree(w).ok()?.reply().ok()?.parent;
+            if w == x11rb::NONE || w == x.root {
+                break;
+            }
+        }
+        let mut keys = vec![code(CONTROL)?];
+        if terminal {
+            keys.push(code(SHIFT)?);
+        }
+        keys.push(code(u32::from(b'v'))?);
+        let all = keys.iter().map(|k| (KEY_PRESS_EVENT, *k)).chain(keys.iter().rev().map(|k| (KEY_RELEASE_EVENT, *k)));
+        for (what, key) in all {
+            x.conn.xtest_fake_input(what, key, x11rb::CURRENT_TIME, x.root, 0, 0, 0).ok()?;
+        }
+        x.conn.flush().ok()
+    };
+    go().is_some()
+}
+
 pub fn take_keyboard(window: &Window) {
     let Some(id) = xid(window) else { return };
     if let (Some(now), Ok(mut before), Ok(mut taken)) = (focused().filter(|f| *f != id), BEFORE.lock(), TAKEN.lock()) {

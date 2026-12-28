@@ -271,6 +271,14 @@ The shelf remembers where files are; it doesn't copy them. **Clipboard history**
 on. It keeps texts and pictures in memory only, and they are gone when the app quits; what password managers mark as secret
 is left out.
 
+While it is on, **Win+V** opens it on Windows, instead of Windows' own (**Settings → Shelf** turns that off). On Linux, or
+for other keys, choose a shortcut there, or use `creative-island --clipboard`. Type to search, and click something or press
+**Enter** to paste it straight into the program you came from; **Shift+Enter** only copies it. **Tab** goes through the kinds
+(links, pictures, colours…), the arrow keys through the list, and **Delete** then takes one away.
+
+The **star** (or **Ctrl+D**) makes something a favourite. Favourites stay when you clear the list and when the app quits: they
+are the only ones that are written to a file.
+
 **Phone** shows a code to scan with the phone's camera. The phone then sends files to your
 *Downloads* folder, or takes those on the shelf when you choose **Send**. Both must be in the same
 network. The app only listens there while that page is open, for ten minutes at most, and only the

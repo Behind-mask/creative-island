@@ -17,6 +17,7 @@ mod capture;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod card;
 mod clipboard;
+mod clips;
 mod commands;
 mod control;
 mod copies;

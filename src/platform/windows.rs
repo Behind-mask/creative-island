@@ -332,6 +332,16 @@ pub fn has_keyboard(window: &Window) -> bool {
     hwnd(window).is_some_and(|h| unsafe { GetForegroundWindow() } == h)
 }
 
+/// The window that has the keyboard, and the one that gets it back from us.
+pub fn in_front() -> Option<usize> {
+    let h = unsafe { GetForegroundWindow() };
+    (!h.is_invalid()).then_some(h.0 as usize)
+}
+
+pub fn gets_it_back() -> Option<usize> {
+    Some(BEFORE.load(Ordering::Relaxed) as usize).filter(|h| *h != 0)
+}
+
 /// (a widget must not become one of those that are always on top)
 fn kind_of(h: HWND) -> Kind {
     if on_top(h) { Kind::Overlay } else { Kind::Desktop }

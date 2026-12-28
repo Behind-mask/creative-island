@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::{transfer, Action, Cx, Outcome, Page, PageId, PAGE};
-use crate::clipboard::{colour, Kind as Copied};
+use crate::clipboard::{colour, Kind as Copied, Only};
 use crate::draw::{Align, Icon};
 use crate::i18n::{t, tn};
 use crate::shelf::{size_text, Item, Kind};
@@ -24,8 +24,10 @@ pub enum Do {
     Clear,
     Turn(i32),
     Phone,
-    Only(Option<Copied>),
+    Only(Only),
     Copy(u64),
+    /// A favourite, or no longer.
+    Keep(u64, bool),
     Forget(u64),
     History(bool),
 }
@@ -34,7 +36,7 @@ pub enum Do {
 pub struct Shelf {
     clips: bool,
     from: usize, // the first one shown
-    only: Option<Copied>,
+    only: Only,
 }
 
 /// A picture for a kind of file: a sheet with its ending on it.
@@ -126,7 +128,7 @@ impl Shelf {
             ui.pill_button(mid - w / 2.0, r.y + r.h - 40.0, 32.0, None, t("clip.turn_on"), c, act(Do::History(true)));
             return;
         }
-        let list: Vec<_> = cx.clips.items.iter().filter(|i| self.only.is_none_or(|k| k == i.kind)).collect();
+        let list: Vec<_> = cx.clips.items.iter().filter(|i| self.only.fits(i)).collect();
         if list.is_empty() {
             ui.label(t("clip.none"), mid, cy - 10.0, 12.0, true, th.text, Some(r.w - 40.0), Align::Center);
             ui.label(t("clip.none_hint"), mid, cy + 14.0, 9.5, false, th.dim, Some(r.w - 40.0), Align::Center);
@@ -139,6 +141,8 @@ impl Shelf {
             let b = Rect::new(r.x + 36.0 + (w + 8.0) * (i % 2) as f32, r.y + 8.0 + (h + 8.0) * (i / 2) as f32, w, h);
             clip(ui, item, b, 2);
             let text = ui.hits.last().map(|h| h.label.clone()).unwrap_or_default();
+            let star = if item.kept { "clip.unkeep" } else { "clip.keep" };
+            ui.of(&text, |ui| ui.icon_button(Icon::Star(item.kept), b.x + b.w - 37.0, b.y + b.h / 2.0, 22.0, None, t(star), Some(act(Do::Keep(item.id, !item.kept)))));
             ui.of(&text, |ui| ui.round_button(Icon::Close, b.x + b.w - 13.0, b.y + b.h / 2.0, 20.0, None, t("calendar.remove"), act(Do::Forget(item.id))));
         }
         self.turning(ui, r, list.len(), CLIPS);
@@ -167,7 +171,7 @@ pub fn clip(ui: &mut Ui<Action>, item: &crate::clipboard::Copied, r: Rect, lines
         let (w, h) = ((pw * k).max(2.0), (ph * k).max(2.0));
         ui.p.picture(&p.small, r.x + 8.0 + (bw - w) / 2.0, cy - h / 2.0, w, h, 5.0_f32.min(w / 2.0).min(h / 2.0), ui.a);
         let (x, name) = (r.x + bw + 18.0, t("clip.picture"));
-        let room = r.x + r.w - 28.0 - x;
+        let room = r.x + r.w - if lines > 1 { 52.0 } else { 28.0 } - x;
         if lines > 1 {
             ui.label(name, x, cy - 8.0, 9.5, true, th.text, Some(room), Align::Left);
             ui.label(&item.text, x, cy + 8.0, 8.5, false, th.dim, Some(room), Align::Left);
@@ -188,7 +192,8 @@ pub fn clip(ui: &mut Ui<Action>, item: &crate::clipboard::Copied, r: Rect, lines
         (Copied::Code, _) => _ = ui.label("{ }", r.x + 19.0, cy, 9.5, true, th.accents.expense, None, Align::Center),
         _ => ui.p.icon(Icon::Clipboard, r.x + 11.0, cy - 8.0, 16.0, th.accents.shelf, ui.a),
     }
-    let w = r.w - 64.0;
+    // (beside it are the star and the cross, where there are two lines)
+    let w = r.w - if lines > 1 { 88.0 } else { 64.0 };
     let two = lines > 1 && ui.p.text_width(&text, 9.5, false) > w;
     ui.p.text_block(&text, r.x + 36.0, cy - if two { 16.0 } else { 8.0 }, w, lines, 9.5, false, th.text, ui.a);
     ui.click(r, &text, Action::Shelf(Do::Copy(item.id)));
@@ -229,12 +234,12 @@ impl Page for Shelf {
             if cx.clips.on {
                 button(ui, &mut right, t("shortcut.off"), Do::History(false));
                 if !cx.clips.items.is_empty() {
-                    button(ui, &mut right, t("shelf.clear"), Do::Clear);
+                    if cx.clips.can_clear() {
+                        button(ui, &mut right, t("shelf.clear"), Do::Clear);
+                    }
                     // which ones to show
-                    let kinds = [(None, "clip.all"), (Some(Copied::Text), "clip.text"), (Some(Copied::Link), "clip.links"),
-                                 (Some(Copied::Colour), "clip.colours"), (Some(Copied::Code), "clip.code"), (Some(Copied::Picture), "clip.pictures")];
                     let mut x = area.x + 2.0 * w + 10.0;
-                    for (k, name) in kinds {
+                    for (k, name) in Only::EACH {
                         let kw = ui.p.text_width(t(name), 8.5, true) + 14.0;
                         if x + kw > right {
                             break;
@@ -284,6 +289,11 @@ impl Page for Shelf {
             Do::Only(k) => (self.only, self.from) = (k, 0),
             Do::Copy(id) => return again(cx, id),
             Do::Forget(id) => cx.clips.remove(id),
+            Do::Keep(id, on) => {
+                if !cx.clips.keep(id, on) {
+                    return Some(Outcome::Say(t("clip.not_kept").into()));
+                }
+            }
             Do::History(on) => return Some(Outcome::ClipboardHistory(on)),
         }
         None

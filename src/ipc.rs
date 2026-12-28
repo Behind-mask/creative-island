@@ -11,6 +11,7 @@
 //!   creative-island --standby        open Standby, or close it (--teleprompter: that)
 //!   creative-island --stage          turn Stage Manager on or off
 //!   creative-island --search         open or close Search
+//!   creative-island --clipboard      open or close what was copied
 //!   creative-island --settings       open the settings
 //!   creative-island --quit
 //! The first copy listens on a local-only TCP port (127.0.0.1); a second copy hands its
@@ -21,7 +22,7 @@
 //! "creative-island 1" (anything else: it is not running). The lines:
 //!   timer SECONDS | pause-timer | cancel-timer | pomodoro | pomodoro-skip
 //!   | level KIND VALUE | announce TITLE BODY [ICON [COLOUR]]
-//!   | pin | ask | capture | standby | teleprompter | stage | start | search | settings | quit
+//!   | pin | ask | capture | standby | teleprompter | stage | start | search | clipboard | settings | quit
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -52,6 +53,7 @@ Usage: creative-island [OPTION]
   --teleprompter           open the teleprompter, or close it
   --stage                  turn Stage Manager on or off
   --search                 open or close Search
+  --clipboard              open or close what was copied
   --settings               open the settings
   --quit                   quit the running copy
   --help, --version
@@ -85,6 +87,7 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
         ["--stage"] => Command::Stage,
         // (there was a Start menu once: Search does what it did)
         ["--search" | "--start"] => Command::Search,
+        ["--clipboard"] => Command::Clipboard,
         ["--settings"] => Command::OpenSettings,
         ["--quit"] => Command::Quit,
         _ => return Err(format!("unknown option\n\n{USAGE}")),
@@ -130,6 +133,7 @@ fn encode(c: &Command) -> String {
         Command::Teleprompter => "teleprompter".into(),
         Command::Stage => "stage".into(),
         Command::Search => "search".into(),
+        Command::Clipboard => "clipboard".into(),
         Command::OpenSettings => "settings".into(),
         Command::Quit => "quit".into(),
         // (older ones don't know it, and only answer)
@@ -159,6 +163,7 @@ fn decode(line: &str) -> Option<Command> {
         ["teleprompter"] => Command::Teleprompter,
         ["stage"] => Command::Stage,
         ["search" | "start"] => Command::Search,
+        ["clipboard"] => Command::Clipboard,
         ["settings"] => Command::OpenSettings,
         ["quit"] => Command::Quit,
         ["started"] => Command::LookForCopies,
@@ -240,6 +245,7 @@ mod tests {
             Command::Teleprompter,
             Command::Stage,
             Command::Search,
+            Command::Clipboard,
             Command::Quit,
             Command::LookForCopies,
         ] {
