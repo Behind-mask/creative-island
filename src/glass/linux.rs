@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tiny_skia::Pixmap;
 use x11rb::connection::{Connection, RequestConnection};
@@ -45,10 +45,10 @@ impl Stop {
     }
 
     pub fn ask(&self, part: Area) {
-        self.change(|a| {
-            a.new |= a.part != part;
-            a.part = part;
-        });
+        // (only for another part: whoever is woken for nothing would never come to look for news)
+        if self.0.0.lock().unwrap_or_else(PoisonError::into_inner).part != part {
+            self.change(|a| (a.part, a.new) = (part, true));
+        }
     }
 
     pub fn live(&self, every: Option<Duration>) {
@@ -64,6 +64,7 @@ impl Stop {
     /// Waits until something is asked for, or it is time to look again. None: it is over.
     fn wait(&self) -> Option<(Area, bool, bool)> {
         let mut a = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let began = Instant::now();
         loop {
             if a.over {
                 return None;
@@ -79,12 +80,12 @@ impl Stop {
             if std::mem::take(&mut a.soon) {
                 return Some((a.part, false, a.live.is_some()));
             }
-            let every = a.live.unwrap_or(EVERY);
-            let (b, timeout) = self.0.1.wait_timeout(a, every).unwrap_or_else(PoisonError::into_inner);
-            a = b;
-            if timeout.timed_out() && !a.over && !a.new {
+            // (counted from the beginning, however often it is woken)
+            let left = a.live.unwrap_or(EVERY).saturating_sub(began.elapsed());
+            if left.is_zero() {
                 return Some((a.part, false, a.live.is_some()));
             }
+            a = self.0.1.wait_timeout(a, left).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 }
@@ -102,12 +103,21 @@ struct X {
     seen: HashMap<Window, damage::Damage>,
     /// Windows that come, go or move are news, too.
     live: bool,
+    /// What was looked at last: what changes elsewhere is no news.
+    part: Area,
 }
 
 /// A window that is behind: what the compositor keeps, where that is, and whether all of it is solid.
 struct Shown {
     frame: Window,
     at: Area,
+    solid: bool,
+}
+
+/// What a window shows of the part: where on the screen, four bytes for each pixel, and whether nothing is seen through it.
+struct Layer {
+    at: Area,
+    data: Vec<u8>,
     solid: bool,
 }
 
@@ -120,7 +130,7 @@ impl X {
         let order = conn.intern_atom(false, b"_NET_CLIENT_LIST_STACKING").ok()?.reply().ok()?.atom;
         let on = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE | EventMask::SUBSTRUCTURE_NOTIFY);
         conn.change_window_attributes(root, &on).ok()?.check().ok()?;
-        Some(X { conn, root, name, desktop: None, order, seen: HashMap::new(), live: false })
+        Some(X { conn, root, name, desktop: None, order, seen: HashMap::new(), live: false, part: Area::default() })
     }
 
     /// Whether the wallpaper is another one. None: there is no screen any more.
@@ -134,7 +144,9 @@ impl X {
                     // (only then it tells of the next change)
                     let _ = self.conn.damage_subtract(d.damage, x11rb::NONE, x11rb::NONE);
                     let _ = self.conn.flush();
-                    true
+                    // (all that changed lies in there; a pixel more, for a window with a line around it)
+                    let (g, c) = (d.geometry, d.area);
+                    meet(Area { x: g.x as i32 + c.x as i32 - 1, y: g.y as i32 + c.y as i32 - 1, w: c.width as i32 + 2, h: c.height as i32 + 2 }, self.part)
                 }
                 _ => false,
             };
@@ -143,7 +155,7 @@ impl X {
     }
 
     fn picture(&mut self, part: Area, live: bool) -> Option<Pixmap> {
-        self.live = live;
+        (self.live, self.part) = (live, part);
         if let Some(p) = live.then(|| self.with_windows(part)).flatten() {
             return Some(p);
         }
@@ -161,22 +173,33 @@ impl X {
             return None;
         }
         let all = self.windows(part)?;
-        // (nothing below one that covers everything is to be seen)
-        let first = all.iter().rposition(|w| w.solid && super::holds(w.at, part));
-        let shown = &all[first.unwrap_or(0)..];
-        let frames: Vec<Window> = shown.iter().map(|w| w.frame).collect();
-        self.listen_to(&frames);
-        if shown.is_empty() {
+        // From the top down to one that covers everything: nothing below that is to be seen. (Many programs could
+        // be seen through, but are not: only their picture tells.)
+        let (mut layers, mut frames, mut covered) = (Vec::new(), Vec::new(), false);
+        for w in all.iter().rev() {
+            // (first, so that no change is missed)
+            self.listen_to(w.frame);
+            frames.push(w.frame);
+            // (one may close while it is looked at)
+            let Some(l) = self.layer(w, part) else { continue };
+            covered = l.solid && l.at == part;
+            layers.push(l);
+            if covered {
+                break;
+            }
+        }
+        self.listen_only_to(&frames);
+        if all.is_empty() {
             return None;
         }
-        let mut to = match first {
-            Some(_) => vec![0; part.w as usize * part.h as usize * 4],
-            None => self.wallpaper(part).unwrap_or_else(|| vec![0; part.w as usize * part.h as usize * 4]),
-        };
-        for w in shown {
-            // (one may close while it is looked at)
-            let _ = self.lay(w, part, &mut to);
+        if covered && layers.len() == 1 {
+            return small(&layers[0].data, part);
         }
+        let mut to = match covered {
+            true => layers.pop()?.data,
+            false => self.wallpaper(part).unwrap_or_else(|| vec![0; part.w as usize * part.h as usize * 4]),
+        };
+        layers.iter().rev().for_each(|l| lay(l, part, &mut to));
         small(&to, part)
     }
 
@@ -200,8 +223,7 @@ impl X {
             let g = self.conn.get_geometry(frame).ok()?.reply().ok()?;
             let line = 2 * g.border_width as i32;
             let at = Area { x: g.x as i32, y: g.y as i32, w: g.width as i32 + line, h: g.height as i32 + line };
-            let over = at.x < part.x + part.w && at.y < part.y + part.h && at.x + at.w > part.x && at.y + at.h > part.y;
-            over.then_some(Shown { frame, at, solid: g.depth == 24 })
+            meet(at, part).then_some(Shown { frame, at, solid: g.depth == 24 })
         };
         Some(numbers(self.root, self.order, AtomEnum::WINDOW)?.into_iter().filter_map(one).collect())
     }
@@ -217,8 +239,25 @@ impl X {
         }
     }
 
-    /// Be told when one of these changes, and of no others.
-    fn listen_to(&mut self, frames: &[Window]) {
+    /// Be told when this one changes, and where.
+    fn listen_to(&mut self, w: Window) {
+        let conn = &self.conn;
+        if self.seen.contains_key(&w) || !matches!(conn.extension_information(damage::X11_EXTENSION_NAME), Ok(Some(_))) {
+            return;
+        }
+        let made = || {
+            conn.damage_query_version(1, 1).ok()?.reply().ok()?;
+            let d = conn.generate_id().ok()?;
+            conn.damage_create(d, w, ReportLevel::BOUNDING_BOX).ok()?.check().ok()?;
+            Some(d)
+        };
+        if let Some(d) = made() {
+            self.seen.insert(w, d);
+        }
+    }
+
+    /// The others are not behind any more.
+    fn listen_only_to(&mut self, frames: &[Window]) {
         let conn = &self.conn;
         self.seen.retain(|w, d| {
             let stays = frames.contains(w);
@@ -227,46 +266,20 @@ impl X {
             }
             stays
         });
-        for w in frames {
-            if self.seen.contains_key(w) || !matches!(conn.extension_information(damage::X11_EXTENSION_NAME), Ok(Some(_))) {
-                continue;
-            }
-            let made = || {
-                conn.damage_query_version(1, 1).ok()?.reply().ok()?;
-                let d = conn.generate_id().ok()?;
-                conn.damage_create(d, *w, ReportLevel::NON_EMPTY).ok()?.check().ok()?;
-                Some(d)
-            };
-            if let Some(d) = made() {
-                self.seen.insert(*w, d);
-            }
-        }
         let _ = conn.flush();
     }
 
-    /// Lay a window over what is there already.
-    fn lay(&self, w: &Shown, part: Area, to: &mut [u8]) -> Option<()> {
-        let (x0, y0) = (w.at.x.max(part.x), w.at.y.max(part.y));
-        let (x1, y1) = ((w.at.x + w.at.w).min(part.x + part.w), (w.at.y + w.at.h).min(part.y + part.h));
+    /// What a window shows there now.
+    fn layer(&self, w: &Shown, part: Area) -> Option<Layer> {
+        let (x, y) = (w.at.x.max(part.x), w.at.y.max(part.y));
+        let at = Area { x, y, w: (w.at.x + w.at.w).min(part.x + part.w) - x, h: (w.at.y + w.at.h).min(part.y + part.h) - y };
         let picture = self.conn.generate_id().ok()?;
         self.conn.composite_name_window_pixmap(w.frame, picture).ok()?.check().ok()?;
-        let c = Area { x: x0 - w.at.x, y: y0 - w.at.y, w: x1 - x0, h: y1 - y0 };
-        let data = self.raw(picture, c);
+        let data = self.raw(picture, Area { x: x - w.at.x, y: y - w.at.y, ..at });
         let _ = self.conn.free_pixmap(picture);
-        let (data, wide) = (data?, c.w as usize * 4);
-        for (i, from) in data.chunks_exact(wide).enumerate() {
-            let at = ((y0 - part.y) as usize + i) * part.w as usize * 4 + (x0 - part.x) as usize * 4;
-            let line = to.get_mut(at..at + wide)?;
-            if w.solid {
-                line.copy_from_slice(from);
-                continue;
-            }
-            for (d, s) in line.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
-                let rest = 255 - s[3] as u32;
-                (0..3).for_each(|i| d[i] = (s[i] as u32 + (d[i] as u32 * rest + 127) / 255).min(255) as u8);
-            }
-        }
-        Some(())
+        let data = data?;
+        let solid = w.solid || data.chunks_exact(4).all(|c| c[3] == 255);
+        Some(Layer { at, data, solid })
     }
 
     fn left_behind(&self, part: Area) -> Option<Vec<u8>> {
@@ -284,7 +297,7 @@ impl X {
             self.conn.extension_information(damage::X11_EXTENSION_NAME).ok()??;
             self.conn.damage_query_version(1, 1).ok()?.reply().ok()?;
             let d = self.conn.generate_id().ok()?;
-            self.conn.damage_create(d, w, ReportLevel::NON_EMPTY).ok()?.check().ok()?;
+            self.conn.damage_create(d, w, ReportLevel::BOUNDING_BOX).ok()?.check().ok()?;
             self.desktop = Some((w, d));
         }
         let at = self.conn.translate_coordinates(w, self.root, 0, 0).ok()?.reply().ok()?;
@@ -331,6 +344,28 @@ impl X {
     }
 }
 
+/// Lay a window over what is there already.
+fn lay(l: &Layer, part: Area, to: &mut [u8]) {
+    let wide = l.at.w as usize * 4;
+    for (i, from) in l.data.chunks_exact(wide).enumerate() {
+        let at = ((l.at.y - part.y) as usize + i) * part.w as usize * 4 + (l.at.x - part.x) as usize * 4;
+        let Some(line) = to.get_mut(at..at + wide) else { return };
+        if l.solid {
+            line.copy_from_slice(from);
+            continue;
+        }
+        for (d, s) in line.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+            let rest = 255 - s[3] as u32;
+            (0..3).for_each(|i| d[i] = (s[i] as u32 + (d[i] as u32 * rest + 127) / 255).min(255) as u8);
+        }
+    }
+}
+
+/// They have a pixel in common.
+fn meet(a: Area, b: Area) -> bool {
+    a.x < b.x + b.w && a.y < b.y + b.h && a.x + a.w > b.x && a.y + a.h > b.y
+}
+
 fn small(all: &[u8], part: Area) -> Option<Pixmap> {
     shrink(all, (part.w as u32, part.h as u32), part.w as usize * 4, true)
 }
@@ -367,7 +402,7 @@ fn spread(data: &[u8], c: Area, part: Area) -> Option<Vec<u8>> {
     Some(all)
 }
 
-pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool) -> Told) {
+pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool, bool) -> Told) {
     let mut x: Option<X> = None;
     let mut without = 0; // so many looks ago there was nothing
     while let Some((part, new, live)) = stop.wait() {
@@ -383,7 +418,7 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool) -> To
         if new || again || news.flatten() == Some(true) {
             let p = x.as_mut().and_then(|x| x.picture(part, live));
             without = p.is_none() as u32;
-            if tell(part, p, new) == Told::Over {
+            if tell(part, p, new, live) == Told::Over {
                 return;
             }
         }
@@ -410,6 +445,46 @@ fn wallpaper_here() {
     if let Some(to) = std::env::var_os("UI_GALLERY") {
         image::save_buffer(std::path::Path::new(&to).join("wallpaper.png"), p.data(), p.width(), p.height(), image::ColorType::Rgba8).unwrap();
     }
+}
+
+/// Those who ask do so once a second and more, mostly for the same: it still looks for news in between.
+#[cfg(test)]
+#[test]
+fn asking_for_the_same_does_not_keep_it_from_looking() {
+    let (stop, part) = (Stop::default(), Area { x: 0, y: 0, w: 9, h: 9 });
+    stop.ask(part);
+    stop.live(Some(Duration::from_millis(100)));
+    assert_eq!(stop.wait(), Some((part, true, true)));
+    let (other, over) = (stop.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let ends = over.clone();
+    let asks = std::thread::spawn(move || {
+        while !ends.load(std::sync::atomic::Ordering::Relaxed) {
+            other.ask(part);
+            other.change(|_| ()); // (woken, too)
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let began = Instant::now();
+    let looked = stop.wait();
+    let took = began.elapsed();
+    over.store(true, std::sync::atomic::Ordering::Relaxed);
+    asks.join().unwrap();
+    assert_eq!(looked, Some((part, false, true)));
+    assert!(took >= Duration::from_millis(100) && took < Duration::from_secs(5), "{took:?}");
+}
+
+#[cfg(test)]
+#[test]
+fn windows_lie_on_each_other() {
+    let part = Area { x: 10, y: 10, w: 3, h: 1 };
+    let mut to = [100u8; 12];
+    lay(&Layer { at: Area { x: 11, w: 2, ..part }, data: [[50, 0, 0, 128], [7, 8, 9, 255]].concat(), solid: false }, part, &mut to);
+    assert_eq!(to[..3], [100; 3]);
+    assert_eq!(to[4..7], [100, 50, 50], "half of what is below is seen");
+    assert_eq!(to[8..11], [7, 8, 9]);
+    lay(&Layer { at: Area { w: 1, ..part }, data: vec![1, 2, 3, 0], solid: true }, part, &mut to);
+    assert_eq!(to[..3], [1, 2, 3]);
+    assert!(meet(part, Area { x: 12, y: 10, w: 9, h: 9 }) && !meet(part, Area { x: 13, y: 10, w: 9, h: 9 }) && !meet(part, Area { x: 0, y: 0, w: 90, h: 10 }));
 }
 
 #[cfg(test)]
