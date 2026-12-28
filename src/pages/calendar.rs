@@ -15,7 +15,10 @@ use crate::ui::{Rect, Ui};
 
 const JOIN: f64 = 15.0 * 60.0; // Join shows this long before the start
 const ROWS: usize = 4;
-const COLUMN: f32 = 28.0;
+const WIDE: f32 = 228.0; // the month,
+const ROOM: f32 = 14.0; // ... and what is free around it, to the ring of a day at the edge
+const COLUMN: f32 = 29.5;
+const TURN: f32 = 22.0; // the arrows
 
 /// What the calendar is turned to.
 #[derive(Default)]
@@ -77,24 +80,29 @@ fn weekday(i: u32) -> &'static str {
     t(&format!("weekday.{i}"))
 }
 
-/// Days of a month in a grid, what is on them as dots. `act`: what choosing a day does.
-fn grid(ui: &mut Ui<Action>, cx: &Cx, x: f32, y: f32, month: NaiveDate, chosen: NaiveDate) {
+/// How many weeks a month needs, and how large a day is: six of them stand closer.
+fn rows(month: NaiveDate) -> (i32, f32) {
+    if days::plus(weeks(month).0, 35).month() == month.month() { (6, 9.0) } else { (5, 10.5) }
+}
+
+/// Days of a month in a grid, what is on them as dots. The last week always ends at `foot`.
+fn grid(ui: &mut Ui<Action>, cx: &Cx, x: f32, (y, foot): (f32, f32), month: NaiveDate, chosen: NaiveDate) {
     let th = *ui.theme;
     let red = th.accents.calendar;
     let (back, on) = ui.active(red);
     let today = days::date(cx.time);
     let (from, _) = weeks(month);
-    let lines = if days::plus(from, 35).month() == month.month() { 6 } else { 5 };
-    let high = if lines == 6 { 21.0 } else { 24.5 };
+    let (lines, r) = rows(month);
+    let first = y + 8.0 + r;
+    let high = (foot - r - 0.7 - first) / (lines - 1) as f32;
     let sunday: Rgb = (th.dim.0 * 0.6 + red.0 * 0.4, th.dim.1 * 0.6 + red.1 * 0.4, th.dim.2 * 0.6 + red.2 * 0.4);
     for i in 0..7 {
         ui.small(weekday(i), x + COLUMN * i as f32, y, 7.5, if i == 6 { sunday } else { th.dim }, COLUMN - 1.0);
     }
     for i in 0..lines * 7 {
         let d = days::plus(from, i as i64);
-        let (cx_, cy) = (x + COLUMN * (i % 7) as f32, y + 22.0 + high * (i / 7) as f32);
+        let (cx_, cy) = (x + COLUMN * (i % 7) as f32, first + high * (i / 7) as f32);
         let inside = d.month() == month.month();
-        let r = 10.5;
         let rgb = match () {
             _ if d == today => on,
             _ if !inside => th.faint,
@@ -157,16 +165,19 @@ impl Page for Calendar {
     fn draw(&mut self, ui: &mut Ui<Action>, cx: &Cx, area: Rect) {
         let (th, red) = (*ui.theme, ui.theme.accents.calendar);
         let (month, chosen, today) = (cx.calendar.month(cx.time), cx.calendar.day(cx.time), days::date(cx.time));
-        let x = area.x + 30.0;
+        let x = area.x + (WIDE - 6.0 * COLUMN) / 2.0;
         let plain = ui.block(red).is_none();
-        ui.main(Rect::new(area.x, area.y - 6.0, 228.0, area.h + 6.0), red, |ui| {
+        let room = if plain { 8.0 } else { ROOM }; // (there is no edge to keep away from)
+        let top = area.y + room + TURN / 2.0;
+        ui.main(Rect::new(area.x, area.y, WIDE, area.h), red, |ui| {
             let red = ui.theme.accents.calendar;
             let name = format!("{} {}", t(&format!("month.long.{}", month.month())), month.year());
-            let w = ui.label(&name, x - 10.0, area.y + 10.0, 10.5, true, red, Some(136.0), Align::Left);
-            ui.click(Rect::new(x - 14.0, area.y, w + 8.0, 22.0), t("today"), Action::Today);
-            ui.icon_button(Icon::ChevronLeft, x + 144.0, area.y + 10.0, 22.0, None, t("calendar.earlier"), Some(Action::Month(-1)));
-            ui.icon_button(Icon::ChevronRight, x + 170.0, area.y + 10.0, 22.0, None, t("calendar.later"), Some(Action::Month(1)));
-            grid(ui, cx, x, area.y + 33.0, month, chosen);
+            let w = ui.label(&name, x - 10.0, top, 10.5, true, red, Some(136.0), Align::Left);
+            ui.click(Rect::new(x - 14.0, top - TURN / 2.0, w + 8.0, TURN), t("today"), Action::Today);
+            let last = area.x + WIDE - ROOM - TURN / 2.0;
+            ui.icon_button(Icon::ChevronLeft, last - 26.0, top, TURN, None, t("calendar.earlier"), Some(Action::Month(-1)));
+            ui.icon_button(Icon::ChevronRight, last, top, TURN, None, t("calendar.later"), Some(Action::Month(1)));
+            grid(ui, cx, x, (top + 19.0, area.y + area.h - room), month, chosen);
         });
         if plain {
             ui.divider(area.x + 230.0, area.y + 4.0, area.h - 8.0);
@@ -179,16 +190,16 @@ impl Page for Calendar {
             a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
         });
         let count = if list.is_empty() { String::new() } else { tn("events", list.len() as u64) };
-        let cw = ui.label(&count, right - 4.0, area.y + 12.0, 9.5, false, th.dim, None, Align::Right);
-        ui.label(&near_day(chosen, today), x, area.y + 12.0, 12.0, true, th.text, Some(right - x - cw - 16.0), Align::Left);
+        let cw = ui.label(&count, right - 4.0, top, 9.5, false, th.dim, None, Align::Right);
+        ui.label(&near_day(chosen, today), x, top, 12.0, true, th.text, Some(right - x - cw - 16.0), Align::Left);
         self.from = self.from.min(list.len().saturating_sub(1) / ROWS * ROWS);
         if list.is_empty() {
-            ui.label(t("calendar.nothing"), x, area.y + 48.0, 10.0, false, th.dim, Some(right - x), Align::Left);
+            ui.label(t("calendar.nothing"), x, top + 33.0, 10.0, false, th.dim, Some(right - x), Align::Left);
         }
         for (i, l) in list.iter().skip(self.from).take(ROWS).enumerate() {
-            line(ui, cx, l, x - 4.0, area.y + 42.0 + 25.0 * i as f32, right - x + 4.0);
+            line(ui, cx, l, x - 4.0, top + 27.0 + 25.0 * i as f32, right - x + 4.0);
         }
-        let cy = area.y + 155.0;
+        let cy = area.y + area.h - if plain { 22.0 } else { 15.0 };
         let mut bx = x;
         let tasks = cx.tasks.on(chosen).filter(|(t, _)| t.done.is_none()).count();
         if tasks > 0 && cx.pages.contains(&PageId::Tasks) {
@@ -253,5 +264,30 @@ mod tests {
         }).collect();
         assert_eq!(names, ["holiday", "over midnight", "moment", "task", "evening"]);
         assert_eq!(cx.calendar.month(cx.time), days::from_key("2026-09-01").unwrap());
+    }
+
+    /// The month stands on a block in the colour theme: the arrows and the last week keep away from its edges.
+    #[test]
+    fn the_month_has_room_around_it() {
+        let (day, mut text) = (days::from_key("2026-09-21").unwrap(), crate::draw::TextEngine::new());
+        let area = Rect::new(0.0, 0.0, 602.0, 177.0);
+        for (month, last, weeks) in [("2026-09-01", "2026-10-04", 5), ("2026-08-01", "2026-09-06", 6)] {
+            let mut cx = Cx::new(Instant::now(), days::at(day, 600));
+            cx.calendar.turned = days::from_key(month);
+            let mut pm = tiny_skia::Pixmap::new(602, 177).unwrap();
+            let mut p = crate::draw::Painter::new(pm.as_mut(), 1.0, &mut text);
+            let th = crate::ui::theme::Theme::of(crate::ui::theme::Style::Colour, false);
+            let mut ui = Ui::new(&mut p, &th, 1.0, None);
+            Calendar::default().draw(&mut ui, &cx, area);
+            let at = |label: &str| ui.hits.iter().find(|h| h.label == label).unwrap().rect;
+            let (lines, r) = rows(days::from_key(month).unwrap());
+            assert_eq!(lines, weeks);
+            let (arrow, day) = (at(t("calendar.later")), at(&crate::i18n::date(&days::from_key(last).unwrap())));
+            let (x, y) = (day.x + day.w / 2.0, day.y + day.h / 2.0);
+            // (a dot below a day reaches further than the ring round it)
+            for (what, room) in [("top", arrow.y), ("arrow", WIDE - arrow.x - arrow.w), ("side", WIDE - x - r - 1.2), ("foot", area.h - y - r - 2.1)] {
+                assert!((12.0..=16.0).contains(&room), "{weeks} weeks, {what}: {room}");
+            }
+        }
     }
 }

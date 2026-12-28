@@ -2438,6 +2438,16 @@ fn pages_in(dir: &std::path::Path, theme: &str, th: Theme) {
     r.press(&crate::i18n::date(&crate::days::date(t + 20.0 * 86400.0)));
     r.ms(50);
     save(&mut r, "calendar-other");
+    // six weeks, and what is on a day of the last one
+    for _ in 0..2 {
+        r.press("Previous month");
+        r.ms(50);
+    }
+    let last = crate::days::from_key("2026-08-31").unwrap();
+    r.i.cx.tasks.save(r.t, r.i.cx.time, None, "Hand in the report", None, Some(crate::days::at(last, 600)));
+    r.press(&crate::i18n::date(&last));
+    r.ms(50);
+    save(&mut r, "calendar-six");
     r.i.go(PageId::Weather);
     r.ms(400);
     r.press("Another city");
