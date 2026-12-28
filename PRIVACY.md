@@ -39,7 +39,7 @@ with it is in their own privacy policies.
 | [myQuran](https://api.myquran.com) | which regency | for prayer times in Indonesia |
 | [e-Solat](https://www.e-solat.gov.my) (JAKIM) | which zone | for prayer times in Malaysia |
 | [Frankfurter](https://frankfurter.dev) | nothing but the question for today's exchange rates | with a currency widget, or when you search for an amount of money |
-| [LRCLIB](https://lrclib.net) | title, artist and length of the song that plays | only with **Show lyrics**, which is off at first |
+| [LRCLIB](https://lrclib.net) | title, artist and length of the song that plays | only with **Show lyrics**, which is off at first: once for a song, while the Music page or Standby is open. With **Lyrics in the closed pill**, also off at first, for every song that plays |
 | Google Gemini, OpenAI, Anthropic (Claude) or OpenRouter: the one you choose | your question, your own key, the date and time with your time zone, your language, and up to six earlier questions and answers of the same conversation | only when you ask something in **Ask** that the program can't answer itself |
 | The server of a calendar | the link you entered | every 15 minutes, for each calendar link you added |
 | The server that has a song's cover | the address of the picture, which your music player names | on Linux, when a song with such a cover plays |

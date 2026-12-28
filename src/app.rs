@@ -427,6 +427,7 @@ impl App {
         cx.vinyl = s.music_look != "cover";
         cx.cassette = s.music_look == "cassette";
         cx.lyrics.on = s.lyrics;
+        cx.lyrics.pill = s.lyrics && s.pill_lyrics;
         if old.is_some_and(|o| o.lyrics != s.lyrics) {
             cx.lyrics.retry();
         }

@@ -1,6 +1,6 @@
 //! The words of the song that plays, line by line in time. They come from LRCLIB. That tells
 //! it which song it is, so nothing is asked before someone turns lyrics on, and only for the song on
-//! the open Music page.
+//! the open Music page. With the words in the closed pill it is every song that plays.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Sender};
@@ -104,6 +104,21 @@ impl Lyrics {
     /// The line that is sung `t` seconds into the song. None: before the first one.
     pub fn line_at(&self, t: f64) -> Option<usize> {
         self.lines.partition_point(|l| l.at <= t).checked_sub(1)
+    }
+
+    /// The words to show `t` seconds into the song where there is room for nothing else: those that
+    /// are sung. A short rest keeps the last ones; in a long one there are none.
+    pub fn heard(&self, t: f64) -> Option<&str> {
+        const REST: f64 = 6.0;
+        const LONGEST: f64 = 15.0; // (many songs do not say where a line ends)
+        let i = self.line_at(t)?;
+        let l = &self.lines[i];
+        let next = self.lines.get(i + 1).map_or(f64::MAX, |n| n.at);
+        if l.text.is_empty() {
+            let last = &self.lines[i.checked_sub(1)?].text;
+            return (next - l.at < REST && !last.is_empty()).then_some(last);
+        }
+        (t - l.at < LONGEST || next - l.at < LONGEST + REST).then_some(&l.text)
     }
 
     /// How much of line `i` has been sung (bytes): all of it when only the line has a time.
@@ -223,6 +238,8 @@ pub enum State {
 #[derive(Default)]
 pub struct Shelf {
     pub on: bool,
+    /// They are wanted in the closed pill, too.
+    pub pill: bool,
     songs: VecDeque<(Song, State)>, // the latest first
 }
 
@@ -295,6 +312,13 @@ pub mod tests {
         assert_eq!(even.iter().map(|w| w.1).collect::<Vec<_>>(), ["The", "first", "line"]);
         assert!(even[0].0 == 10.0 && even[1].0 > 10.0 && even[2].0 < 12.0, "{even:?}");
         assert!(l.words_of(2).is_empty());
+    }
+
+    #[test]
+    fn a_short_rest_keeps_the_words_and_a_long_one_has_none() {
+        let l = Lyrics::parse("[00:05.00]One\n[00:08.00]\n[00:10.00]Two\n[00:14.00]\n[00:40.00]Three\n[02:00.00]Four").unwrap();
+        assert_eq!([4.0, 5.0, 9.0, 10.0, 15.0, 39.0].map(|t| l.heard(t)), [None, Some("One"), Some("One"), Some("Two"), None, None]);
+        assert_eq!([40.0, 54.0, 56.0, 120.0, 140.0].map(|t| l.heard(t)), [Some("Three"), Some("Three"), None, Some("Four"), None]);
     }
 
     fn song() -> Song {

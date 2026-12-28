@@ -946,6 +946,8 @@
   "lyrics.failed": "La letra no está disponible ahora",
   "option.lyrics": "Mostrar la letra",
   "option.lyrics_hint": "El título y el artista van a LRCLIB, con la página de música o Standby abiertos",
+  "option.pill_lyrics": "Letra en la píldora cerrada",
+  "option.pill_lyrics_hint": "El verso que suena, junto a la portada. El título y el artista de cada canción van a LRCLIB mientras suena",
   "option.clipboard_history": "Historial del portapapeles",
   "currency": "Moneda",
   "currency.auto": "Auto: {code}",

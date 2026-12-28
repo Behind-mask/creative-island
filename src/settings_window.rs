@@ -590,6 +590,9 @@ impl SettingsWindow {
                     ("music_look.cassette", Act::Change(|s| s.music_look = "cassette".into())),
                 ], match shown.settings.music_look.as_str() { "cover" => 1, "cassette" => 2, _ => 0 });
                 rows.switch("option.lyrics", Some("option.lyrics_hint"), shown.settings.lyrics, Act::Flip(|s| &mut s.lyrics));
+                // (one click is enough, also when there were none at all)
+                let pill = shown.settings.lyrics && shown.settings.pill_lyrics;
+                rows.switch("option.pill_lyrics", Some("option.pill_lyrics_hint"), pill, Act::Change(if pill { |s| s.pill_lyrics = false } else { |s| (s.lyrics, s.pill_lyrics) = (true, true) }));
                 rows.switch("option.show_volume", None, shown.settings.show_volume, Act::Flip(|s| &mut s.show_volume));
                 rows.switch("option.show_brightness", None, shown.settings.show_brightness, Act::Flip(|s| &mut s.show_brightness));
                 if cfg!(windows) {

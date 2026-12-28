@@ -2331,6 +2331,12 @@ impl Painter<'_> {
         if s.is_empty() { Vec::new() } else { self.text.split(s, pt(size) * sc, false, w * sc, max_lines) }
     }
 
+    /// The same in bold.
+    pub fn wrapped_bold(&mut self, s: &str, w: f32, max_lines: usize, size: f32) -> Vec<String> {
+        let sc = self.scale;
+        if s.is_empty() { Vec::new() } else { self.text.split(s, pt(size) * sc, true, w * sc, max_lines) }
+    }
+
     /// Paint something in (x, y, w, h), but keep only what is below `from`. Much cheaper than a
     /// clip, which is as large as the window.
     #[allow(clippy::too_many_arguments)]

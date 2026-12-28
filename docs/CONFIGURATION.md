@@ -16,6 +16,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "show_media": true,
   "music_look": "vinyl",
   "lyrics": false,
+  "pill_lyrics": false,
   "show_volume": true,
   "show_brightness": true,
   "show_keys": true,
@@ -96,7 +97,8 @@ in seconds. Over a full-screen program the pill is hidden, and with `glances` it
 the battery or a running timer for a moment every ten minutes (not with `hidden`).
 
 `style` is the theme of the whole app: `glass`, `gradient`, `matte` or `colour`; anything else is taken as `matte`. `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
-a turning record), `cover` or `cassette`. `lyrics` shows the song's words.
+a turning record), `cover` or `cassette`. `lyrics` shows the song's words, and
+with `pill_lyrics` they are in the closed pill, too.
 
 `ask_provider` is `gemini`, `openai`, `claude` or `openrouter`. `ask_models` chooses other models than the
 usual ones, for example `{ "claude": "claude-sonnet-5-6" }`. `currency` is `auto` or a code such as `EUR`.

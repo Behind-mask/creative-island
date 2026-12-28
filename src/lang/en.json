@@ -946,6 +946,8 @@
   "lyrics.failed": "The lyrics are not available now",
   "option.lyrics": "Show lyrics",
   "option.lyrics_hint": "Title and artist of the song go to LRCLIB, while the Music page or Standby is open",
+  "option.pill_lyrics": "Lyrics in the closed pill",
+  "option.pill_lyrics_hint": "The line that is sung, beside the cover. Title and artist of every song then go to LRCLIB while it plays",
   "option.clipboard_history": "Clipboard history",
   "currency": "Currency",
   "currency.auto": "Auto: {code}",

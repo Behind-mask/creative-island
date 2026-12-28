@@ -437,7 +437,7 @@ impl Cx {
     /// Ask for what the open page needs and is too old.
     pub fn refresh(&mut self, page: PageId) {
         if page == PageId::Music {
-            self.lyrics_ask = self.lyrics.due(self.media.as_ref()).or(self.lyrics_ask.take());
+            self.ask_words();
         }
         let city = match page {
             PageId::Weather => self.places.shown(),
@@ -460,6 +460,11 @@ impl Cx {
         if crate::dock::modules::currency::due(&mut self.tools, self.time) {
             self.asks.push(Ask::Rates);
         }
+    }
+
+    /// Ask for the song's words, once.
+    pub fn ask_words(&mut self) {
+        self.lyrics_ask = self.lyrics.due(self.media.as_ref()).or(self.lyrics_ask.take());
     }
 
     /// The song's words, when they are here.

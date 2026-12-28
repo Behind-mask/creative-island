@@ -59,7 +59,7 @@ pub enum Next {
     In(Duration),
 }
 
-fn rtl(s: &str) -> bool {
+pub fn rtl(s: &str) -> bool {
     s.chars().any(|c| ('\u{590}'..='\u{8ff}').contains(&c))
 }
 

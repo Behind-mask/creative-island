@@ -254,6 +254,12 @@ Off at first, because the song's name has to leave your computer for them. Turn 
 |---|---|---|
 | [LRCLIB](https://lrclib.net) | title, artist and length of the song that plays | once per song |
 
+**Lyrics in the closed pill**, below it, shows the line that is sung beside the cover, also while no page is open; a long
+one takes two lines, and on glass the pill has the cover's colours. LRCLIB is then asked once about every song that plays,
+not only those you open the Music page for; that can be a video in your browser, too. Nothing is asked while a program
+fills the screen. A running timer, a meeting or an AI agent at work comes before the words, and when nothing is sung for a while the
+pill is small again. Not every song has words with times: then it stays as it was.
+
 ## Ask
 
 Some things it does by itself, without a key and without the network, in all seven languages:
