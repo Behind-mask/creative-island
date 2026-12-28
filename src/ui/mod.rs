@@ -44,6 +44,12 @@ impl Rect {
         self.x <= x && x < self.x + self.w && self.y <= y && y < self.y + self.h
     }
 
+    /// The smallest one with both in it.
+    pub fn union(self, o: Rect) -> Rect {
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        Rect::new(x, y, (self.x + self.w).max(o.x + o.w) - x, (self.y + self.h).max(o.y + o.h) - y)
+    }
+
     /// Grown around its centre to at least MIN_TARGET each way.
     fn target(&self) -> Rect {
         let (w, h) = (self.w.max(MIN_TARGET), self.h.max(MIN_TARGET));

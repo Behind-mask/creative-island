@@ -35,9 +35,12 @@ pub struct Music {
     /// Where the handle is held (0 to 1), and in which song.
     held: Option<(f32, String, String)>,
     record: Option<Record>,
-    /// How far the record has turned (degrees), and when it was last drawn turning.
+    /// How far the record has turned (degrees), and the wave gone on.
     angle: f32,
-    turning: Option<Instant>,
+    wave: f32,
+    /// How fast they go, from 0 (at rest) to 1, and when they were last drawn.
+    pace: f32,
+    moved: Option<Instant>,
     cassette: Cassette,
     shown: Shown,
 }
@@ -49,8 +52,6 @@ struct Shown {
     row: Option<(String, String, u32)>,
     /// The line of the words, and how much of it has been sung.
     words: Option<(Option<usize>, usize)>,
-    /// The step the wave is at.
-    wave: i64,
     /// The step the tape on the reels is at.
     wound: u32,
 }
@@ -66,7 +67,7 @@ impl Shown {
             _ => None,
         };
         let wound = if m.length > 0.0 { cassette::wound((pos / m.length) as f32).0 } else { 0 };
-        Shown { row, words, wave: (m.position_now(cx.now) * WAVES).floor() as i64, wound }
+        Shown { row, words, wound }
     }
 }
 
@@ -79,8 +80,36 @@ fn gleam(turned: f32) -> (f32, f32) {
     (71.0 * s, -71.0 * c)
 }
 
-/// So often in a second the wave goes on: it moves by about a point.
-const WAVES: f64 = 7.5;
+/// How far the wave goes on in a second (radians).
+const FLOWS: f32 = 2.0;
+/// The record and the wave get going, and come to rest, in so many seconds.
+const EASES: f32 = 0.4;
+/// Not drawn for so long: they go on from where they were, as if they had stood still.
+const AWAY: Duration = Duration::from_millis(200);
+/// The wave goes on with every picture of a usual screen. The record and the tape have every other one:
+/// they are so much larger that all of them would take a tenth of a processor's core.
+const WAVE: Duration = Duration::from_millis(16);
+const RECORDS: Duration = Duration::from_millis(33);
+/// With the battery saver on, and on Linux, where the screen's rhythm is not known.
+const RARER: Duration = Duration::from_millis(1000 / 15);
+/// Nothing glides, but the times and the song's words go on.
+const STILL: Duration = Duration::from_millis(250);
+
+/// The light's lines: how far from the middle, from where on (degrees from the top), and how long.
+const LINES_OF_LIGHT: [(f32, f32, f32); 3] = [(60.0, 290.0, 40.0), (53.0, 292.0, 34.0), (46.0, 295.0, 30.0)];
+
+/// What the light covers, seen from the record's middle, when that has turned so far.
+fn lit(turned: f32) -> Rect {
+    let (inner, outer) = (46.0 * GROOVE - 2.0, 60.0 * GROOVE + 2.0);
+    let (from, to) = (289.0 + turned, 331.0 + turned);
+    // its corners, and where it is furthest up, down, left or right
+    let furthest = (0..4).map(|i| 90.0 * i as f32).map(|a| a + ((from - a) / 360.0).ceil() * 360.0).filter(|a| *a < to).map(|a| (outer, a));
+    let all = [(inner, from), (inner, to), (outer, from), (outer, to)].into_iter().chain(furthest).map(|(r, a)| {
+        let (s, c) = a.to_radians().sin_cos();
+        Rect::new(r * s, -r * c, 0.0, 0.0)
+    });
+    all.reduce(|a, b| a.union(b)).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
+}
 
 /// The record as pictures, for one size and cover: the disc, which looks the same however far it has
 /// turned, and its label. Only that and the shine turn, which is a fifth of the work.
@@ -118,7 +147,7 @@ impl Record {
         let mut p = Painter::new(shine.as_mut(), side / GLEAM, text);
         // (the record's middle, seen from the middle of this picture)
         let (x, y) = gleam(180.0);
-        for (r, from, sweep) in [(60.0, 290.0, 40.0), (53.0, 292.0, 34.0), (46.0, 295.0, 30.0)] {
+        for (r, from, sweep) in LINES_OF_LIGHT {
             p.arc(GLEAM / 2.0 + x, GLEAM / 2.0 + y, r * GROOVE, from, sweep, GROOVE, SHINE, 0.3);
         }
         Some(Record { disc, label, shine, art })
@@ -150,6 +179,16 @@ fn places(cx: &Cx, area: Rect) -> Places {
     let side = if cx.side < 40.0 { 13.0 } else { 16.0 };
     let half = RECORD / 2.0;
     Places { left, top: area.y + (area.h - COVER) / 2.0, record: (area.x + side - cx.side + half, area.y + 16.0 - 44.0 + half) }
+}
+
+/// Where the song's progress is, between its two times.
+fn bar(at: &Places, area: Rect) -> Rect {
+    Rect::new(at.left + 48.0, at.top + 63.0, area.x + area.w - at.left - 104.0, 16.0)
+}
+
+/// `r` with so much more around it.
+fn more(r: Rect, by: f32) -> Rect {
+    Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by)
 }
 
 /// The cassette, and what is at its right: the texts and, perhaps, the words.
@@ -190,11 +229,41 @@ fn no_words(s: Option<&State>) -> &'static str {
 }
 
 impl Music {
-    /// Seconds since the last frame, while it plays.
-    fn passed(&mut self, m: &MediaInfo, now: Instant) -> f32 {
-        let since = self.turning.filter(|_| m.playing).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
-        self.turning = m.playing.then_some(now);
-        since.min(1.0)
+    /// Seconds of movement since the last frame, and how fast it goes now. When the song pauses, or goes
+    /// on, it gets slower or faster little by little.
+    fn ahead(&self, cx: &Cx, m: &MediaInfo) -> (f32, f32) {
+        let to = if m.playing && !cx.calm { 1.0 } else { 0.0 };
+        let since = self.moved.map(|t| cx.now.saturating_duration_since(t)).filter(|d| *d < AWAY);
+        let Some(since) = since.filter(|_| !cx.calm) else { return (0.0, 0.0) };
+        let (since, before) = (since.as_secs_f32(), self.pace);
+        let pace = to + (before - to).signum() * ((before - to).abs() - since / EASES).max(0.0);
+        // (gently at both ends)
+        let soft = |p: f32| p * p * (3.0 - 2.0 * p);
+        (since * (soft(before) + soft(pace)) / 2.0, pace)
+    }
+
+    /// The same, and this is the next frame.
+    fn passed(&mut self, cx: &Cx, m: &MediaInfo) -> f32 {
+        let (passed, pace) = self.ahead(cx, m);
+        (self.pace, self.moved) = (pace, Some(cx.now));
+        passed
+    }
+
+    /// How far the record has turned after so many seconds more.
+    fn turned(&self, passed: f32) -> f32 {
+        (self.angle + passed * 360.0 / TURN) % 360.0
+    }
+
+    /// What of the record is another with the next frame: the label, and the light where it was and
+    /// where it will be.
+    fn turning_parts(&self, cx: &Cx, m: &MediaInfo, (x, y): (f32, f32)) -> Vec<Rect> {
+        let next = self.turned(self.ahead(cx, m).0);
+        let light = |by: f32| {
+            let r = lit(self.angle + by).union(lit(next + by));
+            Rect::new(x + r.x, y + r.y, r.w, r.h)
+        };
+        let label = OUTER / 2.0 + 1.0;
+        vec![Rect::new(x - label, y - label, 2.0 * label, 2.0 * label), light(0.0), light(180.0)]
     }
 
     fn draw_cassette(&mut self, ui: &mut Ui<Action>, cx: &Cx, m: &MediaInfo, area: Rect) {
@@ -224,7 +293,7 @@ impl Music {
         let at = parts(cx, area);
         let pos = self.place(cx, m);
         let part = if m.length > 0.0 { (pos / m.length) as f32 } else { 0.0 };
-        let passed = self.passed(m, cx.now);
+        let passed = self.passed(cx, m);
         self.cassette.turn(ui, part, passed, at.tape);
         let r = at.left;
         if m.length > 0.0 {
@@ -244,6 +313,11 @@ impl Music {
                 ui.label(&l.lines[i].text, r.x + 6.0, cy, 9.5, false, th.dim, Some(r.w - 8.0), Align::Left);
             }
         }
+    }
+
+    /// Whether the record or the wave moves, or has yet to come to rest.
+    fn moves(&self, cx: &Cx) -> bool {
+        !cx.calm && cx.media.as_ref().is_some_and(|m| (m.playing || self.pace > 0.0) && (cx.vinyl || cx.cassette || m.length > 0.0))
     }
 
     /// The place the handle is held at, if that was in this song.
@@ -267,8 +341,7 @@ impl Music {
         }
     }
 
-    fn turn_record(&mut self, ui: &mut Ui<Action>, m: &MediaInfo, now: Instant, at: (f32, f32)) {
-        self.angle = (self.angle + self.passed(m, now) * 360.0 / TURN) % 360.0;
+    fn turn_record(&self, ui: &mut Ui<Action>, at: (f32, f32)) {
         if let Some(r) = &self.record {
             for turned in [self.angle, self.angle + 180.0] {
                 let (x, y) = gleam(turned);
@@ -355,21 +428,27 @@ impl Page for Music {
             return self.move_cassette(ui, cx, m, area);
         }
         let at = places(cx, area);
+        let passed = self.passed(cx, m);
+        self.angle = self.turned(passed);
+        self.wave = (self.wave + passed * FLOWS) % std::f32::consts::TAU;
         if cx.vinyl {
-            self.turn_record(ui, m, cx.now, at.record);
+            self.turn_record(ui, at.record);
         }
         let (l, r, top, text) = (at.left, area.x + area.w, at.top, ui.theme.text);
         let cy = top + 71.0;
         if m.length > 0.0 {
-            // (the wave and the handle as they were at the last step)
-            let step = |t: f64| (t * WAVES).floor() / WAVES;
-            let now = step(m.position_now(cx.now));
-            ui.label(&mmss(pos), l, cy, 9.0, false, text, None, Align::Left);
-            ui.label(&format!("-{}", mmss(m.length - pos)), r, cy, 9.0, false, text, None, Align::Right);
-            let bar = Rect::new(l + 48.0, cy - 8.0, r - l - 104.0, 16.0);
+            let bar = bar(&at, area);
+            // (not for the frames that only show the bar or the record: they take longer than the wave)
+            let (gone, left) = (mmss(pos), format!("-{}", mmss(m.length - pos)));
+            let wide = |s: &str| 7.0 * s.len() as f32;
+            if ui.p.shows(l, bar.y, wide(&gone), bar.h) {
+                ui.label(&gone, l, cy, 9.0, false, text, None, Align::Left);
+            }
+            if ui.p.shows(r - wide(&left), bar.y, wide(&left), bar.h) {
+                ui.label(&left, r, cy, 9.0, false, text, None, Align::Right);
+            }
             let seek: Option<Box<dyn Fn(f32) -> Action>> = if m.can_seek { Some(Box::new(Action::Seek)) } else { None };
-            let at = if self.held(m).is_some() { pos } else { step(pos) };
-            ui.progress_wave(bar, (at / m.length) as f32, -(now * 2.0 % std::f64::consts::TAU) as f32, text, t("music.progress"), seek);
+            ui.progress_wave(bar, (pos / m.length) as f32, -self.wave, text, t("music.progress"), seek);
         }
         // one line of the song's words, when there are any
         if let Some(State::Found(words)) = cx.words() {
@@ -407,24 +486,27 @@ impl Page for Music {
     fn moving_parts(&self, cx: &Cx, area: Rect) -> Vec<Rect> {
         if cx.cassette {
             let p = parts(cx, area);
-            let more = |r: Rect, by: f32| Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by);
             let row = Rect::new(p.left.x - 2.0, p.left.y + 52.0, p.left.w + 4.0, 34.0);
             let next = cx.media.as_ref().map(|m| Shown::of(cx, m, self.place(cx, m)));
             let (times, words, wound) = next.map_or((true, true, true), |n| (n.row != self.shown.row, n.words != self.shown.words, n.wound != self.shown.wound));
             // (the reels are higher than their hubs)
-            let reels = if wound { cassette::window(p.tape) } else { more(cassette::hubs(p.tape), 1.0) };
-            return [Some(reels), times.then_some(row), p.words.filter(|_| words)].into_iter().flatten().collect();
+            let reels = if wound { Some(cassette::window(p.tape)) } else { self.moves(cx).then(|| more(cassette::hubs(p.tape), 1.0)) };
+            return [reels, times.then_some(row), p.words.filter(|_| words)].into_iter().flatten().collect();
         }
         // the row with the times and the wave, and the record
         let at = places(cx, area);
         let next = cx.media.as_ref().map(|m| Shown::of(cx, m, self.place(cx, m)));
         let mut parts = Vec::new();
-        if next.as_ref().is_none_or(|n| n.wave != self.shown.wave || n.row != self.shown.row) {
+        let moves = self.moves(cx);
+        if next.as_ref().is_none_or(|n| n.row != self.shown.row) {
             parts.push(Rect::new(at.left - 2.0, at.top + 61.0, area.x + area.w - at.left + 4.0, 20.0));
+        } else if moves && next.as_ref().is_some_and(|n| n.row.is_some()) {
+            // (the handle is a little larger than the bar's ends)
+            let b = bar(&at, area);
+            parts.push(Rect::new(b.x - 8.0, b.y, b.w + 16.0, b.h));
         }
-        if cx.vinyl {
-            let half = RECORD / 2.0 + 1.0;
-            parts.push(Rect::new(at.record.0 - half, at.record.1 - half, 2.0 * half, 2.0 * half));
+        if let Some(m) = cx.media.as_ref().filter(|_| cx.vinyl && moves) {
+            parts.extend(self.turning_parts(cx, m, at.record));
         }
         // (the words only when they go on)
         if next.is_some_and(|n| n.words.is_some() && n.words != self.shown.words) {
@@ -433,9 +515,20 @@ impl Page for Music {
         parts
     }
 
+    fn grounds(&self, cx: &Cx, area: Rect) -> Vec<Rect> {
+        if !cx.vinyl || cx.cassette {
+            return Vec::new();
+        }
+        let ((x, y), half) = (places(cx, area).record, RECORD / 2.0 + 4.0);
+        vec![Rect::new(x - half, y - half, 2.0 * half, 2.0 * half)]
+    }
+
     fn frame_every(&self, cx: &Cx) -> Option<Duration> {
-        let moves = cx.media.as_ref().is_some_and(|m| m.playing && (cx.vinyl || cx.cassette || m.length > 0.0));
-        moves.then_some(Duration::from_millis(1000 / 15))
+        if self.moves(cx) {
+            let large = cx.vinyl || cx.cassette;
+            return Some(if cx.frugal || cfg!(unix) { RARER } else if large { RECORDS } else { WAVE });
+        }
+        cx.media.as_ref().is_some_and(|m| m.playing && m.length > 0.0).then_some(STILL)
     }
 }
 
@@ -458,5 +551,27 @@ fn capitalize(s: &str) -> String {
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + &c.as_str().to_lowercase(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All of the light is in what is painted anew, and that on the record, however far it has turned.
+    #[test]
+    fn the_light_is_painted_where_it_is() {
+        for turned in (0..360).step_by(7).map(|t| t as f32) {
+            let r = lit(turned);
+            for (radius, from, sweep) in LINES_OF_LIGHT {
+                for a in [from, from + sweep / 2.0, from + sweep] {
+                    let (s, c) = (a + turned).to_radians().sin_cos();
+                    let (x, y) = (radius * GROOVE * s, -radius * GROOVE * c);
+                    assert!(r.contains(x - 1.0, y - 1.0) && r.contains(x + 1.0, y + 1.0), "{turned}: {r:?} {x} {y}");
+                }
+            }
+            let half = RECORD / 2.0;
+            assert!(r.x > -half && r.y > -half && r.x + r.w < half && r.y + r.h < half);
+        }
     }
 }

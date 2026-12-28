@@ -5,10 +5,21 @@
 //! Each module has the same functions: `event_loop_options`, `window_attributes`,
 //! `show`, `prepare_window`, `set_click_areas`, `set_geometry`, `reserved_top`, `cursor_position`,
 //! `button_held`, `screen_name`, `keep_on_desktop` (the widgets stay above the wallpaper and below all else), `desktop_in_front`,
-//! `fullscreen_app`, `urgent`, `watch_theme`, `give_memory_back`, `take_keyboard`, `has_keyboard`, `release_keyboard` (the window never takes the keyboard by
+//! `fullscreen_app`, `urgent`, `hurry`, `next_frame`, `rhythm`, `animates`, `saves_power`, `watch_theme`, `give_memory_back`, `take_keyboard`, `has_keyboard`, `release_keyboard` (the window never takes the keyboard by
 //! itself; giving it back only does something while we still have it) and a
 //! `Presenter` that puts a premultiplied RGBA picture on the window. `watch_level_popup`,
 //! `replace_level_popup` and `hide_level_popup` are for the system's own volume and brightness popup.
+
+/// How much the thread with the windows goes before other programs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Haste {
+    #[default]
+    None,
+    /// Something small goes on and on: it is to be on time, but the processor may take it easy.
+    Some,
+    /// The pill moves, for a moment.
+    Full,
+}
 
 #[cfg(unix)]
 mod linux;
@@ -180,6 +191,7 @@ fn what_asking_costs() {
     time("pointer", &mut || { let _ = cursor_position(1.0); });
     time("settings file", &mut || { let _ = crate::settings::modified(); });
     time("task bar windows", &mut || { let _ = taskbar::windows_there(); });
+    time("the screen's rhythm", &mut || { let _ = rhythm(); });
     time("battery", &mut || { let _ = crate::sysinfo::battery(); });
 }
 /// Windows pour into their icon in the Dock when they are put away.

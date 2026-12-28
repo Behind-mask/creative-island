@@ -28,6 +28,8 @@ mod finance;
 mod focus;
 mod glass;
 mod genie;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod launch;
 mod note;
 mod notify;
 mod online;
@@ -35,6 +37,7 @@ mod pick;
 mod place;
 mod prayer;
 mod remind;
+mod rhythm;
 mod water;
 mod hotkeys;
 mod i18n;

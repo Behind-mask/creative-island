@@ -245,6 +245,10 @@ fn messages_are_read_out_and_answered() {
     let mut r = Run::new(Island::new());
     assert!(r.told[1].starts_with("Button Open the notch ("), "with the time: {:?}", r.told);
     r.i.announce("Tea is ready", "Now", "", "", &mut r.text);
+    // (by the clock of the test)
+    if let Some(e) = &mut r.i.event {
+        e.until = r.t + EVENT;
+    }
     r.ms(600);
     let live = |r: &mut Run| {
         r.i.touch();
