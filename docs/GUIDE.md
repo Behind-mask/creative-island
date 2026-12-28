@@ -16,6 +16,7 @@ file and commands for scripts, see [Configuration](CONFIGURATION.md).
 - [Weather and prayer times](#weather-and-prayer-times)
 - [Lyrics](#lyrics)
 - [Ask](#ask)
+- [AI agents](#ai-agents)
 - [Shelf, clipboard and phone](#shelf-clipboard-and-phone)
 - [Finance](#finance)
 - [Search](#search)
@@ -264,6 +265,29 @@ OpenRouter. You need your own key and the service may charge you. Copy the key a
 keyring of your desktop), never in the settings file. The service gets your question, today's date and
 up to six earlier questions and answers of the same conversation, and nothing before you ask. When an
 answer suggests a task or an event, it is only saved when you click it.
+
+## AI agents
+
+Follow **Claude Code** and **Codex** without watching them. Off at first: turn them on one by one in
+**Settings → Ask → AI agents**.
+
+- **While one works**, the closed pill shows its name and a clock, with an orange line round it. A click opens the page:
+  how far it is (read, edit, run, done), the file it is changing with the lines that go and come, and the command that runs.
+  Several at once each have a tab. The round arrow shows all its steps instead.
+- **When it asks leave** to run a command or change a file, a card shows all of it with **Allow** and **Deny**. **Always allow**
+  is about that very command in that very folder, and nothing else; take it back in the same place in the settings.
+- **When it is done** after more than ten seconds of work, a message with a blue line says so, and for how long it worked.
+- **What that changes**: it adds hooks, which both offer for this, to `~/.claude/settings.json` or `~/.codex/hooks.json`.
+  Everything else in the file stays, a copy of how it was is kept beside it (`….before-creative-island`), and turning it off
+  takes them out again. Codex wants to know whether you trust them: type `/hooks` there once.
+- **What you allow is what you see**: a command that does not fit in the card has to be opened first, characters that can't
+  be seen are written out, the page says when there are more lines, and what is too long to show (32 KB) can't be allowed here
+  at all. A click within the first 0.6 seconds does not count.
+- **Without an answer** within a minute, or when the app is not running, the agent asks you itself, as always. Questions that
+  need more than yes or no are answered in the agent.
+- **Scripts** that run Claude Code by themselves (`claude -p`) are left alone: they never wait for the notch.
+- **Nothing leaves your computer**, and nothing of it is written down but the commands you always allow. Only programs that
+  can read your own files can speak to the page.
 
 ## Shelf, clipboard and phone
 

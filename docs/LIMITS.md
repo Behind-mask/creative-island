@@ -50,6 +50,10 @@ And on both, or in detail:
   windows of programs that run as administrator can't be moved, and stay where they are.
 - On **Linux** the lists need NetworkManager and BlueZ; without them there are only the switches.
 - **Dragging out of the shelf** on Linux works to programs that take XDND drags, as file managers do.
+- **AI agents**: tried on Linux with Claude Code 2.1.358, against a stand-in for the service; not yet with a running Codex,
+  nor on Windows. Only newer versions of Claude Code (2.1.335) say that they were stopped with Esc: with an older one, or one
+  installed in another way than by its own installer or the desktop app, the clock goes on for five minutes (fifteen while a
+  command runs).
 - **Ask on Linux** needs a keyring (GNOME Keyring, KWallet) for the key.
 - **Windows' own volume and brightness popup** is kept out of sight, because the pill shows the
   level. This was made for Windows 11; on Windows 10 both show. Turn off **Show volume changes**

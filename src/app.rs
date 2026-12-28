@@ -134,6 +134,8 @@ pub struct App {
     maybe_lost: Option<Instant>, // look then whether another window has it
     mods: ModifiersState,
     clipboard: Clipboard,
+    /// Where agents that write code tell what they do.
+    agents: Option<crate::agents::door::Door>,
     clip_watch: Option<crate::clipboard::Watch>,
     lyrics_tx: Option<Sender<crate::lyrics::Song>>,
     /// Whether there is a key for this service; None while that is being looked up.
@@ -308,6 +310,7 @@ impl App {
             maybe_lost: None,
             mods: ModifiersState::empty(),
             clipboard: Clipboard(None),
+            agents: None,
             clip_watch: None,
             lyrics_tx: None,
             ask_key: None,
@@ -472,9 +475,24 @@ impl App {
         self.island.open_last_page = s.open_last_page;
         self.island.arrows = crate::island::Arrows::named(&s.page_arrows);
         self.island.dots = s.page_dots;
-        self.island.arrange_pages(&s.page_order, &s.hidden_pages, if s.open_last_page { &s.last_page } else { "" });
+        self.island.cx.agents.always.clone_from(&s.agent_always);
+        let mut hidden = s.hidden_pages.clone();
+        if !s.any_agent() {
+            hidden.push(PageId::Agents.key().into());
+        }
+        self.island.arrange_pages(&s.page_order, &hidden, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
         self.watch_keys();
+        if self.settings.any_agent() != self.agents.is_some() {
+            self.agents = None;
+            if self.settings.any_agent() {
+                let tx = self.tx.clone();
+                match crate::agents::door::Door::open(&crate::store::data_dir(), move |h| tx.send_event(AppEvent::Agent(h)).is_ok()) {
+                    Ok(d) => self.agents = Some(d),
+                    Err(e) => self.announce(t("page.agents"), &e, "info", ""),
+                }
+            }
+        }
         let s = &self.settings;
         // (not each time: someone may hold one just now)
         if old.is_none_or(|o| o.control_tiles != s.control_tiles) {
@@ -541,13 +559,30 @@ impl App {
     }
 
     /// Use changed settings and keep them.
-    fn change_settings(&mut self, new: Settings) {
+    fn change_settings(&mut self, mut new: Settings) {
+        self.connect_agents(&mut new);
         for gone in self.settings.calendars.iter().filter(|c| !new.calendars.contains(c)) {
             calendar::drop_file(gone);
         }
         let old = std::mem::replace(&mut self.settings, new);
         self.save();
         self.apply_settings(Some(&old));
+    }
+
+    /// Write in the agents' own settings what was turned on or off here.
+    fn connect_agents(&mut self, new: &mut Settings) {
+        for tool in crate::agents::Tool::ALL {
+            let on = *new.agent(tool);
+            if on == *self.settings.agent(tool) {
+                continue;
+            }
+            if let Err(e) = crate::agents::hooks::set(tool, on) {
+                *new.agent(tool) = !on;
+                self.announce(tool.name(), &e, "info", "");
+            } else if !on {
+                self.island.cx.agents.forget(tool);
+            }
+        }
     }
 
     /// Whether it was a calendar link (it may be there already).
@@ -1369,6 +1404,11 @@ impl App {
             }
             Some(Outcome::Tiles(control_tiles)) => self.change_settings(Settings { control_tiles, ..self.settings.clone() }),
             Some(Outcome::Silence) => self.play(None),
+            Some(Outcome::AllowAlways(a)) => {
+                let mut s = self.settings.clone();
+                s.agent_always.push(a);
+                self.change_settings(s);
+            }
             Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
             Some(Outcome::OpenApp(id)) => crate::apps::open_id(&id),
             // (as a command: it needs the event loop, for a new window)
@@ -1717,6 +1757,12 @@ impl ApplicationHandler<AppEvent> for App {
                     self.announce(t("control.failed"), &e, "volume", "");
                 }
             }
+            AppEvent::Agent(h) => {
+                let on = *self.settings.agent(h.tool);
+                if on && self.island.agent(h, &mut self.text) && self.settings.agent_sound {
+                    sys::chime();
+                }
+            }
             AppEvent::Accessories(all) => self.island.charges(all),
             AppEvent::Battery(r) => {
                 self.island.set_battery(sysinfo::battery()); // the ring in the header, too
@@ -2009,7 +2055,7 @@ fn shown<'a>(
     Shown {
         settings,
         theme: theme::choose(&settings.style, &settings.theme, dark),
-        pages: island.all_pages(),
+        pages: island.all_pages().into_iter().filter(|p| *p != PageId::Agents || settings.any_agent()).collect(),
         autostart,
         pinned: island.pinned(),
         widgets,

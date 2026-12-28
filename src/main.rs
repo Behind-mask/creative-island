@@ -6,6 +6,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window on Windows
 
 mod accessories;
+mod agents;
 mod app;
 mod apps;
 mod ask;
@@ -100,6 +101,9 @@ fn main() {
     }
     if let [stage::Guard::ARGUMENT] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         return stage::Guard::run();
+    }
+    if let [agents::door::ARGUMENT, tool] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        return agents::door::run(tool);
     }
     let new = update::is_new();
     let cmd = match ipc::parse(&args) {
