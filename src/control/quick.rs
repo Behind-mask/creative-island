@@ -108,27 +108,33 @@ mod night {
     const WHEN: std::ops::Range<usize> = 10..15;
     const LENGTH: usize = 18;
     const MARK: usize = 23;
-    const OFF: u8 = 0x13;
-    const ON: u8 = 0x15;
+    const ON: [u8; 2] = [0x10, 0];
+    /// What comes next: Windows writes the first of these only sometimes. (Somebody switched it, it seems,
+    /// and not the time of day.) So how long the second part is does not tell whether it is on.
+    const NEXT: [[u8; 2]; 2] = [[0xD0, 0x0A], [0xC6, 0x14]];
 
     pub fn is_on(d: &[u8]) -> Option<bool> {
-        let known = d.len() > MARK + 2 && d[..4] == *b"CB\x01\0" && d[LENGTH + 1..MARK] == *b"CB\x01\0";
-        match d.get(LENGTH) {
-            Some(&ON) if known && d[MARK..MARK + 2] == [0x10, 0] => Some(true),
-            Some(&OFF) if known => Some(false),
-            _ => None,
+        let length = *d.get(LENGTH)? as usize;
+        let second = d.get(LENGTH + 1..LENGTH + 1 + length)?;
+        if d[..4] != *b"CB\x01\0" || d[WHEN.end..LENGTH] != [0x2A, 0x2B, 0x0E] || length > 0x7D {
+            return None;
         }
+        let rest = second.strip_prefix(b"CB\x01\0")?;
+        let on = rest.starts_with(&ON);
+        let next = if on { &rest[ON.len()..] } else { rest };
+        NEXT.iter().any(|n| next.starts_with(n)).then_some(on)
     }
 
     pub fn turned(d: &[u8], on: bool, now: u64) -> Option<Vec<u8>> {
         let was = is_on(d)?;
         let mut d = d.to_vec();
         if on && !was {
-            d.splice(MARK..MARK, [0x10, 0]);
+            d.splice(MARK..MARK, ON);
+            d[LENGTH] += ON.len() as u8;
         } else if was && !on {
-            d.drain(MARK..MARK + 2);
+            d.drain(MARK..MARK + ON.len());
+            d[LENGTH] -= ON.len() as u8;
         }
-        d[LENGTH] = if on { ON } else { OFF };
         for (i, b) in d[WHEN].iter_mut().enumerate() {
             *b = (now >> (7 * i)) as u8 & 0x7F | if i < 4 { 0x80 } else { 0 };
         }
@@ -558,8 +564,21 @@ mod tests {
         assert_eq!(night::turned(&on, true, 5).unwrap().len(), on.len(), "it is on already");
         let off = night::turned(&on, false, 1_790_000_009).unwrap();
         assert_eq!((night::is_on(&off), &off[15..]), (Some(false), &OFF[15..]));
+        assert_eq!((on[18], off[18]), (0x15, 0x13));
+        // the shorter one, that Windows writes as well: it is on
+        let short = [
+            0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0x81, 0x82, 0x83, 0x84, 0x05, 0x2A, 0x2B, 0x0E, 0x12, 0x43, 0x42, 0x01, 0x00,
+            0x10, 0x00, 0xC6, 0x14, 0xBF, 0xF5, 0xAC, 0xFF, 0xAC, 0xFD, 0xE4, 0xEE, 0x01, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(night::is_on(&short), Some(true));
+        let off = night::turned(&short, false, 5).unwrap();
+        assert_eq!((night::is_on(&off), off[18], off.len(), &off[23..]), (Some(false), 0x10, 38, &short[25..]));
+        let on = night::turned(&off, true, 5).unwrap();
+        assert_eq!((night::is_on(&on), &on[15..]), (Some(true), &short[15..]));
         // anything else is left alone
-        for bad in [&OFF[..20], &[0; 60], &[]] {
+        let mut other = OFF;
+        other[23] = 0x77;
+        for bad in [&OFF[..20], &[0; 60], &[], &other] {
             assert_eq!((night::is_on(bad), night::turned(bad, true, 1)), (None, None));
         }
     }
