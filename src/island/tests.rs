@@ -4610,3 +4610,60 @@ fn the_notification_centre() {
     r.ms(800);
     assert_eq!(r.press("Turn on"), Some(Outcome::Notifications(true)));
 }
+
+/// How long each frame takes while the notch opens and closes, and while what is behind it changes:
+/// cargo test frame_time -- --ignored --nocapture
+#[test]
+#[ignore]
+fn frame_time() {
+    use crate::shell::Area;
+    const S: f32 = 1.5;
+    for page in [PageId::Notes, PageId::Control, PageId::Music, PageId::Home] {
+        for dark in [true, false] {
+            let th = Theme::of(Style::Glass, dark);
+            let mut r = Run::new(Island::new());
+            r.i.fixed_window = true;
+            r.i.set_theme(th);
+            r.i.set_notes((0..30).map(|id| crate::notify::Kept { id, note: crate::notify::Note { app: format!("App {}", id % 5), title: format!("Title {id}"), body: "Some words that say a little more about it, over two lines of the card".into(), ..Default::default() }, time: 1_790_000_000.0 }).collect());
+            let mut art = Pixmap::new(300, 300).unwrap();
+            Painter::new(art.as_mut(), 1.0, &mut r.text).gradient_rect(0.0, 0.0, 300.0, 300.0, 0.0, (0.25, 0.16, 0.45), (0.95, 0.52, 0.35), 1.0);
+            r.i.set_media(Some(MediaInfo { art: Some(std::sync::Arc::new(art)), ..media(true) }));
+            r.i.win = r.i.window_size();
+            let (w, h) = ((r.i.win.0 * S) as u32, (r.i.win.1 * S) as u32);
+            let glass = |n: u32| {
+                let mut p = wall(w, h);
+                p.data_mut()[(n as usize * 40)..].iter_mut().take(4000).for_each(|v| *v = 200);
+                glass_over(&p, Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th)
+            };
+            r.i.set_glass(glass(0));
+            r.i.go(page);
+            r.ms(800);
+            r.i.set_pointer(None, r.t);
+            let mut pm = Pixmap::new(w, h).unwrap();
+            // (what is behind it is another picture each 200 ms, as over a window that changes)
+            let mut run = |r: &mut Run, what: &str, n: u32, changes: bool| {
+                let mut all: Vec<f64> = Vec::new();
+                for i in 0..n {
+                    r.t += Duration::from_millis(16);
+                    if changes && i % 12 == 5 {
+                        r.i.set_glass(glass(i));
+                    }
+                    let t = Instant::now();
+                    if r.i.step(r.t).redraw {
+                        r.i.draw(&mut Painter::new(pm.as_mut(), S, &mut r.text), false);
+                        all.push(t.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+                let (sum, most) = (all.iter().sum::<f64>(), all.iter().copied().fold(0.0, f64::max));
+                println!("{page:?} dark {dark} {what}: {} frames, {:.1} ms each, {most:.1} the longest, {} over 12", all.len(), sum / all.len().max(1) as f64, all.iter().filter(|a| **a > 12.0).count());
+            };
+            for _ in 0..2 {
+                r.i.open_on(page);
+                run(&mut r, "opens", 40, false);
+                run(&mut r, "stays", 120, true);
+                r.i.close();
+                run(&mut r, "closes", 40, false);
+            }
+        }
+    }
+}

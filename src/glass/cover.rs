@@ -121,37 +121,33 @@ impl Colours {
     /// The glass with them in it. `part`: where the notch is on it (pixels: x, y, width, height); beside
     /// that the colours go on as they are at its edge.
     pub fn on(&self, sheet: &Sheet, part: (f32, f32, f32, f32)) -> Sheet {
-        let (w, h) = (sheet.soft.width() as usize, sheet.soft.height() as usize);
+        let w = sheet.soft.width() as usize;
         let columns: Vec<_> = (0..w).map(|x| between(((x as f32 + 0.5 - part.0) / part.2.max(1.0)).clamp(0.0, 1.0), FEW)).collect();
         let columns: Vec<_> = columns.into_iter().map(|(a, b, k)| (a as u16, b as u16, (k * 256.0) as i32)).collect();
-        let mut soft = sheet.soft.as_ref().clone();
-        let mut sharp = sheet.sharp.as_ref().map(|s| s.as_ref().clone());
         let keep = ((1.0 - MUCH) * 256.0) as u16;
-        // (in 256ths of a step; the row's colours, and where between two steps each pixel changes)
-        let (mut few, mut line) = (vec![[0i32; 3]; FEW], vec![0u16; w * 4]);
-        for y in 0..h {
-            let (a, b, k) = between(((y as f32 + 0.5 - part.1) / part.3.max(1.0)).clamp(0.0, 1.0), FEW);
-            for (x, f) in few.iter_mut().enumerate() {
-                *f = [0, 1, 2].map(|i| (lerp(self.0[a * FEW + x][i], self.0[b * FEW + x][i], k) * 255.0 * (256 - keep) as f32) as i32);
-            }
-            for (x, (l, (a, b, k))) in line.chunks_exact_mut(4).zip(&columns).enumerate() {
-                let (p, q) = (few[*a as usize], few[*b as usize]);
-                // (so evenly would the colours change that their steps were seen as stripes)
-                let grain = ((x.wrapping_mul(73) ^ y.wrapping_mul(151)) & 15) as i32 * 16 + 8;
-                (0..3).for_each(|i| l[i] = (p[i] + (((q[i] - p[i]) * k) >> 8) + grain) as u16);
-                l[3] = 255 * (256 - keep);
-            }
-            let lay = |of: &mut Pixmap| {
+        // (it may be made while the notch moves: the lines are shared out)
+        let lay = |of: &Pixmap| {
+            let mut of = of.clone();
+            super::lines(of.data_mut(), w * 4, |y, to| {
+                // (in 256ths of a step: the row's colours)
+                let (a, b, k) = between(((y as f32 + 0.5 - part.1) / part.3.max(1.0)).clamp(0.0, 1.0), FEW);
+                let few: [[i32; 3]; FEW] = std::array::from_fn(|x| [0, 1, 2].map(|i| (lerp(self.0[a * FEW + x][i], self.0[b * FEW + x][i], k) * 255.0 * (256 - keep) as f32) as i32));
+                let mut line = vec![0u16; w * 4];
+                for (x, (l, (a, b, k))) in line.chunks_exact_mut(4).zip(&columns).enumerate() {
+                    let (p, q) = (few[*a as usize], few[*b as usize]);
+                    // (so evenly would the colours change that their steps were seen as stripes)
+                    let grain = ((x.wrapping_mul(73) ^ y.wrapping_mul(151)) & 15) as i32 * 16 + 8;
+                    (0..3).for_each(|i| l[i] = (p[i] + (((q[i] - p[i]) * k) >> 8) + grain) as u16);
+                    l[3] = 255 * (256 - keep);
+                }
                 // (in 16 bits many are done at once: 255 times 256 and the grain just fit)
-                for (c, l) in of.data_mut()[y * w * 4..(y + 1) * w * 4].iter_mut().zip(&line) {
+                for (c, l) in to.iter_mut().zip(&line) {
                     *c = ((*c as u16 * keep + l) >> 8) as u8;
                 }
-            };
-            lay(&mut soft);
-            if let Some(s) = &mut sharp {
-                lay(s);
-            }
-        }
+            });
+            of
+        };
+        let (soft, sharp) = (lay(&sheet.soft), sheet.sharp.as_ref().map(|s| lay(s)));
         Sheet { soft: soft.into(), sharp: sharp.map(Into::into), light: false }
     }
 }

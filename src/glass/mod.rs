@@ -231,22 +231,23 @@ pub fn lines(data: &mut [u8], wide: usize, f: impl Fn(usize, &mut [u8]) + Sync) 
     lines_of(data, wide, much, f);
 }
 
-/// The same where only `much` of them (bytes) is worked on.
+/// The same where only `much` of them (bytes) is worked on; where each takes long, more than that.
 pub fn lines_of(data: &mut [u8], wide: usize, much: usize, f: impl Fn(usize, &mut [u8]) + Sync) {
     /// Less than this (bytes) is quicker on one.
     const FEW: usize = 200_000;
+    /// (some threads are slower than others: so nobody waits long for the last)
+    const PARTS: usize = 24;
     let wide = wide.max(1);
     let n = data.len() / wide;
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(much / FEW + 1);
-    if threads < 2 {
+    if much < FEW || n < 2 {
         return data.chunks_exact_mut(wide).enumerate().for_each(|(i, l)| f(i, l));
     }
-    let each = n.div_ceil(threads);
-    std::thread::scope(|s| {
-        for (k, part) in data.chunks_mut(each * wide).enumerate() {
-            let f = &f;
-            s.spawn(move || part.chunks_exact_mut(wide).enumerate().for_each(|(i, l)| f(k * each + i, l)));
-        }
+    let each = n.div_ceil(PARTS.min(much / (FEW / 8)));
+    let parts: Vec<_> = data.chunks_mut(each * wide).map(std::sync::Mutex::new).collect();
+    crate::crew::share(parts.len(), &|k| {
+        // (each is taken once)
+        let mut part = parts[k].lock().unwrap();
+        part.chunks_exact_mut(wide).enumerate().for_each(|(i, l)| f(k * each + i, l));
     });
 }
 
@@ -347,6 +348,10 @@ fn dimmed(v: [f32; 3], over: [f32; 3], k: f32, dark: bool) -> [f32; 3] {
     v.map(|v| (grey + (v - grey) * (1.0 + 0.8 * k)).clamp(0.0, 1.0))
 }
 
+/// What `shares` was worked out for, and for some colours what came of it.
+type Known = ([u32; 7], Vec<(u32, f32)>);
+thread_local!(static KNOWN: std::cell::RefCell<Known> = std::cell::RefCell::default());
+
 /// How much of the theme's colour each pixel of the small picture needs. Only what it needs itself: were it
 /// more round a bright place, that would get a dark ring. (There are no steps: it is blurred already.)
 fn shares(of: &Pixmap, t: &crate::ui::theme::Theme, least: f32) -> Vec<f32> {
@@ -399,9 +404,23 @@ fn shares(of: &Pixmap, t: &crate::ui::theme::Theme, least: f32) -> Vec<f32> {
     };
     let mut all = vec![0u8; of.data().len()];
     // (its bits: so that each thread can write its own lines)
+    // (one picture after the other has nearly the same colours: each is worked out once)
+    let for_these = [least, over[0], over[1], over[2], hardest, main, dark as u8 as f32].map(f32::to_bits);
     lines(&mut all, of.width() as usize * 4, |y, to| {
         let from = &of.data()[y * to.len()..][..to.len()];
-        to.chunks_exact_mut(4).zip(from.chunks_exact(4)).for_each(|(k, c)| k.copy_from_slice(&one(c).to_le_bytes()));
+        KNOWN.with_borrow_mut(|known| {
+            if known.0 != for_these || known.1.is_empty() {
+                *known = (for_these, vec![(u32::MAX, 0.0); 1 << 13]);
+            }
+            for (k, c) in to.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+                let colour = u32::from_le_bytes([c[0], c[1], c[2], 0]);
+                let at = &mut known.1[(colour.wrapping_mul(0x9E37_79B1) >> 19) as usize];
+                if at.0 != colour {
+                    *at = (colour, one(c));
+                }
+                k.copy_from_slice(&at.1.to_le_bytes());
+            }
+        });
     });
     let all: Vec<f32> = all.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
     if dark { all } else { evened(all, of.width() as usize) }

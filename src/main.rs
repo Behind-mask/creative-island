@@ -23,6 +23,7 @@ mod clock;
 mod clips;
 mod commands;
 mod control;
+mod crew;
 mod copies;
 mod days;
 mod dock;
