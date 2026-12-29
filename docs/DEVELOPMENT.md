@@ -49,7 +49,7 @@ src/clips.rs      the window with what was copied (Win+V)
 src/agents/       what AI agents do: their hooks, and the door they speak to
 src/ask/          one file per service that answers questions
 src/commands.rs, apps.rs   what Ask does by itself
-src/transfer.rs, transfer.html   files to and from the phone: a small web server
+src/transfer.rs, transfer.html, transfer.js   files to and from the phone: a small web server, and the phone's page with its encryption
 src/speech.rs     speaking instead of typing (Windows)
 src/secrets.rs    keys, in the system's key store
 src/remind.rs     when to remind of what

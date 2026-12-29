@@ -30,6 +30,7 @@ unicode-segmentation = "1.14.0"
 winit = "0.30.13"
 qrcode = { version = "0.15.0", default-features = false }
 getrandom = "0.4"
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 
 [target.'cfg(unix)'.dependencies]
 softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
