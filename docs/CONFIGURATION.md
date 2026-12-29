@@ -78,6 +78,8 @@ The window keeps the settings in a small text file, which you can also edit by h
   "open_last_page": false,
   "ask_provider": "gemini",
   "ask_models": {},
+  "add_on": "",
+  "add_on_keeps": {},
   "clipboard_history": false,
   "clipboard_win_v": true,
   "currency": "auto",
@@ -103,6 +105,9 @@ with `pill_lyrics` they are in the closed pill, too.
 
 `ask_provider` is `gemini`, `openai`, `claude` or `openrouter`. `ask_models` chooses other models than the
 usual ones, for example `{ "claude": "claude-sonnet-5-6" }`. `currency` is `auto` or a code such as `EUR`.
+
+`add_on` is the address of an add-on, and `add_on_keeps` what you chose in it. Connect one in the settings window: its key is in the system's
+key store.
 
 `agent_claude` and `agent_codex` tell whether the agents' hooks were added: change them in the settings window, which also
 adds and removes them. `agent_sound` is the sound when one is done or asks, and

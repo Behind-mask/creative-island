@@ -17,6 +17,7 @@ file and commands for scripts, see [Configuration](CONFIGURATION.md).
 - [Lyrics](#lyrics)
 - [Ask](#ask)
 - [AI agents](#ai-agents)
+- [Add-ons](#add-ons)
 - [Shelf, clipboard and phone](#shelf-clipboard-and-phone)
 - [Finance](#finance)
 - [Search](#search)
@@ -296,6 +297,19 @@ Follow **Claude Code** and **Codex** without watching them. Off at first: turn t
 - **Scripts** that run Claude Code by themselves (`claude -p`) are left alone: they never wait for the notch.
 - **Nothing leaves your computer**, and nothing of it is written down but the commands you always allow. Only programs that
   can read your own files can speak to the page.
+
+## Add-ons
+
+An add-on is a web service of someone's own, your company's say, with a page in the notch. There is none at first. Copy the link you
+were given and click **Paste link** in **Settings → Pages → Add-on**.
+
+- **Its page** has the lists, fields and buttons that the service sends.
+- **Its reminders** come in the closed pill, with their buttons.
+- **A task that runs** there shows its time and how much of its estimate is used, in the closed pill and on Home (**Running task**, with the
+  pen). **Pomodoro** begins a cycle for it; pausing one pauses the other.
+
+The service gets what you write and press on its page, your options there and the app's language. The key in the link is in the system's key store. Only use links
+from people you trust. [How to write one](ADD-ONS.md).
 
 ## Shelf, clipboard and phone
 

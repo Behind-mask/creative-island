@@ -29,6 +29,8 @@ pub enum Kind {
     PrayerSoon(usize),
     /// A round of the Dock's repeat timer is over.
     Repeat,
+    /// The add-on has something to say.
+    AddOn,
 }
 
 /// The hours in which repeating reminders may come, in minutes after midnight. They may go
@@ -119,6 +121,7 @@ fn bell(cx: &Cx, kind: Kind) -> Option<Bell> {
             body: repeat::words(&cx.tools.saved().repeat),
             buttons: vec![(t("stopwatch.stop"), Action::Tool(tools::Do::Repeat(repeat::Do::Stop))), (t("done"), Action::Dismiss)],
         },
+        Kind::AddOn => return None, // (it brings its own words: `due`)
         Kind::Prayer(i) | Kind::PrayerSoon(i) => {
             let city = cx.places.home()?;
             let now = matches!(kind, Kind::Prayer(_));
@@ -211,7 +214,7 @@ pub fn due(cx: &mut Cx) -> Vec<Bell> {
                 }
             }
             Kind::Repeat => repeat::rung(&mut cx.tools, cx.now, time),
-            Kind::Tasks => {}
+            Kind::Tasks | Kind::AddOn => {}
         }
         if !quiet || !matches!(k, Kind::Water | Kind::Note) {
             kinds.push(k);
@@ -231,12 +234,17 @@ pub fn due(cx: &mut Cx) -> Vec<Bell> {
             kinds.push(k);
         }
     }
-    kinds.into_iter().filter_map(|k| bell(cx, k)).collect()
+    let mut bells: Vec<Bell> = kinds.into_iter().filter_map(|k| bell(cx, k)).collect();
+    for n in cx.addon.due(time) {
+        let buttons = n.buttons.iter().take(4).map(|b| (crate::addon::lasting(&b.label), crate::pages::addon::act(b))).collect();
+        bells.push(Bell { kind: Kind::AddOn, icon: Icon::Clipboard, colour: rgb(0x34C759), title: n.title, body: n.text, buttons });
+    }
+    bells
 }
 
 /// When to ask again (Unix time).
 pub fn wake(cx: &Cx) -> Option<f64> {
-    planned(cx).into_iter().map(|(_, at)| at).chain(cx.remind.snoozed.values().copied()).min_by(f64::total_cmp)
+    planned(cx).into_iter().map(|(_, at)| at).chain(cx.remind.snoozed.values().copied()).chain(cx.addon.wake()).min_by(f64::total_cmp)
 }
 
 #[cfg(test)]

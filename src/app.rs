@@ -70,6 +70,7 @@ pub struct App {
     volume_tx: Option<Sender<volume::Set>>,
     cal_tx: Option<Sender<calendar::Ask>>,
     online_tx: Option<Sender<crate::online::Ask>>,
+    addon_tx: Option<std::sync::mpsc::Sender<crate::addon::Call>>,
     control_tx: Option<Sender<control::Ask>>,
     wifi_tx: Option<Sender<control::wifi::Ask>>,
     bluetooth_tx: Option<Sender<control::bluetooth::Ask>>,
@@ -252,7 +253,7 @@ impl App {
             media_tx: None,
             volume_tx: None,
             cal_tx: None,
-            online_tx: None,
+            online_tx: None, addon_tx: None,
             control_tx: None,
             wifi_tx: None,
             bluetooth_tx: None,
@@ -487,6 +488,10 @@ impl App {
         if !s.any_agent() {
             hidden.push(PageId::Agents.key().into());
         }
+        if s.add_on.is_empty() {
+            hidden.push(PageId::AddOn.key().into());
+        }
+        self.island.cx.addon.set(&s.add_on, &s.add_on_keeps);
         self.island.arrange_pages(&s.page_order, &hidden, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
         self.watch_keys();
@@ -930,6 +935,29 @@ impl App {
         crate::ask::keep_key(p, new, self.tx.clone());
     }
 
+    fn add_on(&mut self, a: crate::addon::Answer) {
+        use crate::addon::Answer;
+        match a {
+            Answer::Kept(Err(e)) => self.announce(PageId::AddOn.title(), &e, "", ""),
+            Answer::Kept(Ok(add_on)) => {
+                let same = self.settings.add_on == add_on;
+                let add_on_keeps = if same { self.settings.add_on_keeps.clone() } else { Default::default() };
+                self.change_settings(Settings { add_on, add_on_keeps, ..self.settings.clone() });
+                self.island.cx.addon.again();
+            }
+            Answer::View { turn, page, view } => {
+                let time = crate::island::unix_now();
+                if let Some((said, bad)) = self.island.cx.addon.take(time, turn, page, view) {
+                    // (its page says so itself)
+                    if !page {
+                        self.announce(&said, "", if bad { "bell" } else { "check" }, "");
+                    }
+                }
+            }
+        }
+        self.island.touch();
+    }
+
     fn paint_settings(&mut self) {
         if std::mem::take(&mut self.settings_glass) {
             self.settings_behind();
@@ -1063,6 +1091,11 @@ impl App {
                 Some(key) => self.keep_key(Some(key)),
                 None => self.announce(t("ask.key_not"), "", "clipboard", ""),
             },
+            Some(Ask::PasteAddOn) => match self.clipboard.get().as_deref().and_then(crate::addon::read_link) {
+                Some(link) => crate::addon::keep(Some(link), self.tx.clone()),
+                None => self.announce(t("addon.not_link"), "", "clipboard", ""),
+            },
+            Some(Ask::RemoveAddOn) => crate::addon::keep(None, self.tx.clone()),
             Some(Ask::RemoveKey) => self.keep_key(Some(String::new())),
             None => {}
         }
@@ -1460,6 +1493,11 @@ impl App {
             }
             Some(Outcome::Listen) => crate::speech::listen(self.tx.clone()),
             Some(Outcome::AddEvent(p)) => self.add_event(&p),
+            Some(Outcome::AddOnKeeps(id, value)) => {
+                let mut s = self.settings.clone();
+                s.add_on_keeps.insert(id, value);
+                self.change_settings(s);
+            }
             Some(Outcome::Say(e)) => self.announce(&e, "", "", ""),
             Some(Outcome::GoTo(_) | Outcome::Back) | None => {} // (the island did it)
         }
@@ -1643,6 +1681,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.ask_key = Some((provider, Some(kept)));
                 self.refresh_settings_window();
             }
+            AppEvent::AddOn(a) => self.add_on(a),
             AppEvent::Copied(text) => {
                 if self.island.cx.clips.on {
                     self.island.cx.clips.add(text);
@@ -1981,6 +2020,10 @@ impl ApplicationHandler<AppEvent> for App {
             let tx = self.lyrics_tx.get_or_insert_with(|| crate::lyrics::start(self.tx.clone()));
             let _ = tx.send(ask);
         }
+        for call in self.island.cx.addon.calls() {
+            let tx = self.addon_tx.get_or_insert_with(|| crate::addon::start(self.tx.clone()));
+            let _ = tx.send(call);
+        }
         if let Some(job) = self.island.cx.talk.job.take() {
             crate::ask::start(job, self.tx.clone());
         }
@@ -2082,7 +2125,11 @@ fn shown<'a>(
     Shown {
         settings,
         theme: theme::choose(&settings.style, &settings.theme, dark),
-        pages: island.all_pages().into_iter().filter(|p| *p != PageId::Agents || settings.any_agent()).collect(),
+        pages: island.all_pages().into_iter().filter(|p| match p {
+            PageId::Agents => settings.any_agent(),
+            PageId::AddOn => !settings.add_on.is_empty(),
+            _ => true,
+        }).collect(),
         autostart,
         pinned: island.pinned(),
         widgets,

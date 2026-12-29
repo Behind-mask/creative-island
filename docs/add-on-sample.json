@@ -1,0 +1,44 @@
+{
+  "name": "Garden club",
+  "at": "today",
+  "tabs": [
+    { "at": "today", "label": "Today" },
+    { "at": "jobs", "label": "Jobs" }
+  ],
+  "form": "today 1",
+  "blocks": [
+    { "kind": "text", "text": "Nothing is written down for today yet.", "warn": true },
+    {
+      "kind": "columns",
+      "parts": [
+        [
+          { "kind": "field", "id": "done", "label": "What I did", "lines": 3, "value": "" },
+          { "kind": "chips", "into": "done", "items": [
+            { "label": "Water the roses", "text": "Watered the roses", "mark": "done 1" },
+            { "label": "Mow the lawn", "text": "Mowed the lawn", "mark": "done 2" }
+          ] }
+        ],
+        [
+          { "kind": "field", "id": "plan", "label": "What I will do", "lines": 3, "value": "" },
+          { "kind": "chips", "into": "plan", "items": [
+            { "label": "Plant tulips", "text": "Plant tulips", "mark": "plan 3" }
+          ] }
+        ]
+      ]
+    },
+    { "kind": "buttons", "items": [
+      { "label": "Clear", "do": "clear" },
+      { "label": "Save", "do": "save", "main": true, "fields": true }
+    ] }
+  ],
+  "running": {
+    "id": "3", "title": "Plant tulips", "sub": "Job 3",
+    "bar": { "done": 2700, "all": 3600, "runs": true },
+    "toggle": "pause 3", "finish": "done 3"
+  },
+  "notices": [
+    { "id": "today", "title": "What did you do in the garden?", "text": "Nothing is written down yet", "again": 30,
+      "buttons": [{ "label": "Later" }, { "label": "Write", "at": "today" }] }
+  ],
+  "every": 60
+}

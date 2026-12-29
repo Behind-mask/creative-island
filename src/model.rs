@@ -265,6 +265,7 @@ pub enum AppEvent {
     Ask(crate::ask::Reply),
     /// Whether there is a key for this service.
     AskKey(&'static str, crate::ask::Kept),
+    AddOn(crate::addon::Answer),
     /// Someone copied this text.
     Copied(String),
     /// Or this picture.

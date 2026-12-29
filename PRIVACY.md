@@ -1,6 +1,6 @@
 # Privacy policy
 
-*Last changed: 27 December 2026. It is about the program creative-island, from version 0.1.0 on.*
+*Last changed: 29 December 2026. It is about the program creative-island, from version 0.1.0 on.*
 
 **In short:** creative-island has no account, no advertising, no analytics and no tracking, and its makers run no
 server. What you write in it stays on your computer. A few features ask other services on the internet; this page says
@@ -43,6 +43,7 @@ with it is in their own privacy policies.
 | Google Gemini, OpenAI, Anthropic (Claude) or OpenRouter: the one you choose | your question, your own key, the date and time with your time zone, your language, and up to six earlier questions and answers of the same conversation | only when you ask something in **Ask** that the program can't answer itself |
 | The server of a calendar | the link you entered | every 15 minutes, for each calendar link you added |
 | The server that has a song's cover | the address of the picture, which your music player names | on Linux, when a song with such a cover plays |
+| The server of an add-on | what you write and press on its page, your options there, the app's language, and its key | only once you pasted a link to one: about once a minute, and when you use it. **Remove** in **Settings → Pages → Add-on** ends that |
 | Microsoft | what you say | on Windows, when you press the microphone to speak an entry. Windows' own speech recognition does this; its settings are under *Privacy & security → Speech* |
 
 Google (search and translation) and Bing (speed test) open in your browser, with the text you chose, only when you click that.
@@ -59,6 +60,7 @@ Connections to these services are encrypted. The exceptions are calendar links a
 | What you opened with Search (not what you typed) | `search.json` in the data folder | until you press the button for it in **Settings → Search**; can be turned off |
 | Where the window of each program pinned to the Dock was the last time (four numbers, Windows only), so that it can grow out of its icon | `dock-places.json` in the data folder | until you unpin the program |
 | Keys for Ask | your system's key store | until you remove them in **Settings → Ask** |
+| The key of an add-on | your system's key store | until you remove it in **Settings → Pages** |
 | Voice memos and screenshots | your music and pictures folders | until you delete them |
 | Favourites of the clipboard history: only what you gave a star | `clips.json` and the folder `clips` in the data folder | until you take the star away |
 | The rest of the clipboard history (off at first), notifications, Ask's conversations, what AI agents do (off at first) | in memory only | gone when the program quits |
@@ -68,7 +70,7 @@ The folders: settings are in `%APPDATA%\creative-island` (Windows) or `~/.config
 
 These files are not encrypted. Whoever can use your account on the computer can read them.
 
-**To delete everything:** remove the keys in **Settings → Ask**, turn off **Start at login**, quit the program and
+**To delete everything:** remove the keys in **Settings → Ask** and the add-on in **Settings → Pages**, turn off **Start at login**, quit the program and
 delete the two folders.
 
 ## Camera, microphone, screen and notifications
