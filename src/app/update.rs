@@ -44,7 +44,8 @@ impl App {
         match n {
             News::Looked(r) => {
                 if let Some(r) = self.updates.looked(unix_now(), r) {
-                    let mut buttons = vec![(t("update.news"), Action::After(After::Page(r.page)))];
+                    let page = if r.file.is_some() { "update.news" } else { "update.get" };
+                    let mut buttons = vec![(t(page), Action::After(After::Page(r.page)))];
                     if r.file.is_some() {
                         // (the last one is the one that stands out)
                         buttons.push((t("update.install"), Action::After(After::Update)));

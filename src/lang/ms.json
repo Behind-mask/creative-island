@@ -982,6 +982,7 @@
   "update.found": "Versi {version} tersedia",
   "update.install": "Kemas kini",
   "update.news": "Apa yang baharu",
+  "update.get": "Muat turun",
   "update.loading": "Memuat turun versi {version}…",
   "update.failed": "Kemas kini tidak berjaya",
   "update.damaged": "muat turun rosak; tiada apa-apa diubah",

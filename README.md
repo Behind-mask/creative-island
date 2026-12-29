@@ -51,18 +51,30 @@ Download the file for your system from the [latest release](https://github.com/B
 
 ### Windows 10 and 11
 
-1. Unzip `creative-island-<version>-windows-x86_64.zip` into a folder of your choice, such as `Documents\creative-island`.
-2. Run `creative-island.exe`.
-3. To start it with Windows, right-click its tray icon and turn on **Settings… → Start at login**.
+1. Run `creative-island-<version>-windows-setup.exe`.
+2. Read and accept the terms, then choose whether you want a desktop icon and whether it starts at login.
+
+It is installed for you only and needs no administrator. Remove it like any other app, in **Settings → Apps → Installed
+apps**; you are asked whether your settings and notes go, too.
 
 > [!NOTE]
-> The program is not signed yet, so Windows may show *"Windows protected your PC"* at the first start. Choose
+> The program is not signed yet, so Windows may show *"Windows protected your PC"* when you open the setup. Choose
 > **More info → Run anyway**.
 
 ### Linux
 
+On Debian, Ubuntu, Mint and systems made from them, open `creative-island_<version>_amd64.deb` with a double click, or:
+
 ```bash
-tar -xzf creative-island-*-linux-x86_64.tar.gz
+sudo apt install ./creative-island_*_amd64.deb
+```
+
+It is then in the menu of your desktop. If you turned on **AI agents**, turn it off before you remove the program.
+
+On other systems, take the portable archive:
+
+```bash
+tar -xzf creative-island-*-portable-linux-x86_64.tar.gz
 install -Dm755 creative-island/creative-island ~/.local/bin/creative-island
 ~/.local/bin/creative-island &
 ```
@@ -95,8 +107,13 @@ creative-island looks for a new version at most once a day and tells you in the 
 click **Update**. The download is verified against the checksum GitHub publishes, and the previous version comes back if
 the new one does not start. You can turn the check off in **Settings → About**.
 
-If the program is in a folder you can't write to, such as `/usr/bin` or `C:\Program Files`, update it the way you
-installed it.
+The `.deb` puts the program where only the system can change it. There, the button is called **Download** and opens the
+page with the new package.
+
+### Portable
+
+The files with `portable` in their names are only the program and its licences: unpack them where you like. Such a copy
+updates itself as well.
 
 ## Getting started
 
