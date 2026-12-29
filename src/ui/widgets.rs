@@ -400,7 +400,8 @@ impl<A> Ui<'_, '_, A> {
                     None => self.face(on, round, true, 1.0),
                 }
             }
-            self.label(l, s.x + w / 2.0, s.y + s.h / 2.0, 9.0, i == chosen, fg, Some(w - 8.0), Align::Center);
+            let size = (9.0 * (w - 9.0) / self.p.text_width(l, 9.0, i == chosen).max(1.0)).clamp(7.0, 9.0);
+            self.label(l, s.x + w / 2.0, s.y + s.h / 2.0, size, i == chosen, fg, Some(w - 8.0), Align::Center);
             self.click_is(s, l, Is::Choice(i == chosen), act(i));
         }
     }
