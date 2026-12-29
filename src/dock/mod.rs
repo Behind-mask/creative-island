@@ -139,6 +139,8 @@ pub enum Act {
     Settings,
     /// Close all windows of the program with this key.
     Close(Vec<Do>),
+    /// The windows of the program with this key don't fly from now on (true), or do again.
+    Still(String, bool),
     /// The menu of this program was opened: `set_jumps` with what it offers.
     Jumps(String),
     Jump(Jump),
@@ -231,6 +233,9 @@ enum Item {
     Pin,
     Unpin,
     Close,
+    /// Its windows don't fly from now on; or do so again.
+    Still,
+    Flies,
     /// Take a group apart.
     Apart,
     /// The page of a module.
@@ -258,6 +263,8 @@ impl Item {
             Item::Pin => "dock.pin",
             Item::Unpin => "dock.unpin",
             Item::Close => "dock.close",
+            Item::Still => "dock.still",
+            Item::Flies => "dock.flies",
             Item::Apart => "dock.apart",
             Item::Page => "dock.page",
             Item::Add => "widgets.gallery",
@@ -478,6 +485,8 @@ pub struct Dock {
     lent: Vec<String>,
     /// See `set_one`.
     one: bool,
+    /// The programs whose windows don't fly. None: no windows fly at all.
+    alone: Option<Vec<String>>,
     /// Windows doesn't animate: nothing swings.
     still: bool,
     /// What a click would do with a window now, and since when.
@@ -1145,6 +1154,9 @@ impl Dock {
             }
             all.push(if e.windows > 0 { Item::Again } else { Item::Open });
             all.push(if e.pinned { Item::Unpin } else { Item::Pin });
+            if let Some(s) = &self.alone {
+                all.push(if s.contains(&e.program.key) { Item::Flies } else { Item::Still });
+            }
             if e.windows > 0 {
                 all.push(Item::Close);
             }
@@ -1620,6 +1632,7 @@ impl Dock {
             (Item::Open | Item::Again, Some(k)) => self.start(k),
             (Item::Close, Some(k)) => Some(Act::Close(self.state.of(&k).map(|w| Do::Close(w.id)).collect())),
             (Item::Apart, Some(k)) => self.take_apart(&k).map(|_| Act::Pins),
+            (how @ (Item::Still | Item::Flies), Some(k)) => Some(Act::Still(k, *how == Item::Still)),
             (pin, Some(k)) => {
                 let e = self.entry(&k)?;
                 e.pinned = *pin == Item::Pin;
@@ -1860,6 +1873,13 @@ impl Dock {
     /// they are meanwhile.
     pub fn set_one(&mut self, on: bool) {
         self.one = on;
+    }
+
+    /// The programs whose windows don't fly. None: no windows fly at all.
+    pub fn set_alone(&mut self, all: Option<&[String]>) {
+        if self.alone.as_deref() != all {
+            self.alone = all.map(<[String]>::to_vec);
+        }
     }
 
     fn is_fixed_now(&self) -> bool {
@@ -2945,7 +2965,7 @@ mod tests {
         let mut text = TextEngine::new();
         for l in crate::i18n::Lang::ALL {
             crate::i18n::choose(l.code());
-            for i in [Item::Open, Item::Again, Item::Pin, Item::Unpin, Item::Close, Item::Apart, Item::Page, Item::Add, Item::Tasks, Item::Settings] {
+            for i in [Item::Open, Item::Again, Item::Pin, Item::Unpin, Item::Close, Item::Still, Item::Flies, Item::Apart, Item::Page, Item::Add, Item::Tasks, Item::Settings] {
                 let (w, room) = (text.width(i.label(&[]), 9.5, false), MENU_W - 2.0 * MENU_PAD - 24.0);
                 assert!(1.1 * w <= room, "{} {}: {w} of {room}", l.code(), i.label(&[]));
             }
@@ -2965,6 +2985,11 @@ mod tests {
         assert_eq!(r.d.pins(), ["c"]);
         assert_eq!(choose(&mut r, 0, Item::Close), Some(Act::Close(vec![Do::Close(3), Do::Close(4)])));
         assert_eq!(choose(&mut r, 1, Item::Settings), Some(Act::Settings));
+        // (where windows fly: this program's don't, or do again)
+        r.d.set_alone(Some(&["b".to_string()]));
+        assert_eq!(choose(&mut r, 0, Item::Still), Some(Act::Still("c".into(), true)));
+        assert_eq!(choose(&mut r, 1, Item::Flies), Some(Act::Still("b".into(), false)));
+        r.d.set_alone(None);
         // closed, but pinned; without the pin it goes
         r.d.set(state(vec![win(2, "b", false)], None));
         r.ms(600);

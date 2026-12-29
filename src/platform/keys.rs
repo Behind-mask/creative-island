@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SNATIVEDISPLAYNAME};
-use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardLayoutList, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_CONTROL,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardLayoutList, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_CONTROL, VK_DOWN,
     VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NUMLOCK, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -273,6 +273,10 @@ unsafe extern "system" fn asked(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if k.is_some_and(|k| [0x44, 0x4D].contains(&k.vkCode) && !k.flags.contains(LLKHF_UP)) && (held(VK_LWIN) || held(VK_RWIN)) && ![VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(held) {
         super::genie::soon();
     }
+    // (Win and the arrow down may put away the one in front)
+    if k.is_some_and(|k| k.vkCode == VK_DOWN.0 as u32 && !k.flags.contains(LLKHF_UP)) && FLIES.load(Ordering::Relaxed) && (held(VK_LWIN) || held(VK_RWIN)) {
+        super::genie::lowers();
+    }
     // (and Alt+Tab brings one to the front once Alt is let go; Esc: none)
     if let Some(k) = k.filter(|_| FLIES.load(Ordering::Relaxed)) {
         match (k.vkCode, k.flags.contains(LLKHF_UP)) {
@@ -452,7 +456,7 @@ fn shows_another(file: &str) -> bool {
 fn listen(ready: std::sync::mpsc::Sender<u32>) {
     unsafe {
         // (every key waits for us)
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        super::urgent();
         let hook = || SetWindowsHookExW(WH_KEYBOARD_LL, Some(asked), None, 0);
         let Ok(mut now) = hook() else { return };
         let anew = SetTimer(None, 0, AGAIN, None);
