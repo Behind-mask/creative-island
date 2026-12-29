@@ -204,6 +204,8 @@ one in use.
   on the way turns the window around. With the card, a program you **start** grows out of its icon, too, at once and to
   where its window was the last time. When it takes long, or that place is not known, the icon hops until the window
   is there.
+- **Leave a program alone**: *Turn its animation off* in the menu of its icon. Windows then animates its windows as
+  usual. Games in full screen are left alone by themselves (Windows knows which programs are games).
 - Icons **react**: they go down when you press them, duck when a window sets out, and swell when one lands.
 - **Settings…** is in the same menu. There you choose the **icon size**, the **screen edge** (bottom, left or
   right), on **which screens** it is, and when it **hides**: when a window covers it, always, or never. With

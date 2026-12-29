@@ -192,6 +192,8 @@
   "dock.windows": { "one": "{n} окно", "few": "{n} окна", "many": "{n} окон", "other": "{n} окна" },
   "dock.in_use": "Используется",
   "dock.minimised": "Свёрнуто",
+  "dock.still": "Без анимации",
+  "dock.flies": "С анимацией",
   "dock.apart": "Разделить группу",
   "dock.genie": "Анимация окон",
   "dock.look.card": "Карточка",

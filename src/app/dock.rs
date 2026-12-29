@@ -428,6 +428,8 @@ impl App {
 
     /// Keep telling it where windows and icons are: a window's own button gives no time to ask.
     fn look_after_genie(&self, d: &mut Docks) {
+        let alone = (cfg!(windows) && self.settings.dock_genie).then_some(&self.settings.dock_still[..]);
+        d.all.iter_mut().for_each(|o| o.dock.set_alone(alone));
         if !self.settings.dock_genie {
             (d.genie, d.no_genie) = (None, false);
             return;
@@ -461,7 +463,7 @@ impl App {
             let r = one.dock.icon_at_rest(&w.program)?;
             Some(one.on_screen(r))
         };
-        let spots = s.windows.iter().filter_map(|w| Some(Spot { id: w.id, minimised: w.minimised, area: w.area, icon: icon(w)? })).collect();
+        let spots = s.windows.iter().filter_map(|w| Some(Spot { id: w.id, minimised: w.minimised, area: w.area, icon: icon(w)?, alone: self.settings.dock_still.contains(&w.program) })).collect();
         let over = d.all.iter().map(|o| o.id).chain(self.notch).filter_map(|id| Some(platform::genie::id(&self.surfaces.get(&id)?.window))).collect();
         let look = if self.settings.dock_look == "genie" { Look::Genie } else { Look::Card };
         let face = |w: &shell::Win| Some((w.id, Face(d.all.first()?.dock.face(s.programs.iter().find(|p| p.key == w.program)?)?)));
@@ -496,7 +498,7 @@ impl App {
 
     /// Start a program: it grows out of its icon on this Dock, if it can.
     fn open_program(&mut self, at: usize, key: &str) {
-        let card = self.settings.dock_look != "genie" && platform::genie::allowed();
+        let card = self.settings.dock_look != "genie" && !self.settings.dock_still.iter().any(|k| k == key) && platform::genie::allowed();
         let begun = self.dock.as_mut().filter(|_| card).and_then(|d| {
             let l = d.all.get(at)?.launch(key, &d.places, &d.everywhere)?;
             let g = d.genie.as_ref()?;
@@ -1257,6 +1259,17 @@ impl App {
             }
             Act::Jumps(key) => crate::jumps::ask(key, self.tx.clone()),
             Act::Jump(j) => crate::jumps::run(&j),
+            Act::Still(key, on) => {
+                let mut dock_still = self.settings.dock_still.clone();
+                dock_still.retain(|k| *k != key);
+                if on {
+                    dock_still.push(key);
+                }
+                if let Some(d) = &mut self.dock {
+                    d.news = true; // (the genie is told at once)
+                }
+                self.change_settings(Settings { dock_still, ..self.settings.clone() });
+            }
             Act::Bin => crate::drop::open_bin(),
             Act::Apps => shell::ask_apps(self.tx.clone()),
             Act::Widget(kind) => self.ask_widgets(Ask::Add(kind)),

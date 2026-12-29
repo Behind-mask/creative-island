@@ -63,7 +63,7 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, SendMessageTimeoutW, HTMINBUTTON, SM_SWAPBUTTON, SMTO_ABORTIFHUNG, WM_NCHITTEST, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
+    GetCursorPos, IsZoomed, SendMessageTimeoutW, HTCAPTION, HTCLIENT, HTMINBUTTON, PBT_APMRESUMEAUTOMATIC, WM_DISPLAYCHANGE, WM_DWMCOMPOSITIONCHANGED, WM_POWERBROADCAST, SM_SWAPBUTTON, SMTO_ABORTIFHUNG, WM_NCHITTEST, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, RegisterClassW,
     SetLayeredWindowAttributes, SetPropW, SetTimer, SetWindowPos, ShowWindowAsync, SystemParametersInfoW, UpdateLayeredWindowIndirect, ANIMATIONINFO,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GetAncestor, GetClassNameW, GetForegroundWindow, GA_ROOTOWNER, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MSG, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, SPI_GETANIMATION,
@@ -79,6 +79,8 @@ use super::touchpad::Touchpad;
 
 #[path = "card_windows.rs"]
 mod card;
+#[path = "games_windows.rs"]
+mod games;
 #[path = "launch_windows.rs"]
 mod launch;
 use crate::shell::{act, Area, Do};
@@ -96,7 +98,8 @@ const KEPT: Duration = Duration::from_secs(4);
 const FRESH: Duration = Duration::from_millis(800);
 /// Windows said that a window comes back: it does so within this time, or not at all.
 const COMES: Duration = Duration::from_millis(250);
-/// A window that is there already waits so long for its picture, behind the veil: then it is shown.
+/// A window that is there already waits so long for its picture, behind the veil: then it is shown. And so long
+/// one waits that is to go or come: then it does so without.
 const WAITS: Duration = Duration::from_millis(400);
 /// Windows that come back within this time of each other set out together: to make one ready holds up
 /// those that fly.
@@ -125,6 +128,8 @@ const KEY: Duration = Duration::from_millis(60);
 const MOVES: u32 = 40;
 /// So long after a window has come Windows may still put it elsewhere.
 const SETTLES: Duration = Duration::from_millis(700);
+/// So long the threads that take pictures have at the end: one may wait for DWM forever.
+const ENDS_IN: Duration = Duration::from_millis(500);
 /// More pixels than this are too much to paint (three large screens).
 const LARGEST: i64 = 30_000_000;
 
@@ -180,6 +185,17 @@ impl Calm {
                 system.animate(id, true);
             }
         }
+    }
+
+    /// Windows animates these again. (They stay in the note until it is written anew: that does no harm.)
+    fn leave(&mut self, which: impl Fn(u64) -> bool, system: &impl System) {
+        self.windows.retain(|(id, pid)| {
+            let goes = which(*id);
+            if goes && system.owner(*id) == Some(*pid) {
+                system.animate(*id, true);
+            }
+            !goes
+        });
     }
 
     fn has(&self, id: u64) -> bool {
@@ -509,6 +525,10 @@ fn take(me: usize, inbox: Receiver<Ask>, stage: Pane, orders: Post<Order>) {
                     drop(live);
                     stage.hide();
                     let shot = shot.map(|s| Shot { room: icon.filter(|_| look == Look::Genie).and_then(|i| canvas(sky_of(s.at, i, s.point))), ..s });
+                    #[cfg(test)]
+                    while STALLS.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                     if orders.send(Order::Picture(me, id, shot)).is_err() {
                         return;
                     }
@@ -767,8 +787,13 @@ const SWITCHES: u32 = WM_APP + 2;
 const SETTLE: u32 = WM_APP + 3;
 const BACK: u32 = WM_APP + 5;
 const HOVERS: u32 = WM_APP + 4;
+const LOWERS: u32 = WM_APP + 6;
+const ANEW: u32 = WM_APP + 7;
 /// The pointer is on a window's button to minimise it: so often it is looked whether that is pressed (ms).
 const PRESSES: u32 = 8;
+/// The same where a program has painted its buttons itself and does not say which is which: only a picture is
+/// needed then, and it is put away when the button is let go.
+const GUESSES: u32 = 24;
 /// ... as long as it stays so near (pixels), and for so long at most.
 const NEARBY: i32 = 24;
 const HOVERING: Duration = Duration::from_secs(20);
@@ -803,8 +828,9 @@ fn is_pressed() -> bool {
     unsafe { GetAsyncKeyState(key.0 as i32) < 0 }
 }
 
-/// The pointer is on the button to minimise this window.
+/// The pointer is on the button to minimise this window, or may be (not `sure`).
 struct Hover {
+    sure: bool,
     tick: usize,
     window: HWND,
     at: (i32, i32),
@@ -840,12 +866,26 @@ fn pointer() -> (i32, i32) {
     (p.x, p.y)
 }
 
-/// Whether the button to minimise this window is here. A program that hangs is not waited for.
-fn is_minimise(h: HWND, (x, y): (i32, i32)) -> bool {
+/// Whether the button to minimise this window is here. None: its program does not say what is here. A program that
+/// hangs is not waited for.
+fn is_minimise(h: HWND, (x, y): (i32, i32)) -> Option<bool> {
     let mut what = 0;
     let at = LPARAM(((y as u32) << 16 | x as u32 & 0xFFFF) as i32 as isize);
     let said = unsafe { SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), at, SMTO_ABORTIFHUNG, 20, Some(&mut what)) };
-    said.0 != 0 && what as u32 == HTMINBUTTON
+    if said.0 == 0 {
+        return Some(false);
+    }
+    says(what as u32)
+}
+
+/// The same, by what it answers.
+fn says(what: u32) -> Option<bool> {
+    match what {
+        HTMINBUTTON => Some(true),
+        // (one that paints its buttons itself says that it is a part of the window like any other, or its title)
+        HTCLIENT | HTCAPTION => None,
+        _ => Some(false),
+    }
 }
 
 /// All windows may be put away in a moment: a key was pressed for that. Windows gets the key once the veil is
@@ -862,6 +902,11 @@ pub fn soon() {
 
 /// Whether the veil is there for the last key, or is not needed.
 static KEYED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Win and the arrow down: the window in front may go.
+pub fn lowers() {
+    say(LOWERS);
+}
 
 /// Another window comes to the front in a moment.
 pub fn switches() {
@@ -961,6 +1006,15 @@ struct Worker {
     /// being taken for that; and who comes after it.
     ready: Option<Flying>,
     expected: Option<Flight>,
+    /// Since when.
+    asked_for: Instant,
+    /// A picture did not come in time, and none has come since.
+    late: bool,
+    /// The computer was asleep, or the screens are others: what cards are made with may be of no use any more.
+    anew: bool,
+    /// Those whose programs somebody wants to be left alone, and games that have the whole screen.
+    alone: BTreeSet<u64>,
+    games: games::Games,
     next: Option<Flight>,
     /// What was about to happen while something still flew, and since when that is known.
     asked: Option<(Way, Instant)>,
@@ -983,6 +1037,12 @@ struct Worker {
 /// How long it took to put the veil before all windows.
 #[cfg(test)]
 static VEILED: std::sync::Mutex<Vec<Duration>> = std::sync::Mutex::new(Vec::new());
+/// The next look at what cards are made with says that it is gone, as after a driver began anew.
+#[cfg(test)]
+static BREAKS: AtomicBool = AtomicBool::new(false);
+/// No picture comes, as if DWM hung.
+#[cfg(test)]
+static STALLS: AtomicBool = AtomicBool::new(false);
 /// How many pictures of windows were taken, or tried.
 #[cfg(test)]
 static SHOTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1058,6 +1118,11 @@ impl Worker {
             ready: None,
             asked: None,
             expected: None,
+            asked_for: Instant::now(),
+            late: false,
+            anew: false,
+            alone: BTreeSet::new(),
+            games: games::Games::default(),
             next: None,
             failed: None,
             told: Vec::new(),
@@ -1082,6 +1147,16 @@ impl Worker {
             *KEYED.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
             KEYED.1.notify_all();
         }
+        // (one that fills the screen only becomes smaller)
+        if m.message == LOWERS && m.hwnd.is_invalid() && self.idle() {
+            let window = unsafe { GetForegroundWindow() };
+            if self.calm.has(window.0 as u64) && !unsafe { IsZoomed(window) }.as_bool() {
+                self.expect(Flight { id: window.0 as u64, way: Way::In, gone: false });
+            }
+        }
+        if m.message == ANEW && m.hwnd.is_invalid() {
+            self.anew = true;
+        }
         if m.message == BACK && m.hwnd.is_invalid() {
             self.desktop = Some(Instant::now());
             unsafe { SetTimer(None, 0, WIDGETS.as_millis() as u32 + 1, None) };
@@ -1102,23 +1177,31 @@ impl Worker {
         // (not while something flies: that would have to wait for the other program. It is asked again soon)
         if m.message == HOVERS && m.hwnd.is_invalid() && self.hovers.is_none() && self.idle() && self.holds.is_none() {
             let (window, at) = (unsafe { GetForegroundWindow() }, pointer());
-            if self.calm.has(window.0 as u64) && is_minimise(window, at) {
-                let tick = unsafe { SetTimer(None, 0, PRESSES, None) };
-                self.hovers = (tick != 0).then(|| Hover { tick, window, at, since: Instant::now(), up: false });
+            let button = if self.calm.has(window.0 as u64) { is_minimise(window, at) } else { Some(false) };
+            if button != Some(false) {
+                let sure = button.is_some();
+                let tick = unsafe { SetTimer(None, 0, if sure { PRESSES } else { GUESSES }, None) };
+                self.hovers = (tick != 0).then(|| Hover { sure, tick, window, at, since: Instant::now(), up: false });
             } else {
                 ASKED.store(place(window, at), Ordering::Relaxed);
             }
         }
         if let Some(h) = self.hovers.as_mut().filter(|h| m.message == WM_TIMER && m.hwnd.is_invalid() && m.wParam.0 == h.tick) {
-            let (now, window) = (pointer(), h.window);
+            let (now, window, sure) = (pointer(), h.window, h.sure);
             let what = h.next(now, is_pressed(), Instant::now());
             if what != Hovers::On {
                 let _ = unsafe { KillTimer(None, h.tick) };
                 self.hovers = None;
             }
             match what {
+                // (it may be any other: so only its picture is taken, which nobody sees)
+                Hovers::Pressed if !sure => {
+                    if self.idle() && unsafe { GetForegroundWindow() } == window {
+                        self.expect(Flight { id: window.0 as u64, way: Way::In, gone: false });
+                    }
+                }
                 // (it may be on the button beside it by now)
-                Hovers::Pressed if self.idle() && self.holds.is_none() && unsafe { GetForegroundWindow() } == window && is_minimise(window, now) => {
+                Hovers::Pressed if self.idle() && self.holds.is_none() && unsafe { GetForegroundWindow() } == window && is_minimise(window, now) == Some(true) => {
                     self.hold_still(Some(Way::In));
                     self.one_goes = self.holds.is_some();
                 }
@@ -1166,6 +1249,7 @@ impl Worker {
                 Order::Recall(id) => self.recall(id),
                 Order::Picture(from, id, shot) => {
                     self.busy[from] = self.busy[from].saturating_sub(1);
+                    self.late = false;
                     self.picture(id, shot);
                 }
                 Order::Stop => self.stops = true,
@@ -1292,6 +1376,7 @@ impl Worker {
         }
         self.coming.retain(|c| c.1.elapsed() < COMES);
         self.waiting.retain(|(f, _, since)| !f.gone || since.elapsed() < WAITS);
+        self.without_picture();
         if all.iter().any(|n| matches!(n.1, News::Comes | News::Back)) {
             // (it is alone: nobody to wait for)
             let now = Instant::now();
@@ -1315,11 +1400,46 @@ impl Worker {
         if MOVED.take() {
             self.look_again(MOVES);
         }
+        self.renew();
         // (that was only for the one of just now)
         self.switched = false;
         // (who hears of it asks at once)
         BUSY.store(!self.idle(), Ordering::SeqCst);
         self.report();
+    }
+
+    /// Pictures that don't come: nobody waits for them any longer. (DWM may hang, or the graphics card.)
+    fn without_picture(&mut self) {
+        for i in (0..self.waiting.len()).rev().filter(|i| self.waiting[*i].2.elapsed() >= WAITS).collect::<Vec<_>>() {
+            let (f, ..) = self.waiting.remove(i);
+            self.late = true;
+            self.failed = Some((f, Instant::now()));
+            self.misses(|t| t.id == f.id);
+            self.plainly(f);
+        }
+        if self.expected.is_some() && self.asked_for.elapsed() >= WAITS && self.expected.take().is_some() {
+            self.late = true;
+        }
+    }
+
+    /// Everything that is made with DWM's or the graphics card's help is made again, before the next one flies.
+    fn renew(&mut self) {
+        if !self.idle() || !std::mem::take(&mut self.anew) {
+            return;
+        }
+        self.start_gives_way();
+        self.ready = None;
+        self.expected = None;
+        self.deck = None;
+        self.tables.clear();
+        self.behind.clear();
+        self.lids.clear();
+        self.lid_at = Area::default();
+        if self.layout.look == Look::Card {
+            self.lay_out();
+        }
+        self.prepare();
+        self.look();
     }
 
     /// All that fly are there now: someone wants something else.
@@ -1689,9 +1809,18 @@ impl Worker {
         for s in l.spots.iter().filter(|s| s.minimised) {
             self.pinned.entry(s.id).or_insert_with(|| is_on_top(s.id));
         }
+        // (a game that was put away is still one: it comes back to the whole screen)
+        let was = std::mem::take(&mut self.alone);
+        for s in &l.spots {
+            if s.alone || if s.minimised { was.contains(&s.id) } else { fills_screen(s.area) && self.games.plays(handle(s.id)) } {
+                self.alone.insert(s.id);
+            }
+        }
+        let alone = &self.alone;
+        self.calm.leave(|id| alone.contains(&id), &Real);
         self.areas.extend(l.spots.iter().filter(|s| !s.minimised).map(|s| (s.id, s.area)));
         if !ENDS.load(Ordering::SeqCst) && allowed() {
-            if let Err(e) = self.calm.follow(l.spots.iter().map(|s| s.id), &self.note, &Real) {
+            if let Err(e) = self.calm.follow(l.spots.iter().map(|s| s.id).filter(|id| !alone.contains(id)), &self.note, &Real) {
                 eprintln!("creative-island: no genie effect for new windows: {e}");
             }
             // (the app may have ended meanwhile)
@@ -1826,7 +1955,8 @@ impl Worker {
         if self.expected.is_some() || !self.waiting.is_empty() || !self.flying.is_empty() {
             self.next = Some(f);
         } else if icon.is_some() && self.ask(f) {
-            self.expected = Some(f);
+            (self.expected, self.asked_for) = (Some(f), Instant::now());
+            unsafe { SetTimer(None, 0, WAITS.as_millis() as u32 + 20, None) };
         }
     }
 
@@ -1886,6 +2016,7 @@ impl Worker {
             self.announce(f, icon);
         }
         let edge = self.layout.edge;
+        self.check_deck();
         if let Some(mut r) = self.ready.take_if(|r| r.fits(f, icon, edge)) {
             if let (Some(c), Some(d), true) = (&mut r.card, &self.deck, r.icon != icon) {
                 let _ = d.aim(c, icon, r.shot.at, f.way);
@@ -1900,12 +2031,14 @@ impl Worker {
                 return self.launch(f, new);
             }
         }
+        // (those who take pictures are all held up: not again)
+        if self.late && self.busy.iter().all(|b| *b > 0) {
+            return self.plainly(f);
+        }
         // (it may be on its way already)
         if self.expected.take_if(|e| (e.id, e.way) == (f.id, f.way)).is_some() || self.ask(f) {
             self.waiting.push((f, icon, Instant::now()));
-            if f.gone {
-                unsafe { SetTimer(None, 0, WAITS.as_millis() as u32 + 20, None) };
-            }
+            unsafe { SetTimer(None, 0, WAITS.as_millis() as u32 + 20, None) };
         } else {
             self.plainly(f);
         }
@@ -2002,6 +2135,17 @@ impl Worker {
         }
     }
 
+    /// What cards are made with may be of no use any more: then neither are those that lie ready.
+    fn check_deck(&mut self) {
+        if self.deck.as_ref().is_none_or(|d| d.works()) {
+            return;
+        }
+        self.deck = None;
+        self.tables.clear();
+        self.ready.take_if(|r| r.card.is_some());
+        self.starts.no_card_waits();
+    }
+
     /// The first table takes a moment: beforehand.
     fn lay_out(&mut self) {
         match card::Deck::new().and_then(|d| Ok((d.table()?, d))) {
@@ -2034,21 +2178,25 @@ impl Worker {
     }
 
     fn lay_card(&mut self, shot: &Shot, shows: card::Shows, icon: Area, face: Option<&crate::shell::Art>, way: Way, wait: bool) -> Option<card::Played> {
-        if self.deck.is_none() {
-            self.lay_out();
-        }
-        let deck = self.deck.as_ref()?;
-        let table = self.tables.pop().map_or_else(|| deck.table(), Ok);
-        match table.and_then(|t| deck.lay(t, shot, shows, icon, face, way, wait)) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                // (Windows' part of it may have been started anew: so is ours, the next time)
-                eprintln!("creative-island: no card for a window: {e}");
-                self.deck = None;
-                self.tables.clear();
-                None
+        // (Windows' part of it may have been started anew, or the graphics card: then so is ours, and this one flies all
+        // the same)
+        for again in [true, false] {
+            self.check_deck();
+            if self.deck.is_none() {
+                self.lay_out();
+            }
+            let deck = self.deck.as_ref()?;
+            let table = self.tables.pop().map_or_else(|| deck.table(), Ok);
+            match table.and_then(|t| deck.lay(t, shot, shows, icon, face, way, wait)) {
+                Ok(c) => return Some(c),
+                Err(e) => {
+                    eprintln!("creative-island: no card for a window{}: {e}", if again { ", once more" } else { "" });
+                    self.deck = None;
+                    self.tables.clear();
+                }
             }
         }
+        None
     }
 
     /// From now on its picture stands for the window.
@@ -2331,7 +2479,9 @@ impl Worker {
         self.coming.clear();
         self.cover();
         self.pictures.iter().for_each(|p| _ = p.send(Ask::Stop));
-        for t in std::mem::take(&mut self.takers) {
+        let takers = std::mem::take(&mut self.takers);
+        until(ENDS_IN, || takers.iter().all(|t| t.is_finished()));
+        for t in takers.into_iter().filter(|t| t.is_finished()) {
             let _ = t.join();
         }
         // (from what we know ourselves: the note is for when we can't do this)
@@ -2406,6 +2556,15 @@ fn both(a: Painted, b: Painted) -> Painted {
 /// is not minimised any more.
 fn is_parked(at: Area) -> bool {
     at.x < -30_000 && at.y < -30_000
+}
+
+/// Whether it covers all of the screen it is on.
+fn fills_screen(at: Area) -> bool {
+    let r = RECT { left: at.x, top: at.y, right: at.x + at.w, bottom: at.y + at.h };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let known = unsafe { GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut info) }.as_bool();
+    let s = area(info.rcMonitor);
+    known && at.x <= s.x && at.y <= s.y && at.x + at.w >= s.x + s.w && at.y + at.h >= s.y + s.h
 }
 
 /// Whether it is minimised, or has hidden itself.
@@ -2499,6 +2658,10 @@ impl Pane {
 
     fn new(bare: bool) -> Option<Pane> {
         unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            // (Windows' part of what flies may be another one from now on)
+            if m == WM_DWMCOMPOSITIONCHANGED || m == WM_DISPLAYCHANGE || m == WM_POWERBROADCAST && w.0 as u32 == PBT_APMRESUMEAUTOMATIC {
+                say(ANEW);
+            }
             unsafe { DefWindowProcW(h, m, w, l) }
         }
         let class = w!("creative-island genie");

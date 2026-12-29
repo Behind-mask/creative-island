@@ -103,7 +103,7 @@ fn an_unpainted_window_is_blank() {
 #[test]
 fn a_press_on_the_button_counts_once_and_only_there() {
     let t = Instant::now();
-    let hover = || Hover { tick: 1, window: HWND::default(), at: (100, 10), since: t, up: false };
+    let hover = || Hover { sure: true, tick: 1, window: HWND::default(), at: (100, 10), since: t, up: false };
     let mut h = hover();
     assert_eq!(h.next((100, 10), true, t), Hovers::On, "it was down when it came");
     assert_eq!(h.next((102, 10), false, t), Hovers::On);
@@ -298,7 +298,7 @@ impl Other {
 
     fn layout(&self) -> Layout {
         let area = visible(handle(self.id)).unwrap();
-        Layout { spots: vec![Spot { id: self.id, minimised: self.iconic(), area, icon: ICON }], ..Default::default() }
+        Layout { spots: vec![Spot { id: self.id, minimised: self.iconic(), area, icon: ICON, alone: false }], ..Default::default() }
     }
 }
 
@@ -444,6 +444,115 @@ fn real_genie() {
     let stage = Pane::stage().unwrap();
     let t = Thumbnail::new(stage.0, handle(o.id)).unwrap();
     assert_eq!(place_of(handle(o.id), t.size().unwrap(), None), Some(from));
+}
+
+/// DWM gives no picture: the window is put away and comes back all the same, before long. And once it does again, it
+/// flies.
+#[test]
+#[ignore = "shows windows"]
+fn real_genie_when_no_picture_comes() {
+    let (o, d) = (Other::new(), TestDir::new("genie-stalls"));
+    let f = Flown::new(d.0.join("genie.txt"));
+    f.g.set(o.layout());
+    std::thread::sleep(Duration::from_millis(200));
+    STALLS.store(true, Ordering::SeqCst);
+    for (way, n) in [(Way::In, 1), (Way::Out, 2), (Way::In, 3), (Way::Out, 4), (Way::In, 5)] {
+        let t = Instant::now();
+        if way == Way::In { f.g.minimise(o.id) } else { f.g.show(o.id) }
+        assert!(until(Duration::from_secs(2), || o.iconic() == (way == Way::In)), "{n}: it stays as it was");
+        println!("{n}: {way:?} after {:?}", t.elapsed());
+        // (three wait for a picture; from then on nobody asks for another one)
+        assert!(t.elapsed() < if n > 3 { WAITS / 2 } else { WAITS + Duration::from_millis(250) }, "{n}: {:?}", t.elapsed());
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    STALLS.store(false, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(900));
+    while f.told.try_recv().is_ok() {}
+    f.g.show(o.id);
+    assert_eq!(f.over(), [one(o.id, Way::Out)]);
+    assert_eq!((o.iconic(), shown()), (false, 0));
+    // and at the end nobody waits for those who hang
+    STALLS.store(true, Ordering::SeqCst);
+    f.g.expect(o.id, Way::In);
+    std::thread::sleep(Duration::from_millis(50));
+    let t = Instant::now();
+    drop(f);
+    assert!(t.elapsed() < ENDS_IN + Duration::from_millis(400), "{:?}", t.elapsed());
+    STALLS.store(false, Ordering::SeqCst);
+}
+
+/// A program that is to be left alone: its window goes at once, as Windows does it, and flies again when that is wanted.
+#[test]
+#[ignore = "shows windows"]
+fn real_genie_leaves_one_alone() {
+    let (o, d) = (Other::new(), TestDir::new("genie-alone"));
+    let f = Flown::new(d.0.join("genie.txt"));
+    let with = |alone: bool| {
+        let mut l = o.layout();
+        l.spots[0].alone = alone;
+        f.g.set(l);
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    with(false); // (it was calm once)
+    with(true);
+    let taken = SHOTS.load(Ordering::SeqCst);
+    for way in [Way::In, Way::Out] {
+        f.g.expect(o.id, way);
+        if way == Way::In { f.g.minimise(o.id) } else { f.g.show(o.id) }
+        assert!(until(Duration::from_millis(300), || o.iconic() == (way == Way::In)), "{way:?}");
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    assert_eq!((f.told.try_recv().is_err(), shown(), SHOTS.load(Ordering::SeqCst)), (true, 0, taken), "nothing flies, and no picture is taken");
+    with(false);
+    f.g.minimise(o.id);
+    assert_eq!(f.over(), [one(o.id, Way::In)]);
+}
+
+/// After the computer was asleep, or the screens have changed, the next one flies: also as a card.
+#[test]
+#[ignore = "shows windows"]
+fn real_genie_after_sleep() {
+    let (o, d) = (Other::new(), TestDir::new("genie-sleep"));
+    let f = Flown::new(d.0.join("genie.txt"));
+    f.g.set(Layout { look: Look::Card, ..o.layout() });
+    std::thread::sleep(Duration::from_millis(300));
+    for (n, way) in [Way::In, Way::Out, Way::In, Way::Out, Way::In, Way::Out].into_iter().enumerate() {
+        // (as Windows says it: to every window)
+        f.g.expect(o.id, way);
+        std::thread::sleep(Duration::from_millis(100));
+        // (and a driver that begins anew: nobody says that, and a card lies ready already)
+        if n < 4 { assert!(say(ANEW)) } else { BREAKS.store(true, Ordering::SeqCst) }
+        std::thread::sleep(Duration::from_millis(if n < 2 { 0 } else { 200 }));
+        if way == Way::In { f.g.minimise(o.id) } else { f.g.show(o.id) }
+        let told = f.over();
+        assert!(told.iter().flatten().all(|t| (t.id, t.way) == (o.id, way)), "{n}: {told:?}");
+        // (only a card brings its window to the icon: it is not painted instead)
+        assert!(way == Way::Out || told.iter().flatten().any(|t| t.brings), "{n}: {told:?}");
+        assert_eq!((o.iconic(), shown(), BREAKS.load(Ordering::SeqCst)), (way == Way::In, 0, false), "{n}");
+    }
+}
+
+/// What a window answers where the pointer is.
+#[test]
+fn only_the_right_button_or_none_at_all() {
+    use windows::Win32::UI::WindowsAndMessaging::{HTCLOSE, HTMAXBUTTON, HTTOP};
+    assert_eq!([HTMINBUTTON, HTCLIENT, HTCAPTION].map(says), [Some(true), None, None]);
+    assert_eq!([HTCLOSE, HTMAXBUTTON, HTTOP].map(says), [Some(false); 3]);
+}
+
+/// A window that somebody wants to be left alone gets its animation back, and loses it when it is wanted again.
+#[test]
+fn one_alone_is_not_calm() {
+    let (d, s) = (TestDir::new("genie-left"), Fake::default());
+    let (note, mut c) = (d.0.join("genie.txt"), Calm::default());
+    c.follow([1, 2].into_iter(), &note, &s).unwrap();
+    c.leave(|id| id == 1, &s);
+    assert!(!c.has(1) && c.has(2) && *s.calm.borrow() == HashSet::from([2]));
+    let calls = s.calls.get();
+    c.leave(|id| id == 1, &s);
+    assert_eq!(s.calls.get(), calls, "once is enough");
+    c.follow([1, 2].into_iter(), &note, &s).unwrap();
+    assert!(c.has(1) && *s.calm.borrow() == HashSet::from([1, 2]));
 }
 
 /// Two windows on their way at the same time, each to its icon; and many that go at once.
@@ -631,7 +740,7 @@ fn real_genie_without_a_picture() {
     let _ = unsafe { UpdateWindow(h) };
     let (id, d) = (h.0 as u64, TestDir::new("genie-black"));
     let f = Flown::new(d.0.join("genie.txt"));
-    f.g.set(Layout { spots: vec![Spot { id, minimised: false, area: visible(h).unwrap(), icon: ICON }], ..Default::default() });
+    f.g.set(Layout { spots: vec![Spot { id, minimised: false, area: visible(h).unwrap(), icon: ICON, alone: false }], ..Default::default() });
     std::thread::sleep(Duration::from_millis(200));
     let before = SHOTS.load(Ordering::SeqCst);
     let looks = |n: u32| (0..n).for_each(|_| {

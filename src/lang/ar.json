@@ -192,6 +192,8 @@
   "dock.windows": { "zero": "{n} نافذة", "one": "نافذة واحدة", "two": "نافذتان", "few": "{n} نوافذ", "many": "{n} نافذة", "other": "{n} نافذة" },
   "dock.in_use": "قيد الاستخدام",
   "dock.minimised": "مصغّرة",
+  "dock.still": "إيقاف حركته",
+  "dock.flies": "تشغيل حركته",
   "dock.apart": "فك المجموعة",
   "dock.genie": "حركة التطبيقات",
   "dock.look.card": "بطاقة",

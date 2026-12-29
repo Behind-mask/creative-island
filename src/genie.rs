@@ -340,6 +340,8 @@ pub struct Spot {
     pub area: Area,
     /// In pixels of the desktop, as the other.
     pub icon: Area,
+    /// Somebody wants no animation for its program.
+    pub alone: bool,
 }
 
 /// What the effect has to know beforehand: a window that is put away with its own button gives no

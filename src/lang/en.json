@@ -192,6 +192,8 @@
   "dock.windows": { "one": "{n} window", "other": "{n} windows" },
   "dock.in_use": "In use",
   "dock.minimised": "Minimised",
+  "dock.still": "Turn its animation off",
+  "dock.flies": "Turn its animation on",
   "dock.apart": "Take apart",
   "dock.genie": "App animation",
   "dock.look.card": "Card",
