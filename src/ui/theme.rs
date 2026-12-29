@@ -40,6 +40,15 @@ pub enum Style {
     Colour,
 }
 
+/// What marked words lie on, half see-through. (On light glass over the dark a strong blue is too dark for them.)
+pub fn mark(t: &Theme) -> Rgb {
+    match t.style {
+        Style::Glass if !t.is_dark() => rgb(0x5B9DFF),
+        Style::Glass | Style::Gradient => t.info,
+        _ => t.accents.control,
+    }
+}
+
 impl Style {
     #[cfg(test)]
     pub const ALL: [Style; 4] = [Style::Glass, Style::Gradient, Style::Matte, Style::Colour];
@@ -256,19 +265,21 @@ impl Theme {
                 bg_top: rgb(0xFFFFFF),
                 bg_bottom: rgb(0xF1F3F7),
                 edge_alpha: 0.12,
-                dim: rgb(0x3F424B),
+                // (the darker what is written, the less white the glass needs)
+                text: rgb(0x0B0C0F),
+                dim: rgb(0x282B33),
                 level: rgb(0x1E2026),
                 accents: Accents {
-                    music: rgb(0x5A2A41),
-                    focus: rgb(0x543715),
-                    water: rgb(0x1F3F63),
-                    prayer: rgb(0x1F4460),
-                    tasks: rgb(0x1C4A33),
-                    calendar: rgb(0x8C1810),
-                    shelf: rgb(0x3A3066),
-                    income: rgb(0x174A40),
-                    expense: rgb(0x5E3218),
-                    control: rgb(0x22314F),
+                    music: rgb(0x4A1D34),
+                    focus: rgb(0x41290D),
+                    water: rgb(0x163152),
+                    prayer: rgb(0x15334B),
+                    tasks: rgb(0x123624),
+                    calendar: rgb(0x640F09),
+                    shelf: rgb(0x2E2554),
+                    income: rgb(0x0F362E),
+                    expense: rgb(0x4A240F),
+                    control: rgb(0x1B2843),
                 },
                 ..usual
             },
@@ -345,6 +356,8 @@ pub fn liquid(p: &mut Painter, th: &Theme, (x, y, w, h): (f32, f32, f32, f32), r
             p.behind = Some(crate::draw::Back { sheet: b.0.clone().into(), at: b.1, own: (0.0, 0.0, 0.0), much: 1.0 });
             match th.style {
                 Style::Gradient => rim(p, th, (x, y, w, h), round),
+                // (its edge is lit already)
+                _ if b.0.light => {}
                 _ => p.rim(x, y, w, h, round, (1.0, 1.0, 1.0), if th.is_dark() { 0.44 } else { 0.95 }),
             }
         }

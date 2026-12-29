@@ -181,6 +181,8 @@ pub struct Ui<'a, 'b, A> {
     pub spot: Option<(f32, f32, f32)>,
     /// What is held down, and how far it gives way (0 to 1).
     pub push: Option<(Rect, f32)>,
+    /// Controls are flat, as on paper: for a window with much on it, where glass on glass would be too much.
+    pub flat: bool,
 }
 
 /// `a` with so much of `b` in it.
@@ -206,7 +208,7 @@ pub fn on_block(b: &Block, th: &Theme) -> Theme {
 
 impl<'a, 'b, A> Ui<'a, 'b, A> {
     pub fn new(p: &'a mut Painter<'b>, theme: &'a Theme, a: f32, pointer: Option<(f32, f32)>) -> Self {
-        Ui { p, theme, a, pointer, hits: Vec::new(), fields: Vec::new(), of: String::new(), about: String::new(), tone: None, spot: None, push: None }
+        Ui { p, theme, a, pointer, hits: Vec::new(), fields: Vec::new(), of: String::new(), about: String::new(), tone: None, spot: None, push: None, flat: false }
     }
 
     /// In the colour theme: the block for one of its accents (or for its own colour).

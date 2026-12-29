@@ -4151,3 +4151,147 @@ fn home_load() {
         }
     }
 }
+
+/// A page with much text, as a browser has it.
+fn page_of_text(w: u32, h: u32, e: &mut TextEngine) -> Pixmap {
+    let mut pm = Pixmap::new(w, h).unwrap();
+    pm.fill(tiny_skia::Color::WHITE);
+    let mut p = Painter::new(pm.as_mut(), 1.5, e);
+    p.gradient_rect(60.0, 60.0, 520.0, 300.0, 14.0, (0.98, 0.45, 0.30), (0.45, 0.20, 0.75), 1.0);
+    p.gradient_rect(820.0, 420.0, 400.0, 280.0, 14.0, (0.15, 0.65, 0.55), (0.10, 0.30, 0.75), 1.0);
+    for i in 0..34 {
+        let y = 24.0 + i as f32 * 23.0;
+        if i < 15 { p.text("Glass is only as good as what can be read on it, wherever it lies.", 620.0, y, 12.0, i % 6 == 0, (0.1, 0.1, 0.12), 1.0, None, Align::Left); }
+        if i > 14 { p.text("A page of plain words, some of them long and some of them short, one after the other.", 60.0, y, 12.0, i % 6 == 0, (0.1, 0.1, 0.12), 1.0, None, Align::Left); }
+    }
+    pm
+}
+
+/// A desktop with the notch and widgets of glass, on a wallpaper of one's own or before a page of text:
+/// SCENES=home,control-dark UI_PAPER=/a/picture.jpg UI_GALLERY=/some/folder cargo test glass_desktop -- --ignored
+#[test]
+#[ignore]
+fn glass_desktop() {
+    use crate::shell::Area;
+    use crate::widgets::{KINDS, Size};
+    let dir = std::path::PathBuf::from(std::env::var_os("UI_GALLERY").unwrap());
+    const S: f32 = 1.5;
+    let (w, h) = (1920u32, 1200u32);
+    let mut e = TextEngine::new();
+    let scenes = std::env::var("SCENES").unwrap_or_default();
+    for scene in scenes.split(',') {
+        let dark = scene.contains("dark");
+
+        let th = Theme::of(Style::Glass, dark);
+        let wall = match std::env::var_os("UI_PAPER") {
+            Some(p) => crate::model::picture_of(&image::open(p).unwrap().to_rgba8(), w, h).unwrap(),
+            None if scene.contains("text") => page_of_text(w, h, &mut e),
+            None => wall(w, h),
+        };
+        let all = Area { x: 0, y: 0, w: w as i32, h: h as i32 };
+        let behind = crate::glass::blurred(&wall, all).unwrap();
+        let mut r = Run::new(Island::new());
+        r.i.fixed_window = true;
+        r.i.set_theme(th);
+        let mut art = Pixmap::new(300, 300).unwrap();
+        let mut p = Painter::new(art.as_mut(), 1.0, &mut r.text);
+        p.gradient_rect(0.0, 0.0, 300.0, 300.0, 0.0, (0.25, 0.16, 0.45), (0.95, 0.52, 0.35), 1.0);
+        p.circle(190.0, 130.0, 60.0, (1.0, 0.85, 0.6), 1.0);
+        r.i.set_media(Some(MediaInfo { art: Some(std::sync::Arc::new(art)), ..media(true) }));
+        cities(&mut r);
+        r.i.cx.battery = Some((0.84, false));
+        (r.i.cx.load.processor, r.i.cx.load.memory) = (Some(0.37), Some(0.62));
+        r.i.control(crate::control::tests::state());
+        r.open();
+        r.i.go(if scene.starts_with("control") { PageId::Control } else if scene == "music" { PageId::Music } else { PageId::Home });
+        r.i.win = r.i.window_size();
+        r.frames(900);
+        let (nw, nh) = ((r.i.win.0 * S) as i32, (r.i.win.1 * S) as i32);
+        let nx = (w as i32 - nw) / 2;
+        r.i.set_glass(Some((std::sync::Arc::new(crate::glass::clear(&behind.cut(Area { x: nx, y: 0, w: nw, h: nh }).unwrap(), &th).unwrap()), { let b = behind.cut(Area { x: nx, y: 0, w: nw, h: nh }).unwrap(); (b.part.x - nx, b.part.y) })));
+        let mut cx = crate::widgets::tests::busy(Instant::now(), 1_798_230_600.0);
+        cx.battery = Some((0.84, false));
+        let mut hist = crate::clipboard::History::default();
+        hist.turn(true);
+        for s in ["Thank you for your message. I will look at the plan this afternoon and write to you before the end of the day.", "#ff8800", "https://example.com/a/page", "Buy bread and milk", "let x = map.get(&key)?; return x;", "See you at 10:30"] { hist.add(s.into()); }
+        {
+            let (pm, r, e) = (&mut wall.clone(), &mut r, &mut e);
+            if !scene.starts_with("clips") {
+                let mut one = Pixmap::new(nw as u32, nh as u32).unwrap();
+                r.i.dirty = true;
+                r.i.paint(&mut Painter::new(one.as_mut(), S, &mut r.text), false);
+                pm.draw_pixmap(nx, 0, one.as_ref(), &Default::default(), tiny_skia::Transform::identity(), None);
+            }
+            if scene.starts_with("home") {
+                for (key, size, x, y) in [("weather", Size::Medium, 120.0, 300.0), ("clock", Size::Small, 120.0, 476.0), ("month", Size::Small, 296.0, 476.0), ("music", Size::Medium, 824.0, 300.0), ("system", Size::Medium, 824.0, 476.0), ("prayer", Size::Medium, 472.0, 476.0), ("agenda", Size::Medium, 472.0, 300.0)] {
+                    let k = KINDS.iter().find(|k| k.key == key).unwrap();
+                    let (ww, hh) = (size.points().0 as f32, size.points().1 as f32);
+                    let (px, py) = ((x * S) as i32, (y * S) as i32);
+                    let cut = behind.cut(Area { x: px, y: py, w: (ww * S) as i32, h: (hh * S) as i32 }).unwrap();
+                    let (sheet, corner) = crate::glass::clear_part(&behind, Area { x: px, y: py, w: (ww * S) as i32, h: (hh * S) as i32 }, &th).unwrap();
+                    let _ = &cut;
+                    let mut one = Pixmap::new((ww * S) as u32 + 40, (hh * S) as u32 + 40).unwrap();
+                    crate::widgets::draw(&mut Painter::new(one.as_mut(), S, e), &th, &cx, (k.make)().as_mut(), Rect::new(12.0, 12.0, ww, hh), size, None, false, Some((&sheet, (corner.0 - px + 18, corner.1 - py + 18))));
+                    pm.draw_pixmap(px - 18, py - 18, one.as_ref(), &Default::default(), tiny_skia::Transform::identity(), None);
+                }
+            }
+            if scene.starts_with("clips") {
+                let size = crate::clips::SIZE;
+                let (pw, ph) = ((size.0 * S) as i32, (size.1 * S) as i32);
+                let (px, py) = ((w as i32 - pw) / 2, (h as i32 - ph) / 2);
+                let cut = behind.cut(Area { x: px, y: py, w: pw, h: ph }).unwrap();
+                let mut v = crate::clips::View::new(&hist, e);
+                v.glass = Some((std::sync::Arc::new(crate::glass::calm(&cut, &th).unwrap()), (cut.part.x - px, cut.part.y - py)));
+                let mut one = Pixmap::new(pw as u32, ph as u32).unwrap();
+                v.draw(&mut Painter::new(one.as_mut(), S, e), &th, Instant::now(), &hist);
+                pm.draw_pixmap(px, py, one.as_ref(), &Default::default(), tiny_skia::Transform::identity(), None);
+            }
+            image::save_buffer(dir.join(format!("{scene}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
+        }
+    }
+}
+
+/// What glass costs, beside a plain theme: cargo test --release glass_times -- --ignored --nocapture
+#[test]
+#[ignore]
+fn glass_times() {
+    use crate::shell::Area;
+    const S: f32 = 1.5;
+    let mid = |mut v: Vec<f64>| { v.sort_by(f64::total_cmp); (v[v.len() / 2], v[v.len() * 95 / 100]) };
+    let big = wall(1920, 1200);
+    let all = Area { x: 0, y: 0, w: 1920, h: 1200 };
+    let behind = crate::glass::blurred(&big, all).unwrap();
+    let glass = Theme::of(Style::Glass, true);
+    for (name, at) in [("the notch", Area { x: 200, y: 0, w: 1500, h: 700 }), ("a full screen", all)] {
+        let t = mid((0..15).map(|_| { let t = Instant::now(); let b = behind.cut(at).unwrap(); let g = crate::glass::clear(&b, &glass).unwrap(); let t = t.elapsed().as_secs_f64() * 1000.0; drop(g); t }).collect());
+        println!("new picture of what is behind, {name}: {:.1} ms (95 %: {:.1})", t.0, t.1);
+    }
+    for (name, th) in [("Glass", glass), ("Matte", Theme::of(Style::Matte, true))] {
+        for page in [PageId::Control, PageId::Home, PageId::Music] {
+            let mut r = Run::new(Island::new());
+            r.i.fixed_window = true;
+            r.i.set_theme(th);
+            r.i.set_media(Some(media(true)));
+            cities(&mut r);
+            r.i.control(crate::control::tests::state());
+            r.open();
+            r.i.go(page);
+            r.i.win = r.i.window_size();
+            r.frames(900);
+            let (w, h) = ((r.i.win.0 * S) as u32, (r.i.win.1 * S) as u32);
+            if th.style.is_clear() { r.i.set_glass(glass_over(&wall(w, h), Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th)); }
+            let mut pm = Pixmap::new(w, h).unwrap();
+            let whole = mid((0..40).map(|_| { r.i.dirty = true; let t = Instant::now(); r.i.draw(&mut Painter::new(pm.as_mut(), S, &mut r.text), true); t.elapsed().as_secs_f64() * 1000.0 }).collect());
+            // (the notch closes and opens: each picture on the way)
+            let mut v = Vec::new();
+            for _ in 0..3 {
+                r.i.close();
+                for _ in 0..45 { r.t += Duration::from_millis(16); if r.i.step(r.t).redraw { let t = Instant::now(); r.i.draw(&mut Painter::new(pm.as_mut(), S, &mut r.text), false); v.push(t.elapsed().as_secs_f64() * 1000.0); } }
+                r.i.open_on(page);
+                for _ in 0..45 { r.t += Duration::from_millis(16); if r.i.step(r.t).redraw { let t = Instant::now(); r.i.draw(&mut Painter::new(pm.as_mut(), S, &mut r.text), false); v.push(t.elapsed().as_secs_f64() * 1000.0); } }
+            }
+            let moves = mid(v);
+            println!("{name} {}: whole page {:.1} ms (95 %: {:.1}); opening and closing {:.1} ms (95 %: {:.1})", page.key(), whole.0, whole.1, moves.0, moves.1);
+        }
+    }
+}

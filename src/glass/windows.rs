@@ -1,4 +1,4 @@
-//! Windows: the wallpaper, as Windows' own windows have it behind them.
+//! Windows: the wallpaper, as Windows' own windows have it behind them; and the other programs' windows on it.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{is_empty, Told, EVERY, SMALLER};
+use crate::platform::genie::under::View;
 use crate::shell::Area;
 
 /// Many events come at once: look when they have been coming for so long.
@@ -32,12 +33,16 @@ const SETTLE: Duration = Duration::from_millis(60);
 const RARELY: Duration = Duration::from_secs(20);
 /// "Another part is asked for."
 const ASKED: u32 = WM_APP + 1;
+/// "Look again now."
+const SOON: u32 = WM_APP + 2;
 
 /// The thread that waits for events; 0: not yet, 1: it is not to begin.
 #[derive(Clone, Default)]
 pub struct Stop {
     thread: Arc<AtomicU32>,
     part: Arc<Mutex<Area>>,
+    /// The windows are looked at this often.
+    live: Arc<Mutex<Option<Duration>>>,
 }
 
 impl Stop {
@@ -58,8 +63,13 @@ impl Stop {
         }
     }
 
-    /// (other programs' windows are not looked at)
-    pub fn live(&self, _: Option<Duration>) {}
+    pub fn live(&self, every: Option<Duration>) {
+        let old = std::mem::replace(&mut *self.live.lock().unwrap_or_else(PoisonError::into_inner), every);
+        // (less often from now on: that can wait until the next look)
+        if old != every && (old.is_none() || every.is_none() || every < old) {
+            Stop::post(self.thread.load(Ordering::SeqCst), SOON);
+        }
+    }
 
     fn part(&self) -> Area {
         *self.part.lock().unwrap_or_else(PoisonError::into_inner)
@@ -81,6 +91,9 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool, bool)
     }
     // (what it needs while something is asked for)
     let mut eyes: Option<(Wallpaper, Option<Host>)> = None;
+    // (the windows; and the wallpaper under them, which changes far less often)
+    let (mut view, mut paper) = (None::<View>, None::<(Area, Instant, Option<Pixmap>)>);
+    let mut soon = false;
     let (mut asked, mut again, mut due, mut last) = (true, false, None::<Instant>, None::<Instant>);
     loop {
         // (the hooks are called while it takes its messages)
@@ -88,13 +101,40 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool, bool)
             match m.message {
                 WM_QUIT => return,
                 ASKED => asked = true,
+                SOON => soon = true,
                 _ => _ = unsafe { DispatchMessageW(&m) },
             }
         }
         let part = stop.part();
+        let live = *stop.live.lock().unwrap_or_else(PoisonError::into_inner);
         if is_empty(&part) {
-            (eyes, due) = (None, None);
+            (eyes, due, view, paper) = (None, None, None, None);
+        } else if let Some(every) = live {
+            let eyes = eyes.get_or_insert_with(|| (Wallpaper::default(), Host::new()));
+            let now = Instant::now();
+            let new = std::mem::take(&mut asked);
+            again |= new;
+            if NEWS.take() {
+                paper = None;
+            }
+            if new || std::mem::take(&mut soon) || last.is_none_or(|l| l + every <= now) {
+                last = Some(now);
+                if paper.as_ref().is_none_or(|p| p.0 != part || p.1 + RARELY <= now) {
+                    paper = Some((part, now, eyes.0.picture(part)));
+                }
+                let under = paper.as_ref().and_then(|p| p.2.as_ref());
+                if view.is_none() {
+                    view = View::new();
+                }
+                let with = under.and_then(|u| view.as_mut()?.over(part, u, SMALLER as i32)).or_else(|| under.cloned());
+                if tell(part, with, std::mem::take(&mut again), true) == Told::Over {
+                    return;
+                }
+            }
+            // (counted from its beginning: a slow look does not make the next one later)
+            due = Some((last.unwrap_or(now) + every).max(Instant::now() + every / 4));
         } else {
+            (view, paper, soon) = (None, None, false);
             let eyes = eyes.get_or_insert_with(|| (Wallpaper::default(), Host::new()));
             let now = Instant::now();
             again |= asked;

@@ -166,7 +166,7 @@ pub fn mark_of(th: &Theme) -> (Rgb, f32, Block) {
 pub fn field_theme(th: &Theme) -> Theme {
     let mut f = *th;
     if th.style.is_clear() {
-        f.accents.control = if th.is_dark() { theme::rgb(0xE4E5EA) } else { theme::rgb(0x5A5E68) };
+        f.accents.control = if th.is_dark() { theme::rgb(0xE4E5EA) } else { theme::rgb(0x33363E) };
     }
     f
 }
@@ -1471,7 +1471,7 @@ pub mod tests {
                 for (what, c, on) in [("title", b.text, row), ("less", b.dim, row), ("plain", th.text, plate), ("dim", th.dim, plate)] {
                     assert!(contrast(c, on) >= 4.5, "{name} {what}: {}", contrast(c, on));
                 }
-                let marked = over(if glass { th.info } else { th.accents.control }, 130.0 / 255.0, plate);
+                let marked = over(theme::mark(&th), 130.0 / 255.0, plate);
                 assert!(contrast(th.text, marked) >= 4.5, "{name} marked: {}", contrast(th.text, marked));
                 assert!(contrast(field_theme(&th).accents.control, plate) >= 3.0, "{name} caret");
             }

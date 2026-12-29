@@ -26,6 +26,8 @@ const SIDE: f32 = 206.0;
 const EDGE: f32 = 24.0; // around the options
 const PAD: f32 = 14.0; // inside a row
 const GAP: f32 = 6.0;
+/// Below options that belong together.
+const BELOW: f32 = 16.0;
 const PAGE_ROW: f32 = 42.0;
 /// The corners of a row.
 const ROUND: f32 = 12.0;
@@ -94,6 +96,33 @@ impl Section {
             Section::Shelf => ("settings.shelf", Icon::Clipboard),
             Section::About => ("settings.about", Icon::Info),
         }
+    }
+
+    /// Its sign on glass, in a line so high: how large, on which colour (each is found again by it), and what.
+    fn badge(self, high: f32, icon: Icon) -> (f32, Rgb, Icon) {
+        let icon = match self {
+            Section::Widgets => Icon::Picture,
+            Section::Timer => Icon::Stopwatch,
+            _ => icon,
+        };
+        let colour = theme::rgb(match self {
+            Section::General | Section::About => 0x757A86,
+            Section::Appearance => 0x2A78F0,
+            Section::Dock => 0x444B5A,
+            Section::Widgets => 0xD26A0C,
+            Section::Desktop => 0x0C8A8F,
+            Section::Pages => 0x1E88C9,
+            Section::Search => 0x5C6473,
+            Section::Shortcuts => 0x5A57D6,
+            Section::Music => 0xE3365E,
+            Section::Timer => 0xC97A08,
+            Section::Reminders => 0xDE4437,
+            Section::Prayer => 0x3E4BB0,
+            Section::Calendar => 0xD63A3A,
+            Section::Ask => 0x9449DB,
+            Section::Shelf => 0x2B8F57,
+        });
+        ((high - 7.0).clamp(18.0, 21.0), colour, icon)
     }
 }
 
@@ -206,6 +235,9 @@ pub struct SettingsWindow {
     /// How each theme looks, and for what that was drawn.
     previews: Option<(PreviewKey, [Pixmap; 4])>,
     shines: bool, // drawn as glass
+    /// The colour of its title bar on glass, and whether that is dark; the one that was asked for last.
+    caption: Option<([u8; 3], bool)>,
+    captioned: Option<([u8; 3], bool)>,
     /// What is behind the window, in the glass theme, and the pixel of the window where its corner is.
     pub glass: Option<(std::sync::Arc<crate::glass::Sheet>, (i32, i32))>,
     pub dirty: bool,
@@ -234,6 +266,8 @@ impl SettingsWindow {
             list_top: 0.0,
             previews: None,
             shines: false,
+            caption: None,
+            captioned: None,
             glass: None,
             dirty: true,
             fresh: true,
@@ -273,8 +307,9 @@ impl SettingsWindow {
         if self.typing {
             self.link.drag(x, y, e);
         }
+        let step = self.page_step();
         if let Some(d) = &mut self.dragged {
-            let row = ((y - d.grip - self.list_top) / (PAGE_ROW + GAP)).round().max(0.0) as usize;
+            let row = ((y - d.grip - self.list_top) / step).round().max(0.0) as usize;
             d.order.retain(|p| *p != d.page);
             d.order.insert(row.min(d.order.len()), d.page);
         }
@@ -441,7 +476,7 @@ impl SettingsWindow {
         let to = if up { i.checked_sub(1) } else { Some(i + 1).filter(|to| *to < order.len()) };
         let Some(to) = to else { return Some(None) };
         order.swap(i, to);
-        self.at = Some(Rect::new(r.x, r.y + (PAGE_ROW + GAP) * (to as f32 - i as f32), r.w, r.h));
+        self.at = Some(Rect::new(r.x, r.y + self.page_step() * (to as f32 - i as f32), r.w, r.h));
         Some(reorder(shown, &order))
     }
 
@@ -552,28 +587,124 @@ impl SettingsWindow {
 
     // -- the picture --------------------------------------------------------
 
+    /// What its title bar is to look like (None: as usual), if that is something else now.
+    pub fn new_caption(&mut self) -> Option<Option<([u8; 3], bool)>> {
+        (self.caption != self.captioned).then(|| {
+            self.captioned = self.caption;
+            self.caption
+        })
+    }
+
+    /// From one page in the list to the next.
+    fn page_step(&self) -> f32 {
+        if self.shines { PAGE_ROW } else { PAGE_ROW + GAP }
+    }
+
     pub fn draw(&mut self, p: &mut Painter, size: (f32, f32), shown: &Shown, now: Instant) {
         self.dirty = false;
         self.size = size;
         self.scroll = self.scroll.clamp(0.0, (self.tall - size.1).max(0.0));
-        let th = shown.theme;
+        let th = look(&shown.theme);
         let clear = th.style.is_clear();
         self.shines = clear;
         p.round_rect(0.0, 0.0, size.0, size.1, 0.0, th.bg_bottom, 1.0);
         if let Some((sheet, at)) = self.glass.as_ref().filter(|_| clear) {
             // (the window's own frame is round it: only what lies on it has an edge)
             p.plate_with(0.0, 0.0, size.0, size.1, 0.0, (&sheet.soft, *at), (th.edge, 0.0));
+            // (the options lie on something calm: only the left side is clear)
+            let ((page, k), (side, much)) = grounds(&th);
+            p.round_rect(0.0, 0.0, SIDE, size.1, 0.0, side, much);
+            p.round_rect(SIDE, 0.0, size.0 - SIDE, size.1, 0.0, page, k);
             p.behind = Some(crate::draw::Back { sheet: sheet.clone(), at: *at, own: (0.0, 0.0, 0.0), much: 1.0 });
         }
+        let back = |k: usize| {
+            let c = [th.bg_bottom.0, th.bg_bottom.1, th.bg_bottom.2][k];
+            let Some((sheet, at)) = self.glass.as_ref().filter(|_| clear) else { return c };
+            let (of, page) = (&sheet.soft, grounds(&th).0);
+            let y = (-at.1).clamp(0, of.height() as i32 - 1) as u32;
+            let line: Vec<f32> = (0..of.width()).step_by(9).filter_map(|x| of.pixel(x, y)).map(|c| [c.red(), c.green(), c.blue()][k] as f32 / 255.0).collect();
+            let seen = line.iter().sum::<f32>() / line.len().max(1) as f32;
+            [page.0.0, page.0.1, page.0.2][k] * page.1 + seen * (1.0 - page.1)
+        };
+        self.caption = clear.then(|| ([0, 1, 2].map(|k| (back(k) * 255.0 + 0.5) as u8), th.text.1 > 0.5));
         self.link_at = None;
         let pointer = self.pointer.filter(|_| self.dragged.is_none());
+        // (once without a picture: which options lie on one card is only known at its end)
+        let cards = if !clear { Vec::new() } else {
+            let mut none = Pixmap::new(1, 1).expect("larger than nothing");
+            let (scale, said) = (p.scale, p.text.said.take());
+            let cards = {
+                let mut p = Painter::new(none.as_mut(), scale, &mut *p.text);
+                let mut ui = Ui::new(&mut p, &th, 1.0, None);
+                ui.flat = true;
+                self.options(&mut ui, size, shown, now).1
+            };
+            p.text.said = said;
+            cards
+        };
         let mut ui = Ui::new(p, &th, 1.0, pointer);
-        if clear {
-            ui.spot = pointer.filter(|(x, y)| hit_at(&self.hits, *x, *y).is_some()).map(|(x, y)| (x, y, 1.0));
-            ui.push = self.pressed.map(|r| (r, 1.0));
+        ui.flat = clear;
+        for (y, end) in cards {
+            card(&mut ui, Rect::new(SIDE + EDGE, y, size.0 - SIDE - 2.0 * EDGE, end - y), Tone::Still);
+        }
+        self.tall = self.options(&mut ui, size, shown, now).0;
+        if self.tall > size.1 {
+            let h = (size.1 * size.1 / self.tall).max(30.0);
+            let y = (size.1 - h) * self.scroll / (self.tall - size.1);
+            ui.p.round_rect(size.0 - 8.0, y + 3.0, 4.0, h - 6.0, 2.0, th.faint, 1.0);
         }
 
-        let mut rows = Rows { ui: &mut ui, x: SIDE + EDGE, w: size.0 - SIDE - 2.0 * EDGE, y: EDGE - self.scroll };
+        if !clear {
+            ui.p.round_rect(0.0, 0.0, SIDE, size.1, 0.0, th.bg_top, 1.0);
+        }
+        ui.p.round_rect(SIDE - 1.0, 0.0, 1.0, size.1, 0.0, th.text, 0.08);
+        (ui.of, ui.about) = (t("settings.title").into(), String::new());
+        // (closer together where the window is low)
+        let line = ((size.1 - 2.0 * (EDGE - 8.0)) / Section::ALL.len() as f32).clamp(28.0, 38.0);
+        for (i, s) in Section::ALL.into_iter().enumerate() {
+            let r = Rect::new(10.0, EDGE - 8.0 + line * i as f32, SIDE - 21.0, line - if clear { 3.0 } else { 4.0 });
+            let on = s == self.section;
+            if on || ui.pointer.is_some_and(|(x, y)| r.contains(x, y)) {
+                match block(&th).filter(|_| on) {
+                    Some(b) => ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, b.fill, 1.0),
+                    None if clear => ui.p.round_rect(r.x, r.y, r.w, r.h, 8.0, th.text, if on { 0.10 } else { 0.045 }),
+                    None => ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control, if on { 1.0 } else { 0.5 }),
+                }
+            }
+            let ((name, icon), cy) = (s.look(), r.y + r.h / 2.0);
+            if clear {
+                let (d, colour, icon) = s.badge(r.h, icon);
+                ui.p.round_rect(r.x + 9.0, cy - d / 2.0, d, d, d * 0.28, colour, 1.0);
+                ui.p.icon(icon, r.x + 9.0 + (d - 13.0) / 2.0, cy - 6.5, 13.0, WHITE, 1.0);
+                name_in(&mut ui, t(name), r.x + 39.0, cy, 10.0, on, th.text, r.w - 44.0);
+            } else {
+                let (text, sign) = match block(&th).filter(|_| on) {
+                    Some(b) => (b.text, b.text),
+                    None => (th.text, if on { th.accents.control } else { th.dim }),
+                };
+                ui.p.icon(icon, r.x + 11.0, cy - 8.0, 16.0, sign, 1.0);
+                name_in(&mut ui, t(name), r.x + 37.0, cy, 10.0, on, text, r.w - 42.0);
+            }
+            ui.click_is(r, t(name), Is::Tab(on), Act::Go(s));
+        }
+        (self.hits, self.fields) = (std::mem::take(&mut ui.hits), std::mem::take(&mut ui.fields));
+        if let Some(r) = self.at {
+            // what was used may be gone now, as "less" is at the least: then the nearest one
+            let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            let same = |a: &Rect| (a.x < SIDE) == (r.x < SIDE);
+            self.at = self.stops().into_iter().filter(same).min_by(|a, b| {
+                let far = |r: &Rect| (r.x + r.w / 2.0 - x).powi(2) + (r.y + r.h / 2.0 - y).powi(2);
+                far(a).total_cmp(&far(b))
+            });
+        }
+        if let Some(r) = self.at.filter(|r| Some(*r) != self.link_at) {
+            p.frame(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0, 11.0_f32.min(r.h / 2.0 + 2.0), 2.0, th.text, 1.0);
+        }
+    }
+
+    /// The options of the chosen section. Returns how high they are, and where their cards begin and end.
+    fn options(&mut self, ui: &mut Ui<Act>, size: (f32, f32), shown: &Shown, now: Instant) -> (f32, Vec<(f32, f32)>) {
+        let mut rows = Rows { ui, x: SIDE + EDGE, w: size.0 - SIDE - 2.0 * EDGE, y: EDGE - self.scroll, cards: Vec::new(), open: false, joined: shown.theme.style.is_clear() };
         rows.title(t(self.section.look().0));
         match self.section {
             Section::General => general(&mut rows, shown),
@@ -613,54 +744,8 @@ impl SettingsWindow {
             Section::Shelf => self.shelf(&mut rows, shown),
             Section::About => about(&mut rows, shown),
         }
-        self.tall = rows.y + self.scroll + EDGE - GAP;
-        if self.tall > size.1 {
-            let h = (size.1 * size.1 / self.tall).max(30.0);
-            let y = (size.1 - h) * self.scroll / (self.tall - size.1);
-            ui.p.round_rect(size.0 - 8.0, y + 3.0, 4.0, h - 6.0, 2.0, th.faint, 1.0);
-        }
-
-        if clear {
-            ui.face(Rect::new(6.0, 6.0, SIDE - 13.0, size.1 - 12.0), 13.0, false, 1.0);
-        } else {
-            ui.p.round_rect(0.0, 0.0, SIDE, size.1, 0.0, th.bg_top, 1.0);
-            ui.p.round_rect(SIDE - 1.0, 0.0, 1.0, size.1, 0.0, th.text, 0.08);
-        }
-        (ui.of, ui.about) = (t("settings.title").into(), String::new());
-        // (closer together where the window is low)
-        let line = ((size.1 - 2.0 * (EDGE - 8.0)) / Section::ALL.len() as f32).clamp(28.0, 38.0);
-        for (i, s) in Section::ALL.into_iter().enumerate() {
-            let r = Rect::new(10.0, EDGE - 8.0 + line * i as f32, SIDE - 21.0, line - 4.0);
-            let on = s == self.section;
-            if on || ui.pointer.is_some_and(|(x, y)| r.contains(x, y)) {
-                match block(&th).filter(|_| on) {
-                    Some(b) => ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, b.fill, 1.0),
-                    None if clear => ui.face(r, 9.0, on, 1.0),
-                    None => ui.p.round_rect(r.x, r.y, r.w, r.h, 9.0, th.control, if on { 1.0 } else { 0.5 }),
-                }
-            }
-            let (text, sign) = match block(&th).filter(|_| on) {
-                Some(b) => (b.text, b.text),
-                None => (th.text, if on { th.accents.control } else { th.dim }),
-            };
-            let ((name, icon), cy) = (s.look(), r.y + r.h / 2.0);
-            ui.p.icon(icon, r.x + 11.0, cy - 8.0, 16.0, sign, 1.0);
-            name_in(&mut ui, t(name), r.x + 37.0, cy, 10.0, on, text, r.w - 42.0);
-            ui.click_is(r, t(name), Is::Tab(on), Act::Go(s));
-        }
-        (self.hits, self.fields) = (std::mem::take(&mut ui.hits), std::mem::take(&mut ui.fields));
-        if let Some(r) = self.at {
-            // what was used may be gone now, as "less" is at the least: then the nearest one
-            let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            let same = |a: &Rect| (a.x < SIDE) == (r.x < SIDE);
-            self.at = self.stops().into_iter().filter(same).min_by(|a, b| {
-                let far = |r: &Rect| (r.x + r.w / 2.0 - x).powi(2) + (r.y + r.h / 2.0 - y).powi(2);
-                far(a).total_cmp(&far(b))
-            });
-        }
-        if let Some(r) = self.at.filter(|r| Some(*r) != self.link_at) {
-            p.frame(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0, 11.0_f32.min(r.h / 2.0 + 2.0), 2.0, th.text, 1.0);
-        }
+        rows.clear();
+        (rows.y + self.scroll + EDGE - if rows.joined { BELOW } else { GAP }, rows.cards)
     }
 
     fn pages(&mut self, rows: &mut Rows, shown: &Shown) {
@@ -678,9 +763,13 @@ impl SettingsWindow {
         };
         let on = arrange(&shown.pages, &s.page_order, &s.hidden_pages);
         self.list_top = rows.y;
+        if rows.joined {
+            rows.cards.push((rows.y, rows.y + PAGE_ROW * order.len() as f32));
+        }
         let held = self.dragged.as_ref().zip(self.pointer).map(|(d, (_, y))| (d.page, y - d.grip));
+        let (top, step, joined) = (self.list_top, self.page_step(), rows.joined);
         // the one being moved comes last, above the others
-        let at = |i: usize| self.list_top + (PAGE_ROW + GAP) * i as f32;
+        let at = |i: usize| top + step * i as f32;
         let places = order.iter().enumerate().map(|(i, p)| (*p, at(i)));
         let (moving, still): (Vec<_>, Vec<_>) = places.partition(|(p, _)| held.is_some_and(|(h, _)| h == *p));
         let last = at(order.len().saturating_sub(1));
@@ -697,18 +786,22 @@ impl SettingsWindow {
                 // (the rows it is over must not be seen through it)
                 rows.ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, th.bg_top, 0.9);
             }
-            card(rows.ui, r, if lifted { Tone::Chosen } else { Tone::Still });
+            if lifted || !joined {
+                card(rows.ui, r, if lifted { Tone::Chosen } else { Tone::Still });
+            } else if y > self.list_top + 1.0 {
+                rows.line(y);
+            }
             let cy = y + PAGE_ROW / 2.0;
             for i in 0..6 {
                 let (dx, dy) = ((i % 2) as f32 * 5.0, (i / 2) as f32 * 5.0);
                 rows.ui.p.circle(r.x + 15.0 + dx, cy - 5.0 + dy, 1.4, th.dim, 1.0);
             }
-            rows.ui.label(p.title(), r.x + 34.0, cy, 10.0, true, if shows { th.text } else { th.dim }, Some(r.w - 100.0), Align::Left);
+            rows.ui.label(p.title(), r.x + 34.0, cy, 10.0, !joined, if shows { th.text } else { th.dim }, Some(r.w - 100.0), Align::Left);
             rows.ui.click(r, &tf("pages.move", &[("name", p.title())]), Act::Grab(p));
             let only = shows && on.len() == 1;
             rows.ui.switch(r.x + r.w - PAD, cy, shows, p.title(), (!only).then_some(Act::HidePage(p, shows)));
         }
-        rows.y = at(order.len()) + GAP;
+        rows.y = at(order.len()) + if joined { BELOW } else { GAP };
         rows.switch("pages.last", Some("pages.last_hint"), s.open_last_page, Act::Flip(|s| &mut s.open_last_page));
         rows.choice("home_layout", &[
             ("home.daily", Act::Change(|s| s.home_layout = "daily".into())),
@@ -860,18 +953,40 @@ enum Tone {
 /// What a row is filled with, and how strongly.
 fn fill(th: &Theme, how: Tone) -> (Rgb, f32) {
     match how {
-        _ if th.style.is_clear() => (WHITE, crate::ui::widgets::veil(th, how != Tone::Still)),
+        // (on a calm ground: see `grounds`)
+        Tone::Still if th.style.is_clear() => (WHITE, if th.text.1 > 0.5 { 0.06 } else { 0.80 }),
+        _ if th.style.is_clear() => (th.text, crate::ui::widgets::ink(th, how == Tone::Chosen)),
         Tone::Still => (th.control, 0.55),
         Tone::Over => (th.control_hover, 0.55),
         Tone::Chosen => (th.control_hover, 1.0),
     }
 }
 
-/// The surface of one row: a piece of glass in that theme.
-fn card(ui: &mut Ui<Act>, r: Rect, how: Tone) {
-    if ui.theme.style.is_clear() {
-        return ui.face(r, ROUND, how != Tone::Still, 1.0);
+/// The theme here: on glass one blue tells what is on, as nothing else has a colour.
+fn look(th: &Theme) -> Theme {
+    let mut own = *th;
+    if th.style.is_clear() {
+        // (the light gradient theme is a mid grey: a strong blue is hardly seen on it)
+        (own.accents.control, own.on_accent) = match (th.style, th.text.1 > 0.5) {
+            (Style::Gradient, _) => (theme::rgb(0x7AB6FF), theme::rgb(0x0B0C0F)),
+            (_, true) => (theme::rgb(0x2B74E6), WHITE),
+            _ => (theme::rgb(0x1466DC), WHITE),
+        };
     }
+    own
+}
+
+/// On glass: what lies over it, and how much of that, below the options and at the left.
+fn grounds(th: &Theme) -> ((Rgb, f32), (Rgb, f32)) {
+    match (th.style, th.is_dark()) {
+        (Style::Glass, false) => ((theme::rgb(0xF3F4F7), 0.90), (theme::rgb(0xE6E9EF), 0.66)),
+        (Style::Glass, true) => ((theme::rgb(0x16181D), 0.86), (theme::rgb(0x0C0D11), 0.45)),
+        _ => ((th.bg_bottom, 0.80), (th.bg_top, 0.40)),
+    }
+}
+
+/// The surface below options that belong together, or of one that is chosen.
+fn card(ui: &mut Ui<Act>, r: Rect, how: Tone) {
     let (rgb, a) = fill(ui.theme, how);
     ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, rgb, a);
 }
@@ -1034,11 +1149,43 @@ struct Rows<'r, 'a, 'b> {
     x: f32,
     w: f32,
     y: f32,
+    /// Where the cards begin and end, one for options that follow each other; and whether the last can go on.
+    cards: Vec<(f32, f32)>,
+    open: bool,
+    /// Whether they lie on one card at all: on glass.
+    joined: bool,
 }
 
 impl Rows<'_, '_, '_> {
+    /// Room for an option `h` high, on glass on the card of the one before it. Returns where that is.
+    fn place(&mut self, h: f32) -> f32 {
+        let y = self.y;
+        if !self.joined {
+            card(self.ui, Rect::new(self.x, y, self.w, h), Tone::Still);
+            self.y += h + GAP;
+            return y;
+        }
+        if std::mem::replace(&mut self.open, true) {
+            self.line(y);
+            self.cards.last_mut().expect("it is open").1 = y + h;
+        } else {
+            self.cards.push((y, y + h));
+        }
+        self.y += h;
+        y
+    }
+
+    /// Between two options.
+    fn line(&mut self, y: f32) {
+        let c = self.ui.theme.text;
+        self.ui.p.round_rect(self.x + PAD, y - 0.5, self.w - PAD, 1.0, 0.0, c, 0.075);
+    }
+
     /// What comes now does not belong to the last option.
     fn clear(&mut self) {
+        if std::mem::take(&mut self.open) {
+            self.y += BELOW;
+        }
         self.ui.of.clear();
         self.ui.about.clear();
     }
@@ -1046,9 +1193,10 @@ impl Rows<'_, '_, '_> {
     fn title(&mut self, text: &str) {
         self.clear();
         let c = self.ui.theme.text;
-        // (large and thin, as the numbers of the themes are)
-        let size = self.ui.fitting(text, 20.0, false, self.w * 0.9);
-        self.ui.label(text, self.x, self.y + 12.0, size, false, c, Some(self.w), Align::Left);
+        // (large and thin, as the numbers of the themes are; on glass as the names of windows there)
+        let (size, bold, x) = if self.joined { (17.0, true, self.x + 2.0) } else { (20.0, false, self.x) };
+        let size = self.ui.fitting(text, size, bold, self.w * 0.9);
+        self.ui.label(text, x, self.y + 12.0, size, bold, c, Some(self.w), Align::Left);
         self.y += 44.0;
     }
 
@@ -1061,6 +1209,9 @@ impl Rows<'_, '_, '_> {
 
     /// Some lines of plain text.
     fn note(&mut self, text: &str) {
+        if std::mem::take(&mut self.open) {
+            self.y += 9.0; // (it is about the options above it)
+        }
         self.clear();
         let c = self.ui.theme.dim;
         self.y += self.ui.p.text_block(text, self.x + 2.0, self.y, self.w - 4.0, 6, 9.0, false, c, 1.0) + 10.0;
@@ -1072,20 +1223,19 @@ impl Rows<'_, '_, '_> {
         let th = *self.ui.theme;
         (self.ui.of, self.ui.about) = (title.into(), hint.unwrap_or_default().into());
         let (x, w) = (self.x + PAD, self.w - 2.0 * PAD - control - 12.0);
+        let bold = !self.joined;
         let p = &mut self.ui.p;
-        let high = p.text_block(title, x, 0.0, w, 3, 10.0, true, th.text, 0.0);
+        let high = p.text_block(title, x, 0.0, w, 3, 10.0, bold, th.text, 0.0);
         let more = hint.map_or(0.0, |h| p.text_block(h, x, 0.0, w, 4, 9.0, false, th.dim, 0.0) + 2.0);
-        let h = (high + more + 18.0).max(44.0);
-        card(self.ui, Rect::new(self.x, self.y, self.w, h), Tone::Still);
-        let y = self.y + (h - high - more) / 2.0;
+        let h = if self.joined { (high + more + 20.0).max(46.0) } else { (high + more + 18.0).max(44.0) };
+        let top = self.place(h);
+        let y = top + (h - high - more) / 2.0;
         let p = &mut self.ui.p;
-        p.text_block(title, x, y, w, 3, 10.0, true, th.text, 1.0);
+        p.text_block(title, x, y, w, 3, 10.0, bold, th.text, 1.0);
         if let Some(s) = hint {
             p.text_block(s, x, y + high + 2.0, w, 4, 9.0, false, hint_rgb.unwrap_or(th.dim), 1.0);
         }
-        let cy = self.y + h / 2.0;
-        self.y += h + GAP;
-        (self.x + self.w - PAD, cy)
+        (self.x + self.w - PAD, top + h / 2.0)
     }
 
     fn switch(&mut self, title: &str, hint: Option<&str>, on: bool, act: Act) {
@@ -1111,10 +1261,8 @@ impl Rows<'_, '_, '_> {
         } else {
             let th = *self.ui.theme;
             (self.ui.of, self.ui.about) = (t(title).into(), String::new());
-            let (x, y) = (self.x, self.y);
-            card(self.ui, Rect::new(x, y, self.w, 78.0), Tone::Still);
-            self.ui.label(t(title), x + PAD, y + 20.0, 10.0, true, th.text, Some(self.w - 2.0 * PAD), Align::Left);
-            self.y += 78.0 + GAP;
+            let (x, y) = (self.x, self.place(if self.joined { 82.0 } else { 78.0 }));
+            self.ui.label(t(title), x + PAD, y + 20.0, 10.0, !self.joined, th.text, Some(self.w - 2.0 * PAD), Align::Left);
             Rect::new(x + PAD, y + 38.0, w.min(self.w - 2.0 * PAD), 30.0)
         };
         self.ui.segmented(r, &labels, chosen, |i| options[i].1.clone());
@@ -1159,15 +1307,22 @@ fn general(rows: &mut Rows, shown: &Shown) {
     let chosen = Lang::from_tag(&s.language);
     let system = format!("{} · {}", t("language.system"), i18n::system().name());
     let all = std::iter::once((None, system.as_str(), "system")).chain(Lang::ALL.map(|l| (Some(l), l.name(), l.code())));
-    let half = (rows.w - GAP) / 2.0;
+    // (on glass all on one card, without room between them)
+    let (high, inside, gap) = if rows.joined { (38.0, 5.0, 0.0) } else { (36.0, 0.0, GAP) };
+    let half = (rows.w - 2.0 * inside - gap) / 2.0;
+    if rows.joined {
+        rows.cards.push((rows.y, rows.y + high * 5.0 + 2.0 * inside));
+    }
     for (i, (lang, name, code)) in all.enumerate() {
         // the system's has the first line to itself
-        let (column, line, w) = if i == 0 { (0, 0, rows.w) } else { ((i - 1) % 2, i.div_ceil(2), half) };
-        let r = Rect::new(rows.x + (half + GAP) * column as f32, rows.y + (36.0 + GAP) * line as f32, w, 36.0);
+        let (column, line, w) = if i == 0 { (0, 0, 2.0 * half + gap) } else { ((i - 1) % 2, i.div_ceil(2), half) };
+        let r = Rect::new(rows.x + inside + (half + gap) * column as f32, rows.y + inside + (high + gap) * line as f32, w, high);
         let (th, cy) = (*rows.ui.theme, r.y + r.h / 2.0);
         let on = lang == chosen;
         let over = rows.ui.pointer.is_some_and(|(x, y)| r.contains(x, y));
-        card(rows.ui, r, if on { Tone::Chosen } else if over { Tone::Over } else { Tone::Still });
+        if on || over || !rows.joined {
+            card(rows.ui, r, if on { Tone::Chosen } else if over { Tone::Over } else { Tone::Still });
+        }
         let (text, sign) = match block(&th).filter(|_| on) {
             Some(b) => {
                 rows.ui.p.round_rect(r.x, r.y, r.w, r.h, ROUND, b.fill, 1.0);
@@ -1185,7 +1340,7 @@ fn general(rows: &mut Rows, shown: &Shown) {
         }
         rows.ui.click_is(r, name, Is::Choice(on), Act::Language(code));
     }
-    rows.y += (36.0 + GAP) * 5.0 + 8.0;
+    rows.y += (high + gap) * 5.0 + 2.0 * inside + if rows.joined { BELOW } else { 8.0 };
     rows.switch("option.autostart", None, shown.autostart, Act::Ask(Ask::Autostart(!shown.autostart)));
     rows.switch("option.hide_in_fullscreen", None, s.hide_in_fullscreen, Act::Flip(|s| &mut s.hide_in_fullscreen));
     rows.switch("option.glances", Some("option.glances_hint"), s.glances, Act::Flip(|s| &mut s.glances));
@@ -1723,6 +1878,22 @@ mod tests {
         assert_eq!(asks, all);
     }
 
+    /// On glass options that follow each other lie on one card, with nothing between them.
+    #[test]
+    fn options_share_a_card_on_glass() {
+        let mut t = T::new();
+        for (style, one) in [("glass", true), ("gradient", true), ("matte", false), ("colour", false)] {
+            t.s.style = style.into();
+            t.go(Section::Music);
+            let mut e = TextEngine::new();
+            let mut pm = Pixmap::new(1, 1).unwrap();
+            let mut p = Painter::new(pm.as_mut(), 1.0, &mut e);
+            let th = shown(&t.s).theme;
+            let (_, cards) = t.w.options(&mut Ui::new(&mut p, &th, 1.0, None), t.size, &shown(&t.s), Instant::now());
+            assert_eq!(cards.len(), one as usize, "{style}: {cards:?}");
+        }
+    }
+
     #[test]
     fn nothing_is_cut_off_in_any_language() {
         let mut wrong = Vec::new();
@@ -2063,15 +2234,30 @@ mod tests {
         use crate::search::view::contrast;
         let over = |a: Rgb, k: f32, b: Rgb| (a.0 * k + b.0 * (1.0 - k), a.1 * k + b.1 * (1.0 - k), a.2 * k + b.2 * (1.0 - k));
         for (name, th) in theme::all() {
+            let th = look(&th);
+            let clear = th.style.is_clear();
+            let ((page, much), (side, k)) = grounds(&th);
             for how in [Tone::Still, Tone::Over, Tone::Chosen] {
                 let (rgb, a) = fill(&th, how);
                 let all = if how == Tone::Still { vec![th.text, th.dim, th.accents.calendar] } else { vec![th.text] };
                 // (on glass also over windows and wallpapers that are hard to read on)
                 let seen = crate::glass::PLAIN.map(|c| crate::glass::over_plain(c, &th));
-                let behind = std::iter::once(th.bg_bottom).chain(seen.into_iter().filter(|_| th.style.is_clear()));
+                let behind = std::iter::once(th.bg_bottom).chain(seen.into_iter().filter(|_| clear).map(|c| over(page, much, c)));
                 for (b, c) in behind.flat_map(|b| all.iter().map(move |c| (b, *c))) {
                     let on = over(rgb, a, b);
                     assert!(contrast(c, on) >= 4.5, "{name} {how:?} over {b:?}: {}", contrast(c, on));
+                }
+            }
+            for c in crate::glass::PLAIN.iter().filter(|_| clear) {
+                let at_left = over(side, k, crate::glass::over_plain(*c, &th));
+                assert!(contrast(th.text, over(th.text, 0.10, at_left)) >= 4.5, "{name} at the left over {c:?}");
+            }
+            if clear {
+                // what is on, its sign, and the letters of a button in that colour
+                let on = th.accents.control;
+                assert!(contrast(th.on_accent, on) >= 4.0 && contrast(on, over(page, much, th.bg_bottom)) >= 3.0, "{name} blue: {} {}", contrast(th.on_accent, on), contrast(on, page));
+                for s in Section::ALL {
+                    assert!(contrast(WHITE, s.badge(30.0, Icon::Gear).1) >= 3.0, "{s:?}");
                 }
             }
             assert!(contrast(th.text, th.control) >= 4.5 && contrast(th.dim, th.bg_top) >= 4.5, "{name} at the left");
@@ -2091,7 +2277,7 @@ mod tests {
         t.size = (780.0, 720.0);
         t.s.calendars = vec!["https://calendar.google.com/calendar/ical/x/basic.ics".into()];
         t.s.agent_always = vec![crate::agents::Always { agent: "claude".into(), folder: "/home/me/garden".into(), command: "npm test".into() }];
-        for l in Lang::ALL {
+        for l in Lang::ALL.into_iter().filter(|_| std::env::var("UI_PAPER").is_err()) {
             t.s.language = l.code().into();
             i18n::choose(l.code());
             for section in Section::ALL {
@@ -2105,7 +2291,7 @@ mod tests {
         for (look, _) in theme::all() {
             let (style, tone) = look.split_once('-').unwrap();
             (t.s.style, t.s.theme) = (style.into(), tone.into());
-            for section in [Section::Appearance, Section::General, Section::Pages, Section::Calendar] {
+            for section in [Section::Appearance, Section::General, Section::Pages, Section::Calendar, Section::Shortcuts, Section::Music] {
                 t.go(section);
                 let mut pm = Pixmap::new(1560, 1440).unwrap();
                 let th = theme::choose(&t.s.style, &t.s.theme, None);

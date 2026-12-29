@@ -1,5 +1,5 @@
 //! What is behind windows of glass that come and go (Search, the teleprompter, Standby, the Settings): the
-//! wallpaper, blurred, and on Linux the other programs' windows on it. It is looked at before one of them
+//! wallpaper, blurred, and the other programs' windows on it. It is looked at before one of them
 //! opens, so that none has to wait for it.
 
 use std::sync::Arc;
@@ -18,8 +18,9 @@ pub(super) type Pane = (Arc<glass::Sheet>, (i32, i32));
 
 /// How often the windows behind are looked at, where something changes: while glass is open over them, and else. (Not
 /// more often for the Settings: for them it is the whole screen.)
-const OPEN: Duration = Duration::from_millis(125);
-const CLOSED: Duration = Duration::from_secs(1);
+const OPEN: Duration = Duration::from_millis(if cfg!(windows) { 200 } else { 125 });
+/// (as soon as one opens they are looked at anew)
+const CLOSED: Duration = Duration::from_secs(if cfg!(windows) { 3 } else { 1 });
 
 /// Whether the middle of `at` is on this screen.
 fn on(screen: &Area, at: Area) -> bool {
@@ -49,7 +50,15 @@ pub(super) struct Backdrop {
     notch_has: Option<Behind>,
     /// What the notch has now: for this part of the screen, in this theme.
     notch: Option<(Area, (Style, bool))>,
+    /// Its next glass is being made, beside the app; and something else is there to be seen by now.
+    busy: bool,
+    more: bool,
+    /// The notch was open when it was looked at.
+    open: bool,
 }
+
+/// So much of the screen is behind the closed pill and what it tells (wide, high, in points).
+const NEAR: (f32, f32) = (460.0, 110.0);
 
 impl Backdrop {
     /// Look at this screen, of those that are there. Asking for the same costs nothing.
@@ -136,7 +145,7 @@ impl App {
     /// Ask for the windows that are behind ours. To be called whenever one of ours may have opened: asking for
     /// the same costs nothing.
     pub(super) fn look_through(&mut self) {
-        if cfg!(windows) || self.backdrop.eyes.is_empty() {
+        if self.backdrop.eyes.is_empty() {
             return;
         }
         let Some((notch, _)) = self.backdrop.notch else { return };
@@ -146,10 +155,20 @@ impl App {
             let (x, y) = (a.x.min(b.x), a.y.min(b.y));
             Area { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
         });
+        let was = std::mem::replace(&mut self.backdrop.open, self.island.is_open());
+        if !was && self.backdrop.open {
+            self.notch_glass(false);
+        }
         let open = self.island.is_open() || self.search_at().is_some() || self.clips_at().is_some() || self.teleprompter_at().is_some();
         let tx = &self.tx;
         let e = self.backdrop.front.get_or_insert_with(|| Eye { part, behind: None, watch: glass::Watch::start(tx.clone()) });
         e.part = part;
+        // (nothing of ours is seen over a film: it is not to cost that anything)
+        if cfg!(windows) && self.island.fullscreen && !open {
+            e.watch.live(None);
+            e.watch.ask(Area::default());
+            return;
+        }
         e.watch.ask(part);
         e.watch.live(Some(if open { OPEN } else { CLOSED }));
     }
@@ -181,10 +200,45 @@ impl App {
         let px = |v: f32| (v as f64 * scale).ceil() as i32;
         let at = Area { x: n.pos.0 as i32 + size.width as i32 / 2 - px(w) / 2, y: n.pos.1 as i32, w: px(w), h: px(h) };
         let seen = self.backdrop.seen(at);
-        if again || self.backdrop.notch != Some((at, th.key())) || !glass::same(&self.backdrop.notch_has, &seen) {
+        // (while it is closed only what is behind the pill counts: the rest of its glass is made when it opens)
+        let near = px(NEAR.0).min(at.w);
+        let near = Area { x: at.x + (at.w - near) / 2, y: at.y, w: near, h: px(NEAR.1).min(at.h) };
+        let same = if self.island.is_open() {
+            glass::same(&self.backdrop.notch_has, &seen)
+        } else {
+            let part = |b: &Option<Behind>| b.as_ref().and_then(|b| b.cut(near));
+            glass::same(&part(&self.backdrop.notch_has), &part(&seen))
+        };
+        if again || self.backdrop.notch != Some((at, th.key())) || !same {
+            // (only another picture: nobody waits for it)
+            if let Some(b) = seen.clone().filter(|_| !again && self.backdrop.notch == Some((at, th.key())) && self.backdrop.notch_has.is_some()) {
+                self.backdrop.more = self.backdrop.busy;
+                if !std::mem::replace(&mut self.backdrop.busy, true) {
+                    let tx = self.tx.clone();
+                    let made = std::thread::Builder::new().name("glazier".into()).spawn(move || {
+                        let g = Backdrop::clear(&b, &th);
+                        let _ = tx.send_event(crate::model::AppEvent::Glazed(at, b, th.key(), g));
+                    });
+                    self.backdrop.busy = made.is_ok();
+                }
+                return;
+            }
             self.backdrop.notch = Some((at, th.key()));
             self.island.set_glass(seen.as_ref().and_then(|b| Backdrop::clear(b, &th)));
             self.backdrop.notch_has = seen;
+        }
+    }
+
+    /// The notch's next glass is there.
+    pub(super) fn glazed(&mut self, at: Area, b: Behind, key: (Style, bool), g: Option<crate::island::Glass>) {
+        self.backdrop.busy = false;
+        // (it may have another theme or place by now)
+        if self.backdrop.notch == Some((at, key)) {
+            self.island.set_glass(g);
+            self.backdrop.notch_has = Some(b);
+        }
+        if std::mem::take(&mut self.backdrop.more) {
+            self.notch_glass(false);
         }
     }
 

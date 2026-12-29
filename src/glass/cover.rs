@@ -152,7 +152,7 @@ impl Colours {
                 lay(s);
             }
         }
-        Sheet { soft: soft.into(), sharp: sharp.map(Into::into) }
+        Sheet { soft: soft.into(), sharp: sharp.map(Into::into), light: false }
     }
 }
 
