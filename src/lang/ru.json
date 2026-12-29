@@ -982,6 +982,7 @@
   "update.found": "Доступна версия {version}",
   "update.install": "Обновить",
   "update.news": "Что нового",
+  "update.get": "Скачать",
   "update.loading": "Загружается версия {version}…",
   "update.failed": "Обновить не удалось",
   "update.damaged": "загруженный файл повреждён; ничего не изменено",

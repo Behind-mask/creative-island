@@ -982,6 +982,7 @@
   "update.found": "الإصدار {version} متاح",
   "update.install": "تحديث",
   "update.news": "ما الجديد",
+  "update.get": "تنزيل",
   "update.loading": "جارٍ تنزيل الإصدار {version}…",
   "update.failed": "لم ينجح التحديث",
   "update.damaged": "التنزيل تالف؛ لم يتغير شيء",

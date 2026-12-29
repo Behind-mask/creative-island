@@ -1645,7 +1645,7 @@ fn updates(rows: &mut Rows, shown: &Shown) {
         State::Looking => (Some(t("update.looking").to_string()), vec![]),
         State::Newest => (Some(t("update.newest").to_string()), vec![look]),
         State::Found(r) => {
-            let page = (t("update.news"), Ask::OpenUrl(r.page.clone()));
+            let page = (t(if r.file.is_some() { "update.news" } else { "update.get" }), Ask::OpenUrl(r.page.clone()));
             let install = r.file.is_some().then(|| (t("update.install"), Ask::Update));
             (Some(named("update.found", &r.version)), [Some(page), install].into_iter().flatten().collect())
         }
