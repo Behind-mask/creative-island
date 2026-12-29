@@ -22,6 +22,9 @@ $entry = Get-ItemProperty $list
 Check "Windows lists it: $($entry.DisplayName) $($entry.DisplayVersion)" ($entry.DisplayName -eq 'creative-island')
 Check 'the folder is where the app looks for it' ($entry.InstallLocation.TrimEnd('\') -eq $app)
 Check 'the program has an icon and a version' ((Get-Item "$app\creative-island.exe").VersionInfo.ProductVersion -like "$($entry.DisplayVersion)*")
+# (a new Windows does not have these: .cargo/config.toml puts them into the program)
+$inside = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$app\creative-island.exe"))
+Check 'it needs no Visual C++ files' ($inside -notmatch '(?i)(vcruntime|msvcp)\d+\w*\.dll')
 Get-ChildItem $app | Format-Table Name, Length
 
 # once more over it, as for a new version
