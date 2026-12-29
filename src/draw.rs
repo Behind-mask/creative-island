@@ -293,10 +293,11 @@ impl TextEngine {
         TextEngine { fonts, cache: SwashCache::new(), family, lines: HashMap::new(), glass: GlassKept::default(), thin: false, mono: false, mono_family, has_thin: None, said: None, #[cfg(test)] cut: Vec::new() }
     }
 
-    /// Let go of the letters and lines kept from earlier frames.
+    /// Let go of the letters, lines and pieces of glass kept from earlier frames.
     pub fn forget(&mut self) {
         self.cache = SwashCache::new();
         self.lines = HashMap::new();
+        self.glass = GlassKept::default();
     }
 
     /// What a text field needs: the fonts, and how its text looks.
@@ -2264,17 +2265,17 @@ impl Painter<'_> {
                         lit_edge(&mut three, dist, (nx, ny), s, deep);
                         (0..3).for_each(|i| c[i] += (three[i] - before[i]) * line.min(1.0));
                     } else {
-                    // (more of it where it is bright: there an edge is hard to see)
-                    let light = (0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2]) / 255.0;
-                    let soft = (1.0 + dist / thick).clamp(0.0, 1.0);
-                    if line > 0.0 {
-                        over(&mut c, 0.0, soft * THICK.1 * (0.35 + 0.65 * light));
-                    }
-                    let shine = line * glint(nx, ny);
-                    let inner = (1.0 + dist / glow).clamp(0.0, 1.0);
-                    let on = (shine * cover((dist + half).abs() - half)).max(shine * TILE_GLOW.1 * inner * inner).min(1.0);
-                    over(&mut c, 255.0, v);
-                    (0..4).for_each(|i| c[i] += (rim[i] - c[i]) * on);
+                        // (more of it where it is bright: there an edge is hard to see)
+                        let light = (0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2]) / 255.0;
+                        let soft = (1.0 + dist / thick).clamp(0.0, 1.0);
+                        if line > 0.0 {
+                            over(&mut c, 0.0, soft * THICK.1 * (0.35 + 0.65 * light));
+                        }
+                        let shine = line * glint(nx, ny);
+                        let inner = (1.0 + dist / glow).clamp(0.0, 1.0);
+                        let on = (shine * cover((dist + half).abs() - half)).max(shine * TILE_GLOW.1 * inner * inner).min(1.0);
+                        over(&mut c, 255.0, v);
+                        (0..4).for_each(|i| c[i] += (rim[i] - c[i]) * on);
                     }
                 } else {
                     over(&mut c, 255.0, v);
@@ -2825,6 +2826,8 @@ mod tests {
             // and there is an end to it
             (0..200).for_each(|g| drop(one(&mut text, (0, 0, g, 0.4))));
             assert!(text.glass.all.len() <= GlassKept::MOST);
+            text.forget();
+            assert!(text.glass.all.is_empty());
         }
     }
 
