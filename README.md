@@ -34,6 +34,7 @@ It is a single native program written in Rust, with no account, no advertising a
 | **Desktop** | Widgets, a top bar, Standby, Stage Manager and a teleprompter |
 | **Ask** | Quick commands on your computer, and questions for Gemini, OpenAI, Claude or OpenRouter with your own key |
 | **AI agents** | What Claude Code and Codex read, change and run, live in the notch; Allow, Deny or Always allow; a message when they are done |
+| **Add-ons** | A page, reminders and a running task from a [web service of your own](docs/ADD-ONS.md); there is none at first |
 
 Choose one of four themes, **Glass**, **Gradient**, **Matte** or **Colour**, each dark or light. The app is available in
 English, Indonesian, Malay, Arabic, Russian, Spanish and Portuguese.

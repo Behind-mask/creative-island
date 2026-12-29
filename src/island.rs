@@ -76,6 +76,7 @@ const BARS: Duration = Duration::from_millis(if cfg!(windows) { 16 } else { 33 }
 /// While the pill moves.
 const FRAME: Duration = Duration::from_millis(16);
 const BARS_END: f32 = 26.0; // from the pill's right end to their left one
+const TASK_TICK: Duration = Duration::from_secs(10);
 const LINES: f32 = 48.0; // a list moves this far with one turn of the wheel
 const ROLL_REST: Duration = Duration::from_millis(500); // at its end the wheel stops this long
 const PULL: f32 = 6.0; // a finger that goes this far up or down moves a list
@@ -1829,6 +1830,12 @@ impl Island {
         self.cx.playing() && !busy && !self.fullscreen
     }
 
+    /// A task of the add-on runs, and the closed pill has nothing to show before it.
+    fn task_in_pill(&self) -> Option<&crate::addon::Running> {
+        let busy = self.cx.playing() || self.cx.timer.done.is_some() || self.meeting().is_some() || self.cx.timer.busy() || self.cx.agents.working().is_some();
+        self.cx.addon.runs().filter(|_| !busy)
+    }
+
     /// The words that are sung now, for the closed pill. True: they change just now.
     fn sings(&mut self, now: Instant) -> bool {
         use crate::lyrics::State;
@@ -1887,7 +1894,7 @@ impl Island {
             return (Some(Mode::Open), (w, h));
         }
         let timer = &self.cx.timer;
-        let live = timer.busy() || self.meeting().is_some() || self.cx.playing() || self.cx.agents.working().is_some();
+        let live = timer.busy() || self.meeting().is_some() || self.cx.playing() || self.cx.agents.working().is_some() || self.cx.addon.runs().is_some();
         if live && !self.fullscreen {
             return (Some(Mode::Live), if self.sung.is_some() { SINGS } else { COMPACT });
         }
@@ -1913,6 +1920,7 @@ impl Island {
             Some(Mode::Live) if self.meeting().is_some() => Some(MEETING_TICK),
             Some(Mode::Live) if self.agent_in_pill().is_some() => None, // (once a second: `step`)
             Some(Mode::Live) if self.cx.playing() => Some(if self.cx.frugal { BARS * 2 } else { BARS }),
+            Some(Mode::Live) if self.task_in_pill().is_some() => Some(TASK_TICK),
             _ => None,
         }
     }
@@ -2006,6 +2014,8 @@ impl Island {
                 }
             }
         }
+        let (time, timer) = (self.cx.time, &mut self.cx.timer);
+        self.cx.addon.step(now, time, timer);
         let bells = remind::due(&mut self.cx);
         // hover: open after a short rest on the pill, close a little after leaving it
         if let Some(since) = self.hover_since {
@@ -2693,6 +2703,13 @@ impl Island {
     /// The message has been clicked, or this button of it.
     fn answer(&mut self, what: Option<Action>) -> Option<Outcome> {
         self.event = None;
+        if let Some(Action::AddOn(d)) = what {
+            if pages::addon::from_afar(d, &mut self.cx) {
+                self.open();
+                self.page = PageId::AddOn;
+            }
+            return None;
+        }
         if let Some(Action::GoTo(p)) = what {
             self.open();
             self.page = p;
@@ -3233,6 +3250,8 @@ impl Island {
             p.icon(Icon::Prompt, l, cy - 8.0, 16.0, th.alarm, a);
             let time = p.text(&mmss(s.time(self.cx.now).as_secs_f64()), r, cy - 8.0, 10.5, true, th.alarm, a, None, Align::Right);
             p.text(s.tool.name(), l + 24.0, cy - 8.0, 10.0, true, th.text, a, Some(r - l - 34.0 - time), Align::Left);
+        } else if let Some(task) = self.task_in_pill() {
+            pages::addon::pill(p, th, task, self.cx.addon.since(self.cx.time), (l, r, cy), a);
         } else if let Some(s) = &self.sung {
             self.art(p, x + 8.0, cy - 12.0, 24.0, 6.0, a);
             self.bars(p, x + w - BARS_END, cy - 7.0, 14.0, a, th.good);

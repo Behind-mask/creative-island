@@ -71,7 +71,7 @@ static CLIPS: Kind = Kind { key: "clips", title: "shelf.clipboard", sizes: &[Siz
 /// that are missing are too high.)
 fn kinds() -> impl Iterator<Item = &'static Kind> {
     let fits = |k: &&Kind| !["notes", "photos", "shortcuts"].contains(&k.key) && k.sizes.iter().any(|s| cells(*s).is_some());
-    KINDS.iter().filter(fits).chain([&CLIPS])
+    KINDS.iter().filter(fits).chain([&CLIPS, &super::addon::RUNNING])
 }
 
 fn cells(s: Size) -> Option<usize> {
@@ -374,7 +374,7 @@ impl Home {
         let th = *ui.theme;
         let row = &cx.home[cx.work as usize];
         let carried = self.held.as_ref().filter(|h| h.moved).map(|h| h.tile.kind.key);
-        let free: Vec<&'static Kind> = kinds().filter(|k| row.iter().all(|t| t.kind.key != k.key) && carried != Some(k.key)).collect();
+        let free: Vec<&'static Kind> = kinds().filter(|k| row.iter().all(|t| t.kind.key != k.key) && carried != Some(k.key) && (cx.addon.on() || k.key != super::addon::RUNNING.key)).collect();
         self.leaf = self.leaf.min(free.len().saturating_sub(1) / LEAF);
         let cy = area.y + TOP + ONE + HEAD / 2.0 + 2.0;
         let more = free.len() > LEAF;
@@ -519,6 +519,7 @@ impl Page for Home {
             Action::Home(d) => self.act_on(d, cx),
             Action::Media(c) => Some(Outcome::Media(c)),
             Action::TaskManager => Some(Outcome::TaskManager),
+            Action::AddOn(d) => super::addon::from_afar(d, cx).then_some(Outcome::GoTo(PageId::AddOn)),
             Action::Shelf(super::shelf::Do::Copy(id)) => super::shelf::again(cx, id),
             Action::Work(on) => {
                 self.drop_held(false, cx);

@@ -47,6 +47,7 @@ src/finance.rs, shelf.rs, clipboard.rs, lyrics.rs
 src/clock.rs      how the system writes the time of day: everything that is shown goes through it
 src/clips.rs      the window with what was copied (Win+V)
 src/agents/       what AI agents do: their hooks, and the door they speak to
+src/addon.rs      an add-on: what a web service shows here (docs/ADD-ONS.md)
 src/ask/          one file per service that answers questions
 src/commands.rs, apps.rs   what Ask does by itself
 src/transfer.rs, transfer.html, transfer.js   files to and from the phone: a small web server, and the phone's page with its encryption

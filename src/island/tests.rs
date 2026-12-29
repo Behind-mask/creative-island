@@ -2880,6 +2880,22 @@ fn language_fits(l: crate::i18n::Lang) {
     r.i.cx.timer.start(r.t, 1500.0);
     r.i.control(crate::control::tests::state());
     look(&mut r, "busy");
+    add_on(&mut r, crate::addon::View { notices: Vec::new(), tabs: Vec::new(), blocks: Vec::new(), running: None, ..crate::addon::sample() });
+    r.i.set_home(&["add-on medium".into()], &["add-on medium".into()]);
+    r.i.go(PageId::Home);
+    r.ms(500);
+    assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+    for runs in [true, false] {
+        let mut v = crate::addon::sample();
+        v.running.as_mut().unwrap().bar.runs = runs;
+        v.notices.clear();
+        r.i.cx.addon.go("", Default::default());
+        told(&mut r, v);
+        r.ms(500);
+        assert!(r.text.cut.is_empty(), "{}: {:?}", l.code(), r.text.cut);
+    }
+    r.i.cx.addon.set("", &Default::default());
+    r.i.set_home(&[], &[]);
     r.i.go(PageId::Control);
     r.ms(400);
     r.press(i18n::t("control.wifi"));
@@ -4292,6 +4308,118 @@ fn glass_times() {
             }
             let moves = mid(v);
             println!("{name} {}: whole page {:.1} ms (95 %: {:.1}); opening and closing {:.1} ms (95 %: {:.1})", page.key(), whole.0, whole.1, moves.0, moves.1);
+        }
+    }
+}
+
+/// An add-on that has told this.
+fn add_on(r: &mut Run, v: crate::addon::View) {
+    let cx = &mut r.i.cx;
+    cx.addon.set("https://example.org/x", &Default::default());
+    cx.addon.go("", Default::default());
+    told(r, v);
+}
+
+/// It answers the question that waits.
+fn told(r: &mut Run, v: crate::addon::View) -> serde_json::Value {
+    let c = r.i.cx.addon.calls().pop().expect("a question");
+    let (turn, page, body) = c.parts();
+    r.i.cx.addon.take(r.i.cx.time, turn, page, Ok(Box::new(v)));
+    r.i.touch();
+    r.ms(100);
+    body
+}
+
+#[test]
+fn an_add_on_is_written_in_and_sent() {
+    let quiet = || crate::addon::View { notices: Vec::new(), ..crate::addon::sample() };
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::AddOn);
+    r.ms(500);
+    add_on(&mut r, quiet());
+    r.press("Water the roses");
+    r.ms(50);
+    r.press("Mow the lawn");
+    r.ms(50);
+    r.press("Water the roses");
+    r.ms(50);
+    r.press("Plant tulips");
+    r.ms(50);
+    r.press("Save");
+    let sent = told(&mut r, crate::addon::View { form: "today 2".into(), say: "Saved".into(), ..quiet() });
+    assert_eq!(sent["do"], "save");
+    assert_eq!(sent["fields"], serde_json::json!({"done": "Mowed the lawn", "plan": "Plant tulips", "marks": ["done 2", "plan 3"]}));
+    // a new form: what was written is gone
+    r.press("Save");
+    assert_eq!(told(&mut r, quiet())["fields"], serde_json::json!({"done": "", "plan": "", "marks": []}));
+}
+
+#[test]
+fn an_add_on_reminds_and_its_task_is_in_the_pill_and_on_home() {
+    let mut r = Run::new(Island::new());
+    add_on(&mut r, crate::addon::sample());
+    r.ms(900);
+    assert_eq!(r.i.mode, Some(Mode::Event));
+    r.press("Write");
+    r.ms(200);
+    assert_eq!((r.i.mode, r.i.page), (Some(Mode::Open), PageId::AddOn));
+    assert_eq!(told(&mut r, crate::addon::sample())["at"], "today");
+    r.i.expanded = false;
+    r.i.set_pointer(None, r.t);
+    r.ms(1500);
+    assert_eq!(r.i.mode, Some(Mode::Live), "the task runs");
+    assert!(r.i.task_in_pill().is_some());
+    r.i.set_home(&["add-on medium".into()], &[]);
+    r.open();
+    r.i.go(PageId::Home);
+    r.ms(500);
+    r.press("Pomodoro");
+    r.ms(50);
+    assert!(r.i.cx.timer.pomodoro().is_some());
+    r.press("Pause");
+    let sent = told(&mut r, crate::addon::sample());
+    assert_eq!((&sent["do"], &sent["page"]), (&"pause 3".into(), &false.into()));
+}
+
+/// An add-on's answers as pictures: ADD_ON=/folder/with/json UI_GALLERY=/some/folder cargo test add_on_gallery -- --ignored
+#[test]
+#[ignore]
+fn add_on_gallery() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let from = std::env::var_os("ADD_ON").map(std::path::PathBuf::from).expect("ADD_ON: where the answers are");
+    for f in std::fs::read_dir(from).unwrap().flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "json")) {
+        let name = f.file_stem().unwrap().to_string_lossy().into_owned();
+        let v: crate::addon::View = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        for (look, theme) in [("dark", crate::ui::theme::Theme::dark()), ("glass", crate::ui::theme::choose("glass", "light", Some(false)))] {
+            let mut r = Run::new(Island::new());
+            r.i.set_theme(theme);
+            let mut quiet = v.clone();
+            let bells = std::mem::take(&mut quiet.notices);
+            add_on(&mut r, quiet.clone());
+            r.i.set_home(&["add-on medium".into(), "music medium".into(), "water small".into()], &[]);
+            let save = |r: &mut Run, what: &str| {
+                let (w, h) = r.i.win;
+                let mut pm = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+                pm.fill(tiny_skia::Color::from_rgba8(110, 130, 160, 255));
+                r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), false);
+                image::save_buffer(dir.join(format!("{name}-{look}-{what}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+            };
+            r.ms(1500);
+            save(&mut r, "pill");
+            r.open();
+            r.i.go(PageId::Home);
+            r.ms(900);
+            save(&mut r, "home");
+            r.i.go(PageId::AddOn);
+            r.ms(900);
+            save(&mut r, "page");
+            r.i.expanded = false;
+            r.i.set_pointer(None, r.t);
+            r.i.cx.addon.go("", Default::default());
+            told(&mut r, crate::addon::View { notices: bells, ..quiet });
+            r.ms(1500);
+            save(&mut r, "told");
         }
     }
 }

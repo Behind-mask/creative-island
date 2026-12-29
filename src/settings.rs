@@ -179,6 +179,9 @@ pub struct Settings {
     pub agent_sound: bool,
     /// Commands they may run without a question.
     pub agent_always: Vec<crate::agents::Always>,
+    /// Where the add-on is, if there is one (its key is in the system's key store), and what was chosen in it.
+    pub add_on: String,
+    pub add_on_keeps: BTreeMap<String, String>,
     /// Remember what was copied, in memory only.
     pub clipboard_history: bool,
     /// Win+V opens it instead of Windows' own (Windows only).
@@ -316,6 +319,8 @@ impl Default for Settings {
             agent_codex: false,
             agent_sound: true,
             agent_always: Vec::new(),
+            add_on: String::new(),
+            add_on_keeps: BTreeMap::new(),
             clipboard_history: false,
             clipboard_win_v: true,
             currency: "auto".into(),

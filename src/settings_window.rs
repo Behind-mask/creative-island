@@ -174,6 +174,9 @@ pub enum Ask {
     /// The clipboard has the key for Ask's service.
     PasteKey,
     RemoveKey,
+    /// The clipboard has the link to an add-on.
+    PasteAddOn,
+    RemoveAddOn,
 }
 
 /// An option that is on or off.
@@ -807,6 +810,17 @@ impl SettingsWindow {
             ("home.daily", Act::Change(|s| s.home_layout = "daily".into())),
             ("home.work", Act::Change(|s| s.home_layout = "work".into())),
         ], (s.home_layout == "work") as usize);
+        rows.heading(t("page.addon"));
+        let here = !s.add_on.is_empty();
+        let buttons: Vec<(&str, Ask)> = [(t("addon.paste"), Ask::PasteAddOn)].into_iter().chain(here.then(|| (t("calendar.remove"), Ask::RemoveAddOn))).collect();
+        let widths: Vec<f32> = buttons.iter().map(|(l, _)| rows.ui.p.text_width(l, 9.5, true) + 28.0).collect();
+        let hint = if here { crate::addon::place(&s.add_on) } else { t("addon.none") };
+        let (mut x, cy) = rows.row(t("addon.link"), Some(hint), None, widths.iter().sum::<f32>() + 8.0 * (widths.len() - 1) as f32);
+        for ((label, ask), w) in buttons.into_iter().zip(widths).rev() {
+            rows.ui.button(Rect::new(x - w, cy - 14.0, w, 28.0), label, Act::Ask(ask));
+            x -= w + 8.0;
+        }
+        rows.note(t("addon.privacy"));
     }
 
     fn shortcuts(&mut self, rows: &mut Rows, shown: &Shown) {
@@ -1850,8 +1864,8 @@ mod tests {
                 }
             }
         }
-        // by dragging: see below, and the search window; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
-        changed.extend(["page_order", "last_page", "ask_models", "dock_pins", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words"].map(String::from));
+        // with a link, by the app (`Ask::PasteAddOn`), and on its page; by dragging: see below, and the search window; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
+        changed.extend(["add_on", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
             changed.extend(["dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));

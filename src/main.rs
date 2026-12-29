@@ -6,6 +6,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window on Windows
 
 mod accessories;
+mod addon;
 mod agents;
 mod app;
 mod apps;
