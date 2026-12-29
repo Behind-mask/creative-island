@@ -151,12 +151,15 @@ it off. On Linux only programs of your own user can be seen.
 
 **Ctrl+Alt+P**, or the **Screenshot** tile of the Control Center, freezes the screen the pointer is on: drag an
 area, click a window, or take the whole screen (Enter). Esc or a right click calls it off. The picture is
-saved in *Pictures → Screenshots* and copied; the pill then offers to open it, to show its folder, or
-to read the text in it.
+saved in *Pictures → Screenshots* and copied; the pill then shows it. **Drag it** from there into a message, a folder or
+any other program, or let the pill read the text in it, show its folder, or open it for **editing**.
 
 - The text is read on your computer: by Windows itself, or on Linux by `tesseract`, if you install it.
 - **Search** and **Translate** open Google in your browser with the text, never with the picture, and only
   when you click them.
+- On Windows the pill shows **Windows' own** screenshots, too: those of Win+Shift+S and Win+PrtSc. One that was only
+  copied can be saved with a click; until then its file is only there for now, and is gone after an hour or at the next
+  start. **Settings → Reminders** turns this off.
 - The pill itself is not on the pictures. On Wayland the desktop's own dialog takes them.
 
 ## Mirror

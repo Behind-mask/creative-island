@@ -44,6 +44,8 @@ use crate::{battery, brightness, calendar, control, media, platform, sys, sysinf
 
 const POLL: Duration = Duration::from_millis(33);
 const POLL_FAR: Duration = Duration::from_millis(150); // the pointer is well away from the pill, or rests
+/// Windows' own tool for pictures of the screen, as notifications name it.
+const SNIPPER: &str = "Microsoft.ScreenSketch";
 const POINTER_RESTS: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(1);
 /// The Control Center is looked up this many of these after the start: it is to be ready, but not in
@@ -77,6 +79,10 @@ pub struct App {
     sound_tx: Option<Sender<control::sound::Ask>>,
     notify: Option<crate::notify::Watch>,
     sensors: Option<crate::sensors::Watch>,
+    /// Pictures of the screen that Windows takes; and when the last one came.
+    #[cfg(windows)]
+    shots: Option<capture::theirs::Watch>,
+    shot_at: Option<Instant>,
     camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
     dock: Option<dock::Docks>,
@@ -261,6 +267,9 @@ impl App {
             sound_tx: None,
             notify: None,
             sensors: None,
+            #[cfg(windows)]
+            shots: None,
+            shot_at: None,
             camera: None,
             tray: None,
             dock: None,
@@ -475,6 +484,13 @@ impl App {
             self.island.cx.calendar.events.clear();
         }
         self.month = None; // ask again
+        #[cfg(windows)]
+        if s.show_screenshots != self.shots.is_some() {
+            self.shots = s.show_screenshots.then(|| {
+                capture::theirs::forget(Duration::ZERO);
+                capture::theirs::Watch::start(self.tx.clone())
+            });
+        }
         if s.show_sensors != self.sensors.is_some() {
             self.sensors = s.show_sensors.then(|| crate::sensors::Watch::start(self.tx.clone()));
             if !s.show_sensors {
@@ -810,20 +826,33 @@ impl App {
     }
 
     fn captured(&mut self, p: capture::Picture) {
-        let copied = self.clipboard.set_picture(&p.image);
+        let copied = if p.theirs { p.copied } else { self.clipboard.set_picture(&p.image) };
+        let keep = if p.draft { (t("capture.save"), After::Save(p.path.clone())) } else { (t("capture.folder"), After::Folder(p.path.clone())) };
         let buttons = vec![
             (t("capture.text"), Action::After(After::Read(p.path.clone()))),
-            (t("capture.folder"), Action::After(After::Folder(p.path.clone()))),
-            (t("notify.open"), Action::After(After::Open(p.path))),
+            (keep.0, Action::After(keep.1)),
+            (t("capture.edit"), Action::After(After::Edit(p.path.clone()))),
         ];
-        let body = t(if copied { "capture.copied" } else { "capture.saved" });
-        self.island.result((Icon::Crop, Some(p.small)), t("capture"), body, buttons, &mut self.text);
+        let body = t(if p.draft { "capture.drag" } else if copied { "capture.drag_both" } else { "capture.drag_saved" });
+        if p.theirs {
+            // (Windows' tool says so, too)
+            self.island.forget_notes_of(SNIPPER);
+            self.shot_at = Some(Instant::now());
+        }
+        self.island.shot(p.small, p.path, body, buttons, &mut self.text);
     }
 
     fn after(&mut self, a: After) {
         match a {
-            After::Open(p) => sys::open_file(&p),
             After::Folder(p) => sys::show_in_folder(&p),
+            After::Edit(p) => sys::edit_picture(&p),
+            #[cfg(windows)]
+            After::Save(p) => match capture::theirs::save(&p) {
+                Ok(at) => self.announce(t("capture"), &at.file_name().unwrap_or_default().to_string_lossy(), "crop", ""),
+                Err(e) => self.announce(t("capture.failed"), &e, "crop", ""),
+            },
+            #[cfg(unix)]
+            After::Save(_) => {}
             After::Read(p) => capture::read_text(p, self.tx.clone()),
             After::Copy(text) => {
                 self.clipboard.set(text);
@@ -1820,6 +1849,8 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::TextRead(Err(e)) => self.announce(t("capture.no_text"), &e, "crop", ""),
             // (one may still be on its way when they are turned off)
             AppEvent::Notify(_) if !self.settings.show_notifications => {}
+            // (it says that a picture was taken, which the pill has just shown)
+            AppEvent::Notify(Ok(n)) if n.open.as_ref().is_some_and(|o| o.starts_with(SNIPPER)) && self.shot_at.is_some_and(|t| t.elapsed() < Duration::from_secs(6)) => {}
             AppEvent::Notify(Ok(n)) => {
                 let n = if self.settings.notification_text { n } else { n.without_text() };
                 self.island.notify(n, &mut self.text);

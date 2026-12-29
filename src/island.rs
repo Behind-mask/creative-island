@@ -203,6 +203,10 @@ struct NoteLook {
     art: Option<std::sync::Arc<Pixmap>>,
     /// The text, as it fits.
     lines: Vec<String>,
+    /// What its picture is of: it can be dragged out.
+    file: Option<std::path::PathBuf>,
+    /// Who told it, as `apps::open_id` knows it.
+    from: String,
 }
 
 impl Announcement {
@@ -1654,11 +1658,12 @@ impl Island {
         if !self.shows_notes() {
             return;
         }
+        let from = n.open.clone().unwrap_or_default();
         let open = n.open.map(|id| (t("notify.open"), Action::OpenApp(id)));
         let app = if n.app == n.title { String::new() } else { n.app };
         let mut one = self.with_look((Icon::Bell, n.art), n.title, &n.body, app, open.into_iter().collect(), BELL_W, text);
         if let Some(look) = &mut one.note {
-            look.told = true;
+            (look.told, look.from) = (true, from);
         }
         self.notes.push_back(one);
         if self.notes.len() > NOTES {
@@ -1697,6 +1702,24 @@ impl Island {
         self.dirty = true;
     }
 
+    /// A picture of the screen: like a result, and its file can be dragged out.
+    pub fn shot(&mut self, small: std::sync::Arc<Pixmap>, file: std::path::PathBuf, body: &str, buttons: Vec<(&'static str, Action)>, text: &mut TextEngine) {
+        self.result((Icon::Crop, Some(small)), t("capture"), body, buttons, text);
+        if let Some(n) = self.event.as_mut().and_then(|e| e.note.as_mut()) {
+            n.file = Some(file);
+        }
+    }
+
+    /// What this program tells is not needed any more: the pill says the same.
+    pub fn forget_notes_of(&mut self, program: &str) {
+        let theirs = |e: &Announcement| e.note.as_ref().is_some_and(|n| n.told && n.from.starts_with(program));
+        self.notes.retain(|e| !theirs(e));
+        if self.event.as_ref().is_some_and(theirs) {
+            self.event = None;
+            self.dirty = true;
+        }
+    }
+
     /// As wide as an ordinary message, or up to `most` where the title needs it.
     #[allow(clippy::too_many_arguments)]
     fn with_look(
@@ -1713,7 +1736,7 @@ impl Island {
         Announcement {
             icon, colour: BLUE, title, body: String::new(),
             width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, widest), until: self.cx.now, buttons,
-            note: Some(NoteLook { told: false, app, art, lines }), agent: None,
+            note: Some(NoteLook { told: false, app, art, lines, file: None, from: String::new() }), agent: None,
         }
     }
 
@@ -2501,6 +2524,10 @@ impl Island {
         (self.held, self.at) = (None, None);
         self.selecting = false;
         (self.grab, self.dragged) = (None, false);
+        if self.content == Some(Mode::Event) && hit_at(&self.hits, x, y).is_none() {
+            // (all of it but the buttons)
+            self.grab = self.event.as_ref().and_then(|e| Some((e.note.as_ref()?.file.clone()?, (x, y))));
+        }
         if self.content != Some(Mode::Open) {
             return None;
         }

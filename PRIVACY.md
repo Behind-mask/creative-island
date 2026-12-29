@@ -78,7 +78,9 @@ delete the two folders.
 - The **camera** is on only while the Mirror page is open. Its picture is neither saved nor sent.
 - The **microphone** records only while a voice memo runs, into a file on your computer, or while you speak an entry (see above).
 - **Who uses the camera or the microphone** is read from your system (off in the Settings), shown, and not kept. Nothing is listened to or seen for that.
-- **Screenshots** are taken when you ask for one. Text in them is read on your computer.
+- **Screenshots** are taken when you ask for one. Text in them is read on your computer. On Windows the pill also shows those that
+  Windows takes (off in the Settings): one that you have only copied has a file in the temporary folder, for an hour at most or
+  until the next start.
 - **Notifications** of other programs are shown and then forgotten.
 - What **password managers** mark as secret is left out of the clipboard history.
 

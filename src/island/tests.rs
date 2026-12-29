@@ -1072,7 +1072,7 @@ fn captured(r: &mut Run, text: &str) {
     let after = |label, a| (t(label), Action::After(a));
     let (icon, title, body, buttons) = if text.is_empty() {
         let p = std::path::PathBuf::from("a.png");
-        (Icon::Crop, t("capture"), t("capture.copied"), vec![after("capture.text", After::Read(p.clone())), after("capture.folder", After::Folder(p.clone())), after("notify.open", After::Open(p))])
+        (Icon::Crop, t("capture"), t("capture.drag_both"), vec![after("capture.text", After::Read(p.clone())), after("capture.folder", After::Folder(p.clone())), after("capture.edit", After::Edit(p))])
     } else {
         let s = text.to_string();
         (Icon::Translate, t("capture.text_title"), text, vec![after("capture.search", After::Search(s.clone())), after("capture.translate", After::Translate(s.clone())), after("ask.copy", After::Copy(s))])
@@ -4475,4 +4475,48 @@ fn who_uses_the_microphone_is_told_and_seen() {
         r.ms(700);
         assert_eq!(r.i.mode, None, "{theme}");
     }
+}
+
+/// A picture of the screen can be dragged out of the pill; its buttons are still buttons, and a click beside them
+/// sends it away. What Windows' own tool says of it is not told as well.
+/// Pictures: UI_GALLERY=/some/folder cargo test a_screenshot_can_be_dragged
+#[test]
+fn a_screenshot_can_be_dragged_out() {
+    use crate::capture::After;
+    let file = std::path::PathBuf::from("/pictures/one.png");
+    let mut small = Pixmap::new(128, 128).unwrap();
+    small.fill(tiny_skia::Color::from_rgba8(90, 140, 220, 255));
+    let small = std::sync::Arc::new(small);
+    let mut r = Run::new(Island::new());
+    r.i.win = (700.0, 60.0);
+    r.ms(600);
+    let note = |from: &str| crate::notify::Note { app: "x".into(), title: from.into(), body: "y".into(), art: None, open: Some(from.into()) };
+    r.i.notify(note("Tool.Shots_1!App"), &mut r.text);
+    r.i.notify(note("Mail!App"), &mut r.text);
+    r.i.forget_notes_of("Tool.Shots");
+    assert_eq!(r.i.notes.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["Mail!App"]);
+    r.i.notes.clear();
+    let buttons = |f: &std::path::Path| vec![(t("capture.save"), Action::After(After::Save(f.into()))), (t("capture.edit"), Action::After(After::Edit(f.into())))];
+    r.i.shot(small.clone(), file.clone(), t("capture.drag"), buttons(&file), &mut r.text);
+    r.ms(700);
+    r.i.event.as_mut().unwrap().until = r.t + Duration::from_secs(30);
+    if let Some(dir) = std::env::var_os("UI_GALLERY") {
+        let mut pm = Pixmap::new(1400, 120).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(150, 170, 200, 255));
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        pm.save_png(std::path::Path::new(&dir).join("shot-pill.png")).unwrap();
+    }
+    r.draw();
+    let (x, y, _, h, _) = r.i.pill_rect();
+    let at = (x + 25.0, y + h / 2.0);
+    assert_eq!(r.i.press(at.0, at.1, false, &mut r.text), None);
+    assert!(r.i.pull(at.0 + 2.0, at.1, &mut r.text).is_none(), "not yet");
+    assert_eq!(r.i.pull(at.0 + 30.0, at.1 + 20.0, &mut r.text), Some(Outcome::DragOut(vec![file])));
+    assert!(r.i.release(true).0, "that was no click");
+    // a button is no handle
+    let b = r.i.hits.last().unwrap().rect;
+    let at = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    r.i.press(at.0, at.1, false, &mut r.text);
+    assert!(r.i.pull(at.0 + 40.0, at.1, &mut r.text).is_none());
+    assert!(!r.i.release(true).0);
 }

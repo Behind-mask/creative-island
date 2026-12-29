@@ -1523,6 +1523,9 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
     rows.switch("option.reminder_sound", None, s.reminder_sound, Act::Flip(|s| &mut s.reminder_sound));
     rows.heading(t("control.notifications"));
     rows.switch("option.show_sensors", Some("option.show_sensors_hint"), s.show_sensors, Act::Flip(|s| &mut s.show_sensors));
+    if cfg!(windows) {
+        rows.switch("option.show_screenshots", Some("option.show_screenshots_hint"), s.show_screenshots, Act::Flip(|s| &mut s.show_screenshots));
+    }
     rows.switch("option.show_notifications", None, s.show_notifications, Act::Flip(|s| &mut s.show_notifications));
     rows.switch("option.notification_text", None, s.notification_text, Act::Flip(|s| &mut s.notification_text));
     rows.note(t(if cfg!(windows) { "notify.windows_hidden" } else { "notify.desktop_too" }));
