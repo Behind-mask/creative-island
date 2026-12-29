@@ -25,6 +25,16 @@ pub fn veil(th: &Theme, over: bool) -> f32 {
     }
 }
 
+/// The same where controls are flat: a little of the letters' colour.
+pub fn ink(th: &Theme, over: bool) -> f32 {
+    match (th.night || th.style == Style::Gradient, over) {
+        (true, false) => 0.09,
+        (true, true) => 0.16,
+        (false, false) => 0.065,
+        (false, true) => 0.11,
+    }
+}
+
 /// How much of an accent there is in a pale tone of it, where the other themes have `k`: white is read on that,
 /// and in the gradient theme what is below is not dark.
 pub fn paler(th: &Theme, k: f32) -> f32 {
@@ -51,6 +61,9 @@ impl<A> Ui<'_, '_, A> {
     /// What a control is on, `much` of it: flat, or on glass a veil with a hairline.
     pub fn face(&mut self, r: Rect, radius: f32, over: bool, much: f32) {
         let th = self.theme;
+        if self.flat && th.style.is_clear() {
+            return self.p.round_rect(r.x, r.y, r.w, r.h, radius, th.text, crate::ui::widgets::ink(th, over) * much * self.a);
+        }
         if th.style.is_clear() {
             // (the light comes from above: stronger there, and so is the line round it)
             let v = veil(th, over) * much;
@@ -256,19 +269,28 @@ impl<A> Ui<'_, '_, A> {
 
     /// On or off, its right end at `right`. None as action: it can't be changed now.
     pub fn switch(&mut self, right: f32, cy: f32, on: bool, label: &str, act: Option<A>) {
-        const W: f32 = 38.0;
-        const H: f32 = 22.0;
-        let r = Rect::new(right - W, cy - H / 2.0, W, H);
+        let glass = self.theme.style.is_clear();
+        let (w, h) = if glass { (40.0, 24.0) } else { (38.0, 22.0) };
+        let r = Rect::new(right - w, cy - h / 2.0, w, h);
         let (lit, on_it) = self.active(self.theme.accents.control);
-        let track = if on { lit } else { self.theme.faint };
         let a = self.a * if act.is_some() { 1.0 } else { 0.4 };
-        self.p.round_rect(r.x, r.y, W, H, H / 2.0, track, a);
-        let (x, knob) = if on { (r.x + W - H / 2.0, on_it) } else { (r.x + H / 2.0, self.theme.dim) };
-        if !on {
-            // the track alone can hardly be told from what is behind it
-            self.p.frame(r.x + 0.5, r.y + 0.5, W - 1.0, H - 1.0, H / 2.0 - 0.5, 1.0, self.theme.dim, a);
+        if glass {
+            // (no line round it: where the knob is tells what it is, and off is a quiet grey)
+            let (track, much) = if on { (lit, 1.0) } else { (self.theme.text, 0.25) };
+            self.p.round_rect(r.x, r.y, w, h, h / 2.0, track, a * much);
+            let (x, knob) = if on { (r.x + w - h / 2.0, if self.flat { crate::draw::WHITE } else { on_it }) } else { (r.x + h / 2.0, crate::draw::WHITE) };
+            self.p.circle(x, cy + 0.8, h / 2.0 - 1.8, crate::draw::BLACK, a * 0.14);
+            self.p.circle(x, cy, h / 2.0 - 2.4, knob, a);
+        } else {
+            let track = if on { lit } else { self.theme.faint };
+            self.p.round_rect(r.x, r.y, w, h, h / 2.0, track, a);
+            let (x, knob) = if on { (r.x + w - h / 2.0, on_it) } else { (r.x + h / 2.0, self.theme.dim) };
+            if !on {
+                // the track alone can hardly be told from what is behind it
+                self.p.frame(r.x + 0.5, r.y + 0.5, w - 1.0, h - 1.0, h / 2.0 - 0.5, 1.0, self.theme.dim, a);
+            }
+            self.p.circle(x, cy, h / 2.0 - 3.0, knob, a);
         }
-        self.p.circle(x, cy, H / 2.0 - 3.0, knob, a);
         if let Some(act) = act {
             self.click_is(r, label, Is::Switch(on), act);
         }
@@ -367,6 +389,13 @@ impl<A> Ui<'_, '_, A> {
                     Some(b) => {
                         self.p.round_rect(on.x, on.y, on.w, on.h, round, b.fill, self.a);
                         fg = b.text;
+                    }
+                    None if self.flat && self.theme.style.is_clear() => {
+                        let light = !self.theme.night && self.theme.style != Style::Gradient;
+                        if light {
+                            self.p.round_rect(on.x, on.y + 0.8, on.w, on.h, round, crate::draw::BLACK, 0.13 * self.a);
+                        }
+                        self.p.round_rect(on.x, on.y, on.w, on.h, round, crate::draw::WHITE, self.a * if light { 1.0 } else { 0.20 });
                     }
                     None => self.face(on, round, true, 1.0),
                 }

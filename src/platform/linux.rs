@@ -131,6 +131,9 @@ fn states(kind: Kind) -> [&'static str; 4] {
 }
 
 /// Before the window first shows: above others (a widget: below them), on all desktops, not in task bars.
+/// The window manager paints the title bar.
+pub fn caption(_: &Window, _: Option<[u8; 3]>, _: bool) {}
+
 pub fn prepare_window(window: &Window, kind: Kind) {
     if kind == Kind::Ordinary {
         return;

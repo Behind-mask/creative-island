@@ -131,6 +131,20 @@ pub fn show(window: &Window, on: bool) {
     }
 }
 
+/// Its title bar has this colour (0 to 255), and letters that can be read on it; None: the usual one. (Windows 11;
+/// before, it stays as it is.)
+pub fn caption(window: &Window, c: Option<[u8; 3]>, dark: bool) {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    let Some(h) = hwnd(window) else { return };
+    let (back, text) = match c {
+        Some([r, g, b]) => (r as u32 | (g as u32) << 8 | (b as u32) << 16, if dark { 0x00F2_F2F2 } else { 0x0014_1414 }),
+        None => (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT),
+    };
+    for (what, v) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, dark as u32), (DWMWA_CAPTION_COLOR, back), (DWMWA_TEXT_COLOR, text)] {
+        let _ = unsafe { DwmSetWindowAttribute(h, what, &v as *const u32 as *const _, 4) };
+    }
+}
+
 pub fn prepare_window(window: &Window, kind: Kind) {
     if kind != Kind::Ordinary {
         set_ex_style(window, kind, Some(true));

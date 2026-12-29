@@ -942,6 +942,9 @@ impl App {
             w.draw(p, size, &shown, Instant::now());
             (0.0, 0.0, size.0, size.1)
         });
+        if let Some(new) = w.new_caption() {
+            platform::caption(&s.window, new.map(|c| c.0), new.map_or(self.system_dark == Some(true), |c| c.1));
+        }
         if let Some(said) = self.text.said.take() {
             let scale = s.scale as f32;
             s.tell(|| w.tree(&said, scale));
