@@ -192,6 +192,8 @@
   "dock.windows": { "one": "{n} janela", "other": "{n} janelas" },
   "dock.in_use": "Em uso",
   "dock.minimised": "Minimizada",
+  "dock.still": "Desativar a animação",
+  "dock.flies": "Ativar a animação",
   "dock.apart": "Separar o grupo",
   "dock.genie": "Animação das apps",
   "dock.look.card": "Cartão",

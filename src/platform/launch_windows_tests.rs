@@ -415,7 +415,7 @@ fn real_start_then_put_away() {
             let id = h.0 as u64;
             if !std::mem::replace(&mut set, true) {
                 let area = visible(h).unwrap_or_default();
-                s.g.set(Layout { look: Look::Card, spots: vec![crate::genie::Spot { id, minimised: false, area, icon: ICON }], ..Default::default() });
+                s.g.set(Layout { look: Look::Card, spots: vec![crate::genie::Spot { id, minimised: false, area, icon: ICON, alone: false }], ..Default::default() });
                 away = None;
                 clicked = Some(t);
             }

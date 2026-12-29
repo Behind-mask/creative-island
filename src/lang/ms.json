@@ -192,6 +192,8 @@
   "dock.windows": { "other": "{n} tetingkap" },
   "dock.in_use": "Sedang digunakan",
   "dock.minimised": "Diminimumkan",
+  "dock.still": "Matikan animasinya",
+  "dock.flies": "Hidupkan animasinya",
   "dock.apart": "Pisahkan kumpulan",
   "dock.genie": "Animasi aplikasi",
   "dock.look.card": "Kad",

@@ -192,6 +192,8 @@
   "dock.windows": { "other": "{n} jendela" },
   "dock.in_use": "Sedang dipakai",
   "dock.minimised": "Diminimalkan",
+  "dock.still": "Matikan animasinya",
+  "dock.flies": "Nyalakan animasinya",
   "dock.apart": "Pisahkan grup",
   "dock.genie": "Animasi aplikasi",
   "dock.look.card": "Kartu",
