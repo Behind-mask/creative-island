@@ -12,6 +12,7 @@ pub mod control;
 pub mod finance;
 mod focus;
 pub mod home;
+mod notes;
 mod music;
 pub mod mirror;
 mod place;
@@ -76,6 +77,8 @@ pub enum PageId {
     /// Only there when someone has connected an agent.
     Agents,
     AddOn,
+    /// What other programs have told.
+    Notes,
     /// Not one of the row: it opens with its button, a shortcut or a command.
     Ask,
     /// Nor is this: turning the pages must not turn on the camera.
@@ -89,10 +92,10 @@ impl PageId {
     }
 
     /// Those with a dot.
-    pub const ALL: [PageId; 14] = [
+    pub const ALL: [PageId; 15] = [
         PageId::Home, PageId::Music, PageId::Focus, PageId::Water, PageId::Shelf, PageId::Tasks,
         PageId::Calendar, PageId::Prayer, PageId::Finance, PageId::Control, PageId::Reminder, PageId::Weather, PageId::Agents,
-        PageId::AddOn,
+        PageId::AddOn, PageId::Notes,
     ];
 
     /// Its name in the settings file.
@@ -112,6 +115,7 @@ impl PageId {
             PageId::Weather => "weather",
             PageId::Agents => "agents",
             PageId::AddOn => "add-on",
+            PageId::Notes => "notifications",
             PageId::Ask => "ask",
             PageId::Mirror => "mirror",
         }
@@ -138,6 +142,7 @@ impl PageId {
             PageId::Weather => Icon::CloudLine,
             PageId::Agents => Icon::Prompt,
             PageId::AddOn => Icon::Clipboard,
+            PageId::Notes => Icon::Bubble,
             PageId::Ask => Icon::Search,
             PageId::Mirror => Icon::Camera,
         }
@@ -148,7 +153,7 @@ impl PageId {
         match self {
             PageId::Music => Section::Music,
             PageId::Focus => Section::Timer,
-            PageId::Water | PageId::Reminder => Section::Reminders,
+            PageId::Water | PageId::Reminder | PageId::Notes => Section::Reminders,
             PageId::Calendar => Section::Calendar,
             PageId::Prayer => Section::Prayer,
             PageId::Shelf | PageId::Finance => Section::Shelf,
@@ -174,6 +179,7 @@ impl PageId {
             PageId::Weather => "page.weather",
             PageId::Agents => "page.agents",
             PageId::AddOn => "page.addon",
+            PageId::Notes => "control.notifications",
             PageId::Ask => "ask",
             PageId::Mirror => "mirror",
         })
@@ -253,6 +259,7 @@ pub enum Action {
     Ask(ask::Do),
     Agents(agents::Do),
     Shelf(shelf::Do),
+    Notes(notes::Do),
     Transfer(transfer::Do),
     Finance(finance::Do),
     /// On a widget: for its window.
@@ -300,6 +307,8 @@ pub enum Outcome {
     MirrorAgain,
     After(crate::capture::After),
     OpenApp(String),
+    /// These notifications were cleared; and perhaps the program of one is to be opened.
+    NotesGone(Vec<u32>, Option<String>),
     /// For the shell: as with Esc.
     Back,
     Start(crate::apps::App),
@@ -357,6 +366,8 @@ pub struct Cx {
     pub microphone: bool,
     /// What other programs tell is shown.
     pub notifications: bool,
+    /// What they have told and nobody has cleared, the latest first.
+    pub notes: Vec<crate::notify::Kept>,
     /// The camera's picture.
     pub mirror: crate::mirror::View,
     /// From 0 to 1 and whether it is muted; None when the system does not say.
@@ -408,7 +419,7 @@ impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
             now, only_still: false, calm: false, frugal: false, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
-            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, camera: false, microphone: false, notifications: true, mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, home: home::read(&[], &[]), vinyl: true,
+            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, camera: false, microphone: false, notifications: true, notes: Vec::new(), mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, home: home::read(&[], &[]), vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), agents: Default::default(), addon: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
             transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0, glass: false, tabs: false, tools: Default::default(),
         }
@@ -710,6 +721,7 @@ pub fn all() -> Vec<Box<dyn Page>> {
         Box::new(shelf::Shelf::default()), Box::new(finance::Finance::default()), Box::new(ask::Ask::new()),
         Box::new(agents::Agents::default()),
         Box::new(addon::AddOn::default()),
+        Box::new(notes::Notes::default()),
         Box::new(mirror::Mirror),
     ]
 }

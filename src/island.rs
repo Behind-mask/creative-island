@@ -992,6 +992,19 @@ impl Island {
         if self.shows(PageId::Control) { self.toggle_open() } else { self.open_on(PageId::Control) }
     }
 
+    /// The same with what other programs have told.
+    pub fn toggle_notes(&mut self) {
+        if self.shows(PageId::Notes) { self.toggle_open() } else { self.open_on(PageId::Notes) }
+    }
+
+    /// All that nobody has cleared yet.
+    pub fn set_notes(&mut self, all: Vec<crate::notify::Kept>) {
+        if all != self.cx.notes {
+            self.cx.notes = all;
+            self.touch();
+        }
+    }
+
     /// The Control Center's tiles from the settings. What was just held is let go where it was.
     pub fn set_tiles(&mut self, saved: &[String]) {
         let new = pages::control::tiles(saved);

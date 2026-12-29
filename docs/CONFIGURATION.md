@@ -25,6 +25,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "show_screenshots": true,
   "battery_low": 20,
   "show_notifications": true,
+  "notifications_win_n": true,
   "notification_text": true,
   "show_meetings": true,
   "calendars": ["https://calendar.google.com/calendar/ical/…/basic.ics"],

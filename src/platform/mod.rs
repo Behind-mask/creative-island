@@ -63,6 +63,7 @@ pub struct Keys {
     pub win_a: bool,
     pub win_s: bool,
     pub win_v: bool,
+    pub win_n: bool,
     pub win: bool,
     pub locks: bool,
     pub catch: bool,

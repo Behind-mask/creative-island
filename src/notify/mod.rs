@@ -1,5 +1,7 @@
 //! What other programs tell: read along, and shown in the pill. The system keeps them, too; its
 //! own popup is out of sight meanwhile on Windows, and still shows on Linux. Nothing of it is written down or sent anywhere.
+//! What nobody has cleared yet is listed on a page: on Windows that is the system's own list (`AppEvent::Notes`), on Linux
+//! what has come since the app was started.
 //!   Windows: the notification listener. It can't tell when something new comes, and asking it
 //!            is slow, so that is only done when the file changes where Windows keeps them.
 //!   Linux:   a monitor on the session bus (org.freedesktop.Notifications)
@@ -32,6 +34,18 @@ pub struct Note {
     /// What `apps::open_id` needs to open the program. None: it can't be opened.
     pub open: Option<String>,
 }
+
+/// One that nobody has cleared yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kept {
+    pub id: u32,
+    pub note: Note,
+    /// When it came (Unix seconds).
+    pub time: f64,
+}
+
+/// So many are listed at most.
+pub const MOST: usize = 100;
 
 /// Words with one space between them; too long ones cut off.
 fn tidy(s: &str) -> String {
@@ -88,12 +102,23 @@ fn echo(last: &mut Option<(Instant, String, String)>, now: Instant, n: &Note) ->
 }
 
 /// Reads along until it is dropped.
-pub struct Watch(#[allow(dead_code)] imp::Watch);
+pub struct Watch {
+    _reads: imp::Watch,
+    #[cfg_attr(unix, allow(dead_code))]
+    gone: std::sync::mpsc::Sender<Vec<u32>>,
+}
 
 impl Watch {
     /// Sends `AppEvent::Notify`: what came, or once why it can't be read.
     pub fn start(tx: Tx) -> Watch {
-        Watch(imp::start(Teller { tx, last: None }))
+        let (gone, orders) = std::sync::mpsc::channel();
+        Watch { _reads: imp::start(Teller { tx, last: None }, orders), gone }
+    }
+
+    /// These are read: they go from the system's list, too.
+    #[cfg(windows)]
+    pub fn clear(&self, ids: Vec<u32>) {
+        let _ = self.gone.send(ids);
     }
 }
 

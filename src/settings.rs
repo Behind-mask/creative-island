@@ -66,6 +66,8 @@ pub struct Settings {
     pub battery_low: u8,
     /// Show what other programs tell (the system shows it, too).
     pub show_notifications: bool,
+    /// Win+N opens our list of them (Windows).
+    pub notifications_win_n: bool,
     /// ... with what they say, not only who it is from.
     pub notification_text: bool,
     /// Show meetings from the calendars below.
@@ -267,6 +269,7 @@ impl Default for Settings {
             show_screenshots: true,
             battery_low: 20,
             show_notifications: true,
+            notifications_win_n: true,
             notification_text: true,
             show_meetings: true,
             calendars: Vec::new(),

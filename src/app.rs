@@ -83,6 +83,8 @@ pub struct App {
     #[cfg(windows)]
     shots: Option<capture::theirs::Watch>,
     shot_at: Option<Instant>,
+    /// The system lets us list what programs have told.
+    notes_readable: bool,
     camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
     dock: Option<dock::Docks>,
@@ -269,7 +271,7 @@ impl App {
             sensors: None,
             #[cfg(windows)]
             shots: None,
-            shot_at: None,
+            shot_at: None, notes_readable: false,
             camera: None,
             tray: None,
             dock: None,
@@ -499,6 +501,10 @@ impl App {
         }
         if s.show_notifications != self.notify.is_some() {
             self.notify = s.show_notifications.then(|| crate::notify::Watch::start(self.tx.clone()));
+            self.notes_readable = false;
+            if !s.show_notifications {
+                self.island.set_notes(Vec::new());
+            }
         }
         if !s.show_notifications || old.is_some_and(|o| o.notification_text && !s.notification_text) {
             self.island.no_notes();
@@ -578,7 +584,7 @@ impl App {
     fn watch_keys(&self) {
         let (s, free) = (&self.settings, !self.keys_wait);
         let keys = platform::Keys {
-            win_a: free && s.control_win_a && self.island.has(PageId::Control), win_s: free && s.search && s.search_win_s, win_v: free && s.clipboard_history && s.clipboard_win_v, win: free && s.search && s.search_win,
+            win_a: free && s.control_win_a && self.island.has(PageId::Control), win_s: free && s.search && s.search_win_s, win_v: free && s.clipboard_history && s.clipboard_win_v, win_n: free && s.show_notifications && s.notifications_win_n && self.notes_readable && self.island.has(PageId::Notes), win: free && s.search && s.search_win,
             locks: s.show_keys, catch: self.keys_wait,
         };
         platform::watch_keys(keys, &self.tx);
@@ -823,6 +829,16 @@ impl App {
             (Done::Colour(c), _) => self.tool_news(News::Colour(Ok(Some(c)))),
             _ => {}
         }
+    }
+
+    /// (there the system has no list that can be read)
+    #[cfg(unix)]
+    fn keep_note(&mut self, n: &crate::notify::Note) {
+        let mut all = self.island.cx.notes.clone();
+        let id = all.iter().map(|k| k.id).max().unwrap_or(0) + 1;
+        all.insert(0, crate::notify::Kept { id, note: n.clone(), time: self.island.cx.time });
+        all.truncate(crate::notify::MOST);
+        self.island.set_notes(all);
     }
 
     fn captured(&mut self, p: capture::Picture) {
@@ -1244,6 +1260,10 @@ impl App {
             Command::OpenSettings => self.open_settings(el),
             Command::Ask => self.island.toggle_ask(),
             Command::Capture => self.capture(el),
+            Command::Notifications => {
+                self.island.toggle_notes();
+                self.island.take_keys();
+            }
             Command::Standby => self.toggle_standby(el),
             Command::Teleprompter => self.toggle_teleprompter(el),
             Command::Search => self.toggle_search(el),
@@ -1500,6 +1520,18 @@ impl App {
             }
             Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
             Some(Outcome::OpenApp(id)) => crate::apps::open_id(&id),
+            Some(Outcome::NotesGone(ids, open)) => {
+                #[cfg(windows)]
+                if let Some(n) = &self.notify {
+                    n.clear(ids);
+                }
+                #[cfg(unix)]
+                drop(ids); // (they were only here)
+                if let Some(id) = open {
+                    self.island.close();
+                    crate::apps::open_id(&id);
+                }
+            }
             // (as a command: it needs the event loop, for a new window)
             Some(Outcome::Capture) => _ = self.tx.send_event(AppEvent::Command(Command::Capture)),
             Some(Outcome::After(a)) => self.after(a),
@@ -1849,10 +1881,21 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::TextRead(Err(e)) => self.announce(t("capture.no_text"), &e, "crop", ""),
             // (one may still be on its way when they are turned off)
             AppEvent::Notify(_) if !self.settings.show_notifications => {}
+            AppEvent::Notes(_) if !self.settings.show_notifications => {}
+            AppEvent::Notes(all) => {
+                let all = all.into_iter().map(|k| if self.settings.notification_text { k } else { crate::notify::Kept { note: k.note.without_text(), ..k } }).collect();
+                self.island.set_notes(all);
+                // (Windows lets us read them: from now on its own list is not needed)
+                if !std::mem::replace(&mut self.notes_readable, true) {
+                    self.watch_keys();
+                }
+            }
             // (it says that a picture was taken, which the pill has just shown)
             AppEvent::Notify(Ok(n)) if n.open.as_ref().is_some_and(|o| o.starts_with(SNIPPER)) && self.shot_at.is_some_and(|t| t.elapsed() < Duration::from_secs(6)) => {}
             AppEvent::Notify(Ok(n)) => {
                 let n = if self.settings.notification_text { n } else { n.without_text() };
+                #[cfg(unix)]
+                self.keep_note(&n);
                 self.island.notify(n, &mut self.text);
             }
             AppEvent::Notify(Err(e)) => self.announce(t("control.notifications"), &e, "bell", ""),

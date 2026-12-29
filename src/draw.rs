@@ -128,6 +128,8 @@ pub enum Icon {
     Stopwatch,
     /// Where one types commands.
     Prompt,
+    /// Something that is said.
+    Bubble,
     ChevronUp,
     ChevronDown,
     // the outlines of some that are filled, for the row of pages
@@ -1410,6 +1412,10 @@ impl<'a> Painter<'a> {
             Icon::Wallet => {
                 self.stroke(rounded(x + 1.8 * k, y + 3.6 * k, 12.4 * k, 9.6 * k, 2.2 * k), 1.4 * k, rgb, a);
                 self.stroke(lines(&[&[(14.0, 6.9), (10.6, 6.9), (10.6, 9.9), (14.0, 9.9)]]), 1.3 * k, rgb, a);
+            }
+            Icon::Bubble => {
+                self.stroke(lines(&[&[(4.0, 2.8), (12.0, 2.8), (13.4, 3.4), (14.0, 4.8), (14.0, 9.0), (13.4, 10.4), (12.0, 11.0), (8.0, 11.0), (5.2, 13.6), (5.2, 11.0), (4.0, 11.0), (2.6, 10.4), (2.0, 9.0), (2.0, 4.8), (2.6, 3.4), (4.0, 2.8), (4.4, 2.8)]]), 1.4 * k, rgb, a);
+                self.stroke(lines(&[&[(5.2, 5.7), (10.8, 5.7)], &[(5.2, 8.2), (9.0, 8.2)]]), 1.2 * k, rgb, a);
             }
             Icon::Prompt => {
                 self.stroke(rounded(x + 1.6 * k, y + 2.8 * k, 12.8 * k, 10.4 * k, 2.4 * k), 1.4 * k, rgb, a);

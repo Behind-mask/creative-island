@@ -4520,3 +4520,93 @@ fn a_screenshot_can_be_dragged_out() {
     assert!(r.i.pull(at.0 + 40.0, at.1, &mut r.text).is_none());
     assert!(!r.i.release(true).0);
 }
+
+/// What programs have told, one for each line: (id, program, title, text, minutes ago).
+fn were_told(r: &mut Run, all: &[(u32, &str, &str, &str, f64)]) {
+    let time = r.i.cx.time;
+    let art = |n: u32| {
+        let mut p = Pixmap::new(64, 64).unwrap();
+        p.fill(tiny_skia::Color::from_rgba8((n * 90 % 200) as u8 + 40, (n * 50 % 180) as u8 + 50, 200, 255));
+        std::sync::Arc::new(p)
+    };
+    r.i.set_notes(all.iter().map(|(id, app, title, body, ago)| crate::notify::Kept {
+        id: *id, time: time - ago * 60.0,
+        note: crate::notify::Note { app: app.to_string(), title: title.to_string(), body: body.to_string(), art: Some(art(app.len() as u32)), open: (*app != "Backup").then(|| format!("{app}!App")) },
+    }).collect());
+}
+
+/// The notification centre: opened and closed with its key, cleared one by one, by program and all together.
+/// Pictures: UI_GALLERY=/some/folder cargo test the_notification_centre
+#[test]
+fn the_notification_centre() {
+    let all = [
+        (9, "Mail", "Lunch on Friday?", "Hi! Shall we meet at noon at the place by the river? I can book a table for four if everyone comes along.", 0.2),
+        (8, "Messages", "Sam", "On my way", 4.0), (7, "Mail", "Your invoice", "The invoice for December is ready.", 47.0),
+        (6, "Messages", "Family", "Who brings the cake?", 95.0), (5, "Backup", "Backup finished", "", 200.0), (4, "Mail", "Newsletter", "Ten ideas for the winter", 1500.0),
+    ];
+    for (theme, th) in crate::ui::theme::all() {
+        let mut r = Run::new(Island::new());
+        r.i.set_theme(th);
+        r.i.win = (760.0, 460.0);
+        were_told(&mut r, &all);
+        r.i.toggle_notes();
+        r.ms(800);
+        assert_eq!((r.i.mode, r.i.page), (Some(Mode::Open), PageId::Notes), "{theme}");
+        r.draw();
+        assert!(r.text.cut.iter().all(|c| c.starts_with("Hi! Shall")), "{theme}: {:?}", r.text.cut);
+        if let Some(dir) = std::env::var_os("UI_GALLERY") {
+            let (w, h) = (r.i.win.0 as u32 * 2, 920);
+            let mut pm = wall(w, h);
+            if th.style.is_clear() {
+                r.i.set_glass(glass_over(&pm, crate::shell::Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th));
+            }
+            r.i.set_pointer(Some((r.i.win.0 / 2.0, 230.0)), r.t);
+            r.ms(300);
+            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+            image::save_buffer(std::path::Path::new(&dir).join(format!("notes-{theme}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
+        }
+    }
+    let mut r = Run::new(Island::new());
+    r.i.win = (760.0, 460.0);
+    were_told(&mut r, &all);
+    r.i.toggle_notes();
+    r.ms(800);
+    let left = |r: &Run| r.i.cx.notes.iter().map(|k| k.id).collect::<Vec<_>>();
+    // one is read: its program opens, and it goes
+    assert_eq!(r.press("Sam, On my way"), Some(Outcome::NotesGone(vec![8], Some("Messages!App".into()))));
+    r.ms(300);
+    assert_eq!(left(&r), [9, 7, 6, 5, 4]);
+    // all of a program
+    r.draw();
+    let i = r.i.hits.iter().position(|h| h.label.contains("Clear all of this program")).unwrap();
+    let b = r.i.hits[i].rect;
+    assert_eq!(r.i.click(b.x + b.w / 2.0, b.y + b.h / 2.0, false), Some(Outcome::NotesGone(vec![9, 7, 4], None)));
+    r.ms(300);
+    assert_eq!(left(&r), [6, 5]);
+    assert_eq!(r.press("Clear all"), Some(Outcome::NotesGone(vec![6, 5], None)));
+    r.ms(800);
+    assert!(r.i.cx.notes.is_empty() && (r.i.pill_rect().3 - PAGE.1).abs() < 1.0);
+    // many: the wheel goes through them, and no further than the last
+    let many: Vec<_> = (0..20).map(|i| (100 - i, "Mail", "One more", "with a text", i as f64)).collect();
+    were_told(&mut r, &many);
+    r.ms(800);
+    r.draw();
+    assert!((0..40).filter(|_| {
+        let i = r.i.pages.iter().position(|p| p.id() == PageId::Notes).unwrap();
+        r.i.pages[i].scroll((300.0, 200.0), 54.0) == Some(true)
+    }).count() < 20);
+    r.i.touch();
+    r.draw();
+    let last = r.i.hits.iter().rfind(|h| h.label.starts_with("One more")).unwrap().rect;
+    let (_, y, _, h, _) = r.i.pill_rect();
+    assert!(last.y + last.h <= y + h - 8.0, "the last one is in sight as a whole");
+    // the key once more closes it; and turned off there is a way to turn it on
+    r.i.toggle_notes();
+    r.ms(800);
+    assert_ne!(r.i.mode, Some(Mode::Open));
+    r.i.set_notes(Vec::new());
+    r.i.cx.notifications = false;
+    r.i.toggle_notes();
+    r.ms(800);
+    assert_eq!(r.press("Turn on"), Some(Outcome::Notifications(true)));
+}

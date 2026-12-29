@@ -21,7 +21,7 @@ use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SNATIVEDISPLAYNAME};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetKeyboardLayoutList, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_CAPITAL, VK_CONTROL, VK_DOWN,
-    VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_NUMLOCK, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S, VK_SHIFT, VK_V,
+    VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_N, VK_NUMLOCK, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, LLKHF_UP, MSG, PM_REMOVE, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
@@ -34,6 +34,7 @@ use crate::model::{AppEvent, Keyboard, Tx};
 static WIN_A: Ours = Ours::new(VK_A, OPEN);
 static WIN_S: Ours = Ours::new(VK_S, SEARCH);
 static WIN_V: Ours = Ours::new(VK_V, CLIPS);
+static WIN_N: Ours = Ours::new(VK_N, NOTES);
 static LOCKS: AtomicBool = AtomicBool::new(false);
 /// Windows fly: `asked` tells `genie` of keys that move them.
 static FLIES: AtomicBool = AtomicBool::new(false);
@@ -50,6 +51,7 @@ const LIFT: u32 = WM_APP + 8;
 const CHOSEN: u32 = WM_APP + 9;
 const CAUGHT: u32 = WM_APP + 10;
 const CLIPS: u32 = WM_APP + 11;
+const NOTES: u32 = WM_APP + 12;
 const LOCK_DOWN: u32 = WM_APP + 1;
 const LOCK_UP: u32 = WM_APP + 2;
 const LANGUAGE: u32 = WM_APP + 3;
@@ -340,7 +342,7 @@ unsafe extern "system" fn asked(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             return LRESULT(1);
         }
     }
-    let ours = k.filter(|k| !k.flags.contains(LLKHF_INJECTED)).and_then(|k| Some((k, [&WIN_A, &WIN_S, &WIN_V].into_iter().find(|o| o.key.load(Ordering::Relaxed) == k.vkCode && o.wanted.load(Ordering::Relaxed))?)));
+    let ours = k.filter(|k| !k.flags.contains(LLKHF_INJECTED)).and_then(|k| Some((k, [&WIN_A, &WIN_S, &WIN_V, &WIN_N].into_iter().find(|o| o.key.load(Ordering::Relaxed) == k.vkCode && o.wanted.load(Ordering::Relaxed))?)));
     if let Some((k, o)) = ours {
         let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) } < 0;
         let win = (down(VK_LWIN) || down(VK_RWIN)) && ![VK_CONTROL, VK_MENU, VK_SHIFT].into_iter().any(down);
@@ -527,6 +529,10 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
                     no_start_menu();
                     tell(AppEvent::Command(crate::model::Command::Clipboard));
                 }
+                NOTES => {
+                    no_start_menu();
+                    tell(AppEvent::Command(crate::model::Command::Notifications));
+                }
                 LOCK_DOWN => {
                     told = [m.lParam.0 & 2 != 0, m.lParam.0 & 1 != 0];
                     if TELLS.load(Ordering::Relaxed) {
@@ -566,7 +572,7 @@ fn listen(ready: std::sync::mpsc::Sender<u32>) {
         while PeekMessageW(&mut m, None, LIFT, LIFT, PM_REMOVE).as_bool() {
             let_go(m.wParam.0 as u16);
         }
-        [&WIN_A, &WIN_S, &WIN_V, &NEW_ONE].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours)).for_each(|o| o.held.store(false, Ordering::Relaxed));
+        [&WIN_A, &WIN_S, &WIN_V, &WIN_N, &NEW_ONE].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours)).for_each(|o| o.held.store(false, Ordering::Relaxed));
     }
 }
 
@@ -587,6 +593,7 @@ pub struct Keys {
     pub win_a: bool,
     pub win_s: bool,
     pub win_v: bool,
+    pub win_n: bool,
     /// The Windows key alone.
     pub win: bool,
     pub locks: bool,
@@ -594,13 +601,14 @@ pub struct Keys {
     pub catch: bool,
 }
 
-/// From now on Win+A is ours (`AppEvent::ControlCenter`) and Win+S or the Windows key alone (`Command::Search`), Win+V (`Command::Clipboard`), or Windows' again; and `AppEvent::Keyboard`
+/// From now on Win+A is ours (`AppEvent::ControlCenter`) and Win+S or the Windows key alone (`Command::Search`), Win+V (`Command::Clipboard`), Win+N (`Command::Notifications`), or Windows' again; and `AppEvent::Keyboard`
 /// tells of Caps Lock, Num Lock and the language, or not.
-pub fn watch_keys(Keys { win_a, win_s, win_v, win, locks, catch }: Keys, tx: &Tx) {
+pub fn watch_keys(Keys { win_a, win_s, win_v, win_n, win, locks, catch }: Keys, tx: &Tx) {
     let _ = TX.set(Mutex::new(tx.clone()));
     WIN_A.wanted.store(win_a, Ordering::Relaxed);
     WIN_S.wanted.store(win_s, Ordering::Relaxed);
     WIN_V.wanted.store(win_v, Ordering::Relaxed);
+    WIN_N.wanted.store(win_n, Ordering::Relaxed);
     WIN.store(win || catch, Ordering::Relaxed);
     CATCH.store(catch, Ordering::Relaxed);
     SEVERAL.store(unsafe { GetKeyboardLayoutList(None) } > 1, Ordering::Relaxed);
@@ -618,7 +626,7 @@ fn run() {
     // (several threads want that)
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let wanted = [&WIN_A.wanted, &WIN_S.wanted, &WIN_V.wanted, &WIN, &LOCKS, &FLIES].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours.wanted)).chain([&NEW_ONE.held]).any(|w| w.load(Ordering::Relaxed));
+    let wanted = [&WIN_A.wanted, &WIN_S.wanted, &WIN_V.wanted, &WIN_N.wanted, &WIN, &LOCKS, &FLIES].into_iter().chain(CHOSEN_ONES.iter().map(|c| &c.ours.wanted)).chain([&NEW_ONE.held]).any(|w| w.load(Ordering::Relaxed));
     match (wanted, THREAD.load(Ordering::Relaxed)) {
         (true, 0) => {
             let (ready, is) = std::sync::mpsc::channel();

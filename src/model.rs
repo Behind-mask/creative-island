@@ -151,6 +151,8 @@ pub enum Command {
     Search,
     /// The same with what was copied.
     Clipboard,
+    /// Open the page with what other programs have told, or close it.
+    Notifications,
     /// Keep the notch open, or no longer.
     TogglePin,
     Quit,
@@ -174,6 +176,9 @@ pub enum AppEvent {
     Sound(crate::control::sound::News),
     /// What another program tells, or why that can't be read.
     Notify(Result<crate::notify::Note, String>),
+    /// All that nobody has cleared yet, the latest first.
+    #[cfg_attr(unix, allow(dead_code))]
+    Notes(Vec<crate::notify::Kept>),
     /// The camera has something new.
     Mirror,
     /// Which windows there are, and which is in use.

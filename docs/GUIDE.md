@@ -132,13 +132,16 @@ program there are none.
 
 - The **Notifications** tile of the Control Center turns them off and on.
 - **Settings → Reminders → Show what they say**: off, the pill only tells who it is from.
-- On Windows its own popup is out of sight meanwhile, so each one shows once. All of them stay in the
-  notification centre (**Win+N**), and nothing in Windows' settings is changed. A call, an alarm or a
+- The **Notifications page** lists all that nobody has cleared yet, by program. **Win+N** opens it on Windows instead of its own
+  notification centre (**Settings → Reminders** gives the key back), and so does `creative-island --notifications`. A click goes to the
+  program; the cross clears one, all of a program, or all. On Windows it is the system's own list: what you clear here is cleared
+  there, too. On Linux it is what has come since the app was started.
+- On Windows its own popup is out of sight meanwhile, so each one shows once. Nothing in Windows' settings is changed. A call, an alarm or a
   reminder with buttons still shows there when it stays for more than a few seconds.
 - While you keep the notch open with the pin, or a program is full screen, Windows shows them as before;
   also when you turn the pill's notifications off or quit, and after a crash.
 - On Linux the desktop's own popup still shows.
-- They are only read, never kept, written down or sent anywhere.
+- They are only read, never written down by this app or sent anywhere.
 
 ## Who uses the camera and microphone
 

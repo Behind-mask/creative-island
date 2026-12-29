@@ -555,6 +555,7 @@ impl SettingsWindow {
         s.control_win_a &= keys != "Super+A";
         s.search_win_s &= keys != "Super+S";
         s.clipboard_win_v &= keys != "Super+V";
+        s.notifications_win_n &= keys != "Super+N";
         s.shortcuts.insert(name.into(), keys);
         self.key_fault = hotkeys::fault(&s.shortcuts, name).map(|why| (name, why));
         (self.key_fault.is_none() && s != *shown.settings).then(|| Ask::Save(Box::new(s)))
@@ -1527,6 +1528,9 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
         rows.switch("option.show_screenshots", Some("option.show_screenshots_hint"), s.show_screenshots, Act::Flip(|s| &mut s.show_screenshots));
     }
     rows.switch("option.show_notifications", None, s.show_notifications, Act::Flip(|s| &mut s.show_notifications));
+    if cfg!(windows) && s.show_notifications {
+        rows.switch("option.win_n", Some("option.win_v_hint"), s.notifications_win_n, Act::Flip(|s| &mut s.notifications_win_n));
+    }
     rows.switch("option.notification_text", None, s.notification_text, Act::Flip(|s| &mut s.notification_text));
     rows.note(t(if cfg!(windows) { "notify.windows_hidden" } else { "notify.desktop_too" }));
 }
@@ -1872,7 +1876,7 @@ mod tests {
         changed.extend(["add_on", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.extend(["dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
+            changed.extend(["dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "notifications_win_n", "show_screenshots", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);
