@@ -4423,3 +4423,56 @@ fn add_on_gallery() {
         }
     }
 }
+
+/// Someone uses the camera or the microphone: it is told once, and a sign stays in the pill as long as that lasts.
+/// Pictures: UI_GALLERY=/some/folder cargo test who_uses_the_microphone
+#[test]
+fn who_uses_the_microphone_is_told_and_seen() {
+    let user = |name: &str, microphone, camera| crate::sensors::User { id: name.into(), name: name.into(), microphone, camera };
+    let shot = |r: &mut Run, name: &str| {
+        let Some(dir) = std::env::var_os("UI_GALLERY") else { return };
+        let mut pm = Pixmap::new(1500, 150).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(150, 170, 200, 255));
+        r.i.draw(&mut Painter::new(pm.as_mut(), 3.0, &mut r.text), true);
+        pm.save_png(std::path::Path::new(&dir).join(format!("sensors-{name}.png"))).unwrap();
+    };
+    for (theme, th) in crate::ui::theme::all() {
+        let mut r = Run::new(Island::new());
+        r.i.set_theme(th);
+        r.i.win = (500.0, 50.0);
+        r.ms(600);
+        let rest = r.i.pill_rect().2;
+        r.t = r.t.max(Instant::now());
+        r.i.cx.now = r.t;
+        r.i.sensors(vec![user("Talk", true, true)], &mut r.text);
+        r.ms(700);
+        assert_eq!(r.i.mode, Some(Mode::Event), "{theme}");
+        assert_eq!(r.i.event.as_ref().map(|e| (e.title.as_str(), e.note.as_ref().unwrap().lines[0].as_str())), Some(("Talk", "is using the camera and microphone")));
+        shot(&mut r, &format!("{theme}-told"));
+        r.ms(12_000);
+        assert_eq!(r.i.mode, Some(Mode::Idle), "{theme}");
+        assert!(r.i.pill_rect().2 > rest + 2.0 * SIGN - 2.0, "{theme}: there is room for two signs");
+        shot(&mut r, &format!("{theme}-both"));
+        // with music beside it
+        r.i.set_media(Some(media(true)));
+        r.ms(700);
+        assert!((r.i.pill_rect().2 - COMPACT.0 - r.i.signs().1).abs() < 1.0, "{theme}");
+        shot(&mut r, &format!("{theme}-music"));
+        r.i.set_media(None);
+        // it stops and begins again: that is no news
+        r.i.sensors(Vec::new(), &mut r.text);
+        r.ms(700);
+        assert!((r.i.pill_rect().2 - rest).abs() < 1.0, "{theme}");
+        r.i.sensors(vec![user("Talk", true, false)], &mut r.text);
+        r.ms(700);
+        assert_eq!((r.i.mode, r.i.cx.camera, r.i.cx.microphone), (Some(Mode::Idle), false, true), "{theme}");
+        // where nothing is shown at rest there is only the sign
+        r.i.clock = false;
+        r.ms(700);
+        assert!(r.i.mode == Some(Mode::Idle) && r.i.pill_rect().2 < 60.0, "{theme}");
+        shot(&mut r, &format!("{theme}-alone"));
+        r.i.sensors(Vec::new(), &mut r.text);
+        r.ms(700);
+        assert_eq!(r.i.mode, None, "{theme}");
+    }
+}

@@ -21,6 +21,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "show_brightness": true,
   "show_keys": true,
   "show_battery": true,
+  "show_sensors": true,
   "battery_low": 20,
   "show_notifications": true,
   "notification_text": true,

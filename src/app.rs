@@ -76,6 +76,7 @@ pub struct App {
     bluetooth_tx: Option<Sender<control::bluetooth::Ask>>,
     sound_tx: Option<Sender<control::sound::Ask>>,
     notify: Option<crate::notify::Watch>,
+    sensors: Option<crate::sensors::Watch>,
     camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
     dock: Option<dock::Docks>,
@@ -259,6 +260,7 @@ impl App {
             bluetooth_tx: None,
             sound_tx: None,
             notify: None,
+            sensors: None,
             camera: None,
             tray: None,
             dock: None,
@@ -473,6 +475,12 @@ impl App {
             self.island.cx.calendar.events.clear();
         }
         self.month = None; // ask again
+        if s.show_sensors != self.sensors.is_some() {
+            self.sensors = s.show_sensors.then(|| crate::sensors::Watch::start(self.tx.clone()));
+            if !s.show_sensors {
+                self.island.sensors(Vec::new(), &mut self.text);
+            }
+        }
         if s.show_notifications != self.notify.is_some() {
             self.notify = s.show_notifications.then(|| crate::notify::Watch::start(self.tx.clone()));
         }
@@ -1829,6 +1837,11 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Accessories(all) => self.island.charges(all),
+            AppEvent::Sensors(all) => {
+                if self.settings.show_sensors {
+                    self.island.sensors(all, &mut self.text);
+                }
+            }
             AppEvent::Battery(r) => {
                 self.island.set_battery(sysinfo::battery()); // the ring in the header, too
                 let alert = self.battery.update(r, self.settings.battery_low);

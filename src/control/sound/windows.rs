@@ -101,7 +101,7 @@ fn streams(en: &IMMDeviceEnumerator) -> Result<Vec<Stream>> {
 }
 
 /// How a program calls itself, or the name of its file.
-fn name(path: &str) -> String {
+pub fn name(path: &str) -> String {
     let file = path.rsplit('\\').next().unwrap_or(path);
     let stem = file.strip_suffix(".exe").or(file.strip_suffix(".EXE")).unwrap_or(file);
     described(path).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| stem.to_string())

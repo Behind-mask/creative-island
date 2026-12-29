@@ -58,6 +58,8 @@ pub struct Settings {
     pub show_keys: bool,
     /// Show the battery when the charger goes in or out, and when it runs low.
     pub show_battery: bool,
+    /// Who uses the microphone or the camera, and a sign for it in the pill.
+    pub show_sensors: bool,
     /// Warn at this many percent, and again at half of it (0: never).
     pub battery_low: u8,
     /// Show what other programs tell (the system shows it, too).
@@ -259,6 +261,7 @@ impl Default for Settings {
             show_brightness: true,
             show_keys: true,
             show_battery: true,
+            show_sensors: true,
             battery_low: 20,
             show_notifications: true,
             notification_text: true,

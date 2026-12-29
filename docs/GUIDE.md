@@ -140,6 +140,13 @@ program there are none.
 - On Linux the desktop's own popup still shows.
 - They are only read, never kept, written down or sent anywhere.
 
+## Who uses the camera and microphone
+
+When a program begins to use the camera or the microphone, the pill says which one. As long as that lasts, a sign stays in
+the pill (a green camera, an orange microphone), also where nothing else is shown at rest, and below an open page. On the slim
+pill it is a dot. A program that lets go and takes it again within a minute is not told of twice. **Settings → Reminders** turns
+it off. On Linux only programs of your own user can be seen.
+
 ## Screenshots
 
 **Ctrl+Alt+P**, or the **Screenshot** tile of the Control Center, freezes the screen the pointer is on: drag an

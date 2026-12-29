@@ -21,6 +21,12 @@ const LOOK_SELDOM: Duration = Duration::from_secs(4);
 /// After a change of our own what was read a moment before does not count.
 const SETTLES: Duration = Duration::from_millis(1200);
 
+/// How a program calls itself, by its file.
+#[cfg(windows)]
+pub fn called(path: &str) -> String {
+    imp::name(path)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     Speaker,

@@ -230,6 +230,8 @@ pub enum AppEvent {
     /// The text in one.
     TextRead(Result<String, String>),
     Battery(crate::battery::Reading),
+    /// Who uses the microphone or the camera now.
+    Sensors(Vec<crate::sensors::User>),
     Meetings(Vec<Meeting>),
     /// What is in the calendars in the weeks around this month.
     Month(chrono::NaiveDate, Vec<Event>),

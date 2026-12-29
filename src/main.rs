@@ -62,6 +62,7 @@ mod platform;
 mod secrets;
 mod settings;
 mod settings_window;
+mod sensors;
 mod shelf;
 mod shell;
 mod sound;
