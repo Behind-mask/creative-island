@@ -1,7 +1,7 @@
 ﻿; The setup for Windows, made with Inno Setup 6.3 or newer (https://jrsoftware.org/isinfo.php):
 ;   python packaging\terms.py target\terms.rtf
 ;   python packaging\licences.py x86_64-pc-windows-msvc THIRD-PARTY-LICENCES.txt
-;   iscc /DVersion=0.2.3 packaging\windows\setup.iss
+;   iscc /DVersion=0.2.4 packaging\windows\setup.iss
 ; It installs for one person, so it asks for no administrator, and the app can still update itself there.
 
 #ifndef Version
