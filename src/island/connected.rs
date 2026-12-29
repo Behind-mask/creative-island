@@ -296,9 +296,17 @@ fn the_clipboard_beside_it() {
     assert_eq!(r.press("Turn on"), Some(Outcome::ClipboardHistory(true)));
     copied(&mut r);
     r.ms(50);
-    for (_, name) in crate::clipboard::Only::EACH {
-        assert!(r.i.hits.iter().any(|h| h.label == i18n::t(name)), "{name}");
+    for l in i18n::Lang::ALL {
+        i18n::choose(l.code());
+        r.i.touch();
+        r.ms(50);
+        for (_, name) in crate::clipboard::Only::EACH {
+            assert!(r.i.hits.iter().any(|h| h.label == i18n::t(name)), "{} {name}", l.code());
+        }
     }
+    i18n::choose("en");
+    r.i.touch();
+    r.ms(50);
     // a favourite stays when the others go
     r.press("Add to favourites");
     r.ms(50);

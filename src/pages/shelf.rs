@@ -220,7 +220,29 @@ impl Page for Shelf {
         let act = |d: Do| Action::Shelf(d);
         let clips = self.clips && !cx.dropping;
         let names = [t("shelf.files"), t("shelf.clipboard")];
-        let w = names.iter().map(|n| ui.p.text_width(n, 9.0, true)).fold(50.0, f32::max) + 26.0;
+        let mut w = names.iter().map(|n| ui.p.text_width(n, 9.0, true)).fold(50.0, f32::max) + 26.0;
+        // (the favourites are a star here: there is less room than in the window; where the words
+        // are long or the font is wide, links, pictures and colours have the signs of
+        // their tiles, so that none is left out)
+        let sign = |k: Only, short: bool, on: bool| match k {
+            Only::Kept => Some(Icon::Star(on)),
+            Only::Of(Copied::Link) if short => Some(Icon::Expand),
+            Only::Of(Copied::Picture) if short => Some(Icon::Picture),
+            Only::Of(Copied::Colour) if short => Some(Icon::Dropper),
+            _ => None,
+        };
+        let wide = |ui: &mut Ui<Action>, k: Only, name: &str, short: bool, size: f32, pad: f32| if sign(k, short, false).is_some() { 12.0 + pad } else { ui.p.text_width(t(name), size, true) + pad };
+        let all = |ui: &mut Ui<Action>, short: bool, size: f32, pad: f32| Only::EACH.iter().map(|(k, name)| wide(ui, *k, name, short, size, pad) + 2.0).sum::<f32>();
+        let clear = if cx.clips.can_clear() { ui.p.text_width(t("shelf.clear"), 9.5, true) + 34.0 } else { 0.0 };
+        let off = ui.p.text_width(t("shortcut.off"), 9.5, true) + 34.0;
+        // still too wide: first the button is a sign, then the names of the two sides are small as well
+        let choices = clips && cx.clips.on && !cx.clips.items.is_empty();
+        let least = if choices { all(ui, true, 7.0, 6.0) } else { 0.0 };
+        let room = area.w - clear - 10.0;
+        let tight = choices && least > room - 2.0 * w - off;
+        if tight && least > room - 2.0 * w - 36.0 {
+            w = names.iter().map(|n| ui.p.text_width(n, 7.0, true)).fold(40.0, f32::max) + 12.0;
+        }
         ui.tone = Some(th.accents.shelf);
         ui.segmented(Rect::new(area.x, area.y, 2.0 * w, 28.0), &names, clips as usize, |i| act(Do::Side(i == 1)));
         let (cy, mut right) = (area.y + 14.0, area.x + area.w);
@@ -232,21 +254,30 @@ impl Page for Shelf {
         let r = Rect::new(area.x, area.y + 38.0, area.w, 134.0);
         if clips {
             if cx.clips.on {
-                button(ui, &mut right, t("shortcut.off"), Do::History(false));
+                if tight {
+                    ui.icon_button(Icon::Power, right - 14.0, cy, 28.0, None, t("shortcut.off"), Some(act(Do::History(false))));
+                    right -= 36.0;
+                } else {
+                    button(ui, &mut right, t("shortcut.off"), Do::History(false));
+                }
                 if !cx.clips.items.is_empty() {
                     if cx.clips.can_clear() {
                         button(ui, &mut right, t("shelf.clear"), Do::Clear);
                     }
                     // which ones to show
                     let mut x = area.x + 2.0 * w + 10.0;
-                    // (the favourites are a star here: there is less room than in the window)
-                    let wide = |ui: &mut Ui<Action>, k: Only, name: &str, size: f32| if k == Only::Kept { 26.0 } else { ui.p.text_width(t(name), size, true) + 14.0 };
-                    let mut size = 8.5;
-                    while size > 7.0 && Only::EACH.iter().map(|(k, name)| wide(ui, *k, name, size) + 2.0).sum::<f32>() > right - x {
-                        size -= 0.25;
+                    let (mut size, mut pad, mut short) = (8.5, 14.0, false);
+                    while pad > 5.0 && all(ui, short, size, pad) > right - x {
+                        if size > 7.0 {
+                            size -= 0.25;
+                        } else if !short {
+                            (size, short) = (8.5, true);
+                        } else {
+                            pad -= 1.0;
+                        }
                     }
                     for (k, name) in Only::EACH {
-                        let kw = wide(ui, k, name, size);
+                        let kw = wide(ui, k, name, short, size, pad);
                         if x + kw > right {
                             break;
                         }
@@ -256,8 +287,8 @@ impl Page for Shelf {
                             ui.face(b, 12.0, false, 1.0);
                         }
                         let c = if on { th.text } else { th.dim };
-                        if k == Only::Kept {
-                            ui.p.icon(Icon::Star(on), x + kw / 2.0 - 7.0, cy - 7.0, 14.0, c, ui.a);
+                        if let Some(i) = sign(k, short, on) {
+                            ui.p.icon(i, x + kw / 2.0 - 7.0, cy - 7.0, 14.0, c, ui.a);
                         } else {
                             ui.label(t(name), x + kw / 2.0, cy, size, true, c, None, Align::Center);
                         }
