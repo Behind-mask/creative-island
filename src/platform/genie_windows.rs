@@ -1037,6 +1037,9 @@ struct Worker {
 /// How long it took to put the veil before all windows.
 #[cfg(test)]
 static VEILED: std::sync::Mutex<Vec<Duration>> = std::sync::Mutex::new(Vec::new());
+/// The next look at what cards are made with says that it is gone, as after a driver began anew.
+#[cfg(test)]
+static BREAKS: AtomicBool = AtomicBool::new(false);
 /// No picture comes, as if DWM hung.
 #[cfg(test)]
 static STALLS: AtomicBool = AtomicBool::new(false);
@@ -2013,6 +2016,7 @@ impl Worker {
             self.announce(f, icon);
         }
         let edge = self.layout.edge;
+        self.check_deck();
         if let Some(mut r) = self.ready.take_if(|r| r.fits(f, icon, edge)) {
             if let (Some(c), Some(d), true) = (&mut r.card, &self.deck, r.icon != icon) {
                 let _ = d.aim(c, icon, r.shot.at, f.way);
@@ -2131,6 +2135,17 @@ impl Worker {
         }
     }
 
+    /// What cards are made with may be of no use any more: then neither are those that lie ready.
+    fn check_deck(&mut self) {
+        if self.deck.as_ref().is_none_or(|d| d.works()) {
+            return;
+        }
+        self.deck = None;
+        self.tables.clear();
+        self.ready.take_if(|r| r.card.is_some());
+        self.starts.no_card_waits();
+    }
+
     /// The first table takes a moment: beforehand.
     fn lay_out(&mut self) {
         match card::Deck::new().and_then(|d| Ok((d.table()?, d))) {
@@ -2166,10 +2181,7 @@ impl Worker {
         // (Windows' part of it may have been started anew, or the graphics card: then so is ours, and this one flies all
         // the same)
         for again in [true, false] {
-            if self.deck.as_ref().is_some_and(|d| !d.works()) {
-                self.deck = None;
-                self.tables.clear();
-            }
+            self.check_deck();
             if self.deck.is_none() {
                 self.lay_out();
             }

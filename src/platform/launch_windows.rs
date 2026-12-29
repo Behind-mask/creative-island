@@ -98,6 +98,11 @@ pub(super) struct Starts {
 }
 
 impl Starts {
+    /// The card that was laid out beforehand is of no use any more.
+    pub(super) fn no_card_waits(&mut self) {
+        self.primed = None;
+    }
+
     /// The window that nobody is to see yet.
     pub fn veiled(&self) -> Option<u64> {
         self.one.as_ref().filter(|s| s.start.is_veiled(Instant::now())).and_then(|s| s.window)
@@ -181,6 +186,7 @@ impl Worker {
     /// It is started now.
     pub(super) fn begin(&mut self, l: Launch) {
         let now = Instant::now();
+        self.check_deck();
         // (what was laid out for this one)
         let primed = self.starts.primed.take_if(|p| (&p.launch.key, p.launch.place) == (&l.key, l.place));
         // (two at once: the last one has the card)

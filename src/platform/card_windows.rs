@@ -79,6 +79,10 @@ impl Deck {
 
     /// Whether what it was made with is still there: a driver may have started anew.
     pub fn works(&self) -> bool {
+        #[cfg(test)]
+        if super::BREAKS.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
         unsafe { self.device.CheckDeviceState() }.is_ok_and(|b| b.as_bool()) && self.time().is_ok()
     }
 

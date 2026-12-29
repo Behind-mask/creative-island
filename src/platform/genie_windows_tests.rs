@@ -516,18 +516,19 @@ fn real_genie_after_sleep() {
     let f = Flown::new(d.0.join("genie.txt"));
     f.g.set(Layout { look: Look::Card, ..o.layout() });
     std::thread::sleep(Duration::from_millis(300));
-    for (n, way) in [Way::In, Way::Out, Way::In, Way::Out].into_iter().enumerate() {
+    for (n, way) in [Way::In, Way::Out, Way::In, Way::Out, Way::In, Way::Out].into_iter().enumerate() {
         // (as Windows says it: to every window)
         f.g.expect(o.id, way);
         std::thread::sleep(Duration::from_millis(100));
-        assert!(say(ANEW));
+        // (and a driver that begins anew: nobody says that, and a card lies ready already)
+        if n < 4 { assert!(say(ANEW)) } else { BREAKS.store(true, Ordering::SeqCst) }
         std::thread::sleep(Duration::from_millis(if n < 2 { 0 } else { 200 }));
         if way == Way::In { f.g.minimise(o.id) } else { f.g.show(o.id) }
         let told = f.over();
         assert!(told.iter().flatten().all(|t| (t.id, t.way) == (o.id, way)), "{n}: {told:?}");
         // (only a card brings its window to the icon: it is not painted instead)
         assert!(way == Way::Out || told.iter().flatten().any(|t| t.brings), "{n}: {told:?}");
-        assert_eq!((o.iconic(), shown()), (way == Way::In, 0), "{n}");
+        assert_eq!((o.iconic(), shown(), BREAKS.load(Ordering::SeqCst)), (way == Way::In, 0, false), "{n}");
     }
 }
 
