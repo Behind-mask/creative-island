@@ -18,7 +18,7 @@ The program is `target/release/creative-island` (`creative-island.exe` on Window
 `cargo test` runs the tests (calendar reading, repeating meetings, timers and Pomodoro, battery
 and brightness, command line).
 
-Pull requests are not tested or built on GitHub. Pushing a tag such as `v0.2.2` tests and builds
+Pull requests are not tested or built on GitHub. Pushing a tag such as `v0.2.3` tests and builds
 both systems and makes a release with the downloads. Before that, start the same by hand on
 `main`: Actions, "build", Run workflow.
 
