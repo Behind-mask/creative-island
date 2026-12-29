@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "creative-island"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "accesskit",
  "accesskit_winit",
