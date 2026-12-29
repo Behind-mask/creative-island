@@ -3,6 +3,7 @@
 #   python3 packaging/licences.py x86_64-unknown-linux-gnu THIRD-PARTY-LICENCES.txt
 #   packaging/linux/deb.sh dist
 set -euo pipefail
+umask 022
 OUT=$(realpath -m "${1:-dist}")
 cd "$(dirname "$0")/../.."
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)

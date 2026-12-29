@@ -17,7 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # The oldest one there is: what is built here does not run on systems with an older C library.
+          - os: ubuntu-22.04
             name: linux-x86_64
           - os: windows-latest
             name: windows-x86_64
@@ -45,7 +46,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Test
         run: cargo test --locked
@@ -96,6 +97,7 @@ jobs:
       - name: Install and remove it (Linux)
         if: runner.os == 'Linux'
         run: |
+          dpkg-deb -f dist/*.deb Depends
           sudo apt-get install -qq ./dist/*.deb >/dev/null
           creative-island --version
           test -f /usr/share/applications/creative-island.desktop
