@@ -1080,7 +1080,7 @@
   "addon.repo": "GitHub repository",
   "addon.repo_hint": "owner/name, so that #12 opens that issue",
   "addon.tasks": "New tasks are made on",
-  "addon.written": "There is something written already",
+  "addon.written": "It comes when this one is sent",
   "addon.no_field": "This page has no field for it",
   "tasks.where": "On which page of {name} are new tasks made?",
   "tasks.where_hint": "The task is written there; you look at it and send it. The Settings can change this.",

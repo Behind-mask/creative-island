@@ -274,9 +274,9 @@ pub struct AddOn {
     /// The pages that someone lets save by themselves; what was sent for that (page, form, fields); and a page where
     /// that would perhaps make something new each time.
     pub saves: Vec<String>,
-    /// The page where new tasks are made ("": nobody has said), and the text of one that is to be written there.
+    /// The page where new tasks are made ("": nobody has said), and those that are to be written there.
     pub tasks: String,
-    pub offer: Option<(u64, String)>,
+    pub offers: Vec<(u64, String)>,
     trial: Option<(String, String, Value)>,
     pub stopped: Option<String>,
     /// Where the numbers in its lists are from ("owner/name"), and the addresses of some that it has told itself.
@@ -441,7 +441,9 @@ impl AddOn {
 
     /// Write this task on the page for that. Someone looks at it there and sends it.
     pub fn hand(&mut self, id: u64, text: &str) {
-        self.offer = Some((id, text.into()));
+        if self.offers.iter().all(|o| o.0 != id) {
+            self.offers.push((id, text.into()));
+        }
         let at = self.tasks.clone();
         self.go(&at, Value::Null);
     }

@@ -101,6 +101,10 @@ impl TextField {
         self.preedit.is_empty() && self.ed.selection() == Selection::None && self.ed.cursor().index == self.ed.with_buffer(|b| b.lines.last().map_or(0, |l| l.text().len()))
     }
 
+    pub fn many_lines(&self) -> bool {
+        self.multi
+    }
+
     pub fn text(&self) -> String {
         self.ed.with_buffer(|b| b.lines.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n"))
     }

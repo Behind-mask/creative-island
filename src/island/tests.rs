@@ -4568,12 +4568,81 @@ fn a_task_is_handed_to_an_add_on() {
     r.i.touch();
     r.ms(50);
     assert_eq!(r.i.fields()[0].text(), "Mow the lawn");
-    r.i.cx.addon.hand(id, "Another one");
+    // another one meanwhile: in a field with several lines it comes below, and neither goes
+    r.i.cx.addon.hand(77, "Order seeds");
     told(&mut r, pages_of("new", "2", ""));
     r.i.rests(r.t);
     r.i.touch();
     r.ms(50);
-    assert_eq!((r.i.fields()[0].text().as_str(), r.i.cx.addon.said.as_str()), ("Mow the lawn", "There is something written already"));
+    assert_eq!(r.i.fields()[0].text(), "Mow the lawn\nOrder seeds");
+    r.press("Keep it");
+    told(&mut r, pages_of("new", "3", ""));
+    r.i.rests(r.t);
+    assert!(r.i.cx.tasks.list(r.i.cx.time).iter().all(|t| t.sent) && r.i.cx.tasks.list(r.i.cx.time).len() == 2);
+}
+
+/// One line has room for one task: the next waits until that is sent. And what the service has written stays.
+#[test]
+fn no_task_takes_the_place_of_another() {
+    let page = |form: &str, title: &str| serde_json::from_value::<crate::addon::View>(serde_json::json!({
+        "name": "Garden club", "at": "new", "form": form, "every": 3600, "tabs": [{"at": "new", "label": "New"}],
+        "blocks": [{"kind": "field", "id": "title", "label": "Title", "value": title}, {"kind": "buttons", "items": [{"label": "Add", "do": "add", "main": true, "fields": true}]}],
+    })).unwrap();
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::AddOn);
+    r.ms(300);
+    add_on(&mut r, page("1", ""));
+    r.i.cx.addon.tasks = "new".into();
+    let look = |r: &mut Run| {
+        r.i.rests(r.t);
+        r.i.touch();
+        r.ms(50);
+        r.i.fields()[0].text()
+    };
+    for (id, text) in [(1, "One"), (2, "Two"), (3, "Three"), (2, "Two")] {
+        r.i.cx.addon.hand(id, text);
+        told(&mut r, page("1", ""));
+        assert_eq!(look(&mut r), "One");
+    }
+    assert_eq!(r.i.cx.addon.said, "It comes when this one is sent");
+    // each is sent for itself, one after the other
+    for (n, text) in ["One", "Two", "Three"].into_iter().enumerate() {
+        assert_eq!(look(&mut r), text);
+        r.press("Add");
+        let sent = told(&mut r, page(&format!("{}", n + 2), ""));
+        assert_eq!((&sent["do"], &sent["fields"]["title"]), (&"add".into(), &text.into()));
+    }
+    assert_eq!(look(&mut r), "", "each only once");
+    // what the page has in it already is not replaced either
+    r.i.cx.addon.look(r.i.cx.time + 1e5);
+    told(&mut r, page("9", "From the service"));
+    r.i.cx.addon.hand(4, "Four");
+    told(&mut r, page("9", "From the service"));
+    assert_eq!(look(&mut r), "From the service");
+}
+
+/// In the app's own list a new task comes to the others.
+#[test]
+fn a_new_task_joins_the_others() {
+    let d = crate::store::TestDir::new("joins");
+    let mut r = Run::new(Island::new());
+    r.i.cx.tasks.load(crate::store::Store::load_in(&d.0, "tasks", 1, |_, v| v).0);
+    r.open();
+    r.i.go(PageId::Tasks);
+    r.ms(500);
+    for (n, text) in ["One", "Two", "Two", "Three"].into_iter().enumerate() {
+        r.press("New task");
+        r.ms(50);
+        let f = r.i.fields().into_iter().next().unwrap() as *mut crate::ui::textfield::TextField;
+        // SAFETY: the field stays where it is while this is done.
+        unsafe { &mut *f }.insert(text, &mut r.text);
+        r.press("Save");
+        r.ms(50);
+        assert_eq!(r.i.cx.tasks.list(r.i.cx.time).len(), n + 1);
+    }
+    let all: Vec<_> = r.i.cx.tasks.list(r.i.cx.time).iter().map(|t| t.text.clone()).collect();
+    assert_eq!(all, ["One", "Two", "Two", "Three"]);
 }
 
 #[test]

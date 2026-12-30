@@ -210,8 +210,8 @@ pub struct AddOn {
     /// What was sent, and how often that went well when we last looked.
     sent: Option<Value>,
     seen: u64,
-    /// A task from the list that was written here, and whether it was sent (and how often something had been then).
-    task: Option<(u64, String, Option<u64>)>,
+    /// Tasks from the list that were written here, and whether they were sent (and how often something had been then).
+    tasks: Vec<(u64, String, Option<u64>)>,
     spins: Vec<(f32, f32)>,
 }
 
@@ -309,7 +309,7 @@ impl AddOn {
     fn turn_to(&mut self, form: (String, String)) {
         let was = std::mem::take(self);
         let same = was.form.as_ref().is_some_and(|f| page_of(&f.0) == page_of(&form.0));
-        (self.drafts, self.seen, self.task) = (was.drafts, was.seen, was.task);
+        (self.drafts, self.seen, self.tasks) = (was.drafts, was.seen, was.tasks);
         if same {
             // (also the caret stays where it is)
             (self.glide, self.chips, self.sent) = (was.glide, was.chips, was.sent);
@@ -407,7 +407,7 @@ impl AddOn {
         if !cx.addon.acts() {
             let v = self.values();
             self.sent = Some(v.clone());
-            if let Some((_, text, sent)) = &mut self.task {
+            for (_, text, sent) in &mut self.tasks {
                 let there = v.as_object().is_some_and(|o| o.values().any(|v| v.as_str().is_some_and(|v| v.contains(text.as_str()))));
                 *sent = there.then_some(cx.addon.saved);
             }
@@ -930,24 +930,40 @@ impl Page for AddOn {
 
     /// It saves by itself a while after the last change.
     fn rests(&mut self, now: Instant, cx: &mut Cx) -> Option<Outcome> {
-        // a task from the list: into the first field, unless something is written there already
-        let ready = !cx.addon.blank && !cx.addon.loads() && page_of(&cx.addon.view.at) == page_of(&cx.addon.tasks) && self.form.as_ref().is_some_and(|f| *f == (cx.addon.view.at.clone(), cx.addon.view.form.clone()));
-        if ready {
-            if let Some((id, text)) = cx.addon.offer.take() {
-                match self.fields.first_mut() {
-                    Some(f) if f.text().trim().is_empty() || !f.changed() => {
-                        f.put = Some(text.clone());
-                        self.task = Some((id, text, None));
-                    }
-                    Some(_) => cx.addon.said = t("addon.written").into(),
-                    None => cx.addon.said = t("addon.no_field").into(),
+        // a task from the list: what is there already is never replaced
+        let here = !cx.addon.blank && !cx.addon.loads() && !cx.addon.acts() && page_of(&cx.addon.view.at) == page_of(&cx.addon.tasks);
+        let ready = here && self.form.as_ref().is_some_and(|f| *f == (cx.addon.view.at.clone(), cx.addon.view.form.clone()));
+        while ready && !cx.addon.offers.is_empty() {
+            let Some(f) = self.fields.first_mut() else {
+                cx.addon.offers.clear();
+                cx.addon.said = t("addon.no_field").into();
+                break;
+            };
+            let text = f.text();
+            let (old, new) = (text.trim_end(), cx.addon.offers[0].1.clone());
+            if old.trim().is_empty() {
+                f.put = Some(new);
+            } else if f.field.many_lines() {
+                // (below the others)
+                if !old.lines().any(|l| l.trim() == new) {
+                    f.put = Some(format!("{old}\n{new}"));
                 }
+            } else {
+                // (one line has room for one: the next comes when that is sent)
+                if cx.addon.said.is_empty() {
+                    cx.addon.said = t("addon.written").into();
+                }
+                break;
             }
+            let (id, text) = cx.addon.offers.remove(0);
+            self.tasks.retain(|k| k.0 != id);
+            self.tasks.push((id, text, None));
         }
-        // it was sent, and taken
-        if let Some((id, _, _)) = self.task.take_if(|k| k.2.is_some_and(|n| cx.addon.saved > n)) {
-            cx.tasks.set_sent(now, id);
-        }
+        // they were sent, and taken
+        let saved = cx.addon.saved;
+        let gone: Vec<u64> = self.tasks.extract_if(.., |k| k.2.is_some_and(|n| saved > n)).map(|k| k.0).collect();
+        gone.into_iter().for_each(|id| cx.tasks.set_sent(now, id));
+        // it saves by itself
         if self.auto.is_some() && self.changed() {
             let v = self.values().to_string();
             match &self.typed {
