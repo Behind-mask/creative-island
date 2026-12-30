@@ -89,14 +89,15 @@ pub fn from_afar(d: Do, cx: &mut Cx) -> bool {
     false
 }
 
-/// The task that runs, in the closed notch, between these two.
-pub fn pill(p: &mut Painter, th: &Theme, r: &Running, since: f64, (l, right, cy): (f32, f32, f32), a: f32) {
+/// The task that runs, in the closed notch, between these two. `named`: say which it is, also where it has an estimate.
+pub fn pill(p: &mut Painter, th: &Theme, r: &Running, since: f64, (l, right, cy): (f32, f32, f32), named: bool, a: f32) {
     let part = r.bar.part(since);
     let rgb = colour(th, part);
     p.icon(Icon::Play, l + 2.0, cy - 6.0, 12.0, rgb, a);
-    let time = p.text(&hours(r.bar.now(since)), right, cy - 8.0, 10.5, true, th.text, a, None, Align::Right);
+    let ink = if named && part.is_some() { rgb } else { th.text };
+    let time = p.text(&hours(r.bar.now(since)), right, cy - 8.0, 10.5, true, ink, a, None, Align::Right);
     let (x, w) = (l + 23.0, right - time - l - 33.0);
-    match part {
+    match part.filter(|_| !named) {
         Some(v) => {
             p.round_rect(x, cy - 2.5, w, 5.0, 2.5, th.text, 0.22 * a);
             p.round_rect(x, cy - 2.5, (w * v.min(1.0)).max(5.0), 5.0, 2.5, rgb, a);

@@ -524,6 +524,7 @@ impl App {
         }
         self.island.cx.addon.call(&s.add_on_name, &s.add_on_front);
         (self.island.cx.addon.saves, self.island.cx.addon.repo, self.island.cx.addon.tasks) = (s.add_on_saves.clone(), crate::addon::repository(&s.add_on_repo), s.add_on_tasks.clone());
+        self.island.task_shown = crate::addon::Shown::named(&s.add_on_task_shown, s.add_on_task_every);
         self.island.cx.addon.set(&s.add_on, &s.add_on_keeps);
         self.island.arrange_pages(&s.page_order, &hidden, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)

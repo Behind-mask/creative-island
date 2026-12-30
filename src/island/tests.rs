@@ -4766,6 +4766,9 @@ fn an_add_on_reminds_and_its_task_is_in_the_pill_and_on_home() {
     r.i.expanded = false;
     r.i.set_pointer(None, r.t);
     r.ms(1500);
+    assert!(!r.i.pings(), "it was seen on its page");
+    r.i.task_shown = crate::addon::Shown::Always;
+    r.ms(500);
     assert_eq!(r.i.mode, Some(Mode::Live), "the task runs");
     assert!(r.i.task_in_pill().is_some());
     r.i.set_home(&["add-on medium".into()], &[]);
@@ -4778,6 +4781,119 @@ fn an_add_on_reminds_and_its_task_is_in_the_pill_and_on_home() {
     r.press("Pause");
     let sent = told(&mut r, crate::addon::sample());
     assert_eq!((&sent["do"], &sent["page"]), (&"pause 3".into(), &false.into()));
+}
+
+/// The task that runs is seen for a moment when it begins, and then every so many minutes.
+#[test]
+fn a_task_is_seen_now_and_then() {
+    use crate::addon::Shown;
+    let mut r = Run::new(Island::new());
+    let task = |id: &str, runs: bool| {
+        let mut v = crate::addon::sample();
+        v.notices.clear();
+        let t = v.running.as_mut().unwrap();
+        (t.id, t.bar.runs) = (id.into(), runs);
+        v
+    };
+    // in so many minutes: the seconds at which it comes, and how long it is there altogether
+    let watch = |r: &mut Run, minutes: u64| {
+        let (from, mut came, mut there, mut steps) = (r.t, vec![], 0.0, 0);
+        let end = from + Duration::from_secs(60 * minutes);
+        while r.t < end {
+            let (was, s) = (r.i.pings(), r.step());
+            r.i.cx.addon.calls();
+            if r.i.pings() && !was {
+                came.push((r.t - from).as_secs());
+            }
+            if r.i.pings() {
+                assert_eq!(r.i.mode, Some(Mode::Live));
+                assert!(r.i.task_in_pill().is_some() && r.i.agent_in_pill().is_none() && !r.i.only_bars());
+            }
+            let next = s.wake.max(r.t + Duration::from_millis(4)).min(end);
+            there += if r.i.pings() { (next - r.t).as_secs_f64() } else { 0.0 };
+            r.t = next;
+            steps += 1;
+        }
+        (came, there, steps)
+    };
+    r.i.task_shown = Shown::Every(Duration::from_secs(600));
+    add_on(&mut r, task("1", true));
+    assert!(r.i.pings(), "it has just begun");
+    let begun = r.i.pinged.as_ref().unwrap().1.unwrap();
+    r.t = begun;
+    let (came, there, steps) = watch(&mut r, 25);
+    assert_eq!(came, [600, 1200]);
+    assert!((23.0..26.0).contains(&there), "{there} s");
+    assert!(steps < 20_000, "{steps}");
+    assert_eq!(r.i.mode, Some(Mode::Idle), "not in between");
+    // also while music plays, which comes back
+    r.i.set_media(Some(media(true)));
+    assert_eq!(watch(&mut r, 10).0, [300]);
+    assert!(r.i.music_in_pill());
+    // not over a timer or a full-screen program, but after it
+    r.i.cx.timer.start(r.t, 900.0);
+    assert!(watch(&mut r, 12).0.is_empty());
+    r.i.cx.timer.cancel();
+    r.i.fullscreen = true;
+    assert!(watch(&mut r, 1).0.is_empty());
+    r.i.fullscreen = false;
+    assert_eq!(watch(&mut r, 1).0, [0]);
+    // another one begins; one that rests is not seen, and is when it goes on
+    let tell = |r: &mut Run, v| {
+        r.i.cx.addon.go("", Default::default());
+        told(r, v);
+    };
+    assert!(!r.i.pings());
+    tell(&mut r, task("2", true));
+    assert!(r.i.pings());
+    tell(&mut r, task("2", false));
+    assert!(watch(&mut r, 15).0.is_empty());
+    tell(&mut r, task("2", true));
+    r.ms(500);
+    assert!(r.i.pings());
+    // opened then, it is on the task's page; and that counts as seen
+    r.open();
+    assert_eq!((r.i.page, r.i.pings()), (PageId::AddOn, false));
+    r.i.expanded = false;
+    r.i.set_pointer(None, r.t);
+    assert!(watch(&mut r, 5).0.is_empty());
+    // sooner from now on; always; never
+    r.i.task_shown = Shown::Every(Duration::from_secs(60));
+    assert_eq!(watch(&mut r, 2).0, [0, 60]);
+    r.i.set_media(None);
+    r.i.task_shown = Shown::Never;
+    r.ms(100);
+    assert!(watch(&mut r, 5).0.is_empty());
+    assert_eq!(r.i.mode, Some(Mode::Idle));
+    r.i.task_shown = Shown::Always;
+    r.ms(500);
+    assert!(r.i.task_in_pill().is_some() && r.i.mode == Some(Mode::Live) && !r.i.pings());
+    assert_eq!(Shown::named("every", 0.0), Shown::Every(Duration::from_secs(60)));
+}
+
+/// The task as it comes up, as pictures: UI_GALLERY=/some/folder cargo test picture_of_a_task_seen -- --ignored
+#[test]
+#[ignore]
+fn picture_of_a_task_seen() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    for (theme, th) in crate::ui::theme::all().into_iter().filter(|(n, _)| ["gradient-dark", "matte-light"].contains(&n.as_ref())) {
+        for (name, all) in [("free", 0.0), ("on-time", 7200.0), ("late", 2000.0)] {
+            let mut r = Run::new(Island::new());
+            r.i.set_theme(th);
+            let mut v = crate::addon::sample();
+            v.notices.clear();
+            let t = v.running.as_mut().unwrap();
+            (t.title, t.bar.done, t.bar.all, t.bar.runs) = ("Paint the garden fence".into(), 2700.0, all, true);
+            add_on(&mut r, v);
+            r.ms(900);
+            assert!(r.i.pings());
+            let (w, h) = r.i.win;
+            let mut pm = Pixmap::new((w * 3.0) as u32, (h * 3.0) as u32).unwrap();
+            pm.fill(tiny_skia::Color::from_rgba8(120, 140, 160, 255));
+            r.i.draw(&mut Painter::new(pm.as_mut(), 3.0, &mut r.text), true);
+            image::save_buffer(dir.join(format!("ping-{theme}-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+        }
+    }
 }
 
 /// An add-on's answers as pictures: ADD_ON=/folder/with/json UI_GALLERY=/some/folder cargo test add_on_gallery -- --ignored

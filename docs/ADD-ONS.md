@@ -80,6 +80,7 @@ The app passes over blocks and names it does not know.
 
 ## The task that runs
 
-It is in the closed notch while no music plays and nothing more urgent is there, and on Home as the tile **Running task** (add it with
-the pen). **Pomodoro** there begins a cycle with the task's name and starts the task. Pausing one pauses the other, wherever that is
+The closed notch shows it for a few seconds when it begins and then every 15 minutes, but never over a meeting, a timer or a full-screen
+program. **Settings → Pages → Add-on → Running task in the notch** changes how often, or shows it always or never. It is also on Home as
+the tile **Running task** (add it with the pen). **Pomodoro** there begins a cycle with the task's name and starts the task. Pausing one pauses the other, wherever that is
 done, and a finished task ends the cycle.

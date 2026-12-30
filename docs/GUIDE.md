@@ -324,8 +324,9 @@ were given and click **Paste link** in **Settings → Pages → Add-on**.
 
 - **Its page** has the lists, fields and buttons that the service sends.
 - **Its reminders** come in the closed pill, with their buttons.
-- **A task that runs** there shows its time and how much of its estimate is used, in the closed pill and on Home (**Running task**, with the
-  pen). **Pomodoro** begins a cycle for it; pausing one pauses the other.
+- **A task that runs** there comes up in the closed pill for a few seconds, with its name and time: when it begins, and then every
+  15 minutes. Choose how often, always or never in **Settings → Pages → Add-on**. On Home (**Running task**, with the pen) you also see
+  how much of its estimate is used. **Pomodoro** begins a cycle for it; pausing one pauses the other.
 
 The service gets what you write and press on its page, your options there and the app's language. The key in the link is in the system's key store. Only use links
 from people you trust. [How to write one](ADD-ONS.md).

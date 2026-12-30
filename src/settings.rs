@@ -202,6 +202,9 @@ pub struct Settings {
     pub add_on_repo: String,
     /// The one on which new tasks are made.
     pub add_on_tasks: String,
+    /// Its running task in the closed notch: "always", "every" (so many minutes, for a moment) or "never".
+    pub add_on_task_shown: String,
+    pub add_on_task_every: f64,
     /// Remember what was copied, in memory only.
     pub clipboard_history: bool,
     /// Win+V opens it instead of Windows' own (Windows only).
@@ -352,6 +355,8 @@ impl Default for Settings {
             add_on_saves: Vec::new(),
             add_on_repo: String::new(),
             add_on_tasks: String::new(),
+            add_on_task_shown: "every".into(),
+            add_on_task_every: 15.0,
             clipboard_history: false,
             clipboard_win_v: true,
             currency: "auto".into(),

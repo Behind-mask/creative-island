@@ -90,6 +90,8 @@ The window keeps the settings in a small text file, which you can also edit by h
   "add_on_saves": [],
   "add_on_repo": "",
   "add_on_tasks": "",
+  "add_on_task_shown": "every",
+  "add_on_task_every": 15.0,
   "clipboard_history": false,
   "clipboard_win_v": true,
   "currency": "auto",
@@ -116,7 +118,7 @@ with `pill_lyrics` they are in the closed pill, too.
 `ask_provider` is `gemini`, `openai`, `claude` or `openrouter`. `ask_models` chooses other models than the
 usual ones, for example `{ "claude": "claude-sonnet-5-6" }`. `currency` is `auto` or a code such as `EUR`.
 
-`add_on` is the address of an add-on, `add_on_keeps` what you chose in it, `add_on_name` what you call it (empty: its own name) and `add_on_front` which of its pages are in front (none: the first few). `add_on_saves` has those that save by themselves, and `add_on_repo` (`owner/name`) is where issue numbers lead. `add_on_tasks` is the page on which new tasks are made. Connect one in the settings window: its key is in the system's
+`add_on` is the address of an add-on, `add_on_keeps` what you chose in it, `add_on_name` what you call it (empty: its own name) and `add_on_front` which of its pages are in front (none: the first few). `add_on_saves` has those that save by themselves, and `add_on_repo` (`owner/name`) is where issue numbers lead. `add_on_tasks` is the page on which new tasks are made. `add_on_task_shown` says when the closed notch shows its running task: `always`, `every` (for a moment, every `add_on_task_every` minutes) or `never`. Connect one in the settings window: its key is in the system's
 key store.
 
 `agent_claude` and `agent_codex` tell whether the agents' hooks were added: change them in the settings window, which also

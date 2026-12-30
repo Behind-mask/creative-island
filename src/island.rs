@@ -79,6 +79,7 @@ const BARS: Duration = Duration::from_millis(if cfg!(windows) { 16 } else { 33 }
 const FRAME: Duration = Duration::from_millis(16);
 const BARS_END: f32 = 26.0; // from the pill's right end to their left one
 const TASK_TICK: Duration = Duration::from_secs(10);
+const PING: Duration = Duration::from_secs(8); // so long the task that runs is seen now and then
 const LINES: f32 = 48.0; // a list moves this far with one turn of the wheel
 const ROLL_REST: Duration = Duration::from_millis(500); // at its end the wheel stops this long
 const PULL: f32 = 6.0; // a finger that goes this far up or down moves a list
@@ -344,6 +345,12 @@ pub struct Island {
     pub clock: bool,
     /// Show a glance now and then over a full-screen program.
     pub glances: bool,
+    /// The add-on's task that runs, while the notch is closed.
+    pub task_shown: crate::addon::Shown,
+    /// It is seen just now, until then.
+    ping: Option<Instant>,
+    /// Which task that is, and when it was last seen.
+    pinged: Option<(String, Option<Instant>)>,
     pub fullscreen: bool,
     #[cfg(test)]
     epoch: Option<(Instant, f64)>, // the time of day follows the test's clock
@@ -660,6 +667,9 @@ impl Island {
             was_done: false,
             clock: true,
             glances: true,
+            task_shown: crate::addon::Shown::named("every", 15.0),
+            ping: None,
+            pinged: None,
             #[cfg(test)]
             epoch: None,
             fullscreen: false,
@@ -784,6 +794,7 @@ impl Island {
         self.expanded = true;
         self.leave_since = None;
         let agent = self.agent_in_pill().is_some() && !self.fullscreen && self.shown.contains(&PageId::Agents);
+        let task = self.pings() && self.shown.contains(&PageId::AddOn);
         if !self.shown.contains(&self.page) {
             self.page = if self.shown.contains(&self.before) { self.before } else { self.shown[0] };
         }
@@ -801,6 +812,9 @@ impl Island {
         }
         if agent {
             self.page = PageId::Agents;
+        }
+        if task {
+            self.page = PageId::AddOn;
         }
         self.slide = 0.0;
         self.dirty = true;
@@ -1888,19 +1902,56 @@ impl Island {
 
     /// The agent whose work the closed pill shows, when nothing has to be there before it.
     fn agent_in_pill(&self) -> Option<&crate::agents::Session> {
-        self.cx.agents.working().filter(|_| self.cx.timer.done.is_none() && self.meeting().is_none() && !self.cx.timer.busy())
+        self.cx.agents.working().filter(|_| !self.pings() && self.cx.timer.done.is_none() && self.meeting().is_none() && !self.cx.timer.busy())
     }
 
     /// The closed pill is about the music, and has nothing to show before it.
     fn music_in_pill(&self) -> bool {
-        let busy = self.cx.timer.done.is_some() || self.meeting().is_some() || self.cx.timer.busy() || self.cx.agents.working().is_some();
+        let busy = self.timed() || self.cx.agents.working().is_some() || self.pings();
         self.cx.playing() && !busy && !self.fullscreen
+    }
+
+    /// A meeting or a timer: what goes by the minute stays in the closed pill.
+    fn timed(&self) -> bool {
+        self.cx.timer.done.is_some() || self.meeting().is_some() || self.cx.timer.busy()
     }
 
     /// A task of the add-on runs, and the closed pill has nothing to show before it.
     fn task_in_pill(&self) -> Option<&crate::addon::Running> {
-        let busy = self.cx.playing() || self.cx.timer.done.is_some() || self.meeting().is_some() || self.cx.timer.busy() || self.cx.agents.working().is_some();
-        self.cx.addon.runs().filter(|_| !busy)
+        let busy = self.cx.playing() || self.timed() || self.cx.agents.working().is_some();
+        self.cx.addon.runs().filter(|_| self.pings() || self.task_shown == crate::addon::Shown::Always && !busy)
+    }
+
+    /// It is there for a moment, also in place of the music or an agent.
+    fn pings(&self) -> bool {
+        self.ping.is_some() && !self.timed() && !self.fullscreen && self.cx.addon.runs().is_some()
+    }
+
+    /// See to it that the task that runs is seen when it begins, and now and then.
+    fn step_ping(&mut self, now: Instant) {
+        let was = self.ping;
+        let id = self.cx.addon.runs().map(|r| r.id.clone());
+        let (crate::addon::Shown::Every(every), Some(id)) = (self.task_shown, id) else {
+            (self.ping, self.pinged) = (None, None);
+            self.dirty |= was.is_some();
+            return;
+        };
+        if self.pinged.as_ref().is_none_or(|p| p.0 != id) {
+            self.pinged = Some((id, None));
+        }
+        if self.expanded || self.fullscreen || self.ping.is_some_and(|until| now >= until) {
+            self.ping = None;
+        }
+        // (while something else is there it waits, and comes after that)
+        let free = !self.expanded && !self.fullscreen && !self.timed() && self.event.is_none() && self.hud.is_none();
+        if let Some((_, last)) = self.pinged.as_mut() {
+            if self.expanded && self.page == PageId::AddOn {
+                *last = Some(now); // (it was seen on its page)
+            } else if free && last.is_none_or(|l| now >= l + every) {
+                (*last, self.ping) = (Some(now), Some(now + PING));
+            }
+        }
+        self.dirty |= was != self.ping;
     }
 
     /// The words that are sung now, for the closed pill. True: they change just now.
@@ -1961,7 +2012,7 @@ impl Island {
             return (Some(Mode::Open), (w, h));
         }
         let timer = &self.cx.timer;
-        let live = timer.busy() || self.meeting().is_some() || self.cx.playing() || self.cx.agents.working().is_some() || self.cx.addon.runs().is_some();
+        let live = timer.busy() || self.meeting().is_some() || self.cx.playing() || self.cx.agents.working().is_some() || self.task_in_pill().is_some();
         if live && !self.fullscreen {
             let (w, h) = if self.sung.is_some() { SINGS } else { COMPACT };
             return (Some(Mode::Live), (w + self.signs().1, h));
@@ -1993,8 +2044,8 @@ impl Island {
             _ if self.cx.timer.end().is_some() || self.cx.timer.stopwatch.running() => Some(focus::TICK),
             Some(Mode::Live) if self.meeting().is_some() => Some(MEETING_TICK),
             Some(Mode::Live) if self.agent_in_pill().is_some() => None, // (once a second: `step`)
-            Some(Mode::Live) if self.cx.playing() => Some(if self.cx.frugal { BARS * 2 } else { BARS }),
             Some(Mode::Live) if self.task_in_pill().is_some() => Some(TASK_TICK),
+            Some(Mode::Live) if self.cx.playing() => Some(if self.cx.frugal { BARS * 2 } else { BARS }),
             _ => None,
         }
     }
@@ -2011,7 +2062,7 @@ impl Island {
 
     /// Nothing but the bars moves on the pill.
     fn only_bars(&self) -> bool {
-        let busy = self.meeting().is_some() || self.cx.timer.busy() || self.cx.agents.working().is_some();
+        let busy = self.meeting().is_some() || self.cx.timer.busy() || self.cx.agents.working().is_some() || self.pings();
         self.mode == Some(Mode::Live) && self.content == self.mode && self.cx.playing() && !busy && !self.cx.camera && !self.cx.microphone && self.cx.timer.done.is_none() && self.alpha == 1.0
     }
 
@@ -2141,6 +2192,7 @@ impl Island {
             Glance::Tasks => tasks,
         });
 
+        self.step_ping(now);
         let turns = self.sings(now);
         let (mode, size) = self.decide(now);
         // (it was open and at rest, on this page)
@@ -2340,6 +2392,10 @@ impl Island {
         }
         if let Some(t) = self.idle.wake_glance() {
             soonest(t);
+        }
+        if let (crate::addon::Shown::Every(every), Some((_, Some(last)))) = (self.task_shown, &self.pinged) {
+            // (when it had to wait: something else ends then, and that is a step as well)
+            self.ping.into_iter().chain([*last + every]).filter(|t| *t > now).for_each(&mut soonest);
         }
         if let Some(at) = remind::wake(&self.cx) {
             soonest(now + Duration::from_secs_f64((at - self.cx.time).clamp(0.01, 3600.0)));
@@ -3400,7 +3456,7 @@ impl Island {
             let time = p.text(&mmss(s.time(self.cx.now).as_secs_f64()), r, cy - 8.0, 10.5, true, th.alarm, a, None, Align::Right);
             p.text(s.tool.name(), l + 24.0, cy - 8.0, 10.0, true, th.text, a, Some(r - l - 34.0 - time), Align::Left);
         } else if let Some(task) = self.task_in_pill() {
-            pages::addon::pill(p, th, task, self.cx.addon.since(self.cx.time), (l, r, cy), a);
+            pages::addon::pill(p, th, task, self.cx.addon.since(self.cx.time), (l, r, cy), self.pings(), a);
         } else if let Some(s) = &self.sung {
             self.art(p, x + 8.0, cy - 12.0, 24.0, 6.0, a);
             self.bars(p, x + w - BARS_END, cy - 7.0, 14.0, a, th.good);

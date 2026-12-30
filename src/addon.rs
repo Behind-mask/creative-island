@@ -209,6 +209,26 @@ impl Bar {
     }
 }
 
+/// When the closed notch shows the task that runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shown {
+    /// While nothing more urgent is there.
+    Always,
+    /// For a moment when it begins, and again each time so long after.
+    Every(std::time::Duration),
+    Never,
+}
+
+impl Shown {
+    pub fn named(name: &str, minutes: f64) -> Shown {
+        match name {
+            "always" => Shown::Always,
+            "never" => Shown::Never,
+            _ => Shown::Every(std::time::Duration::from_secs_f64((minutes * 60.0).clamp(60.0, 86400.0))),
+        }
+    }
+}
+
 /// "1:05": hours and minutes.
 pub fn hours(seconds: f64) -> String {
     let m = (seconds.max(0.0) / 60.0) as u64;

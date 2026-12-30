@@ -46,6 +46,8 @@ const GOALS: [f64; 11] = [1000.0, 1250.0, 1500.0, 1750.0, 2000.0, 2250.0, 2500.0
 const GLASSES: [f64; 9] = [100.0, 150.0, 200.0, 250.0, 300.0, 330.0, 400.0, 500.0, 750.0];
 const BEFORE: [f64; 6] = [0.0, 5.0, 10.0, 15.0, 20.0, 30.0];
 const EVERY: [f64; 8] = [15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0];
+/// In minutes, between two times that the running task is seen.
+const PINGS: [f64; 13] = [1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0];
 const DOCK_SIZES: [f64; 9] = [32.0, 36.0, 40.0, 46.0, 52.0, 58.0, 64.0, 72.0, 80.0];
 /// In percent.
 const NOTCH_SIZES: [f64; 9] = [80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0];
@@ -896,6 +898,20 @@ impl SettingsWindow {
             if !tabs.is_empty() {
                 let names: Vec<(&str, Act)> = tabs.iter().map(|(at, name)| (name.as_str(), Act::AddOnTasks(at.clone()))).collect();
                 rows.choice_of("addon.tasks", &names, tabs.iter().position(|t| t.0 == s.add_on_tasks).unwrap_or(usize::MAX));
+            }
+            let on = match s.add_on_task_shown.as_str() {
+                "always" => 0,
+                "never" => 2,
+                _ => 1,
+            };
+            rows.choice("addon.shown", &[
+                ("addon.shown.always", Act::Change(|s| s.add_on_task_shown = "always".into())),
+                ("addon.shown.every", Act::Change(|s| s.add_on_task_shown = "every".into())),
+                ("never", Act::Change(|s| s.add_on_task_shown = "never".into())),
+            ], on);
+            if on == 1 {
+                let every = duration(s.add_on_task_every * 60.0);
+                rows.number("addon.shown_every", s.add_on_task_every, every, &PINGS, |v| Act::Set(|s| &mut s.add_on_task_every, v));
             }
             // (one after the other, as each page is another matter)
             if !forms.is_empty() {
@@ -1972,7 +1988,7 @@ mod tests {
             }
         }
         // with a link, by the app (`Ask::PasteAddOn`), and on its page; by dragging: see below, and the search window; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
-        changed.extend(["add_on", "add_on_name", "add_on_front", "add_on_saves", "add_on_repo", "add_on_tasks", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words", "notifications_quiet"].map(String::from));
+        changed.extend(["add_on", "add_on_name", "add_on_front", "add_on_saves", "add_on_repo", "add_on_tasks", "add_on_task_shown", "add_on_task_every", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words", "notifications_quiet"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
             changed.extend(["glass_in_saver", "dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "notifications_win_n", "show_screenshots", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
@@ -2121,6 +2137,19 @@ mod tests {
         let a = act(&t, "New job", super::t("addon.tasks"));
         let Some(Ask::Save(s)) = t.w.act(a, &shown(&t.s)) else { panic!("not saved") };
         assert_eq!(s.add_on_tasks, "new");
+        // its running task: now and then, and how often is asked only then
+        let a = act(&t, super::t("more"), &format!("{}, {}", super::t("addon.shown_every"), duration(900.0)));
+        let Some(Ask::Save(s)) = t.w.act(a, &shown(&t.s)) else { panic!("not saved") };
+        assert_eq!((s.add_on_task_shown.as_str(), s.add_on_task_every), ("every", 20.0));
+        for (label, name) in [("never", "never"), ("addon.shown.always", "always")] {
+            let a = act(&t, super::t(label), super::t("addon.shown"));
+            let Some(Ask::Save(s)) = t.w.act(a, &shown(&t.s)) else { panic!("not saved") };
+            assert_eq!(s.add_on_task_shown, name);
+            t.s = *s;
+            t.w.dirty = true;
+            t.draw();
+            assert!(!t.w.hits.iter().any(|h| h.of.starts_with(super::t("addon.shown_every"))));
+        }
         // the field for calendars is another one
         t.go(Section::Calendar);
         assert_eq!((t.w.link.text().as_str(), t.w.new_name(&shown(&t.s))), ("", None));
