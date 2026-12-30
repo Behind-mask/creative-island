@@ -132,10 +132,15 @@ program there are none.
 
 - The **Notifications** tile of the Control Center turns them off and on.
 - **Settings → Reminders → Show what they say**: off, the pill only tells who it is from.
-- The **Notifications page** has a card for each program with the latest it has told; the arrow on it shows the rest. **Win+N** opens it on Windows instead of its own
-  notification centre (**Settings → Reminders** gives the key back), and so does `creative-island --notifications`. A click goes to the
-  program; the cross on a card clears it, with all that is folded into it, and the one below clears everything. On Windows it is the system's own list: what you clear here is cleared
-  there, too. On Linux it is what has come since the app was started.
+- The **Notifications page** has a card for each program with the latest it has told. **Win+N** opens it on Windows instead of its
+  own notification centre (**Settings → Reminders** gives the key back), and so does `creative-island --notifications`.
+  - A click opens the program. Where a program has told more, the click fans its stack out; the arrow folds it again.
+  - Pull a card to the left, with the mouse, a finger or two fingers on the touchpad: **Options** and **Clear**. Pulled far, to
+    either side, it is cleared, and a stack as a whole.
+  - **Options** mutes a program for an hour, for today or for good: the pill does not tell of it then, but it is still listed.
+  - Hold a card, or click its arrow, to read a long text. The cross at the bottom clears everything, after a second click.
+  - On Windows it is the system's own list: what you clear here is cleared there, too. On Linux it is what has come since the app
+    was started.
 - On Windows its own popup is out of sight meanwhile, so each one shows once. Nothing in Windows' settings is changed. A call, an alarm or a
   reminder with buttons still shows there when it stays for more than a few seconds.
 - While you keep the notch open with the pin, or a program is full screen, Windows shows them as before;

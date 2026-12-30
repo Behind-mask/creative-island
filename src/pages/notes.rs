@@ -230,6 +230,13 @@ struct Look<'a> {
     /// There is more text than is shown; or all of it is.
     more: Option<bool>,
     muted: bool,
+    /// Pulled by so much: what is left of its plate ends round where the others end.
+    by: f32,
+}
+
+/// The part of a card's plate that is left when it is pulled by so much.
+fn left_of(r: Rect, by: f32) -> Rect {
+    if by < 0.0 { Rect::new(r.x - by, r.y, r.w + by, r.h) } else { Rect::new(r.x, r.y, r.w - by, r.h) }
 }
 
 impl Notes {
@@ -238,7 +245,7 @@ impl Notes {
         let (row, first, k) = (c.row, c.first, c.kept);
         let n = &k.note;
         let over = ui.hovered(r);
-        ui.face(r, ROUND, over, c.much);
+        ui.face(left_of(r, c.by), ROUND, over, c.much);
         let name = if n.body.is_empty() { n.title.clone() } else { format!("{}, {}", n.title, n.body) };
         // (a stack fans out first)
         if row.hidden > 0 {
@@ -319,7 +326,7 @@ impl Notes {
     fn choices(ui: &mut Ui<Action>, c: &Look, r: Rect) {
         let th = *ui.theme;
         let n = &c.kept.note;
-        ui.face(r, ROUND, false, c.much);
+        ui.face(left_of(r, c.by), ROUND, false, c.much);
         let (cy, mut x) = (r.y + r.h / 2.0, r.x + r.w - 16.0);
         ui.of(&n.app, |ui| ui.round_button(Icon::Close, x - 13.0, cy, 26.0, None, t("notes.back"), Action::Notes(Do::Options(c.kept.id))));
         x -= 38.0;
@@ -438,7 +445,7 @@ impl Page for Notes {
                 h += (lines - LINES.0) as f32 * ui::widgets::line_height(size);
             }
             let muted = cx.quiet.get(&k.note.app).is_some_and(|t| *t == 0.0 || *t > cx.time);
-            all.push((y, h, Look { kept: k, row: *row, first, much: 0.0, lines: if long { LINES.1 } else { LINES.0 }, more: (lines > LINES.0).then_some(long), muted }));
+            all.push((y, h, Look { kept: k, row: *row, first, much: 0.0, lines: if long { LINES.1 } else { LINES.0 }, more: (lines > LINES.0).then_some(long), muted, by: 0.0 }));
             y += h + GAP + if row.hidden > 0 { STACK.0 * row.hidden.min(2) as f32 } else { 0.0 };
         }
         self.most = (y - GAP - low).max(0.0);
@@ -495,6 +502,7 @@ impl Page for Notes {
                     self.places.push((c.kept.id, seen));
                 }
                 let x = l.x.at;
+                c.by = if x.abs() < 0.5 { 0.0 } else { x.clamp(-r.w, r.w) };
                 let time = cx.time;
                 let options = self.options == Some(c.kept.id);
                 let draw = |ui: &mut Ui<Action>, r: Rect| if options { Notes::choices(ui, c, r) } else { Notes::card(ui, time, c, r) };
@@ -551,7 +559,7 @@ impl Page for Notes {
             let r = Rect::new(area.x, area.y + y, area.w, h);
             let seen = Rect::new(r.x, r.y.max(area.y), r.w, (r.y + h).min(area.y + low) - r.y.max(area.y));
             let row = Row { at: 0, leads: false, hidden: 0, several: false };
-            let look = Look { kept: &g.kept, row, first: h > CARD + 20.0, much: 1.0, lines: LINES.0, more: None, muted: false };
+            let look = Look { kept: &g.kept, row, first: h > CARD + 20.0, much: 1.0, lines: LINES.0, more: None, muted: false, by: g.live.x.at.clamp(-r.w, r.w) };
             let was = ui.a;
             ui.a *= (g.live.a.at / 100.0).clamp(0.0, 1.0);
             let hits = ui.hits.len();
