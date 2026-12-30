@@ -19,9 +19,11 @@ use crate::control;
 use crate::control::power::End;
 use crate::draw::Icon;
 use crate::i18n::{t, tf, words};
+use crate::pages::tasks::Do;
 use crate::pages::{Action, PageId};
 use crate::settings_window::Section;
 use crate::shell::Program;
+use crate::tasks::Task;
 use rank::{Used, Wanted};
 
 /// So many are shown.
@@ -122,6 +124,8 @@ pub struct Known {
     pub pages: Vec<PageId>,
     pub can_sleep: bool,
     pub dock: bool,
+    /// The to-do list, also what is done; empty when its page is not shown.
+    pub tasks: Vec<Task>,
     /// It may offer to go on in the browser or with the assistant.
     pub outside: bool,
     /// The programs that are pinned to it.
@@ -202,6 +206,18 @@ fn of_program(p: &Program) -> Item {
     Item { key: p.key.clone(), title: p.name.clone(), about: String::new(), kind: t("search.program"), sign: Sign::Of(p.key.clone()), act: Act::Open(p.key.clone()) }
 }
 
+/// One of the to-do list, and when it is due or that it is done.
+fn of_task(task: &Task, time: f64) -> Item {
+    let about = match (task.done, task.due.or(task.start)) {
+        (Some(_), _) => t("done").into(),
+        (None, Some(at)) => crate::pages::tasks::when(at, time),
+        (None, None) => String::new(),
+    };
+    let sign = icon(if task.done.is_some() { Icon::Check } else { Icon::Done });
+    // (nothing is remembered of it: it is over some day)
+    Item { key: String::new(), title: task.text.clone(), about, kind: t("calendar.task"), sign, act: Act::Do(Action::Tasks(Do::Edit(task.id))) }
+}
+
 /// "open spotify" is about Spotify.
 fn without_open(s: &str) -> &str {
     let small = s.to_lowercase();
@@ -229,6 +245,10 @@ pub fn find(typed: &str, k: &Known, used: &Used, answer: Option<answers::Answer>
     for o in &k.windows {
         let fits = w.fits(&o.title).max(w.fits(&o.name).map(|v| v - 15));
         add(fits, 30, &|| Item { key: String::new(), title: o.title.clone(), about: o.name.clone(), kind: t("search.window"), sign: Sign::Of(o.program.clone()), act: Act::Window(o.id) });
+    }
+    // (what is still to be done comes before what is done)
+    for task in &k.tasks {
+        add(w.fits(&task.text), if task.done.is_some() { 320 } else { 20 }, &|| of_task(task, time));
     }
     for i in short::begun(typed, k) {
         add(Some(700), 0, &|| i.clone());
@@ -338,6 +358,14 @@ pub fn more(i: &Item, k: &Known) -> Vec<(&'static str, Icon, Act)> {
             (t("notify.open"), Icon::Expand, i.act.clone()), (t("search.folder"), Icon::Folder, Act::Folder(p.clone())),
             (t("search.preview"), Icon::Eye(true), Act::Peek(p.clone())), (t("search.path"), Icon::Clipboard, Act::Copy(p.to_string_lossy().into())), (t("search.shelf"), Icon::Plus, Act::Shelf(p.clone())),
         ]),
+        Act::Do(Action::Tasks(Do::Edit(id))) => {
+            all.push((t("notify.open"), Icon::Expand, i.act.clone()));
+            let done = k.tasks.iter().any(|t| t.id == *id && t.done.is_some());
+            all.push((t(if done { "tasks.reopen" } else { "tasks.tick" }), Icon::Check, Act::Do(Action::TaskDone(*id, !done))));
+            if !done {
+                all.push((t("page.focus"), Icon::Watch, Act::Do(Action::FocusOn(*id))));
+            }
+        }
         Act::Window(id) => all.extend([(t("search.show"), Icon::Expand, i.act.clone()), (t("search.close"), Icon::Close, Act::CloseWindow(*id))]),
         // (what does nothing comes first)
         Act::Sure(e) => all.extend([(t("timer.cancel"), Icon::ChevronLeft, Act::Back), (e.label(), end_icon(*e), Act::End(*e))]),
