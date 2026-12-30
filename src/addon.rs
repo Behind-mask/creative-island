@@ -480,6 +480,7 @@ impl AddOn {
         self.issues.get(&n).filter(|u| !u.is_empty()).cloned().or_else(|| Some(format!("https://github.com/{}/issues/{n}", self.repo.as_ref()?)))
     }
 
+    #[cfg(test)]
     pub fn busy(&self) -> bool {
         self.waits
     }
