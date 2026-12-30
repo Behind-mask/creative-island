@@ -44,6 +44,8 @@ use crate::{battery, brightness, calendar, control, media, platform, sys, sysinf
 
 const POLL: Duration = Duration::from_millis(33);
 const POLL_FAR: Duration = Duration::from_millis(150); // the pointer is well away from the pill, or rests
+/// Windows' own tool for pictures of the screen, as notifications name it.
+const SNIPPER: &str = "Microsoft.ScreenSketch";
 const POINTER_RESTS: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(1);
 /// The Control Center is looked up this many of these after the start: it is to be ready, but not in
@@ -76,6 +78,13 @@ pub struct App {
     bluetooth_tx: Option<Sender<control::bluetooth::Ask>>,
     sound_tx: Option<Sender<control::sound::Ask>>,
     notify: Option<crate::notify::Watch>,
+    sensors: Option<crate::sensors::Watch>,
+    /// Pictures of the screen that Windows takes; and when the last one came.
+    #[cfg(windows)]
+    shots: Option<capture::theirs::Watch>,
+    shot_at: Option<Instant>,
+    /// The system lets us list what programs have told.
+    notes_readable: bool,
     camera: Option<((u32, u32), crate::mirror::Camera)>, // on, for pictures of this size
     tray: Option<Tray>,
     dock: Option<dock::Docks>,
@@ -259,6 +268,10 @@ impl App {
             bluetooth_tx: None,
             sound_tx: None,
             notify: None,
+            sensors: None,
+            #[cfg(windows)]
+            shots: None,
+            shot_at: None, notes_readable: false,
             camera: None,
             tray: None,
             dock: None,
@@ -473,8 +486,25 @@ impl App {
             self.island.cx.calendar.events.clear();
         }
         self.month = None; // ask again
+        #[cfg(windows)]
+        if s.show_screenshots != self.shots.is_some() {
+            self.shots = s.show_screenshots.then(|| {
+                capture::theirs::forget(Duration::ZERO);
+                capture::theirs::Watch::start(self.tx.clone())
+            });
+        }
+        if s.show_sensors != self.sensors.is_some() {
+            self.sensors = s.show_sensors.then(|| crate::sensors::Watch::start(self.tx.clone()));
+            if !s.show_sensors {
+                self.island.sensors(Vec::new(), &mut self.text);
+            }
+        }
         if s.show_notifications != self.notify.is_some() {
             self.notify = s.show_notifications.then(|| crate::notify::Watch::start(self.tx.clone()));
+            self.notes_readable = false;
+            if !s.show_notifications {
+                self.island.set_notes(Vec::new());
+            }
         }
         if !s.show_notifications || old.is_some_and(|o| o.notification_text && !s.notification_text) {
             self.island.no_notes();
@@ -554,7 +584,7 @@ impl App {
     fn watch_keys(&self) {
         let (s, free) = (&self.settings, !self.keys_wait);
         let keys = platform::Keys {
-            win_a: free && s.control_win_a && self.island.has(PageId::Control), win_s: free && s.search && s.search_win_s, win_v: free && s.clipboard_history && s.clipboard_win_v, win: free && s.search && s.search_win,
+            win_a: free && s.control_win_a && self.island.has(PageId::Control), win_s: free && s.search && s.search_win_s, win_v: free && s.clipboard_history && s.clipboard_win_v, win_n: free && s.show_notifications && s.notifications_win_n && self.notes_readable && self.island.has(PageId::Notes), win: free && s.search && s.search_win,
             locks: s.show_keys, catch: self.keys_wait,
         };
         platform::watch_keys(keys, &self.tx);
@@ -801,21 +831,44 @@ impl App {
         }
     }
 
+    /// (there the system has no list that can be read)
+    #[cfg(unix)]
+    fn keep_note(&mut self, n: &crate::notify::Note) {
+        let mut all = self.island.cx.notes.clone();
+        let id = all.iter().map(|k| k.id).max().unwrap_or(0) + 1;
+        all.insert(0, crate::notify::Kept { id, note: n.clone(), time: self.island.cx.time });
+        all.truncate(crate::notify::MOST);
+        self.island.set_notes(all);
+    }
+
     fn captured(&mut self, p: capture::Picture) {
-        let copied = self.clipboard.set_picture(&p.image);
+        let copied = if p.theirs { p.copied } else { self.clipboard.set_picture(&p.image) };
+        let keep = if p.draft { (t("capture.save"), After::Save(p.path.clone())) } else { (t("capture.folder"), After::Folder(p.path.clone())) };
         let buttons = vec![
             (t("capture.text"), Action::After(After::Read(p.path.clone()))),
-            (t("capture.folder"), Action::After(After::Folder(p.path.clone()))),
-            (t("notify.open"), Action::After(After::Open(p.path))),
+            (keep.0, Action::After(keep.1)),
+            (t("capture.edit"), Action::After(After::Edit(p.path.clone()))),
         ];
-        let body = t(if copied { "capture.copied" } else { "capture.saved" });
-        self.island.result((Icon::Crop, Some(p.small)), t("capture"), body, buttons, &mut self.text);
+        let body = t(if p.draft { "capture.drag" } else if copied { "capture.drag_both" } else { "capture.drag_saved" });
+        if p.theirs {
+            // (Windows' tool says so, too)
+            self.island.forget_notes_of(SNIPPER);
+            self.shot_at = Some(Instant::now());
+        }
+        self.island.shot(p.small, p.path, body, buttons, &mut self.text);
     }
 
     fn after(&mut self, a: After) {
         match a {
-            After::Open(p) => sys::open_file(&p),
             After::Folder(p) => sys::show_in_folder(&p),
+            After::Edit(p) => sys::edit_picture(&p),
+            #[cfg(windows)]
+            After::Save(p) => match capture::theirs::save(&p) {
+                Ok(at) => self.announce(t("capture"), &at.file_name().unwrap_or_default().to_string_lossy(), "crop", ""),
+                Err(e) => self.announce(t("capture.failed"), &e, "crop", ""),
+            },
+            #[cfg(unix)]
+            After::Save(_) => {}
             After::Read(p) => capture::read_text(p, self.tx.clone()),
             After::Copy(text) => {
                 self.clipboard.set(text);
@@ -1207,6 +1260,10 @@ impl App {
             Command::OpenSettings => self.open_settings(el),
             Command::Ask => self.island.toggle_ask(),
             Command::Capture => self.capture(el),
+            Command::Notifications => {
+                self.island.toggle_notes();
+                self.island.take_keys();
+            }
             Command::Standby => self.toggle_standby(el),
             Command::Teleprompter => self.toggle_teleprompter(el),
             Command::Search => self.toggle_search(el),
@@ -1463,6 +1520,18 @@ impl App {
             }
             Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
             Some(Outcome::OpenApp(id)) => crate::apps::open_id(&id),
+            Some(Outcome::NotesGone(ids, open)) => {
+                #[cfg(windows)]
+                if let Some(n) = &self.notify {
+                    n.clear(ids);
+                }
+                #[cfg(unix)]
+                drop(ids); // (they were only here)
+                if let Some(id) = open {
+                    self.island.close();
+                    crate::apps::open_id(&id);
+                }
+            }
             // (as a command: it needs the event loop, for a new window)
             Some(Outcome::Capture) => _ = self.tx.send_event(AppEvent::Command(Command::Capture)),
             Some(Outcome::After(a)) => self.after(a),
@@ -1812,8 +1881,22 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::TextRead(Err(e)) => self.announce(t("capture.no_text"), &e, "crop", ""),
             // (one may still be on its way when they are turned off)
             AppEvent::Notify(_) if !self.settings.show_notifications => {}
+            AppEvent::Notes(_) if !self.settings.show_notifications => {}
+            AppEvent::Notes(all) => {
+                let readable = all.is_some();
+                let all = all.into_iter().flatten().map(|k| if self.settings.notification_text { k } else { crate::notify::Kept { note: k.note.without_text(), ..k } }).collect();
+                self.island.set_notes(all);
+                // (as long as Windows lets us read them its own list is not needed)
+                if std::mem::replace(&mut self.notes_readable, readable) != readable {
+                    self.watch_keys();
+                }
+            }
+            // (it says that a picture was taken, which the pill has just shown)
+            AppEvent::Notify(Ok(n)) if n.open.as_ref().is_some_and(|o| o.starts_with(SNIPPER)) && self.shot_at.is_some_and(|t| t.elapsed() < Duration::from_secs(6)) => {}
             AppEvent::Notify(Ok(n)) => {
                 let n = if self.settings.notification_text { n } else { n.without_text() };
+                #[cfg(unix)]
+                self.keep_note(&n);
                 self.island.notify(n, &mut self.text);
             }
             AppEvent::Notify(Err(e)) => self.announce(t("control.notifications"), &e, "bell", ""),
@@ -1829,6 +1912,11 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             AppEvent::Accessories(all) => self.island.charges(all),
+            AppEvent::Sensors(all) => {
+                if self.settings.show_sensors {
+                    self.island.sensors(all, &mut self.text);
+                }
+            }
             AppEvent::Battery(r) => {
                 self.island.set_battery(sysinfo::battery()); // the ring in the header, too
                 let alert = self.battery.update(r, self.settings.battery_low);

@@ -555,6 +555,7 @@ impl SettingsWindow {
         s.control_win_a &= keys != "Super+A";
         s.search_win_s &= keys != "Super+S";
         s.clipboard_win_v &= keys != "Super+V";
+        s.notifications_win_n &= keys != "Super+N";
         s.shortcuts.insert(name.into(), keys);
         self.key_fault = hotkeys::fault(&s.shortcuts, name).map(|why| (name, why));
         (self.key_fault.is_none() && s != *shown.settings).then(|| Ask::Save(Box::new(s)))
@@ -1373,6 +1374,10 @@ fn appearance(rows: &mut Rows, shown: &Shown, previews: &mut Option<(PreviewKey,
         ("theme.light", Act::Change(|s| s.theme = "light".into())),
         ("theme.system", Act::Change(|s| s.theme = "system".into())),
     ], theme);
+    // (only where it does something)
+    if cfg!(windows) && Style::of(&s.style).is_clear() {
+        rows.switch("option.glass_in_saver", Some("option.glass_in_saver_hint"), s.glass_in_saver, Act::Flip(|s| &mut s.glass_in_saver));
+    }
     rows.choice("open_on", &[
         ("open_on.hover", Act::Change(|s| s.open_on = "hover".into())),
         ("open_on.click", Act::Change(|s| s.open_on = "click".into())),
@@ -1522,7 +1527,14 @@ fn reminders(rows: &mut Rows, shown: &Shown) {
     rows.note(t("option.active_hint"));
     rows.switch("option.reminder_sound", None, s.reminder_sound, Act::Flip(|s| &mut s.reminder_sound));
     rows.heading(t("control.notifications"));
+    rows.switch("option.show_sensors", Some("option.show_sensors_hint"), s.show_sensors, Act::Flip(|s| &mut s.show_sensors));
+    if cfg!(windows) {
+        rows.switch("option.show_screenshots", Some("option.show_screenshots_hint"), s.show_screenshots, Act::Flip(|s| &mut s.show_screenshots));
+    }
     rows.switch("option.show_notifications", None, s.show_notifications, Act::Flip(|s| &mut s.show_notifications));
+    if cfg!(windows) && s.show_notifications {
+        rows.switch("option.win_n", Some("option.win_v_hint"), s.notifications_win_n, Act::Flip(|s| &mut s.notifications_win_n));
+    }
     rows.switch("option.notification_text", None, s.notification_text, Act::Flip(|s| &mut s.notification_text));
     rows.note(t(if cfg!(windows) { "notify.windows_hidden" } else { "notify.desktop_too" }));
 }
@@ -1842,6 +1854,7 @@ mod tests {
         let mut t = T::new();
         t.s.calendars = vec!["https://a.b/c.ics".into()];
         t.s.clipboard_history = true;
+        t.s.style = "glass".into(); // (one switch is there only then)
         t.s.agent_always = vec![crate::agents::Always { agent: "claude".into(), folder: "/home/me/garden".into(), command: "npm test".into() }];
         let all = |s: &Settings| {
             let mut v = Vec::new();
@@ -1868,7 +1881,7 @@ mod tests {
         changed.extend(["add_on", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
-            changed.extend(["dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
+            changed.extend(["glass_in_saver", "dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "notifications_win_n", "show_screenshots", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
         }
         let wanted: BTreeSet<String> = before.into_iter().map(|(k, _)| k).collect();
         assert_eq!(changed, wanted);
@@ -2022,6 +2035,12 @@ mod tests {
         let all = told(&mut t).0;
         for line in ["RadioGroup Theme", "RadioButton Dark [on]", "RadioButton Light [off]", "Switch Keep the notch open [off]", "Button Size of the notch, 100%: More"] {
             has(&all, line);
+        }
+        // (the battery saver's switch is there with the see-through themes only)
+        for (style, there) in [("glass", cfg!(windows)), ("gradient", cfg!(windows)), ("matte", false), ("colour", false)] {
+            t.s.style = style.into();
+            let all = told(&mut t).0;
+            assert_eq!(all.iter().any(|l| l.starts_with("Switch Glass in battery saver")), there, "{style}: {all:?}");
         }
         t.go(Section::Calendar);
         has(&told(&mut t).0, &format!("TextInput {}", super::t("calendar.link")));

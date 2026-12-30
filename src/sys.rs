@@ -144,6 +144,23 @@ pub fn show_in_folder(path: &Path) {
     open_file(path.parent().unwrap_or(path));
 }
 
+/// Open a picture in the program that edits it; where there is none, in the one that shows it.
+pub fn edit_picture(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: the name ends in a zero and outlives the call. (32 and less: it did not work)
+        if unsafe { ShellExecuteW(None, w!("edit"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL) }.0 as usize > 32 {
+            return;
+        }
+    }
+    open_file(path);
+}
+
 /// Open a text file in a text editor.
 pub fn open_text_file(path: &Path) {
     let r = if cfg!(target_os = "windows") {

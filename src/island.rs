@@ -38,6 +38,8 @@ use crate::ui::{away, blend, hit_at, Hit, Rect, Ui};
 const IDLE: (f32, f32) = (126.0, 24.0); // at rest
 const SLIM: (f32, f32) = (72.0, 8.0); // at rest for long
 const COMPACT: (f32, f32) = (232.0, 26.0); // something live
+/// Room for the sign of the camera or the microphone at the pill's end.
+const SIGN: f32 = 17.0;
 const SINGS: (f32, f32) = (330.0, 40.0); // ... with the words of the song
 const SONG_LINE: f32 = 15.0;
 const TURNS: Duration = Duration::from_millis(320); // the next words come
@@ -201,6 +203,10 @@ struct NoteLook {
     art: Option<std::sync::Arc<Pixmap>>,
     /// The text, as it fits.
     lines: Vec<String>,
+    /// What its picture is of: it can be dragged out.
+    file: Option<std::path::PathBuf>,
+    /// Who told it, as `apps::open_id` knows it.
+    from: String,
 }
 
 impl Announcement {
@@ -254,6 +260,8 @@ pub struct Island {
     /// The seconds its clock shows, while there is one.
     agent_second: Option<u64>,
     sung: Option<Sung>,
+    /// Who was told to use the microphone or the camera.
+    uses: crate::sensors::News,
     /// What agents ask leave for, until it has an answer.
     asked: Vec<Announcement>,
     waiting: VecDeque<Announcement>, // reminders, one after the other
@@ -606,6 +614,7 @@ impl Island {
             event: None,
             agent_second: None,
             sung: None,
+            uses: Default::default(),
             asked: Vec::new(),
             waiting: VecDeque::new(),
             expanded: false,
@@ -981,6 +990,19 @@ impl Island {
     /// Open the Control Center, or close it.
     pub fn toggle_control(&mut self) {
         if self.shows(PageId::Control) { self.toggle_open() } else { self.open_on(PageId::Control) }
+    }
+
+    /// The same with what other programs have told.
+    pub fn toggle_notes(&mut self) {
+        if self.shows(PageId::Notes) { self.toggle_open() } else { self.open_on(PageId::Notes) }
+    }
+
+    /// All that nobody has cleared yet.
+    pub fn set_notes(&mut self, all: Vec<crate::notify::Kept>) {
+        if all != self.cx.notes {
+            self.cx.notes = all;
+            self.touch();
+        }
     }
 
     /// The Control Center's tiles from the settings. What was just held is let go where it was.
@@ -1649,17 +1671,39 @@ impl Island {
         if !self.shows_notes() {
             return;
         }
+        let from = n.open.clone().unwrap_or_default();
         let open = n.open.map(|id| (t("notify.open"), Action::OpenApp(id)));
         let app = if n.app == n.title { String::new() } else { n.app };
         let mut one = self.with_look((Icon::Bell, n.art), n.title, &n.body, app, open.into_iter().collect(), BELL_W, text);
         if let Some(look) = &mut one.note {
-            look.told = true;
+            (look.told, look.from) = (true, from);
         }
         self.notes.push_back(one);
         if self.notes.len() > NOTES {
             self.notes.pop_front();
         }
         self.dirty = true;
+    }
+
+    /// These use the microphone or the camera now.
+    pub fn sensors(&mut self, all: Vec<crate::sensors::User>, text: &mut TextEngine) {
+        let on = (all.iter().any(|u| u.camera), all.iter().any(|u| u.microphone));
+        self.changed |= self.expanded && on != (self.cx.camera, self.cx.microphone);
+        (self.cx.camera, self.cx.microphone) = on;
+        for u in self.uses.hear(&all, self.cx.now) {
+            let what = t(if u.camera && u.microphone { "sensors.both" } else if u.camera { "sensors.camera" } else { "sensors.microphone" });
+            let icon = if u.camera { Icon::Camera } else { Icon::Mic };
+            let one = self.with_look((icon, None), u.name, what, String::new(), Vec::new(), BELL_W, text);
+            self.notes.push_back(Announcement { colour: if u.camera { self.theme.good } else { self.theme.alarm }, ..one });
+        }
+        self.dirty = true;
+    }
+
+    /// The signs for the camera and the microphone in the closed pill, and how wide they are.
+    fn signs(&self) -> (Vec<(Icon, Rgb)>, f32) {
+        let all: Vec<_> = [(self.cx.camera, Icon::Camera, self.theme.good), (self.cx.microphone, Icon::Mic, self.theme.alarm)].into_iter().filter(|s| s.0).map(|s| (s.1, s.2)).collect();
+        let wide = if all.is_empty() { 0.0 } else { all.len() as f32 * SIGN + 6.0 };
+        (all, wide)
     }
 
     /// What came of something one has just asked for: at once, whatever else is there.
@@ -1669,6 +1713,24 @@ impl Island {
         let one = self.with_look(look, title.into(), body, String::new(), buttons, RESULT_W, text);
         self.event = Some(Announcement { until: Instant::now() + RESULT, ..one });
         self.dirty = true;
+    }
+
+    /// A picture of the screen: like a result, and its file can be dragged out.
+    pub fn shot(&mut self, small: std::sync::Arc<Pixmap>, file: std::path::PathBuf, body: &str, buttons: Vec<(&'static str, Action)>, text: &mut TextEngine) {
+        self.result((Icon::Crop, Some(small)), t("capture"), body, buttons, text);
+        if let Some(n) = self.event.as_mut().and_then(|e| e.note.as_mut()) {
+            n.file = Some(file);
+        }
+    }
+
+    /// What this program tells is not needed any more: the pill says the same.
+    pub fn forget_notes_of(&mut self, program: &str) {
+        let theirs = |e: &Announcement| e.note.as_ref().is_some_and(|n| n.told && n.from.starts_with(program));
+        self.notes.retain(|e| !theirs(e));
+        if self.event.as_ref().is_some_and(theirs) {
+            self.event = None;
+            self.dirty = true;
+        }
     }
 
     /// As wide as an ordinary message, or up to `most` where the title needs it.
@@ -1687,7 +1749,7 @@ impl Island {
         Announcement {
             icon, colour: BLUE, title, body: String::new(),
             width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, widest), until: self.cx.now, buttons,
-            note: Some(NoteLook { told: false, app, art, lines }), agent: None,
+            note: Some(NoteLook { told: false, app, art, lines, file: None, from: String::new() }), agent: None,
         }
     }
 
@@ -1896,10 +1958,17 @@ impl Island {
         let timer = &self.cx.timer;
         let live = timer.busy() || self.meeting().is_some() || self.cx.playing() || self.cx.agents.working().is_some() || self.cx.addon.runs().is_some();
         if live && !self.fullscreen {
-            return (Some(Mode::Live), if self.sung.is_some() { SINGS } else { COMPACT });
+            let (w, h) = if self.sung.is_some() { SINGS } else { COMPACT };
+            return (Some(Mode::Live), (w + self.signs().1, h));
         }
         if self.clock && !self.fullscreen {
-            return (Some(Mode::Idle), if self.idle.face() == Face::Slim { SLIM } else { IDLE });
+            return (Some(Mode::Idle), if self.idle.face() == Face::Slim { SLIM } else { (IDLE.0 + self.signs().1, IDLE.1) });
+        }
+        // (also where nothing is to be seen at rest: someone may be listening)
+        if self.cx.camera || self.cx.microphone {
+            if !self.fullscreen {
+                return (Some(Mode::Idle), (self.signs().1 + 22.0, IDLE.1));
+            }
         }
         if self.idle.glance().is_some() {
             return (Some(Mode::Glance), IDLE);
@@ -1938,7 +2007,7 @@ impl Island {
     /// Nothing but the bars moves on the pill.
     fn only_bars(&self) -> bool {
         let busy = self.meeting().is_some() || self.cx.timer.busy() || self.cx.agents.working().is_some();
-        self.mode == Some(Mode::Live) && self.content == self.mode && self.cx.playing() && !busy && self.cx.timer.done.is_none() && self.alpha == 1.0
+        self.mode == Some(Mode::Live) && self.content == self.mode && self.cx.playing() && !busy && !self.cx.camera && !self.cx.microphone && self.cx.timer.done.is_none() && self.alpha == 1.0
     }
 
     /// A clock is on it: it changes every minute.
@@ -2468,6 +2537,10 @@ impl Island {
         (self.held, self.at) = (None, None);
         self.selecting = false;
         (self.grab, self.dragged) = (None, false);
+        if self.content == Some(Mode::Event) && hit_at(&self.hits, x, y).is_none() {
+            // (all of it but the buttons)
+            self.grab = self.event.as_ref().and_then(|e| Some((e.note.as_ref()?.file.clone()?, (x, y))));
+        }
         if self.content != Some(Mode::Open) {
             return None;
         }
@@ -3044,9 +3117,15 @@ impl Island {
             return;
         }
         match content {
-            Mode::Idle => self.draw_idle(p, x, y, w, h, a),
+            Mode::Idle => {
+                let w = self.draw_signs(p, x, y, w, h, a);
+                self.draw_idle(p, x, y, w, h, a);
+            }
             Mode::Glance => self.draw_glance(p, x, y, w, h, a),
-            Mode::Live => self.draw_live(p, x, y, w, h, a),
+            Mode::Live => {
+                let w = self.draw_signs(p, x, y, w, h, a);
+                self.draw_live(p, x, y, w, h, a);
+            }
             Mode::Hud => self.draw_hud(p, x, y, w, h, a),
             Mode::Event => {
                 self.draw_event(p, x, y, w, h, a);
@@ -3152,9 +3231,30 @@ impl Island {
         }
     }
 
+    /// Who uses the camera or the microphone has a sign at the pill's end; a dot on the slim one. Returns how much
+    /// of the pill is left for the rest.
+    fn draw_signs(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) -> f32 {
+        let (all, wide) = self.signs();
+        if all.is_empty() {
+            return w;
+        }
+        if h < 14.0 {
+            for (i, (_, rgb)) in all.iter().enumerate() {
+                p.circle(x + w - 9.0 - 8.0 * i as f32, y + h / 2.0, 2.4, *rgb, a);
+            }
+            return w;
+        }
+        // (without a clock there is nothing beside them)
+        let from = if self.clock || self.content == Some(Mode::Live) { x + w - wide - 4.0 } else { x + (w - all.len() as f32 * SIGN) / 2.0 };
+        for (i, (icon, rgb)) in all.iter().enumerate() {
+            p.icon(*icon, from + SIGN * i as f32 + 1.5, y + h / 2.0 - 7.0, 14.0, *rgb, a);
+        }
+        w - wide
+    }
+
     /// At rest: the clock, the eyes, or one fading into the other. Nothing on the slim pill.
     fn draw_idle(&self, p: &mut Painter, x: f32, y: f32, w: f32, h: f32, a: f32) {
-        if self.idle.face() == Face::Slim {
+        if self.idle.face() == Face::Slim || !self.clock {
             return;
         }
         let (cx, cy, rgb) = (x + w / 2.0, y + h / 2.0, self.theme.text);
@@ -3489,8 +3589,12 @@ fn status(ui: &mut Ui<Action>, cx: &Cx, mid: f32, cy: f32) -> f32 {
     let (date, time) = (day(cx.time), clock_time(cx.time));
     let (dw, tw) = (ui.p.text_width(&date, SIZE, false), ui.p.text_width(&time, SIZE, true));
     let ring = if cx.battery.is_some() { 20.0 } else { 0.0 };
-    let all = ring + dw + GAP + tw;
+    let signs: Vec<_> = [(cx.camera, Icon::Camera, th.good), (cx.microphone, Icon::Mic, th.alarm)].into_iter().filter(|s| s.0).collect();
+    let all = ring + dw + GAP + tw + if signs.is_empty() { 0.0 } else { GAP + 16.0 * signs.len() as f32 };
     let x = mid - all / 2.0;
+    for (i, (_, icon, rgb)) in signs.iter().enumerate() {
+        ui.p.icon(*icon, x + ring + dw + GAP + tw + GAP + 16.0 * i as f32, cy - 6.5, 13.0, *rgb, ui.a);
+    }
     if let Some((level, charging)) = cx.battery {
         let rgb = if level > 0.2 || charging { th.accents.tasks } else { th.accents.calendar };
         ui.ring(x + 6.0, cy, 5.5, 2.5, level, rgb);

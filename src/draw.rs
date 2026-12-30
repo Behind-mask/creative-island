@@ -128,6 +128,8 @@ pub enum Icon {
     Stopwatch,
     /// Where one types commands.
     Prompt,
+    /// Something that is said.
+    Bubble,
     ChevronUp,
     ChevronDown,
     // the outlines of some that are filled, for the row of pages
@@ -777,9 +779,9 @@ impl<'a> Painter<'a> {
         let low: Vec<u32> = (0..last).map(|y| part(last - 1 - y, soft.1)).collect();
         let whole = a;
         let data = self.pm.data_mut();
-        for row in 0..last {
-            let Some(there) = row.checked_add_signed(-down as isize).filter(|r| *r < ph) else { continue };
-            let under = &mut data[(row * pw + from) * 4..(row * pw + to) * 4];
+        crate::glass::lines_of(&mut data[..last * pw * 4], pw * 4, last * (to - from) * 4, |row, line| {
+            let Some(there) = row.checked_add_signed(-down as isize).filter(|r| *r < ph) else { return };
+            let under = &mut line[from * 4..to * 4];
             let over = &img.data()[(there * pw + from) * 4..(there * pw + to) * 4];
             for ((d, s), side) in under.chunks_exact_mut(4).zip(over.chunks_exact(4)).zip(&sides) {
                 let a = ((whole * low[row]) >> 8) * side >> 8;
@@ -792,7 +794,7 @@ impl<'a> Painter<'a> {
                 // (never more than 255 in all, so nothing runs over)
                 d.copy_from_slice(&(c + mix(0, below, 255 - c.to_ne_bytes()[3] as u32)).to_ne_bytes());
             }
-        }
+        });
     }
 
     /// The Dock's plate: a rounded rectangle from `top` to `bottom`, with a thin edge and a soft
@@ -1411,6 +1413,10 @@ impl<'a> Painter<'a> {
                 self.stroke(rounded(x + 1.8 * k, y + 3.6 * k, 12.4 * k, 9.6 * k, 2.2 * k), 1.4 * k, rgb, a);
                 self.stroke(lines(&[&[(14.0, 6.9), (10.6, 6.9), (10.6, 9.9), (14.0, 9.9)]]), 1.3 * k, rgb, a);
             }
+            Icon::Bubble => {
+                self.stroke(lines(&[&[(4.0, 2.8), (12.0, 2.8), (13.4, 3.4), (14.0, 4.8), (14.0, 9.0), (13.4, 10.4), (12.0, 11.0), (8.0, 11.0), (5.2, 13.6), (5.2, 11.0), (4.0, 11.0), (2.6, 10.4), (2.0, 9.0), (2.0, 4.8), (2.6, 3.4), (4.0, 2.8), (4.4, 2.8)]]), 1.4 * k, rgb, a);
+                self.stroke(lines(&[&[(5.2, 5.7), (10.8, 5.7)], &[(5.2, 8.2), (9.0, 8.2)]]), 1.2 * k, rgb, a);
+            }
             Icon::Prompt => {
                 self.stroke(rounded(x + 1.6 * k, y + 2.8 * k, 12.8 * k, 10.4 * k, 2.4 * k), 1.4 * k, rgb, a);
                 self.stroke(lines(&[&[(4.6, 6.0), (6.8, 8.0), (4.6, 10.0)], &[(8.4, 10.2), (11.2, 10.2)]]), 1.4 * k, rgb, a);
@@ -1633,6 +1639,11 @@ impl Through<'_> {
         &of.data()[y * w * 4..(y + 1) * w * 4]
     }
 
+    /// What is seen through its middle, and what its edge bends.
+    fn rows<'b>(&self, of: &'b Sheet, y: i32) -> (&'b [u8], Option<&'b [u8]>) {
+        (self.row(&of.soft, y), of.sharp.as_ref().map(|s| self.row(s, y)))
+    }
+
     fn column(&self, x: i32) -> usize {
         (x - self.at.0).clamp(0, self.sheet.soft.width() as i32 - 1) as usize * 4
     }
@@ -1740,6 +1751,80 @@ fn lit_edge(c: &mut [f32], d: f32, (nx, ny): (f32, f32), s: f32, deep: f32) {
 struct Bend {
     much: f32,
     from: [(i32, i32); 3],
+}
+
+/// The glass's own colour in a row (0 to 1), as much as there is of it, and how much is seen through it.
+struct Own {
+    rgb: [f32; 3],
+    see: f32,
+}
+
+impl Own {
+    fn mixed(&self, seen: [u8; 3]) -> [f32; 3] {
+        std::array::from_fn(|i| self.rgb[i] + seen[i] as f32 / 255.0 * self.see)
+    }
+}
+
+/// One column at a side of the notch, where that is straight: from row to row only the colour in it differs.
+struct Column {
+    /// What it is with a black colour, and how much of the colour comes to that.
+    dark: [f32; 4],
+    of: [f32; 3],
+    /// Where in a line what is seen there is, and where each colour of what is bent; and how much of that.
+    at: usize,
+    from: [usize; 3],
+    bent: f32,
+}
+
+impl Column {
+    /// What is seen through it, in a row of this glass (rounded as `Notch::seen` does it: it is to be the same).
+    fn seen(&self, soft: &[u8], sharp: Option<&[u8]>) -> [u8; 3] {
+        let c = &soft[self.at..self.at + 3];
+        let Some(sharp) = sharp.filter(|_| self.bent > 0.0) else { return [c[0], c[1], c[2]] };
+        std::array::from_fn(|i| (c[i] as f32 + (sharp[self.from[i]] as f32 - c[i] as f32) * self.bent + 0.5) as u8)
+    }
+}
+
+/// The columns at both sides: from pixel `left` to `until`, and from `again` on.
+struct Sides {
+    all: Vec<Column>,
+    left: usize,
+    until: usize,
+    again: usize,
+    /// In these rows (middle of a pixel) they can be used.
+    rows: std::ops::Range<f32>,
+}
+
+impl Sides {
+    fn of(n: &Notch, g: &Through, left: usize, right: usize) -> Option<Sides> {
+        let edge = n.lens().max(GLOW.0 * n.s) + 2.0;
+        // (as far from the upper and lower edge as these reach in)
+        let upper = if n.top_r > 0.0 { n.top_r.max(edge) + 1.0 } else { 1.0 };
+        let rows = n.y0 + upper..n.y1 - n.r.max(edge) - 1.0;
+        let (until, again) = (((n.x0 + edge).ceil().max(0.0) as usize).clamp(left, right), ((n.x1 - edge).floor().max(0.0) as usize).clamp(left, right));
+        // (it is worth it for more than a few)
+        if rows.end - rows.start < 8.0 || until >= again {
+            return None;
+        }
+        let py = (rows.start + rows.end) / 2.0;
+        let all = (left..until).chain(again..right).map(|px| {
+            let (x, mid) = (px as i32, px as f32 + 0.5);
+            let dark = n.lit(mid, py, [0.0; 3]);
+            // (half: more than white is white, and would tell too little)
+            let grey = n.lit(mid, py, [0.5; 3]);
+            let bend = n.bend(mid, py).filter(|_| g.sheet.sharp.is_some());
+            Column {
+                dark, of: std::array::from_fn(|i| 2.0 * (grey[i] - dark[i])), at: g.column(x),
+                from: std::array::from_fn(|i| g.column(x + bend.as_ref().map_or(0, |b| b.from[i].0)) + i),
+                bent: bend.map_or(0.0, |b| b.much),
+            }
+        }).collect();
+        Some(Sides { all, left, until, again, rows })
+    }
+
+    fn column(&self, px: usize) -> Option<&Column> {
+        if px < self.until { self.all.get(px.checked_sub(self.left)?) } else { self.all.get(px.checked_sub(self.again)? + self.until - self.left) }
+    }
 }
 
 /// The notch in pixels.
@@ -1870,6 +1955,20 @@ impl Notch<'_> {
 
     /// The same, if this is seen through it there.
     fn over(&self, px: f32, py: f32, seen: [u8; 3]) -> [f32; 4] {
+        self.lit(px, py, self.own(py).mixed(seen))
+    }
+
+    /// What there is of its own colour in a row, and how much is seen through it.
+    fn own(&self, py: f32) -> Own {
+        let l = &self.look;
+        let t = ((py - self.y0) / (self.y1 - self.y0).max(1.0)).clamp(0.0, 1.0);
+        let mix = |a: f32, b: f32| (a + (b - a) * t).clamp(0.0, 1.0);
+        let see = l.glass.as_ref().map_or(0.0, |g| mix(g.much.0, g.much.1));
+        Own { rgb: [mix(l.top.0, l.bottom.0), mix(l.top.1, l.bottom.1), mix(l.top.2, l.bottom.2)].map(|v| v * (1.0 - see)), see }
+    }
+
+    /// With the shadow and the light on its edge, if it has this colour there.
+    fn lit(&self, px: f32, py: f32, colour: [f32; 3]) -> [f32; 4] {
         let l = &self.look;
         let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0);
         let mut c = [0.0f32; 4];
@@ -1892,13 +1991,8 @@ impl Notch<'_> {
                 over(BLACK, cover(self.distance(px, py, i * self.s, true)) * a * l.shadow * l.a);
             }
         }
-        let t = ((py - self.y0) / (self.y1 - self.y0).max(1.0)).clamp(0.0, 1.0);
-        let mix = |a: f32, b: f32| (a + (b - a) * t).clamp(0.0, 1.0);
-        let own = (mix(l.top.0, l.bottom.0), mix(l.top.1, l.bottom.1), mix(l.top.2, l.bottom.2));
+        over((colour[0], colour[1], colour[2]), body);
         if let Some(g) = &l.glass {
-            let see = mix(g.much.0, g.much.1);
-            let part = |own: f32, v: u8| own * (1.0 - see) + v as f32 / 255.0 * see;
-            over((part(own.0, seen[0]), part(own.1, seen[1]), part(own.2, seen[2])), body);
             // (hanging from the screen's edge it has none there)
             let d = self.distance(px, py, 0.0, self.top_r <= 0.0);
             if g.sheet.light && body > 0.0 {
@@ -1914,7 +2008,6 @@ impl Notch<'_> {
             over(l.edge, cover((d + half).abs() - half) * (l.edge_a * self.light(px, py)).min(1.0) * body);
             return c;
         }
-        over(own, body);
         if py > self.y0 + self.top_r {
             // one point wide, just inside
             let half = self.s / 2.0;
@@ -2188,11 +2281,23 @@ impl Painter<'_> {
         if last <= first {
             return;
         }
-        let much = ((last - first) * (right - left).max(0)) as usize * 4;
+        // (each pixel of its edge is much work)
+        let much = ((last - first) * (right - left).max(0)) as usize * 4 * 6;
         let (from, to) = (left as usize * 4, right.max(left) as usize * 4);
         // (a light under the pointer moves, and what is cut or fades is not worth it)
         let key = (spot.is_none() && mask.is_none() && a >= 1.0 && to > from).then(|| {
-            let mut k = back.map_or(1, |(b, s)| mixed(mixed(std::sync::Arc::as_ptr(s) as u64, (b.at.0 - self.origin.0) as u32 as u64 | ((b.at.1 - self.origin.1) as u32 as u64) << 32), b.much.to_bits() as u64));
+            // (by what is seen in it: most of what is behind stays as it is when something there changes)
+            let mut k = back.map_or(1, |(b, s)| {
+                let (wide, high) = (s.width() as i32, s.height() as i32);
+                let (ox, oy) = (self.origin.0 - b.at.0, self.origin.1 - b.at.1);
+                let (a, z) = ((left + ox).clamp(0, wide - 1) as usize * 4, (right + ox).clamp(1, wide) as usize * 4);
+                (first..last).fold(mixed(b.much.to_bits() as u64, 3), |k, y| {
+                    let y = (y + oy).clamp(0, high - 1) as usize * wide as usize * 4;
+                    let (eight, rest) = s.data()[y + a.min(z - 4)..y + z].as_chunks::<8>();
+                    let k = eight.iter().fold(mixed(k, 5), |k, c| mixed(k, u64::from_ne_bytes(*c)));
+                    rest.iter().fold(k, |k, c| mixed(k, *c as u64))
+                })
+            });
             let own = back.map_or(BLACK, |(b, _)| b.own);
             for v in [x0, y0, w, h, r, veil.0, veil.1, edge.0, edge.1, edge.2, line, s, own.0, own.1, own.2] {
                 k = mixed(k, v.to_bits() as u64);
@@ -2332,12 +2437,17 @@ impl Painter<'_> {
         if a == 0 || from >= to {
             return;
         }
-        for row in y0..y1 {
+        if y0 >= y1 {
+            return;
+        }
+        let much = ((y1 - y0) * (to - from)) as usize * 4;
+        crate::glass::lines_of(&mut data[(y0 * pw) as usize * 4..(y1 * pw) as usize * 4], pw as usize * 4, much, |i, line| {
+            let row = y0 + i as i32;
             let at = |x: i32| ((row * pw + x) * 4) as usize;
-            for (d, s) in data[at(from)..at(to)].iter_mut().zip(&old.data()[at(from - by)..at(to - by)]) {
+            for (d, s) in line[from as usize * 4..to as usize * 4].iter_mut().zip(&old.data()[at(from - by)..at(to - by)]) {
                 *d = ((*d as u32 * (256 - a) + *s as u32 * a) >> 8) as u8;
             }
-        }
+        });
     }
 
     /// A part of a plate that is there already, in another colour. It keeps the plate's own soft edge:
@@ -2386,8 +2496,12 @@ impl Painter<'_> {
                 *d = (c * 255.0 + *d as f32 * under + 0.5) as u8;
             }
         };
-        let mut room = Vec::new();
-        for (row, line) in data.chunks_exact_mut((pw * 4).max(1)).enumerate().take(last).skip(first) {
+        let sides_of = look.glass.as_ref().and_then(|g| Sides::of(&n, g, left, right));
+        // (glass is much work: several threads do it)
+        let much = if look.glass.is_some() { (last - first) * (right - left) * 4 } else { 0 };
+        crate::glass::lines_of(&mut data[first * pw * 4..last * pw * 4], pw * 4, much, |i, line| {
+            let row = first + i;
+            let mut room = Vec::new();
             let py = row as f32 + 0.5;
             let (side, page) = n.calm(py);
             let (a, b) = (col((n.x0 + side).ceil()).max(left), col((n.x1 - side).floor()).min(right));
@@ -2396,9 +2510,25 @@ impl Painter<'_> {
                 line[..left * 4].fill(0);
                 line[right * 4..].fill(0);
             }
+            let rows = look.glass.as_ref().zip(sides_of.as_ref().filter(|s| s.rows.contains(&py))).map(|(g, s)| {
+                (s, n.own(py), g.rows(g.sheet, row as i32), g.next.map(|(next, k)| (g.rows(next, row as i32), k)))
+            });
+            // one pixel at a side
+            let one = |px: usize| {
+                let Some((s, own, now, next)) = &rows else { return n.at(px as f32 + 0.5, py) };
+                let Some(c) = s.column(px) else { return n.at(px as f32 + 0.5, py) };
+                let mut seen = c.seen(now.0, now.1);
+                if let Some((next, k)) = next {
+                    let to = c.seen(next.0, next.1);
+                    seen = std::array::from_fn(|i| (seen[i] as f32 + (to[i] as f32 - seen[i] as f32) * k + 0.5) as u8);
+                }
+                let colour = own.mixed(seen);
+                let v: [f32; 3] = std::array::from_fn(|i| (c.dark[i] + colour[i] * c.of[i]).min(1.0));
+                [v[0], v[1], v[2], c.dark[3]]
+            };
             let sides = if part == NotchPart::Inside { (left..left).chain(right..right) } else { (left..a).chain(b..right) };
             for px in sides {
-                put(&mut line[px * 4..px * 4 + 4], n.at(px as f32 + 0.5, py));
+                put(&mut line[px * 4..px * 4 + 4], one(px));
             }
             if let Some(g) = look.glass.as_ref().filter(|_| a < b && (part == NotchPart::All || page == (part == NotchPart::Inside))) {
                 // (beside the straight part each pixel is bent its own way)
@@ -2406,11 +2536,11 @@ impl Painter<'_> {
                 let (la, lb) = (col((n.x0 + side).ceil()).clamp(a, b), col((n.x1 - side).floor()).clamp(a, b));
                 let (la, lb) = if la < lb { (la, lb) } else { (b, b) };
                 for px in (a..la).chain(lb..b) {
-                    put(&mut line[px * 4..px * 4 + 4], n.at(px as f32 + 0.5, py));
+                    put(&mut line[px * 4..px * 4 + 4], one(px));
                 }
                 let (a, b) = (la, lb);
                 if a >= b {
-                    continue;
+                    return;
                 }
                 let from = n.row(g, row as i32, a, b, &mut room);
                 if !page || look.a < 1.0 {
@@ -2426,7 +2556,7 @@ impl Painter<'_> {
                         }
                         d[3] = ((own[3] + d[3] as u32 * under) >> 16).min(255) as u8;
                     }
-                    continue;
+                    return;
                 }
                 let t = ((py - n.y0) / (n.y1 - n.y0).max(1.0)).clamp(0.0, 1.0);
                 let mix = |a: f32, b: f32| (a + (b - a) * t).clamp(0.0, 1.0);
@@ -2434,14 +2564,14 @@ impl Painter<'_> {
                 let own = [(look.top.0, look.bottom.0), (look.top.1, look.bottom.1), (look.top.2, look.bottom.2)]
                     .map(|(a, b)| (mix(a, b) * 255.0 * (256 - see) as f32) as u32 + 128);
                 let own = [own[0], own[1], own[2], 255 * 256];
-                let one = |d: &mut [u8], c: &[u8]| {
+                let lay = |d: &mut [u8], c: &[u8]| {
                     for i in 0..4 {
                         // (the picture is not see-through anywhere)
                         d[i] = ((own[i] + c[i] as u32 * see) >> 8).min(255) as u8;
                     }
                 };
-                line[a * 4..b * 4].chunks_exact_mut(4).zip(from.chunks_exact(4)).for_each(|(d, c)| one(d, c));
-                continue;
+                line[a * 4..b * 4].chunks_exact_mut(4).zip(from.chunks_exact(4)).for_each(|(d, c)| lay(d, c));
+                return;
             }
             if a < b && (part == NotchPart::All || page == (part == NotchPart::Inside)) {
                 let c = n.at((a + b) as f32 / 2.0, py);
@@ -2462,7 +2592,7 @@ impl Painter<'_> {
                     }
                 }
             }
-        }
+        });
     }
 
     /// Text wrapped to `w` on at most `max_lines` lines, "…" when there is more. Returns the
@@ -2858,17 +2988,25 @@ mod tests {
             wall.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c.copy_from_slice(&[(i % 251) as u8, (i % 173) as u8, (i % 97) as u8, 255]));
             let mut sharp = wall.clone();
             sharp.data_mut().chunks_exact_mut(4).enumerate().for_each(|(i, c)| c[0] = (i / 400 * 3 % 256) as u8);
-            let sheet = Sheet { soft: wall.into(), sharp: Some(sharp.into()), light: false };
-            let other = Sheet { soft: sheet.sharp.clone().unwrap(), sharp: Some(sheet.soft.clone()), light: false };
-            for (a, next) in [(1.0, None), (0.6, None), (1.0, Some((&other, 0.3))), (0.6, Some((&other, 0.8)))] {
-                let look = NotchLook { glass: Some(Through { sheet: &sheet, at: (-3, -2), much: (0.4, 0.9), next }), top: BLACK, bottom: RED, edge: WHITE, edge_a: 0.4, shadow: 1.0, a };
-                let mut pm = Pixmap::new((130.0 * scale) as u32, (90.0 * scale) as u32).unwrap();
-                Painter::new(pm.as_mut(), scale, &mut text).notch_shape(10.0, 0.0, 110.0, 70.0, 0.0, 20.0, look, NotchPart::All);
-                let n = Notch { x0: 10.0 * scale, x1: 120.0 * scale, y0: 0.0, y1: 70.0 * scale, top_r: 0.0, r: 20.0 * scale, s: scale, look };
-                for (i, c) in pm.data().chunks_exact(4).enumerate() {
-                    let (x, y) = (i as u32 % pm.width(), i as u32 / pm.width());
-                    let right = n.at(x as f32 + 0.5, y as f32 + 0.5).map(|v| (v * 255.0 + 0.5) as u8);
-                    assert!(c.iter().zip(right).all(|(a, b)| a.abs_diff(b) <= 2), "{scale} {a} ({x}, {y}): {c:?} {right:?}");
+            let sharp = std::sync::Arc::new(sharp);
+            let wall = std::sync::Arc::new(wall);
+            for light in [false, true] {
+                let sheet = Sheet { soft: wall.clone(), sharp: Some(sharp.clone()), light };
+                let other = Sheet { soft: sharp.clone(), sharp: Some(wall.clone()), light };
+                // (hanging from the screen's edge, and on its way there from the pill)
+                for (top_r, high) in [(0.0, 70.0), (6.0, 80.0), (20.0, 84.0), (20.0, 44.0)] {
+                    for (a, next) in [(1.0, None), (0.6, None), (1.0, Some((&other, 0.3))), (0.6, Some((&other, 0.8)))] {
+                        let look = NotchLook { glass: Some(Through { sheet: &sheet, at: (-3, -2), much: (0.4, 0.9), next }), top: BLACK, bottom: RED, edge: WHITE, edge_a: 0.4, shadow: 1.0, a };
+                        let mut pm = Pixmap::new((130.0 * scale) as u32, (100.0 * scale) as u32).unwrap();
+                        Painter::new(pm.as_mut(), scale, &mut text).notch_shape(10.0, 0.0, 110.0, high, top_r, 20.0, look, NotchPart::All);
+                        let n = Notch { x0: 10.0 * scale, x1: 120.0 * scale, y0: 0.0, y1: high * scale, top_r: top_r * scale, r: 20.0 * scale, s: scale, look };
+                        for (i, c) in pm.data().chunks_exact(4).enumerate() {
+                            let (x, y) = (i as u32 % pm.width(), i as u32 / pm.width());
+                            let right = n.at(x as f32 + 0.5, y as f32 + 0.5).map(|v| (v * 255.0 + 0.5) as u8);
+                            // (light: along the lower edge what is brighter than white is cut off sooner)
+                            assert!(c.iter().zip(right).all(|(a, b)| a.abs_diff(b) <= if light { 10 } else { 2 }), "{scale} light {light} {top_r} {high} {a} ({x}, {y}): {c:?} {right:?}");
+                        }
+                    }
                 }
             }
         }

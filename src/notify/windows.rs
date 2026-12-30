@@ -1,9 +1,10 @@
 //! Windows: the notification listener.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -18,7 +19,7 @@ use windows::Win32::UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItem
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus as Access};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 
-use super::{Note, Teller};
+use super::{Kept, Note, Teller, MOST};
 use crate::model::AppEvent;
 
 /// How often to see whether the file has changed: that costs next to nothing.
@@ -35,7 +36,7 @@ impl Drop for Watch {
     }
 }
 
-pub fn start(mut teller: Teller) -> Watch {
+pub fn start(mut teller: Teller, gone: Receiver<Vec<u32>>) -> Watch {
     let over = Arc::new(AtomicBool::new(false));
     let watch = Watch(over.clone());
     let _ = std::thread::Builder::new().name("notify".into()).spawn(move || {
@@ -59,9 +60,15 @@ pub fn start(mut teller: Teller) -> Watch {
         let mut popup = crate::platform::toast::Popup::default();
         // what is there already is not news
         let mut known: Option<HashSet<u32>> = None;
+        // (each is read once: a program's icon takes a while)
+        let (mut read_ones, mut told, mut icons) = (HashMap::<u32, Option<Kept>>::new(), None::<Vec<u32>>, Icons::new());
         let (mut file, mut looked) = (None, None::<Instant>);
         while !over.load(Ordering::Relaxed) {
             popup.look();
+            for id in gone.try_iter().flatten() {
+                let _ = listener.RemoveNotification(id);
+                looked = None;
+            }
             let now = changed();
             if now != file || looked.is_none_or(|t| t.elapsed() >= LOOK_ANYWAY) {
                 // (it may be written once more while we look: `now` is from before)
@@ -71,12 +78,31 @@ pub fn start(mut teller: Teller) -> Watch {
                 if !over.load(Ordering::Relaxed) && guarded {
                     crate::platform::toast::replace(all.is_some());
                 }
+                // (Win+N is Windows' again then, and the page empty)
+                if all.is_none() && told.take().is_some() && teller.tx.send_event(AppEvent::Notes(None)).is_err() {
+                    return;
+                }
+                if let Some(all) = &all {
+                    let ids = latest(all.iter().map(|n| n.Id().unwrap_or(0)).collect());
+                    read_ones.retain(|id, _| ids.contains(id));
+                    for n in all.iter().filter(|n| n.Id().is_ok_and(|id| ids.contains(&id))) {
+                        let id = n.Id().unwrap_or(0);
+                        read_ones.entry(id).or_insert_with(|| Some(Kept { id, note: read(n, &mut icons)?, time: time_of(n) }));
+                    }
+                    if told.as_ref() != Some(&ids) {
+                        let list = ids.iter().filter_map(|id| read_ones.get(id)?.clone()).collect();
+                        told = Some(ids);
+                        if teller.tx.send_event(AppEvent::Notes(Some(list))).is_err() {
+                            return;
+                        }
+                    }
+                }
                 if let Some(all) = all {
                     for n in fresh(&mut known, all.into_iter().map(|n| (n.Id().unwrap_or(0), n)).collect()) {
                         if over.load(Ordering::Relaxed) {
                             return;
                         }
-                        match read(&n) {
+                        match read(&n, &mut icons) {
                             Some(n) => {
                                 if !teller.tell(n) {
                                     return;
@@ -122,6 +148,19 @@ fn look(l: &UserNotificationListener) -> Option<Vec<UserNotification>> {
     Some(all.into_iter().collect())
 }
 
+/// The latest first, and not too many (the numbers go up).
+fn latest(mut ids: Vec<u32>) -> Vec<u32> {
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    ids.dedup();
+    ids.truncate(MOST);
+    ids
+}
+
+/// Unix seconds, from Windows' 100 ns since 1601.
+fn time_of(n: &UserNotification) -> f64 {
+    n.CreationTime().map_or(0.0, |t| t.universal_time as f64 / 1e7 - 11_644_473_600.0)
+}
+
 /// Those that were not there the last time; oldest first (the numbers go up).
 fn fresh<T>(known: &mut Option<HashSet<u32>>, all: Vec<(u32, T)>) -> Vec<T> {
     let ids = all.iter().map(|(id, _)| *id).collect();
@@ -131,7 +170,10 @@ fn fresh<T>(known: &mut Option<HashSet<u32>>, all: Vec<(u32, T)>) -> Vec<T> {
     new.into_iter().map(|(_, n)| n).collect()
 }
 
-fn read(n: &UserNotification) -> Option<Note> {
+/// The icons of programs, by what opens them (None: it can't be opened): to get one takes a while.
+type Icons = HashMap<String, Option<Option<Arc<Pixmap>>>>;
+
+fn read(n: &UserNotification, icons: &mut Icons) -> Option<Note> {
     let texts = || -> windows::core::Result<Vec<String>> {
         let b = n.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
         Ok(b.GetTextElements()?.into_iter().filter_map(|t| t.Text().ok()).map(|t| t.to_string_lossy()).collect())
@@ -143,9 +185,12 @@ fn read(n: &UserNotification) -> Option<Note> {
     let mut note = Note::new(&name, title, &body.join(" "))?;
     let id = app.and_then(|a| a.AppUserModelId().ok()).map(|s| s.to_string_lossy()).unwrap_or_default();
     // (what the shell does not know can't be opened, either)
-    if let Some(item) = (!id.is_empty()).then(|| item(&id)).flatten() {
-        note.art = icon_of(&item, 64).map(Arc::new);
-        note.open = Some(id);
+    let known = icons.entry(id.clone()).or_insert_with(|| {
+        let item = (!id.is_empty()).then(|| item(&id)).flatten()?;
+        Some(icon_of(&item, 64).map(Arc::new))
+    });
+    if let Some(art) = known {
+        (note.art, note.open) = (art.clone(), Some(id));
     }
     Some(note)
 }
@@ -227,6 +272,12 @@ mod tests {
         assert_eq!(fresh(&mut known, all(&[8])), [8]);
     }
 
+    #[test]
+    fn the_latest_are_listed() {
+        assert_eq!(latest(vec![3, 9, 5, 9]), [9, 5, 3]);
+        assert_eq!((latest((0..500).collect()).len(), latest((0..500).collect())[0]), (MOST, 499));
+    }
+
     /// Only looks, and prints no contents.
     #[test]
     #[ignore]
@@ -238,9 +289,12 @@ mod tests {
         let t = Instant::now();
         let all = look(&allowed().unwrap()).unwrap();
         println!("{} in {:?}", all.len(), t.elapsed());
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs_f64();
+        assert!(all.iter().all(|n| (now - 90.0 * 86400.0..now + 60.0).contains(&time_of(n))), "each came lately");
+        let mut icons = Icons::new();
         for n in all.iter().rev().take(12) {
             let t = Instant::now();
-            let n = read(n);
+            let n = read(n, &mut icons);
             println!("  read {} two parts {} picture {:?} opens {} in {:?}", n.is_some(), n.as_ref().is_some_and(|n| !n.body.is_empty()),
                 n.as_ref().and_then(|n| n.art.as_ref()).map(|a| a.width()), n.as_ref().is_some_and(|n| n.open.is_some()), t.elapsed());
         }

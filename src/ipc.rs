@@ -54,6 +54,7 @@ Usage: creative-island [OPTION]
   --stage                  turn Stage Manager on or off
   --search                 open or close Search
   --clipboard              open or close what was copied
+  --notifications          open or close what other programs have told
   --settings               open the settings
   --quit                   quit the running copy
   --help, --version
@@ -88,6 +89,7 @@ pub fn parse(args: &[String]) -> Result<Option<Command>, String> {
         // (there was a Start menu once: Search does what it did)
         ["--search" | "--start"] => Command::Search,
         ["--clipboard"] => Command::Clipboard,
+        ["--notifications"] => Command::Notifications,
         ["--settings"] => Command::OpenSettings,
         ["--quit"] => Command::Quit,
         _ => return Err(format!("unknown option\n\n{USAGE}")),
@@ -134,6 +136,7 @@ fn encode(c: &Command) -> String {
         Command::Stage => "stage".into(),
         Command::Search => "search".into(),
         Command::Clipboard => "clipboard".into(),
+        Command::Notifications => "notifications".into(),
         Command::OpenSettings => "settings".into(),
         Command::Quit => "quit".into(),
         // (older ones don't know it, and only answer)
@@ -164,6 +167,7 @@ fn decode(line: &str) -> Option<Command> {
         ["stage"] => Command::Stage,
         ["search" | "start"] => Command::Search,
         ["clipboard"] => Command::Clipboard,
+        ["notifications"] => Command::Notifications,
         ["settings"] => Command::OpenSettings,
         ["quit"] => Command::Quit,
         ["started"] => Command::LookForCopies,
@@ -246,6 +250,7 @@ mod tests {
             Command::Stage,
             Command::Search,
             Command::Clipboard,
+            Command::Notifications,
             Command::Quit,
             Command::LookForCopies,
         ] {

@@ -21,7 +21,7 @@ impl Drop for Watch {
     }
 }
 
-pub fn start(mut teller: Teller) -> Watch {
+pub fn start(mut teller: Teller, _: std::sync::mpsc::Receiver<Vec<u32>>) -> Watch {
     // (a connection of its own: a monitor can do nothing else)
     let conn = match monitor() {
         Ok(c) => c,

@@ -526,7 +526,7 @@ impl App {
             }
         }
         if look {
-            h.look_behind(self.settings.widgets_glass && theme::Style::of(&self.settings.style).is_clear() && !glass::saving_power(), &self.tx);
+            h.look_behind(self.settings.widgets_glass && theme::Style::of(&self.settings.style).is_clear() && !self.without_glass(), &self.tx);
             self.island.cx.now = now;
             h.all.iter_mut().for_each(|o| o.widget.refresh(&mut self.island.cx));
             if h.all.iter().any(|o| o.widget.wants_pins()) && h.pins.as_ref() != Some(&self.settings.dock_pins) {

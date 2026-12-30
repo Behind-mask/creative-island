@@ -132,24 +132,37 @@ program there are none.
 
 - The **Notifications** tile of the Control Center turns them off and on.
 - **Settings → Reminders → Show what they say**: off, the pill only tells who it is from.
-- On Windows its own popup is out of sight meanwhile, so each one shows once. All of them stay in the
-  notification centre (**Win+N**), and nothing in Windows' settings is changed. A call, an alarm or a
+- The **Notifications page** lists all that nobody has cleared yet, by program. **Win+N** opens it on Windows instead of its own
+  notification centre (**Settings → Reminders** gives the key back), and so does `creative-island --notifications`. A click goes to the
+  program; the cross clears one, all of a program, or all. On Windows it is the system's own list: what you clear here is cleared
+  there, too. On Linux it is what has come since the app was started.
+- On Windows its own popup is out of sight meanwhile, so each one shows once. Nothing in Windows' settings is changed. A call, an alarm or a
   reminder with buttons still shows there when it stays for more than a few seconds.
 - While you keep the notch open with the pin, or a program is full screen, Windows shows them as before;
   also when you turn the pill's notifications off or quit, and after a crash.
 - On Linux the desktop's own popup still shows.
-- They are only read, never kept, written down or sent anywhere.
+- They are only read, never written down by this app or sent anywhere.
+
+## Who uses the camera and microphone
+
+When a program begins to use the camera or the microphone, the pill says which one. As long as that lasts, a sign stays in
+the pill (a green camera, an orange microphone), also where nothing else is shown at rest, and below an open page. On the slim
+pill it is a dot. A program that lets go and takes it again within a minute is not told of twice. **Settings → Reminders** turns
+it off. On Linux only programs of your own user can be seen.
 
 ## Screenshots
 
 **Ctrl+Alt+P**, or the **Screenshot** tile of the Control Center, freezes the screen the pointer is on: drag an
 area, click a window, or take the whole screen (Enter). Esc or a right click calls it off. The picture is
-saved in *Pictures → Screenshots* and copied; the pill then offers to open it, to show its folder, or
-to read the text in it.
+saved in *Pictures → Screenshots* and copied; the pill then shows it. **Drag it** from there into a message, a folder or
+any other program, or let the pill read the text in it, show its folder, or open it for **editing**.
 
 - The text is read on your computer: by Windows itself, or on Linux by `tesseract`, if you install it.
 - **Search** and **Translate** open Google in your browser with the text, never with the picture, and only
   when you click them.
+- On Windows the pill shows **Windows' own** screenshots, too: those of Win+Shift+S and Win+PrtSc. One that was only
+  copied can be saved with a click; until then its file is only there for now, and is gone after an hour or at the next
+  start. **Settings → Reminders** turns this off.
 - The pill itself is not on the pictures. On Wayland the desktop's own dialog takes them.
 
 ## Mirror
@@ -194,8 +207,9 @@ one in use.
   with the central banks' rates. **Voice memo** records into *Voice memos* in your music folder (on Linux it needs `parec`
   or `arecord`); click a recording to hear it right there, and again to stop. **Repeat timer** rings every so many minutes until you stop it. **Notes**, and **Wallpaper** to choose
   another picture for the desktop.
-- The Dock is a plate of **glass** with your wallpaper behind it. While Windows saves power, or its transparency
-  effects are off, it is a plain colour.
+- The Dock is a plate of **glass** with your wallpaper behind it. While Windows' transparency effects are
+  off, it is a plain colour. Battery saver leaves it as it is, unless you turn *Glass in battery saver* off
+  (Settings, below the theme).
 - **Icons**: the programs' own, all in the same shape, or your own pictures (.png, .jpg, .webp, .svg) from a
   folder. On Linux a program without a picture of its own gets the one from your icon theme.
 - **App animation** (Windows, off unless you turn it on): windows fly into their icon when they are put away, and

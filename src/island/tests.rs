@@ -1072,7 +1072,7 @@ fn captured(r: &mut Run, text: &str) {
     let after = |label, a| (t(label), Action::After(a));
     let (icon, title, body, buttons) = if text.is_empty() {
         let p = std::path::PathBuf::from("a.png");
-        (Icon::Crop, t("capture"), t("capture.copied"), vec![after("capture.text", After::Read(p.clone())), after("capture.folder", After::Folder(p.clone())), after("notify.open", After::Open(p))])
+        (Icon::Crop, t("capture"), t("capture.drag_both"), vec![after("capture.text", After::Read(p.clone())), after("capture.folder", After::Folder(p.clone())), after("capture.edit", After::Edit(p))])
     } else {
         let s = text.to_string();
         (Icon::Translate, t("capture.text_title"), text, vec![after("capture.search", After::Search(s.clone())), after("capture.translate", After::Translate(s.clone())), after("ask.copy", After::Copy(s))])
@@ -4421,6 +4421,250 @@ fn add_on_gallery() {
             told(&mut r, crate::addon::View { notices: bells, ..quiet });
             r.ms(1500);
             save(&mut r, "told");
+        }
+    }
+}
+
+/// Someone uses the camera or the microphone: it is told once, and a sign stays in the pill as long as that lasts.
+/// Pictures: UI_GALLERY=/some/folder cargo test who_uses_the_microphone
+#[test]
+fn who_uses_the_microphone_is_told_and_seen() {
+    let user = |name: &str, microphone, camera| crate::sensors::User { id: name.into(), name: name.into(), microphone, camera };
+    let shot = |r: &mut Run, name: &str| {
+        let Some(dir) = std::env::var_os("UI_GALLERY") else { return };
+        let mut pm = Pixmap::new(1500, 150).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(150, 170, 200, 255));
+        r.i.draw(&mut Painter::new(pm.as_mut(), 3.0, &mut r.text), true);
+        pm.save_png(std::path::Path::new(&dir).join(format!("sensors-{name}.png"))).unwrap();
+    };
+    for (theme, th) in crate::ui::theme::all() {
+        let mut r = Run::new(Island::new());
+        r.i.set_theme(th);
+        r.i.win = (500.0, 50.0);
+        r.ms(600);
+        let rest = r.i.pill_rect().2;
+        r.t = r.t.max(Instant::now());
+        r.i.cx.now = r.t;
+        r.i.sensors(vec![user("Talk", true, true)], &mut r.text);
+        r.ms(700);
+        assert_eq!(r.i.mode, Some(Mode::Event), "{theme}");
+        assert_eq!(r.i.event.as_ref().map(|e| (e.title.as_str(), e.note.as_ref().unwrap().lines[0].as_str())), Some(("Talk", "is using the camera and microphone")));
+        shot(&mut r, &format!("{theme}-told"));
+        r.ms(12_000);
+        assert_eq!(r.i.mode, Some(Mode::Idle), "{theme}");
+        assert!(r.i.pill_rect().2 > rest + 2.0 * SIGN - 2.0, "{theme}: there is room for two signs");
+        shot(&mut r, &format!("{theme}-both"));
+        // with music beside it
+        r.i.set_media(Some(media(true)));
+        r.ms(700);
+        assert!((r.i.pill_rect().2 - COMPACT.0 - r.i.signs().1).abs() < 1.0, "{theme}");
+        shot(&mut r, &format!("{theme}-music"));
+        r.i.set_media(None);
+        // it stops and begins again: that is no news
+        r.i.sensors(Vec::new(), &mut r.text);
+        r.ms(700);
+        assert!((r.i.pill_rect().2 - rest).abs() < 1.0, "{theme}");
+        r.i.sensors(vec![user("Talk", true, false)], &mut r.text);
+        r.ms(700);
+        assert_eq!((r.i.mode, r.i.cx.camera, r.i.cx.microphone), (Some(Mode::Idle), false, true), "{theme}");
+        // where nothing is shown at rest there is only the sign
+        r.i.clock = false;
+        r.ms(700);
+        assert!(r.i.mode == Some(Mode::Idle) && r.i.pill_rect().2 < 60.0, "{theme}");
+        shot(&mut r, &format!("{theme}-alone"));
+        r.i.sensors(Vec::new(), &mut r.text);
+        r.ms(700);
+        assert_eq!(r.i.mode, None, "{theme}");
+    }
+}
+
+/// A picture of the screen can be dragged out of the pill; its buttons are still buttons, and a click beside them
+/// sends it away. What Windows' own tool says of it is not told as well.
+/// Pictures: UI_GALLERY=/some/folder cargo test a_screenshot_can_be_dragged
+#[test]
+fn a_screenshot_can_be_dragged_out() {
+    use crate::capture::After;
+    let file = std::path::PathBuf::from("/pictures/one.png");
+    let mut small = Pixmap::new(128, 128).unwrap();
+    small.fill(tiny_skia::Color::from_rgba8(90, 140, 220, 255));
+    let small = std::sync::Arc::new(small);
+    let mut r = Run::new(Island::new());
+    r.i.win = (700.0, 60.0);
+    r.ms(600);
+    let note = |from: &str| crate::notify::Note { app: "x".into(), title: from.into(), body: "y".into(), art: None, open: Some(from.into()) };
+    r.i.notify(note("Tool.Shots_1!App"), &mut r.text);
+    r.i.notify(note("Mail!App"), &mut r.text);
+    r.i.forget_notes_of("Tool.Shots");
+    assert_eq!(r.i.notes.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["Mail!App"]);
+    r.i.notes.clear();
+    let buttons = |f: &std::path::Path| vec![(t("capture.save"), Action::After(After::Save(f.into()))), (t("capture.edit"), Action::After(After::Edit(f.into())))];
+    r.i.shot(small.clone(), file.clone(), t("capture.drag"), buttons(&file), &mut r.text);
+    r.ms(700);
+    r.i.event.as_mut().unwrap().until = r.t + Duration::from_secs(30);
+    if let Some(dir) = std::env::var_os("UI_GALLERY") {
+        let mut pm = Pixmap::new(1400, 120).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(150, 170, 200, 255));
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        pm.save_png(std::path::Path::new(&dir).join("shot-pill.png")).unwrap();
+    }
+    r.draw();
+    let (x, y, _, h, _) = r.i.pill_rect();
+    let at = (x + 25.0, y + h / 2.0);
+    assert_eq!(r.i.press(at.0, at.1, false, &mut r.text), None);
+    assert!(r.i.pull(at.0 + 2.0, at.1, &mut r.text).is_none(), "not yet");
+    assert_eq!(r.i.pull(at.0 + 30.0, at.1 + 20.0, &mut r.text), Some(Outcome::DragOut(vec![file])));
+    assert!(r.i.release(true).0, "that was no click");
+    // a button is no handle
+    let b = r.i.hits.last().unwrap().rect;
+    let at = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    r.i.press(at.0, at.1, false, &mut r.text);
+    assert!(r.i.pull(at.0 + 40.0, at.1, &mut r.text).is_none());
+    assert!(!r.i.release(true).0);
+}
+
+/// What programs have told, one for each line: (id, program, title, text, minutes ago).
+fn were_told(r: &mut Run, all: &[(u32, &str, &str, &str, f64)]) {
+    let time = r.i.cx.time;
+    let art = |n: u32| {
+        let mut p = Pixmap::new(64, 64).unwrap();
+        p.fill(tiny_skia::Color::from_rgba8((n * 90 % 200) as u8 + 40, (n * 50 % 180) as u8 + 50, 200, 255));
+        std::sync::Arc::new(p)
+    };
+    r.i.set_notes(all.iter().map(|(id, app, title, body, ago)| crate::notify::Kept {
+        id: *id, time: time - ago * 60.0,
+        note: crate::notify::Note { app: app.to_string(), title: title.to_string(), body: body.to_string(), art: Some(art(app.len() as u32)), open: (*app != "Backup").then(|| format!("{app}!App")) },
+    }).collect());
+}
+
+/// The notification centre: opened and closed with its key, cleared one by one, by program and all together.
+/// Pictures: UI_GALLERY=/some/folder cargo test the_notification_centre
+#[test]
+fn the_notification_centre() {
+    let all = [
+        (9, "Mail", "Lunch on Friday?", "Hi! Shall we meet at noon at the place by the river? I can book a table for four if everyone comes along.", 0.2),
+        (8, "Messages", "Sam", "On my way", 4.0), (7, "Mail", "Your invoice", "The invoice for December is ready.", 47.0),
+        (6, "Messages", "Family", "Who brings the cake?", 95.0), (5, "Backup", "Backup finished", "", 200.0), (4, "Mail", "Newsletter", "Ten ideas for the winter", 1500.0),
+    ];
+    for (theme, th) in crate::ui::theme::all() {
+        let mut r = Run::new(Island::new());
+        r.i.set_theme(th);
+        r.i.win = (760.0, 460.0);
+        were_told(&mut r, &all);
+        r.i.toggle_notes();
+        r.ms(800);
+        assert_eq!((r.i.mode, r.i.page), (Some(Mode::Open), PageId::Notes), "{theme}");
+        r.draw();
+        assert!(r.text.cut.iter().all(|c| c.starts_with("Hi! Shall")), "{theme}: {:?}", r.text.cut);
+        if let Some(dir) = std::env::var_os("UI_GALLERY") {
+            let (w, h) = (r.i.win.0 as u32 * 2, 920);
+            let mut pm = wall(w, h);
+            if th.style.is_clear() {
+                r.i.set_glass(glass_over(&pm, crate::shell::Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th));
+            }
+            r.i.set_pointer(Some((r.i.win.0 / 2.0, 230.0)), r.t);
+            r.ms(300);
+            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+            image::save_buffer(std::path::Path::new(&dir).join(format!("notes-{theme}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
+        }
+    }
+    let mut r = Run::new(Island::new());
+    r.i.win = (760.0, 460.0);
+    were_told(&mut r, &all);
+    r.i.toggle_notes();
+    r.ms(800);
+    let left = |r: &Run| r.i.cx.notes.iter().map(|k| k.id).collect::<Vec<_>>();
+    // one is read: its program opens, and it goes
+    assert_eq!(r.press("Sam, On my way"), Some(Outcome::NotesGone(vec![8], Some("Messages!App".into()))));
+    r.ms(300);
+    assert_eq!(left(&r), [9, 7, 6, 5, 4]);
+    // all of a program
+    r.draw();
+    let i = r.i.hits.iter().position(|h| h.label.contains("Clear all of this program")).unwrap();
+    let b = r.i.hits[i].rect;
+    assert_eq!(r.i.click(b.x + b.w / 2.0, b.y + b.h / 2.0, false), Some(Outcome::NotesGone(vec![9, 7, 4], None)));
+    r.ms(300);
+    assert_eq!(left(&r), [6, 5]);
+    assert_eq!(r.press("Clear all"), Some(Outcome::NotesGone(vec![6, 5], None)));
+    r.ms(800);
+    assert!(r.i.cx.notes.is_empty() && (r.i.pill_rect().3 - PAGE.1).abs() < 1.0);
+    // many: the wheel goes through them, and no further than the last
+    let many: Vec<_> = (0..20).map(|i| (100 - i, "Mail", "One more", "with a text", i as f64)).collect();
+    were_told(&mut r, &many);
+    r.ms(800);
+    r.draw();
+    assert!((0..40).filter(|_| {
+        let i = r.i.pages.iter().position(|p| p.id() == PageId::Notes).unwrap();
+        r.i.pages[i].scroll((300.0, 200.0), 54.0) == Some(true)
+    }).count() < 20);
+    r.i.touch();
+    r.draw();
+    let last = r.i.hits.iter().rfind(|h| h.label.starts_with("One more")).unwrap().rect;
+    let (_, y, _, h, _) = r.i.pill_rect();
+    assert!(last.y + last.h <= y + h - 8.0, "the last one is in sight as a whole");
+    // the key once more closes it; and turned off there is a way to turn it on
+    r.i.toggle_notes();
+    r.ms(800);
+    assert_ne!(r.i.mode, Some(Mode::Open));
+    r.i.set_notes(Vec::new());
+    r.i.cx.notifications = false;
+    r.i.toggle_notes();
+    r.ms(800);
+    assert_eq!(r.press("Turn on"), Some(Outcome::Notifications(true)));
+}
+
+/// How long each frame takes while the notch opens and closes, and while what is behind it changes:
+/// cargo test frame_time -- --ignored --nocapture
+#[test]
+#[ignore]
+fn frame_time() {
+    use crate::shell::Area;
+    const S: f32 = 1.5;
+    for page in [PageId::Notes, PageId::Control, PageId::Music, PageId::Home] {
+        for dark in [true, false] {
+            let th = Theme::of(Style::Glass, dark);
+            let mut r = Run::new(Island::new());
+            r.i.fixed_window = true;
+            r.i.set_theme(th);
+            r.i.set_notes((0..30).map(|id| crate::notify::Kept { id, note: crate::notify::Note { app: format!("App {}", id % 5), title: format!("Title {id}"), body: "Some words that say a little more about it, over two lines of the card".into(), ..Default::default() }, time: 1_790_000_000.0 }).collect());
+            let mut art = Pixmap::new(300, 300).unwrap();
+            Painter::new(art.as_mut(), 1.0, &mut r.text).gradient_rect(0.0, 0.0, 300.0, 300.0, 0.0, (0.25, 0.16, 0.45), (0.95, 0.52, 0.35), 1.0);
+            r.i.set_media(Some(MediaInfo { art: Some(std::sync::Arc::new(art)), ..media(true) }));
+            r.i.win = r.i.window_size();
+            let (w, h) = ((r.i.win.0 * S) as u32, (r.i.win.1 * S) as u32);
+            let glass = |n: u32| {
+                let mut p = wall(w, h);
+                p.data_mut()[(n as usize * 40)..].iter_mut().take(4000).for_each(|v| *v = 200);
+                glass_over(&p, Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th)
+            };
+            r.i.set_glass(glass(0));
+            r.i.go(page);
+            r.ms(800);
+            r.i.set_pointer(None, r.t);
+            let mut pm = Pixmap::new(w, h).unwrap();
+            // (what is behind it is another picture each 200 ms, as over a window that changes)
+            let mut run = |r: &mut Run, what: &str, n: u32, changes: bool| {
+                let mut all: Vec<f64> = Vec::new();
+                for i in 0..n {
+                    r.t += Duration::from_millis(16);
+                    if changes && i % 12 == 5 {
+                        r.i.set_glass(glass(i));
+                    }
+                    let t = Instant::now();
+                    if r.i.step(r.t).redraw {
+                        r.i.draw(&mut Painter::new(pm.as_mut(), S, &mut r.text), false);
+                        all.push(t.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+                let (sum, most) = (all.iter().sum::<f64>(), all.iter().copied().fold(0.0, f64::max));
+                println!("{page:?} dark {dark} {what}: {} frames, {:.1} ms each, {most:.1} the longest, {} over 12", all.len(), sum / all.len().max(1) as f64, all.iter().filter(|a| **a > 12.0).count());
+            };
+            for _ in 0..2 {
+                r.i.open_on(page);
+                run(&mut r, "opens", 40, false);
+                run(&mut r, "stays", 120, true);
+                r.i.close();
+                run(&mut r, "closes", 40, false);
+            }
         }
     }
 }

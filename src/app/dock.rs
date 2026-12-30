@@ -92,7 +92,7 @@ pub struct Docks {
     places: Places,
     looked: Option<Instant>,
     /// The battery is to last, or nothing is to be see-through: no glass.
-    frugal: bool,
+    plain: bool,
     pinned: Vec<Program>,
     /// Windows pour into their icon; whether that could not be; whether there may be news
     /// of where they are; and what it was told of that.
@@ -376,7 +376,7 @@ impl App {
         if d.looked.is_none_or(|t| now >= t + SCREENS) {
             (d.looked, d.news) = (Some(now), true);
             self.follow_screens(el, &mut d);
-            d.frugal = self.wants_glass() && glass::saving_power();
+            d.plain = self.wants_glass() && self.without_glass();
             let still = !platform::genie::allowed();
             d.all.iter_mut().for_each(|o| o.dock.set_still(still));
         }
@@ -388,7 +388,7 @@ impl App {
             }
         }
         self.dress(&mut d);
-        let glass = self.wants_glass() && !d.frugal;
+        let glass = self.wants_glass() && !d.plain;
         if !glass || d.all.iter().any(|o| o.glass.is_none()) {
             for one in &mut d.all {
                 match glass {
@@ -520,7 +520,7 @@ impl App {
         }
         self.dock = Some(Docks {
             all: Vec::new(), _watch: Watch::start(self.tx.clone()), alone: alone.is_ok(), state: None, background: None, folder: false,
-            screens: Vec::new(), on: None, known: Vec::new(), calls: Vec::new(), next_call: None, everywhere: Vec::new(), places: Places::load(), looked: None, frugal: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), aims: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(), listened: None, ghost: None, handed: false, held: None,
+            screens: Vec::new(), on: None, known: Vec::new(), calls: Vec::new(), next_call: None, everywhere: Vec::new(), places: Places::load(), looked: None, plain: false, pinned: Vec::new(), genie: None, no_genie: false, news: true, told: None, placed: Vec::new(), aims: Vec::new(), style: Default::default(), asked: HashMap::new(), looks: Vec::new(), listened: None, ghost: None, handed: false, held: None,
         });
     }
 

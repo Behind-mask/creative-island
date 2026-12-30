@@ -12,7 +12,6 @@ use tiny_skia::Pixmap;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper, DWPOS_CENTER, DWPOS_FIT, DWPOS_SPAN, DWPOS_STRETCH, DWPOS_TILE};
@@ -349,15 +348,13 @@ fn cut(all: &Pixmap, (x, y): (i32, i32), (w, h): (u32, u32)) -> Option<Pixmap> {
     Some(to)
 }
 
-pub fn saving_power() -> bool {
-    let mut p = SYSTEM_POWER_STATUS::default();
-    let saver = unsafe { GetSystemPowerStatus(&mut p) }.is_ok() && p.SystemStatusFlag == 1;
+pub fn unwanted() -> bool {
     let (mut on, mut n) = (1u32, 4u32);
     let place = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
     let known = unsafe {
         RegGetValueW(HKEY_CURRENT_USER, place, w!("EnableTransparency"), RRF_RT_REG_DWORD, None, Some(&mut on as *mut _ as *mut c_void), Some(&mut n))
     };
-    saver || (known.is_ok() && on == 0)
+    known.is_ok() && on == 0
 }
 
 #[cfg(test)]
@@ -433,6 +430,6 @@ mod tests {
         println!("only asked: {:?}; a file: {}, screen {:?}, laid {}", t.elapsed(), p.file.is_some(), p.screen, p.how);
         println!("a file we can read: {:?}", p.file.map(|(f, _)| read(&f).is_some()));
         let t = Instant::now();
-        println!("saving power: {}, {:?}", saving_power(), t.elapsed());
+        println!("nothing see-through: {}, {:?}", unwanted(), t.elapsed());
     }
 }

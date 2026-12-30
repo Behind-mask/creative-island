@@ -58,10 +58,16 @@ pub struct Settings {
     pub show_keys: bool,
     /// Show the battery when the charger goes in or out, and when it runs low.
     pub show_battery: bool,
+    /// Who uses the microphone or the camera, and a sign for it in the pill.
+    pub show_sensors: bool,
+    /// Pictures of the screen that Windows takes (Win+Shift+S) are shown in the pill, too.
+    pub show_screenshots: bool,
     /// Warn at this many percent, and again at half of it (0: never).
     pub battery_low: u8,
     /// Show what other programs tell (the system shows it, too).
     pub show_notifications: bool,
+    /// Win+N opens our list of them (Windows).
+    pub notifications_win_n: bool,
     /// ... with what they say, not only who it is from.
     pub notification_text: bool,
     /// Show meetings from the calendars below.
@@ -79,6 +85,8 @@ pub struct Settings {
     pub style: String,
     /// "dark", "light" or "system" (as the desktop is).
     pub theme: String,
+    /// The see-through themes stay so while Windows saves the battery.
+    pub glass_in_saver: bool,
     /// Gap in points between the top of the screen and the pill. 0: it hangs from the edge.
     pub top_gap: f32,
     /// How large the pill and its pages are, in percent.
@@ -259,8 +267,11 @@ impl Default for Settings {
             show_brightness: true,
             show_keys: true,
             show_battery: true,
+            show_sensors: true,
+            show_screenshots: true,
             battery_low: 20,
             show_notifications: true,
+            notifications_win_n: true,
             notification_text: true,
             show_meetings: true,
             calendars: Vec::new(),
@@ -269,6 +280,7 @@ impl Default for Settings {
             glances: true,
             style: "matte".into(),
             theme: "dark".into(),
+            glass_in_saver: true,
             top_gap: 0.0,
             notch_size: 100.0,
             dock: false,

@@ -9,6 +9,8 @@
 mod imp;
 pub mod loupe;
 pub mod select;
+#[cfg(windows)]
+pub mod theirs;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -109,13 +111,22 @@ pub struct Picture {
     pub path: PathBuf,
     pub image: Pixmap,
     pub small: Arc<Pixmap>,
+    /// It is on the clipboard already.
+    pub copied: bool,
+    /// Windows has taken it.
+    pub theirs: bool,
+    /// Nobody has saved it: its file is only there for now.
+    pub draft: bool,
 }
 
 /// What can be done with one, or with the text in it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum After {
-    Open(PathBuf),
     Folder(PathBuf),
+    /// With the program for that.
+    Edit(PathBuf),
+    /// Keep one that was only copied.
+    Save(PathBuf),
     Read(PathBuf),
     Copy(String),
     Search(String),
@@ -160,7 +171,7 @@ fn open(path: &Path) -> Result<Picture, String> {
     for (to, from) in image.data_mut().chunks_exact_mut(4).zip(img.pixels()) {
         to.copy_from_slice(&[from.0[0], from.0[1], from.0[2], 255]);
     }
-    Ok(Picture { small: Arc::new(small(&image)), image, path: path.into() })
+    Ok(Picture { small: Arc::new(small(&image)), image, path: path.into(), copied: false, theirs: false, draft: false })
 }
 
 /// This part of the screen, as it is now.
@@ -181,14 +192,18 @@ pub fn save(image: Pixmap, area: Area, tx: Tx) {
 fn keep(image: &Pixmap, area: Area, folder: &Path) -> Result<Picture, String> {
     let image = cut(image, area).ok_or("empty")?;
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let path = write_png(&image, folder)?;
+    Ok(Picture { small: Arc::new(small(&image)), image, path, copied: false, theirs: false, draft: false })
+}
+
+fn write_png(image: &Pixmap, folder: &Path) -> Result<PathBuf, String> {
     let mut png = Vec::new();
     // (nothing in it is see-through: three bytes are enough)
     let rgb: Vec<u8> = image.data().chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
     image::ImageEncoder::write_image(
         image::codecs::png::PngEncoder::new(&mut png), &rgb, image.width(), image.height(), image::ExtendedColorType::Rgb8,
     ).map_err(|e| e.to_string())?;
-    let path = write_new(folder, &chrono::Local::now().format("%Y-%m-%d %H%M%S").to_string(), &png).map_err(|e| e.to_string())?;
-    Ok(Picture { small: Arc::new(small(&image)), image, path })
+    write_new(folder, &chrono::Local::now().format("%Y-%m-%d %H%M%S").to_string(), &png).map_err(|e| e.to_string())
 }
 
 /// A file that was not there before.
@@ -197,6 +212,8 @@ fn write_new(folder: &Path, when: &str, bytes: &[u8]) -> std::io::Result<PathBuf
     for n in 1.. {
         let more = if n == 1 { String::new() } else { format!(" ({n})") };
         let path = folder.join(format!("Screenshot {when}{more}.png"));
+        #[cfg(windows)]
+        theirs::is_ours(&path);
         match std::fs::File::create_new(&path) {
             Ok(mut f) => return f.write_all(bytes).map(|_| path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => {}
