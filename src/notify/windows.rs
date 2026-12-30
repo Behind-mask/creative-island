@@ -78,6 +78,10 @@ pub fn start(mut teller: Teller, gone: Receiver<Vec<u32>>) -> Watch {
                 if !over.load(Ordering::Relaxed) && guarded {
                     crate::platform::toast::replace(all.is_some());
                 }
+                // (Win+N is Windows' again then, and the page empty)
+                if all.is_none() && told.take().is_some() && teller.tx.send_event(AppEvent::Notes(None)).is_err() {
+                    return;
+                }
                 if let Some(all) = &all {
                     let ids = latest(all.iter().map(|n| n.Id().unwrap_or(0)).collect());
                     read_ones.retain(|id, _| ids.contains(id));
@@ -88,7 +92,7 @@ pub fn start(mut teller: Teller, gone: Receiver<Vec<u32>>) -> Watch {
                     if told.as_ref() != Some(&ids) {
                         let list = ids.iter().filter_map(|id| read_ones.get(id)?.clone()).collect();
                         told = Some(ids);
-                        if teller.tx.send_event(AppEvent::Notes(list)).is_err() {
+                        if teller.tx.send_event(AppEvent::Notes(Some(list))).is_err() {
                             return;
                         }
                     }

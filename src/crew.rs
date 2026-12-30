@@ -101,6 +101,8 @@ pub fn share(parts: usize, part: &Part<'_>) {
     crew.jobs.lock().unwrap().push(job.clone());
     crew.news.notify_all();
     job.help();
+    // (all parts are taken: who comes now has nothing to do. Without helpers nobody else would take it out)
+    crew.jobs.lock().unwrap().retain(|j| !Arc::ptr_eq(j, &job));
     job.wait();
     if job.broken.load(Ordering::Relaxed) {
         resume_unwind(Box::new("a part of a picture could not be painted"));
@@ -137,5 +139,15 @@ mod tests {
         assert!(all.is_err());
         assert_eq!(done.load(Ordering::Relaxed), 15);
         share(4, &|_| {}); // (it goes on)
+    }
+
+    #[test]
+    fn nothing_is_left_behind() {
+        let mine = Arc::new(());
+        let of_mine = || crew().jobs.lock().unwrap().iter().filter(|j| j.parts == 77).count();
+        for _ in 0..50 {
+            share(77, &|_| _ = &mine);
+        }
+        assert_eq!(of_mine(), 0);
     }
 }

@@ -176,9 +176,9 @@ pub enum AppEvent {
     Sound(crate::control::sound::News),
     /// What another program tells, or why that can't be read.
     Notify(Result<crate::notify::Note, String>),
-    /// All that nobody has cleared yet, the latest first.
+    /// All that nobody has cleared yet, the latest first. None: the system does not let us read them any more.
     #[cfg_attr(unix, allow(dead_code))]
-    Notes(Vec<crate::notify::Kept>),
+    Notes(Option<Vec<crate::notify::Kept>>),
     /// The camera has something new.
     Mirror,
     /// Which windows there are, and which is in use.

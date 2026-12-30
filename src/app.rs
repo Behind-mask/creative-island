@@ -1883,10 +1883,11 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Notify(_) if !self.settings.show_notifications => {}
             AppEvent::Notes(_) if !self.settings.show_notifications => {}
             AppEvent::Notes(all) => {
-                let all = all.into_iter().map(|k| if self.settings.notification_text { k } else { crate::notify::Kept { note: k.note.without_text(), ..k } }).collect();
+                let readable = all.is_some();
+                let all = all.into_iter().flatten().map(|k| if self.settings.notification_text { k } else { crate::notify::Kept { note: k.note.without_text(), ..k } }).collect();
                 self.island.set_notes(all);
-                // (Windows lets us read them: from now on its own list is not needed)
-                if !std::mem::replace(&mut self.notes_readable, true) {
+                // (as long as Windows lets us read them its own list is not needed)
+                if std::mem::replace(&mut self.notes_readable, readable) != readable {
                     self.watch_keys();
                 }
             }
