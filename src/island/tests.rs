@@ -4425,6 +4425,18 @@ fn an_add_on_is_simple_at_first() {
     r.i.touch();
     r.ms(50);
     assert_eq!(fields(&mut r), 2);
+    // its button stays in sight, however much is above it
+    let b = r.i.hits.iter().find(|h| h.label == "Keep it").unwrap().rect;
+    r.press("More options");
+    r.ms(50);
+    let mut long = pages_of("day", "1", false);
+    long.blocks.splice(0..0, (0..12).map(|i| crate::addon::Block::Text { text: format!("Line {i}"), warn: false }));
+    long.blocks.truncate(14);
+    long.more.clear();
+    r.i.cx.addon.look(r.i.cx.time + 1e5);
+    told(&mut r, long);
+    let now = r.i.hits.iter().find(|h| h.label == "Keep it").unwrap().rect;
+    assert!(now.h == b.h && now.y + now.h <= r.i.pill_rect().3 - 20.0, "{now:?}");
     // a page nobody knows yet: grey lines, and its name is chosen at once
     r.press("Page new");
     r.ms(50);
@@ -4595,6 +4607,64 @@ fn add_on_gallery() {
             told(&mut r, crate::addon::View { notices: bells, ..quiet });
             r.ms(1500);
             save(&mut r, "told");
+        }
+    }
+}
+
+/// The page of an add-on in use, as pictures: UI_GALLERY=/some/folder cargo test add_on_in_use -- --ignored
+#[test]
+#[ignore]
+fn add_on_in_use() {
+    use serde_json::json;
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let tabs = json!([{"at": "day", "label": "Day"}, {"at": "jobs", "label": "Jobs"}, {"at": "new", "label": "New job"}, {"at": "shed", "label": "Shed"}, {"at": "options", "label": "Options"}]);
+    let view = |at: &str, blocks: serde_json::Value| crate::addon::View::read(json!({"name": "Garden club", "at": at, "form": at, "tabs": tabs, "blocks": blocks})).unwrap();
+    let chips = |into: &str| json!([{"label": "J-12 Water the roses", "text": "Water the roses", "mark": format!("{into} 1")}, {"label": "J-14 Mow the lawn", "text": "Mow the lawn", "mark": format!("{into} 2")}, {"label": "J-15 Mend the fence behind the shed", "text": "Mend the fence", "mark": format!("{into} 3")}, {"label": "J-18 Order seeds", "text": "Order seeds", "mark": format!("{into} 4")}, {"label": "J-19 Sharpen the tools", "text": "Sharpen", "mark": format!("{into} 5")}]);
+    let day = view("day", json!([
+        {"kind": "columns", "parts": [
+            [{"kind": "field", "id": "done", "label": "Done today", "lines": 3}, {"kind": "chips", "into": "done", "items": chips("done")}],
+            [{"kind": "field", "id": "plan", "label": "Plan for tomorrow", "lines": 3}, {"kind": "chips", "into": "plan", "items": chips("plan")}],
+        ]},
+        {"kind": "field", "id": "stops", "label": "In the way", "hint": "if anything", "more": true},
+        {"kind": "buttons", "items": [{"label": "Save", "do": "save", "main": true, "fields": true}]},
+    ]));
+    let new = view("new", json!([
+        {"kind": "field", "id": "title", "label": "What is to be done?"},
+        {"kind": "field", "id": "about", "label": "More about it", "lines": 3},
+        {"kind": "choice", "id": "size", "label": "How large", "values": [{"value": "s", "label": "Small"}, {"value": "m", "label": "Medium"}, {"value": "l", "label": "Large"}], "value": ["m"], "more": true},
+        {"kind": "buttons", "items": [{"label": "Add the job", "do": "add", "main": true, "fields": true}]},
+    ]));
+    let row = |i: usize| json!({"kind": "row", "title": format!("J-{} {}", 12 + i, ["Water the roses", "Mow the lawn and rake the leaves", "Mend the fence behind the shed", "Order seeds", "Sharpen the tools"][i % 5]), "sub": format!("{} · #{}", ["In progress", "Not started", "On hold"][i % 3], 300 + 7 * i), "link": "https://example.org/x",
+        "bar": {"done": 900 * i, "all": if i % 2 == 0 { 7200 } else { 0 }, "runs": i == 0}, "buttons": [{"icon": if i == 0 { "pause" } else { "play" }, "label": "Go", "do": format!("go {i}"), "main": true}, {"icon": "check", "label": "Done", "do": format!("done {i}")}]});
+    let jobs = view("jobs", (0..14).map(row).collect());
+    for (theme, th) in crate::ui::theme::all().into_iter().filter(|(n, _)| ["gradient-dark", "glass-light"].contains(&n.as_ref())) {
+        for what in ["day", "written", "new", "jobs", "scrolled", "blank", "pages"] {
+            let mut r = Run::new(Island::new());
+            r.i.set_theme(th);
+            r.i.win = (760.0, 460.0);
+            r.open();
+            r.i.go(PageId::AddOn);
+            r.ms(300);
+            add_on(&mut r, match what { "new" => new.clone(), "jobs" | "scrolled" => jobs.clone(), _ => day.clone() });
+            match what {
+                "written" => ["J-12 Water the roses", "J-18 Order seeds"].iter().for_each(|c| _ = (r.press(c), r.ms(50))),
+                "scrolled" => {
+                    r.press("Go");
+                    r.point(0.0, 200.0);
+                    (0..4).for_each(|_| r.i.roll(1.0, r.t));
+                    glide(&mut r, 900);
+                }
+                "blank" => _ = (r.press("New job"), r.ms(50)),
+                "pages" => _ = (r.press("Its pages"), r.ms(50)),
+                _ => {}
+            }
+            let (w, h) = (r.i.win.0 as u32 * 2, 920);
+            let mut pm = wall(w, h);
+            if th.style.is_clear() {
+                r.i.set_glass(glass_over(&pm, crate::shell::Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th));
+            }
+            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+            image::save_buffer(dir.join(format!("addon-{theme}-{what}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
         }
     }
 }

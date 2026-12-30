@@ -761,6 +761,15 @@ impl AddOn {
                 y += h + if matches!(b, Block::Row { .. }) { 2.0 } else { GAP };
             }
         }
+        // (the buttons at its end stay in sight, whatever is above them)
+        let mut r = r;
+        if y - GAP > r.h + 0.5 && matches!(all.last(), Some((Some(Block::Buttons { .. }), ..))) {
+            if let Some((Some(b), at, h)) = all.pop() {
+                self.block(ui, cx, Rect::new(r.x, r.y + r.h - h, r.w, h), b);
+                (y, r.h) = (at, r.h - h - GAP);
+            }
+        }
+        let foot = r.y + r.h + if y > r.h { GAP + LINE } else { 0.0 };
         let at = self.gliding(ui, cx, r, y - GAP);
         for (b, y, h) in all {
             let b_at = Rect::new(r.x, r.y + y - at, r.w, h);
@@ -789,7 +798,7 @@ impl AddOn {
                 ui.a = was;
             }
         }
-        self.spins.retain(|s| s.1 > r.y + 8.0 && s.1 < r.y + r.h - 8.0);
+        self.spins.retain(|s| s.1 > r.y + 8.0 && s.1 < foot - 8.0);
     }
 }
 
