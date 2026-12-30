@@ -309,6 +309,8 @@ pub enum Outcome {
     OpenApp(String),
     /// These notifications were cleared; and perhaps the program of one is to be opened.
     NotesGone(Vec<u32>, Option<String>),
+    /// The pill does not tell of these programs: until when.
+    Quiet(std::collections::BTreeMap<String, f64>),
     /// For the shell: as with Esc.
     Back,
     Start(crate::apps::App),
@@ -368,6 +370,8 @@ pub struct Cx {
     pub notifications: bool,
     /// What they have told and nobody has cleared, the latest first.
     pub notes: Vec<crate::notify::Kept>,
+    /// The programs the pill does not tell of, and until when (Unix seconds; 0: for good).
+    pub quiet: std::collections::BTreeMap<String, f64>,
     /// The camera's picture.
     pub mirror: crate::mirror::View,
     /// From 0 to 1 and whether it is muted; None when the system does not say.
@@ -419,7 +423,7 @@ impl Cx {
     pub fn new(now: Instant, time: f64) -> Cx {
         Cx {
             now, only_still: false, calm: false, frugal: false, time, media: None, meetings: Vec::new(), calendar: calendar::View::default(), pages: Vec::new(), timer: Countdown::default(), water: Water::new(time), note: Note::default(), tasks: Tasks::default(),
-            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, camera: false, microphone: false, notifications: true, notes: Vec::new(), mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, home: home::read(&[], &[]), vinyl: true,
+            remind: Reminders::default(), places: Places::default(), weather: Weather::default(), prayer: crate::prayer::Prayer::default(), asks: Vec::new(), battery: None, camera: false, microphone: false, notifications: true, notes: Vec::new(), quiet: Default::default(), mirror: Default::default(), volume: None, load: crate::sysinfo::Load::default(), control: crate::control::Controls::default(), work: false, home: home::read(&[], &[]), vinyl: true,
             cassette: false, lyrics: Default::default(), lyrics_ask: None, talk: Default::default(), agents: Default::default(), addon: Default::default(), finance: Default::default(), shelf: Default::default(), clips: Default::default(),
             transfer: None, dropping: false, listening: false, pins: Vec::new(), tiles: control::tiles(&[]), press: None, full: false, side: 44.0, glass: false, tabs: false, tools: Default::default(),
         }
@@ -668,6 +672,31 @@ pub trait Page {
     /// The wheel was turned (one notch is 1, down is more). False: it turns the pages.
     fn wheel(&mut self, _turns: f32) -> bool {
         false
+    }
+
+    /// Something was pressed at this place. True: it wants to know where the pointer goes, as it can be pulled or held.
+    fn grip(&mut self, _at: (f32, f32), _now: Instant) -> bool {
+        false
+    }
+
+    /// The pointer is there now. True: that is no click any more.
+    fn pulled(&mut self, _at: (f32, f32)) -> bool {
+        false
+    }
+
+    /// It is let go (`done`), or that was called off. With whether it was no click.
+    fn let_loose(&mut self, _done: bool, _cx: &mut Cx) -> (bool, Option<Outcome>) {
+        (false, None)
+    }
+
+    /// Two fingers on the touchpad go to the side over this place, by so many points. False: that turns the page.
+    fn pan(&mut self, _at: (f32, f32), _by: f32, _now: Instant) -> bool {
+        false
+    }
+
+    /// Asked again and again while it moves: what has come of that.
+    fn rests(&mut self, _now: Instant, _cx: &mut Cx) -> Option<Outcome> {
+        None
     }
 
     /// It stays open without the pointer.

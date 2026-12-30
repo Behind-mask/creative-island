@@ -136,6 +136,8 @@ pub enum Icon {
     NoteLine,
     DropLine,
     BellLine,
+    /// Nothing is told.
+    BellOff,
     CloudLine,
 }
 
@@ -1398,6 +1400,10 @@ impl<'a> Painter<'a> {
                 [(10.8, 5.4), (12.6, 7.7), (12.6, 9.9)], [(12.6, 12.5), (10.6, 14.4), (8.0, 14.4)],
                 [(5.4, 14.4), (3.4, 12.5), (3.4, 9.9)], [(3.4, 7.7), (5.2, 5.4), (8.0, 1.9)],
             ]), 1.4 * k, rgb, a),
+            Icon::BellOff => {
+                self.icon(Icon::BellLine, x, y, size, rgb, a);
+                self.stroke(lines(&[&[(2.6, 2.6), (13.4, 13.4)]]), 1.4 * k, rgb, a);
+            }
             Icon::BellLine => {
                 self.stroke(curve((8.0, 1.9), &[
                     [(5.2, 1.9), (4.2, 4.0), (4.2, 6.5)], [(4.2, 9.3), (2.7, 10.1), (2.7, 11.6)],

@@ -478,6 +478,7 @@ impl App {
         (cx.prayer.remind, cx.prayer.before) = (s.prayer_reminders, s.prayer_before.clamp(0.0, 120.0) * 60.0);
         cx.prayer.long_sound = s.prayer_file().is_some();
         cx.notifications = s.show_notifications;
+        cx.quiet.clone_from(&s.notifications_quiet);
         self.island.top = s.top_gap.clamp(0.0, 60.0);
         self.island.set_media(if s.show_media { self.media.clone() } else { None });
         self.island.cx.meetings = if s.show_meetings { self.meetings.clone() } else { Vec::new() };
@@ -1520,6 +1521,10 @@ impl App {
             }
             Some(Outcome::Notifications(on)) => self.change_settings(Settings { show_notifications: on, ..self.settings.clone() }),
             Some(Outcome::OpenApp(id)) => crate::apps::open_id(&id),
+            Some(Outcome::Quiet(mut all)) => {
+                all.retain(|_, t| *t == 0.0 || *t > self.island.cx.time);
+                self.change_settings(Settings { notifications_quiet: all, ..self.settings.clone() });
+            }
             Some(Outcome::NotesGone(ids, open)) => {
                 #[cfg(windows)]
                 if let Some(n) = &self.notify {
@@ -1633,8 +1638,8 @@ impl App {
                         (p.x as f32 / one, p.y as f32 / one)
                     }
                 };
-                // down and right are forward; to the side always turns the page
-                if x.abs() > y.abs() { self.island.wheel(-x, Instant::now()) } else { self.island.roll(-y, Instant::now()) }
+                // down and right are forward; to the side turns the page, if nothing under the pointer takes that
+                if x.abs() > y.abs() { if !self.island.pan(x * 40.0, Instant::now()) { self.island.wheel(-x, Instant::now()) } } else { self.island.roll(-y, Instant::now()) }
             }
             WindowEvent::Touch(t) => {
                 let (x, y) = ((t.location.x / self.scale()) as f32, (t.location.y / self.scale()) as f32);
@@ -1897,7 +1902,10 @@ impl ApplicationHandler<AppEvent> for App {
                 let n = if self.settings.notification_text { n } else { n.without_text() };
                 #[cfg(unix)]
                 self.keep_note(&n);
-                self.island.notify(n, &mut self.text);
+                // (it is listed all the same)
+                if self.settings.notifications_quiet.get(&n.app).is_none_or(|t| *t != 0.0 && *t <= self.island.cx.time) {
+                    self.island.notify(n, &mut self.text);
+                }
             }
             AppEvent::Notify(Err(e)) => self.announce(t("control.notifications"), &e, "bell", ""),
             AppEvent::Sound(n) => {
@@ -2068,6 +2076,9 @@ impl ApplicationHandler<AppEvent> for App {
         self.meter.listen(self.island.shows_bars());
         self.island.loud = self.meter.level();
         self.island.rhythm = if self.island.keeps_time() { platform::rhythm() } else { None };
+        if let what @ Some(_) = self.island.rests(now) {
+            self.outcome(what);
+        }
         let mut step = self.island.step(now);
         self.hurry(step.moving, self.island.glides());
         platform::pill_tells(self.island.can_tell());

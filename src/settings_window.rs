@@ -1878,7 +1878,7 @@ mod tests {
             }
         }
         // with a link, by the app (`Ask::PasteAddOn`), and on its page; by dragging: see below, and the search window; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
-        changed.extend(["add_on", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words"].map(String::from));
+        changed.extend(["add_on", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words", "notifications_quiet"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
             changed.extend(["glass_in_saver", "dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "notifications_win_n", "show_screenshots", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));

@@ -4576,43 +4576,101 @@ fn the_notification_centre() {
     r.i.toggle_notes();
     r.ms(800);
     let left = |r: &Run| r.i.cx.notes.iter().map(|k| k.id).collect::<Vec<_>>();
-    // one is read: its program opens, and it goes
+    let there = |r: &Run, s: &str| r.i.hits.iter().any(|h| h.label.starts_with(s));
+    let rect = |r: &Run, s: &str| r.i.hits.iter().find(|h| h.label.starts_with(s)).unwrap_or_else(|| panic!("no {s}")).rect;
+    // a stack fans out first; then one is read: its program opens, and it goes
+    assert!(there(&r, "Sam") && !there(&r, "Family"));
+    assert_eq!(r.press("Sam, On my way"), None);
+    glide(&mut r, 900);
+    assert!(there(&r, "Family"));
     assert_eq!(r.press("Sam, On my way"), Some(Outcome::NotesGone(vec![8], Some("Messages!App".into()))));
-    r.ms(300);
+    glide(&mut r, 900);
     assert_eq!(left(&r), [9, 7, 6, 5, 4]);
     // all of a program: only its latest is there, and more of it on request
-    let there = |r: &Run, s: &str| r.i.hits.iter().any(|h| h.label.starts_with(s));
-    r.draw();
     assert!(there(&r, "Lunch") && !there(&r, "Your invoice"));
     assert_eq!(r.press("Show all of this program"), None);
-    r.ms(300);
+    glide(&mut r, 900);
     assert!(there(&r, "Your invoice"));
-    assert_eq!(r.press("Show only the latest"), None);
-    r.ms(300);
+    assert_eq!(r.press("Show less"), None);
+    glide(&mut r, 900);
     assert!(!there(&r, "Your invoice"));
-    let i = r.i.hits.iter().position(|h| h.label.contains("Clear all of this program")).unwrap();
-    let b = r.i.hits[i].rect;
-    assert_eq!(r.i.click(b.x + b.w / 2.0, b.y + b.h / 2.0, false), Some(Outcome::NotesGone(vec![9, 7, 4], None)));
-    r.ms(300);
-    assert_eq!(left(&r), [6, 5]);
-    assert_eq!(r.press("Clear all"), Some(Outcome::NotesGone(vec![6, 5], None)));
-    r.ms(800);
+    // pulled to the left a little: its buttons; a click on it puts them away again
+    let pull = |r: &mut Run, s: &str, by: f32| {
+        // (one that opens nothing has only its small button)
+        let b = r.i.hits.iter().find(|h| h.label.starts_with(s) || h.of.starts_with(s)).unwrap_or_else(|| panic!("no {s}: {:?}", r.i.hits.iter().map(|h| h.name()).collect::<Vec<_>>())).rect;
+        let (x, y) = (r.i.win.0 / 2.0, b.y + b.h / 2.0 + if b.h < 30.0 { 14.0 } else { 0.0 });
+        assert!(r.i.press(x, y, false, &mut r.text).is_none());
+        for i in 1..=5 {
+            assert!(r.i.pull(x + by * i as f32 / 5.0, y, &mut r.text).is_none());
+            r.ms(32);
+        }
+        let (moved, what) = r.i.release(true);
+        assert!(moved, "that was no click");
+        glide(r, 900);
+        what
+    };
+    assert_eq!(pull(&mut r, "Backup finished", -120.0), None);
+    assert!(there(&r, "Options"));
+    assert_eq!(pull(&mut r, "Backup finished", 40.0), None);
+    assert_eq!(pull(&mut r, "Backup finished", 130.0), None);
+    assert!(!there(&r, "Options"));
+    // what can be done with a program: the pill does not tell of it for a while
+    assert_eq!(pull(&mut r, "Backup finished", -120.0), None);
+    assert_eq!(r.press("Options"), None);
+    glide(&mut r, 900);
+    let Some(Outcome::Quiet(q)) = r.press("Mute always") else { panic!("not muted") };
+    assert_eq!(q.into_iter().collect::<Vec<_>>(), [("Backup".to_string(), 0.0)]);
+    glide(&mut r, 300);
+    // pulled far it goes: one, or the whole stack; to either side
+    assert_eq!(pull(&mut r, "Backup finished", -420.0), Some(Outcome::NotesGone(vec![5], None)));
+    assert_eq!(pull(&mut r, "Lunch", 420.0), Some(Outcome::NotesGone(vec![9, 7, 4], None)));
+    assert_eq!(left(&r), [6]);
+    // all: that is asked for once more, and not for ever
+    assert_eq!(r.press("Clear all"), None);
+    r.ms(100);
+    assert!(there(&r, "Clear all?"));
+    r.ms(5000);
+    r.i.touch();
+    r.ms(100);
+    assert_eq!(r.press("Clear all"), None);
+    r.ms(100);
+    assert_eq!(r.press("Clear all?"), Some(Outcome::NotesGone(vec![6], None)));
+    glide(&mut r, 1500);
     assert!(r.i.cx.notes.is_empty() && (r.i.pill_rect().3 - PAGE.1).abs() < 1.0);
-    // many: the wheel goes through them, and no further than the last
+    // many: the wheel goes through them, and no further than the last; two fingers to the side clear one
     let names: Vec<&str> = "a b c d e f g h i j k l m n o p q r s t".split(' ').collect();
     let many: Vec<_> = (0..20).map(|i| (100 - i, names[i as usize], "One more", "with a text", i as f64)).collect();
     were_told(&mut r, &many);
-    r.ms(800);
-    r.draw();
-    assert!((0..40).filter(|_| {
-        let i = r.i.pages.iter().position(|p| p.id() == PageId::Notes).unwrap();
-        r.i.pages[i].scroll((300.0, 200.0), 54.0) == Some(true)
-    }).count() < 20);
-    r.i.touch();
-    r.draw();
-    let last = r.i.hits.iter().rfind(|h| h.label.starts_with("One more")).unwrap().rect;
-    let (_, y, _, h, _) = r.i.pill_rect();
-    assert!(last.y + last.h <= y + h - 8.0, "the last one is in sight as a whole");
+    glide(&mut r, 1200);
+    r.point(0.0, 200.0);
+    let page = r.i.page;
+    assert!((0..60).filter(|_| {
+        r.i.roll(1.0, r.t);
+        r.ms(32);
+        r.i.page != page || r.i.current().frame_every(&r.i.cx).is_some()
+    }).count() > 10);
+    if r.i.page != page {
+        r.i.go(page); // (at the end the wheel turns the page)
+        glide(&mut r, 1200);
+    }
+    r.point(0.0, 200.0);
+    assert!(r.i.pan(-200.0, r.t) && r.i.pan(-200.0, r.t));
+    assert_eq!(r.i.rests(r.t), None, "the fingers are still there");
+    r.ms(200);
+    assert!(matches!(r.i.rests(r.t), Some(Outcome::NotesGone(ids, None)) if ids.len() == 1));
+    glide(&mut r, 900);
+    assert_eq!(left(&r).len(), 19);
+    // held, it shows all of its text
+    were_told(&mut r, &[(1, "Mail", "Long", &"many words that go on and on ".repeat(20), 1.0)]);
+    glide(&mut r, 1200);
+    let b = rect(&r, "Long");
+    r.i.press(b.x + 200.0, b.y + 60.0, false, &mut r.text);
+    glide(&mut r, 700);
+    assert!(r.i.release(true).0, "that was no click");
+    glide(&mut r, 600);
+    assert!(rect(&r, "Long").h > b.h + 30.0);
+    // at rest nothing is painted
+    assert_eq!(r.i.current().frame_every(&r.i.cx), None);
     // the key once more closes it; and turned off there is a way to turn it on
     r.i.toggle_notes();
     r.ms(800);
@@ -4622,6 +4680,56 @@ fn the_notification_centre() {
     r.i.toggle_notes();
     r.ms(800);
     assert_eq!(r.press("Turn on"), Some(Outcome::Notifications(true)));
+}
+
+/// It goes on for so long, with a picture now and then: each takes a while in a test.
+fn glide(r: &mut Run, ms: u64) {
+    (0..ms / 48).for_each(|_| _ = r.ms(48));
+}
+
+/// Pictures of the notification centre as it is used: UI_GALLERY=/some/folder cargo test notes_in_use -- --ignored
+#[test]
+#[ignore]
+fn notes_in_use() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let long = "Hi! Shall we meet at noon at the place by the river? I can book a table for four if everyone comes along. If it rains we could also go to the old mill, they have a fire there and the soup is very good.";
+    let all = [
+        (9, "Mail", "Lunch on Friday?", long, 0.2), (8, "Messages", "Sam", "On my way", 4.0), (7, "Mail", "Your invoice", "The invoice for December is ready.", 47.0),
+        (6, "Messages", "Family", "Who brings the cake?", 95.0), (5, "Backups", "Backup finished", "", 200.0), (4, "Mail", "Newsletter", "Ten ideas for the winter", 1500.0),
+        (3, "Calendar", "Dentist at 10:30", "Tomorrow", 1600.0), (2, "Updates", "Ready to install", "Restart when you like", 3000.0), (1, "Notes", "Shared with you", "", 5000.0),
+    ];
+    for (theme, th) in crate::ui::theme::all().into_iter().filter(|(n, _)| ["gradient-dark", "glass-light"].contains(&n.as_ref())) {
+        for what in ["stack", "pulled", "options", "scrolled", "going", "sure", "long"] {
+            let mut r = Run::new(Island::new());
+            r.i.set_theme(th);
+            r.i.win = (760.0, 520.0);
+            were_told(&mut r, &all);
+            r.i.toggle_notes();
+            glide(&mut r, 900);
+            let hold = |r: &mut Run, y: f32, by: f32| {
+                let x = r.i.win.0 / 2.0;
+                r.i.press(x, y, false, &mut r.text);
+                r.i.pull(x + by, y, &mut r.text);
+                r.ms(48);
+            };
+            match what {
+                "stack" => _ = (r.press("Sam, On my way"), glide(&mut r, 900)),
+                "pulled" => _ = (hold(&mut r, 165.0, -190.0), r.i.release(true), glide(&mut r, 900)),
+                "options" => _ = (hold(&mut r, 165.0, -190.0), r.i.release(true), glide(&mut r, 900), r.press("Options"), glide(&mut r, 900)),
+                "scrolled" => _ = (r.i.pages.iter_mut().find(|p| p.id() == PageId::Notes).unwrap().scroll((0.0, 0.0), 100.0), glide(&mut r, 900)),
+                "going" => _ = (hold(&mut r, 165.0, 330.0), r.i.release(true), r.ms(96)),
+                "sure" => _ = (r.press("Clear all"), r.ms(48)),
+                _ => _ = (hold(&mut r, 100.0, 0.0), glide(&mut r, 900), r.i.release(true), glide(&mut r, 600)),
+            }
+            let (w, h) = (r.i.win.0 as u32 * 2, 1040);
+            let mut pm = wall(w, h);
+            if th.style.is_clear() {
+                r.i.set_glass(glass_over(&pm, crate::shell::Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th));
+            }
+            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+            image::save_buffer(dir.join(format!("use-{theme}-{what}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
+        }
+    }
 }
 
 /// How long each frame takes while the notch opens and closes, and while what is behind it changes:
