@@ -3,6 +3,10 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=packaging/icons/creative-island.ico");
+    // (a Linux program that is only checked on Windows has none)
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     #[cfg(windows)]
     winresource::WindowsResource::new()
         .set_icon("packaging/icons/creative-island.ico")
