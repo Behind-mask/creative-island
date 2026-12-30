@@ -16,9 +16,11 @@ one add-on at a time.
 - **Name** there gives its page another name than its own.
 - When it has many pages, the first few are in front and **…** shows them all; the pin there says which ones are in front.
 - What you write stays until it is sent, also when you go to another page, but not when the app quits.
-- **Save by itself**, beside the main button of a page, sends the page 1.5 seconds after each change and when you go away from it.
+- **Save by itself** in the settings sends a page 1.5 seconds after each change and when you go away from it.
   It is off at first, and each page has its own. Turn it on only where sending twice does no harm, not where each time makes
   something new. When the answer looks like that, the app turns it off again.
+- On the **Tasks** page each open task gets a small plane: it writes the task on the add-on's page for new tasks, where you look at
+  it and send it. Nothing goes there by itself, and what is done later is not told.
 - With **GitHub repository** in the settings, a number such as `#12` in a list gets a small sign that opens that issue.
 
 ## The exchange

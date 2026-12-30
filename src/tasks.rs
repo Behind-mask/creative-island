@@ -19,6 +19,8 @@ pub struct Task {
     pub start: Option<f64>,
     pub due: Option<f64>,
     pub done: Option<f64>,
+    /// It was sent to the add-on.
+    pub sent: bool,
     /// Said so already.
     told_start: bool,
     told_due: bool,
@@ -104,6 +106,11 @@ impl Tasks {
                 t.done = done.then_some(time);
             }
         });
+    }
+
+    /// The add-on has it, too.
+    pub fn set_sent(&mut self, now: Instant, id: u64) {
+        self.file.change(now, |all| if let Some(t) = all.iter_mut().find(|t| t.id == id) { t.sent = true });
     }
 
     /// (task, whether it is its due time, when): what is still to be said of open ones.

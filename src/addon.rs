@@ -274,6 +274,9 @@ pub struct AddOn {
     /// The pages that someone lets save by themselves; what was sent for that (page, form, fields); and a page where
     /// that would perhaps make something new each time.
     pub saves: Vec<String>,
+    /// The page where new tasks are made ("": nobody has said), and the text of one that is to be written there.
+    pub tasks: String,
+    pub offer: Option<(u64, String)>,
     trial: Option<(String, String, Value)>,
     pub stopped: Option<String>,
     /// Where the numbers in its lists are from ("owner/name"), and the addresses of some that it has told itself.
@@ -328,7 +331,7 @@ impl AddOn {
     /// From the settings.
     pub fn set(&mut self, link: &str, keep: &BTreeMap<String, String>) {
         if self.link != link {
-            *self = AddOn { link: link.into(), turn: self.turn + 1, called: std::mem::take(&mut self.called), front: std::mem::take(&mut self.front), saves: std::mem::take(&mut self.saves), repo: self.repo.take(), ..AddOn::default() };
+            *self = AddOn { link: link.into(), turn: self.turn + 1, called: std::mem::take(&mut self.called), front: std::mem::take(&mut self.front), saves: std::mem::take(&mut self.saves), tasks: std::mem::take(&mut self.tasks), repo: self.repo.take(), ..AddOn::default() };
             self.tell_name();
         }
         if self.keep != *keep {
@@ -424,6 +427,23 @@ impl AddOn {
             self.send(what, fields, true);
             self.auto = self.acts;
         }
+    }
+
+    /// Its pages (place, name) on which something can be saved, as far as that is known.
+    pub fn forms(&self) -> Vec<(String, String)> {
+        let main = |s: &Sheet| {
+            let mut all = Vec::new();
+            buttons(&s.blocks, &mut all);
+            all.iter().any(|b| b.main && b.fields)
+        };
+        self.view.tabs.iter().filter(|t| self.pages.get(&t.at).is_none_or(main)).map(|t| (t.at.clone(), t.label.clone())).collect()
+    }
+
+    /// Write this task on the page for that. Someone looks at it there and sends it.
+    pub fn hand(&mut self, id: u64, text: &str) {
+        self.offer = Some((id, text.into()));
+        let at = self.tasks.clone();
+        self.go(&at, Value::Null);
     }
 
     /// Someone lets this page save by itself.

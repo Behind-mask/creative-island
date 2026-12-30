@@ -129,6 +129,8 @@ impl Section {
 /// What the window shows besides its own state.
 pub struct Shown<'a> {
     pub settings: &'a Settings,
+    /// The add-on's pages (place, name), and those of them on which something can be saved.
+    pub add_on: (Vec<(String, String)>, Vec<(String, String)>),
     pub theme: Theme,
     /// The pages that exist.
     pub pages: Vec<PageId>,
@@ -205,6 +207,9 @@ enum Act {
     AskAgain(usize),
     /// A short word of Search's.
     RemoveWord(String),
+    /// This page of the add-on saves by itself, or no longer; and on this one new tasks are made.
+    AddOnSaves(String),
+    AddOnTasks(String),
     AddLink,
     Ask(Ask),
 }
@@ -437,6 +442,11 @@ impl SettingsWindow {
                     s.agent_always.remove(i);
                 }
             }),
+            Act::AddOnSaves(at) => save(shown, |s| match s.add_on_saves.iter().position(|p| *p == at) {
+                Some(i) => _ = s.add_on_saves.remove(i),
+                None => s.add_on_saves.push(at),
+            }),
+            Act::AddOnTasks(at) => save(shown, |s| s.add_on_tasks = at),
             Act::AddLink => Some(Ask::AddCalendar(self.link.text())),
             Act::Ask(a) => Some(a),
         }
@@ -881,6 +891,20 @@ impl SettingsWindow {
                 field.placeholder = empty.into();
                 rows.ui.of(t(title), |ui| field.draw(ui, r, now));
                 *at = Some(r);
+            }
+            let (tabs, forms) = &shown.add_on;
+            if !tabs.is_empty() {
+                let names: Vec<(&str, Act)> = tabs.iter().map(|(at, name)| (name.as_str(), Act::AddOnTasks(at.clone()))).collect();
+                rows.choice_of("addon.tasks", &names, tabs.iter().position(|t| t.0 == s.add_on_tasks).unwrap_or(usize::MAX));
+            }
+            // (one after the other, as each page is another matter)
+            if !forms.is_empty() {
+                rows.heading(t("addon.auto"));
+                for (at, name) in forms {
+                    let (right, cy) = rows.row(name, None, None, 40.0);
+                    rows.ui.switch(right, cy, s.add_on_saves.contains(at), name, Some(Act::AddOnSaves(at.clone())));
+                }
+                rows.note(t("addon.auto_hint"));
             }
         } else {
             (self.named, self.spare_at) = (false, None);
@@ -1858,7 +1882,9 @@ mod tests {
     }
 
     fn shown(s: &Settings) -> Shown<'_> {
+        let pages: Vec<_> = [("day", "Day"), ("new", "New job")].into_iter().filter(|_| !s.add_on.is_empty()).map(|(a, n)| (a.to_string(), n.to_string())).collect();
         Shown {
+            add_on: (pages.clone(), pages),
             sounding: false,
             settings: s,
             theme: theme::choose(&s.style, &s.theme, None),
@@ -1946,7 +1972,7 @@ mod tests {
             }
         }
         // with a link, by the app (`Ask::PasteAddOn`), and on its page; by dragging: see below, and the search window; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
-        changed.extend(["add_on", "add_on_name", "add_on_front", "add_on_saves", "add_on_repo", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words", "notifications_quiet"].map(String::from));
+        changed.extend(["add_on", "add_on_name", "add_on_front", "add_on_saves", "add_on_repo", "add_on_tasks", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words", "notifications_quiet"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
             changed.extend(["glass_in_saver", "dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "notifications_win_n", "show_screenshots", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
@@ -2048,6 +2074,23 @@ mod tests {
         }
     }
 
+    /// The add-on's part, as a picture: CREATIVE_ISLAND_PICTURES=/some/folder cargo test picture_of_the_add_on -- --ignored
+    #[test]
+    #[ignore]
+    fn picture_of_the_add_on() {
+        let Some(dir) = std::env::var_os("CREATIVE_ISLAND_PICTURES").map(std::path::PathBuf::from) else { return };
+        let mut t = T::new();
+        (t.s.add_on, t.s.add_on_repo, t.s.add_on_tasks, t.s.add_on_saves) = ("https://example.org/x".into(), "garden-club/shed".into(), "new".into(), vec!["day".into()]);
+        t.size = (820.0, 1000.0);
+        t.go(Section::Pages);
+        t.w.wheel(5000.0);
+        t.draw();
+        let mut pm = Pixmap::new(1640, 2000).unwrap();
+        t.w.dirty = true;
+        t.w.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut t.e), t.size, &shown(&t.s), Instant::now());
+        image::save_buffer(dir.join("settings-add-on.png"), pm.data(), 1640, 2000, image::ColorType::Rgba8).unwrap();
+    }
+
     #[test]
     fn an_add_on_is_renamed() {
         let mut t = T::new();
@@ -2069,6 +2112,15 @@ mod tests {
         let Some(Ask::Save(s)) = t.w.new_name(&shown(&t.s)) else { panic!("not saved") };
         assert_eq!((s.add_on_name.as_str(), s.add_on_repo.as_str()), ("Garden!", "me/garden"));
         t.s = *s;
+        // its pages: which save by themselves, and where new tasks go
+        t.draw();
+        let act = |t: &T, label: &str, of: &str| t.w.hits.iter().find(|h| h.label == label && h.of == of).unwrap_or_else(|| panic!("no {label} of {of}")).action(0.0, 0.0);
+        let a = act(&t, "Day", "Day");
+        let Some(Ask::Save(s)) = t.w.act(a, &shown(&t.s)) else { panic!("not saved") };
+        assert_eq!(s.add_on_saves, ["day"]);
+        let a = act(&t, "New job", super::t("addon.tasks"));
+        let Some(Ask::Save(s)) = t.w.act(a, &shown(&t.s)) else { panic!("not saved") };
+        assert_eq!(s.add_on_tasks, "new");
         // the field for calendars is another one
         t.go(Section::Calendar);
         assert_eq!((t.w.link.text().as_str(), t.w.new_name(&shown(&t.s))), ("", None));

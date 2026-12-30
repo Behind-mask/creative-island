@@ -200,6 +200,8 @@ pub struct Settings {
     /// Those that save by themselves; and where the issue numbers on them are from ("owner/name").
     pub add_on_saves: Vec<String>,
     pub add_on_repo: String,
+    /// The one on which new tasks are made.
+    pub add_on_tasks: String,
     /// Remember what was copied, in memory only.
     pub clipboard_history: bool,
     /// Win+V opens it instead of Windows' own (Windows only).
@@ -349,6 +351,7 @@ impl Default for Settings {
             add_on_front: Vec::new(),
             add_on_saves: Vec::new(),
             add_on_repo: String::new(),
+            add_on_tasks: String::new(),
             clipboard_history: false,
             clipboard_win_v: true,
             currency: "auto".into(),

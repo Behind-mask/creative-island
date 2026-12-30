@@ -53,8 +53,6 @@ pub enum Do {
     Chip(String, String, String),
     /// Show all values of a choice, or no longer.
     List(Option<String>),
-    /// This page saves by itself, or no longer.
-    Auto,
     /// All pages of the add-on, or no longer; and this one is in front, or no longer.
     Tabs,
     Front(String),
@@ -212,6 +210,8 @@ pub struct AddOn {
     /// What was sent, and how often that went well when we last looked.
     sent: Option<Value>,
     seen: u64,
+    /// A task from the list that was written here, and whether it was sent (and how often something had been then).
+    task: Option<(u64, String, Option<u64>)>,
     spins: Vec<(f32, f32)>,
 }
 
@@ -309,7 +309,7 @@ impl AddOn {
     fn turn_to(&mut self, form: (String, String)) {
         let was = std::mem::take(self);
         let same = was.form.as_ref().is_some_and(|f| page_of(&f.0) == page_of(&form.0));
-        (self.drafts, self.seen) = (was.drafts, was.seen);
+        (self.drafts, self.seen, self.task) = (was.drafts, was.seen, was.task);
         if same {
             // (also the caret stays where it is)
             (self.glide, self.chips, self.sent) = (was.glide, was.chips, was.sent);
@@ -407,6 +407,10 @@ impl AddOn {
         if !cx.addon.acts() {
             let v = self.values();
             self.sent = Some(v.clone());
+            if let Some((_, text, sent)) = &mut self.task {
+                let there = v.as_object().is_some_and(|o| o.values().any(|v| v.as_str().is_some_and(|v| v.contains(text.as_str()))));
+                *sent = there.then_some(cx.addon.saved);
+            }
             cx.addon.send(what, v, true);
         }
     }
@@ -607,10 +611,6 @@ impl AddOn {
                 let from = self.buttons(ui, cx, items, r.x + r.w, cy, 30.0);
                 // (beside them: whether all of it is saved)
                 if items.iter().any(|b| b.fields && b.main) {
-                    let on = self.auto.is_some();
-                    ui.switch(r.x + 44.0, cy, on, t("addon.auto"), Some(Action::AddOn(Do::Auto)));
-                    let w = ui.label(t("addon.auto"), r.x + 54.0, cy - 7.0, 9.5, true, if on { th.text } else { th.dim }, Some(from - r.x - 170.0), Align::Left);
-                    ui.label(t("addon.auto_hint"), r.x + 54.0, cy + 8.0, 8.0, false, th.dim, Some((from - r.x - 170.0).max(w)), Align::Left);
                     let state = if cx.addon.acts() { "addon.saving" } else if self.changed() { "addon.unsaved" } else { "" };
                     if !state.is_empty() {
                         ui.label(t(state), from - 6.0, cy, 9.0, false, th.dim, Some(from - r.x - 10.0), Align::Right);
@@ -840,16 +840,6 @@ impl Page for AddOn {
             }
             Do::Send(what) => cx.addon.send(&what, Value::Null, true),
             Do::Submit(what) => self.submit(&what, cx),
-            Do::Auto => {
-                let page = page_of(&cx.addon.view.at).to_string();
-                let mut all = cx.addon.saves.clone();
-                match all.iter().position(|p| *p == page) {
-                    Some(i) => _ = all.remove(i),
-                    None => all.push(page),
-                }
-                (self.refused, self.typed) = (None, None);
-                return Some(Outcome::AddOnSaves(all));
-            }
             Do::Tabs => {
                 self.tabs = !self.tabs;
                 self.glide.reset();
@@ -940,6 +930,24 @@ impl Page for AddOn {
 
     /// It saves by itself a while after the last change.
     fn rests(&mut self, now: Instant, cx: &mut Cx) -> Option<Outcome> {
+        // a task from the list: into the first field, unless something is written there already
+        let ready = !cx.addon.blank && !cx.addon.loads() && page_of(&cx.addon.view.at) == page_of(&cx.addon.tasks) && self.form.as_ref().is_some_and(|f| *f == (cx.addon.view.at.clone(), cx.addon.view.form.clone()));
+        if ready {
+            if let Some((id, text)) = cx.addon.offer.take() {
+                match self.fields.first_mut() {
+                    Some(f) if f.text().trim().is_empty() || !f.changed() => {
+                        f.put = Some(text.clone());
+                        self.task = Some((id, text, None));
+                    }
+                    Some(_) => cx.addon.said = t("addon.written").into(),
+                    None => cx.addon.said = t("addon.no_field").into(),
+                }
+            }
+        }
+        // it was sent, and taken
+        if let Some((id, _, _)) = self.task.take_if(|k| k.2.is_some_and(|n| cx.addon.saved > n)) {
+            cx.tasks.set_sent(now, id);
+        }
         if self.auto.is_some() && self.changed() {
             let v = self.values().to_string();
             match &self.typed {

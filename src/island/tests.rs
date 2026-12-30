@@ -4471,10 +4471,7 @@ fn what_is_written_in_an_add_on_is_not_lost() {
     write(&mut r, "x");
     r.ms(5000);
     assert!(r.i.rests(r.t).is_none() && r.i.cx.addon.calls().is_empty());
-    let Some(Outcome::AddOnSaves(all)) = r.press("Save by itself") else { panic!("no switch") };
-    assert_eq!(all, ["day"]);
     let mut r = Run::new(Island::new());
-    r.i.cx.addon.saves = all;
     r.open();
     r.i.go(PageId::AddOn);
     r.ms(300);
@@ -4504,6 +4501,79 @@ fn what_is_written_in_an_add_on_is_not_lost() {
     // (and if that began something new, the app is told to stop)
     assert_eq!(told(&mut r, pages_of("day", "2", ""))["fields"]["note"], "Mowed!", "also when someone goes away");
     assert_eq!(r.i.cx.addon.stopped.as_deref(), Some("day"));
+}
+
+/// A task of one's own is written on the add-on's page for new ones; nothing goes there unless someone sends it.
+#[test]
+fn a_task_is_handed_to_an_add_on() {
+    let d = crate::store::TestDir::new("hand");
+    let mut r = Run::new(Island::new());
+    r.i.cx.tasks.load(crate::store::Store::load_in(&d.0, "tasks", 1, |_, v| v).0);
+    let id = r.i.cx.tasks.save(r.t, r.i.cx.time, None, "Water the roses", None, None);
+    r.open();
+    r.i.go(PageId::Tasks);
+    r.ms(500);
+    let there = |r: &Run, s: &str| r.i.hits.iter().any(|h| h.label == s);
+    assert!(!there(&r, "Send to Garden club"), "there is no add-on");
+    add_on(&mut r, pages_of("day", "1", ""));
+    r.i.touch();
+    r.ms(50);
+    // the first time it is asked where new ones are made
+    assert_eq!(r.press("Send to Garden club"), None);
+    r.ms(50);
+    assert!(r.i.cx.addon.calls().is_empty());
+    assert_eq!(r.press("Page new"), Some(Outcome::AddOnTasks("new".into())));
+    r.i.go(PageId::AddOn);
+    r.ms(100);
+    assert!(r.i.rests(r.t).is_none());
+    let asked = told(&mut r, pages_of("new", "1", ""));
+    assert_eq!((&asked["at"], &asked["do"]), (&"new".into(), &serde_json::Value::Null), "only its page is asked for");
+    r.i.rests(r.t);
+    r.i.touch();
+    r.ms(50);
+    assert_eq!(r.i.fields()[0].text(), "Water the roses");
+    assert!(r.i.cx.addon.calls().is_empty() && !r.i.cx.tasks.get(id).unwrap().sent);
+    // refused, and then taken
+    r.press("Keep it");
+    let c = r.i.cx.addon.calls().pop().unwrap();
+    r.i.cx.addon.take(r.i.cx.time, c.parts().0, true, Err("Not now".into()));
+    r.i.rests(r.t);
+    assert!(!r.i.cx.tasks.get(id).unwrap().sent);
+    r.i.touch();
+    r.ms(50);
+    r.press("Keep it");
+    assert_eq!(told(&mut r, pages_of("new", "2", ""))["fields"]["note"], "Water the roses");
+    r.i.rests(r.t);
+    assert!(r.i.cx.tasks.get(id).unwrap().sent);
+    r.i.go(PageId::Tasks);
+    r.ms(500);
+    assert!(!there(&r, "Send to Garden club"), "it is there already");
+    if let Some(dir) = std::env::var_os("UI_GALLERY") {
+        r.i.cx.tasks.save(r.t, r.i.cx.time, None, "Order seeds", None, None);
+        r.i.touch();
+        let mut pm = Pixmap::new(1520, 600).unwrap();
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        image::save_buffer(std::path::Path::new(&dir).join("tasks-send.png"), pm.data(), 1520, 600, image::ColorType::Rgba8).unwrap();
+        return;
+    }
+    // the next one goes straight there, but not over what someone is writing
+    r.i.cx.tasks.save(r.t, r.i.cx.time, None, "Mow the lawn", None, None);
+    r.i.touch();
+    r.ms(50);
+    r.press("Send to Garden club");
+    r.ms(500);
+    assert_eq!(r.i.page, PageId::AddOn);
+    told(&mut r, pages_of("new", "2", ""));
+    r.i.rests(r.t);
+    r.i.touch();
+    r.ms(50);
+    assert_eq!(r.i.fields()[0].text(), "Mow the lawn");
+    r.i.cx.addon.hand(id, "Another one");
+    told(&mut r, pages_of("new", "2", ""));
+    r.i.rests(r.t);
+    r.i.touch();
+    r.ms(50);
+    assert_eq!((r.i.fields()[0].text().as_str(), r.i.cx.addon.said.as_str()), ("Mow the lawn", "There is something written already"));
 }
 
 #[test]

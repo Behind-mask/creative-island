@@ -43,7 +43,7 @@ with it is in their own privacy policies.
 | Google Gemini, OpenAI, Anthropic (Claude) or OpenRouter: the one you choose | your question, your own key, the date and time with your time zone, your language, and up to six earlier questions and answers of the same conversation | only when you ask something in **Ask** that the program can't answer itself |
 | The server of a calendar | the link you entered | every 15 minutes, for each calendar link you added |
 | The server that has a song's cover | the address of the picture, which your music player names | on Linux, when a song with such a cover plays |
-| The server of an add-on | what you write and press on its page, your options there, the app's language, and its key | only once you pasted a link to one: about once a minute, and when you use it. **Remove** in **Settings → Pages → Add-on** ends that |
+| The server of an add-on | what you write and press on its page (also a task of yours, if you send it there), your options there, the app's language, and its key | only once you pasted a link to one: about once a minute, and when you use it. **Remove** in **Settings → Pages → Add-on** ends that |
 | Microsoft | what you say | on Windows, when you press the microphone to speak an entry. Windows' own speech recognition does this; its settings are under *Privacy & security → Speech* |
 
 Google (search and translation) and Bing (speed test) open in your browser, with the text you chose, only when you click that.
