@@ -333,7 +333,7 @@ from people you trust. [How to write one](ADD-ONS.md).
 ## Shelf, clipboard and phone
 
 The shelf remembers where files are; it doesn't copy them. **Clipboard history** is off until you turn it
-on. It keeps texts and pictures in memory only, and they are gone when the app quits; what password managers mark as secret
+on; **Settings → Shelf** turns it off again. It keeps texts and pictures in memory only, and they are gone when the app quits; what password managers mark as secret
 is left out.
 
 While it is on, **Win+V** opens it on Windows, instead of Windows' own (**Settings → Shelf** turns that off). On Linux, or
