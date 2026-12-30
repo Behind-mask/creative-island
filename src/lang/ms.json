@@ -205,6 +205,8 @@
   "dock.look.genie": "Jin",
   "option.dock_genie_hint": "Tetingkap terbang ke ikonnya apabila dikecilkan, dan keluar semula. Kad: membesar dari ikon. Jin: mengalir ke dalamnya.",
   "dock.glass": "Kaca",
+  "option.glass_in_saver": "Kaca semasa jimat bateri",
+  "option.glass_in_saver_hint": "Tema kekal lut sinar semasa Windows menjimatkan bateri. Jika dimatikan: warna kosong",
   "option.dock_glass_hint": "Dengan tema Kaca dan Kecerunan, kertas dinding kelihatan melalui Dock",
   "dock.icons": "Ikon",
   "dock.icons.own": "Asal",

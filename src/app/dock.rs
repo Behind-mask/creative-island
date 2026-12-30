@@ -376,7 +376,7 @@ impl App {
         if d.looked.is_none_or(|t| now >= t + SCREENS) {
             (d.looked, d.news) = (Some(now), true);
             self.follow_screens(el, &mut d);
-            d.plain = self.wants_glass() && glass::unwanted();
+            d.plain = self.wants_glass() && self.without_glass();
             let still = !platform::genie::allowed();
             d.all.iter_mut().for_each(|o| o.dock.set_still(still));
         }

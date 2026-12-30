@@ -128,9 +128,14 @@ impl Backdrop {
 }
 
 impl App {
+    /// Glass is a plain colour now: someone wants nothing see-through, or not while the battery is saved.
+    pub(super) fn without_glass(&self) -> bool {
+        glass::unwanted() || !self.settings.glass_in_saver && self.island.cx.frugal
+    }
+
     /// Once a second, and before a window opens on the pointer's screen.
     pub(super) fn look_behind(&mut self, el: &ActiveEventLoop) {
-        if !Style::of(&self.settings.style).is_clear() || glass::unwanted() {
+        if !Style::of(&self.settings.style).is_clear() || self.without_glass() {
             if !self.backdrop.eyes.is_empty() {
                 self.backdrop = Backdrop::default();
                 self.windows_again();

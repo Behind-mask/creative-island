@@ -205,6 +205,8 @@
   "dock.look.genie": "Genio",
   "option.dock_genie_hint": "Las ventanas vuelan a su icono al minimizarlas y salen de él al volver. Tarjeta: crecen desde el icono. Genio: se deslizan dentro.",
   "dock.glass": "Cristal",
+  "option.glass_in_saver": "Cristal con ahorro de batería",
+  "option.glass_in_saver_hint": "El tema sigue siendo transparente mientras Windows ahorra batería. Desactivado: un color liso",
   "option.dock_glass_hint": "Con los temas Cristal y Degradado, el fondo de pantalla se ve a través del Dock",
   "dock.icons": "Iconos",
   "dock.icons.own": "Propios",

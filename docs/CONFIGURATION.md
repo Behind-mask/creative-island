@@ -37,6 +37,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "glances": true,
   "style": "matte",
   "theme": "dark",
+  "glass_in_saver": true,
   "top_gap": 0.0,
   "notch_size": 100,
   "widgets": false,
@@ -102,7 +103,7 @@ for a pair of eyes, and later for a slim pill that peeks out now and then; `idle
 in seconds. Over a full-screen program the pill is hidden, and with `glances` it shows the time,
 the battery or a running timer for a moment every ten minutes (not with `hidden`).
 
-`style` is the theme of the whole app: `glass`, `gradient`, `matte` or `colour`; anything else is taken as `matte`. `theme` is `dark`, `light` or `system` (as the desktop is). `music_look` is `vinyl` (the cover on
+`style` is the theme of the whole app: `glass`, `gradient`, `matte` or `colour`; anything else is taken as `matte`. `theme` is `dark`, `light` or `system` (as the desktop is). `glass_in_saver` keeps `glass` and `gradient` see-through while Windows' battery saver is on; without it they are a plain colour then. `music_look` is `vinyl` (the cover on
 a turning record), `cover` or `cassette`. `lyrics` shows the song's words, and
 with `pill_lyrics` they are in the closed pill, too.
 

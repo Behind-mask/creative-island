@@ -85,6 +85,8 @@ pub struct Settings {
     pub style: String,
     /// "dark", "light" or "system" (as the desktop is).
     pub theme: String,
+    /// The see-through themes stay so while Windows saves the battery.
+    pub glass_in_saver: bool,
     /// Gap in points between the top of the screen and the pill. 0: it hangs from the edge.
     pub top_gap: f32,
     /// How large the pill and its pages are, in percent.
@@ -278,6 +280,7 @@ impl Default for Settings {
             glances: true,
             style: "matte".into(),
             theme: "dark".into(),
+            glass_in_saver: true,
             top_gap: 0.0,
             notch_size: 100.0,
             dock: false,
