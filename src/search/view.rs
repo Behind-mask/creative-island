@@ -15,6 +15,7 @@ use super::{answers, find, more, short, with_files, Act, Item, Known, Sign};
 use crate::control::power::End;
 use crate::draw::{Align, Icon, Painter, Rgb, TextEngine};
 use crate::i18n::{t, tf};
+use crate::pages::Action;
 use crate::shell::Art;
 use crate::ui::textfield::{Clip, TextField, Typed};
 use crate::ui::theme::{self, Block, Theme};
@@ -876,6 +877,8 @@ impl View {
                 Act::File(_) if i.kind == t("search.inside") => i.kind.to_string(),
                 Act::File(p) => p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 Act::Window(_) => i.kind.to_string(),
+                // (when it is due)
+                Act::Do(Action::Tasks(_)) if !i.about.is_empty() => i.about.clone(),
                 Act::Open(_) | Act::Web(_) | Act::Ask(_) => String::new(),
                 _ => i.kind.to_string(),
             };
@@ -954,7 +957,7 @@ pub mod tests {
             apps: ["Visual Studio Code", "Spotify", "Paint", "Word", "Microsoft Excel", "Settings", "Notepad"].map(app).into(),
             windows: vec![Window { id: 7, program: "file:C:\\Apps\\word.exe".into(), name: "Word".into(), title: "Report for March - Word".into() }],
             recent: vec![Recent { title: "report march.docx".into(), file: "C:/Files/report march.docx".into() }],
-            pages: vec![PageId::Music, PageId::Weather], can_sleep: true, dock: true, outside: true, words: Default::default(), inside: false, pins: vec!["file:C:\\Apps\\spotify.exe".into()],
+            tasks: Vec::new(), pages: vec![PageId::Music, PageId::Weather], can_sleep: true, dock: true, outside: true, words: Default::default(), inside: false, pins: vec!["file:C:\\Apps\\spotify.exe".into()],
         }
     }
 
@@ -1023,6 +1026,29 @@ pub mod tests {
         assert_eq!(r.v.items.iter().map(|i| i.act.clone()).collect::<Vec<_>>(), [Act::Web("zzqqxx".into()), Act::Ask("zzqqxx".into())]);
         r.typed("");
         assert!(r.v.items.is_empty(), "nothing was used yet");
+    }
+
+    /// The to-do list is found, too: open ones first, with what can be done with them.
+    #[test]
+    fn finds_tasks() {
+        let mut list = crate::tasks::Tasks::default();
+        let now = Instant::now();
+        let old = list.save(now, TIME, None, "Invoice for the plumber", None, None);
+        list.set_done(now, TIME - 5.0 * 86400.0, old, true);
+        let open = list.save(now, TIME, None, "Send the invoice to Mira", None, Some(TIME + 60.0));
+        let mut r = Run::new();
+        r.v.known.tasks = list.all().to_vec();
+        let edit = |id| Act::Do(Action::Tasks(crate::pages::tasks::Do::Edit(id)));
+        for s in ["invoice", "invioce"] {
+            r.typed(s);
+            assert_eq!(r.v.items.iter().take(2).map(|i| i.act.clone()).collect::<Vec<_>>(), [edit(open), edit(old)], "{s}: {:?}", r.titles());
+        }
+        assert!(!r.v.items[0].about.is_empty());
+        picture(&mut r, "tasks", theme::all()[0].1);
+        let acts = |r: &Run, i: usize| more(&r.v.items[i], &r.v.known).into_iter().map(|a| a.2).collect::<Vec<_>>();
+        assert_eq!(acts(&r, 0), [edit(open), Act::Do(Action::TaskDone(open, true)), Act::Do(Action::FocusOn(open))]);
+        assert_eq!(acts(&r, 1), [edit(old), Act::Do(Action::TaskDone(old, false))]);
+        assert!(matches!(r.press(NamedKey::Enter, PLAIN), Some(Out::Do(a, k)) if a == edit(open) && k.is_empty()));
     }
 
     /// Files come later: below what is there, and only for what is typed now.

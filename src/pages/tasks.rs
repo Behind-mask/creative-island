@@ -229,6 +229,8 @@ impl Page for Tasks {
                 self.form = Some(Form { id: None, field, fresh: true, start: None, due: None });
             }
             Do::Edit(id) => {
+                // (from Search: something may be half written here, and is not to be lost)
+                self.save(cx);
                 let task = cx.tasks.get(id)?;
                 let field = TextField::new(t("tasks.what"), false);
                 self.form = Some(Form { id: Some(id), field, fresh: true, start: task.start, due: task.due });

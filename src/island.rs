@@ -974,6 +974,10 @@ impl Island {
         }
         match a {
             Action::GoTo(p) => self.open_on(p),
+            Action::Tasks(_) if self.has(PageId::Tasks) => {
+                self.open_on(PageId::Tasks);
+                return self.act(a);
+            }
             Action::StartTimer(s) => self.cx.timer.start(self.cx.now, s),
             Action::StartPomodoro => self.cx.timer.start_pomodoro(self.cx.now, ""),
             Action::PauseTimer => self.cx.timer.pause(self.cx.now),

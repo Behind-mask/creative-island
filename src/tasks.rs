@@ -43,6 +43,11 @@ impl Tasks {
         &mut self.file
     }
 
+    /// All that are kept, also those done days ago.
+    pub fn all(&self) -> &[Task] {
+        self.file.get()
+    }
+
     pub fn get(&self, id: u64) -> Option<&Task> {
         self.file.get().iter().find(|t| t.id == id)
     }
