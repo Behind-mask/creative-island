@@ -23,6 +23,8 @@ const SLOW: Duration = Duration::from_secs(25);
 const OFTEN: (f64, f64) = (20.0, 3600.0);
 const FAILED: f64 = 120.0;
 const MOST: usize = 200;
+/// So many pages are remembered.
+const PAGES: usize = 24;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -131,6 +133,70 @@ pub struct View {
     pub say: String,
 }
 
+/// What is in the fields as the service sends them.
+fn written(all: &[Block], out: &mut BTreeMap<String, String>) {
+    for b in all {
+        match b {
+            Block::Field { id, value, .. } => _ = out.insert(id.clone(), value.clone()),
+            Block::Columns { parts } => parts.iter().for_each(|p| written(p, out)),
+            _ => {}
+        }
+    }
+}
+
+/// Whether to save something by itself again would perhaps make another new thing: the page is not any more what was
+/// sent, but another form or an empty one. `sent`: its fields.
+fn made_new(was: (&str, &str), sent: &Value, now: &View) -> bool {
+    let mut has = BTreeMap::new();
+    written(&now.blocks, &mut has);
+    let kept = has.iter().all(|(id, v)| sent[id.as_str()].as_str() == Some(v.as_str()));
+    let empty = has.values().all(|v| v.trim().is_empty());
+    page_of(&now.at) != page_of(was.0) || !kept && (now.form != was.1 || empty)
+}
+
+/// "owner/name", from that or from its address on GitHub.
+pub fn repository(s: &str) -> Option<String> {
+    let s = s.trim().trim_end_matches('/');
+    let s = ["https://github.com/", "http://github.com/", "github.com/"].iter().find_map(|p| s.strip_prefix(p)).unwrap_or(s);
+    let mut parts = s.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let good = |s: &str| !s.is_empty() && s.len() <= 100 && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    (good(owner) && good(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// The first "#12" in a line.
+fn number(s: &str) -> Option<u64> {
+    s.match_indices('#').find_map(|(i, _)| {
+        let digits: String = s[i + 1..].chars().take_while(char::is_ascii_digit).collect();
+        let (before, after) = (s[..i].chars().next_back(), s[i + 1 + digits.len()..].chars().next());
+        let alone = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '/' && c != '&');
+        (alone(before) && alone(after)).then(|| digits.parse().ok()).flatten()
+    })
+}
+
+/// The number of the issue that an address is of.
+fn issue_of(url: &str) -> Option<u64> {
+    let (rest, n) = url.strip_prefix("https://github.com/")?.trim_end_matches('/').rsplit_once('/')?;
+    (rest.ends_with("/issues") || rest.ends_with("/pull")).then(|| n.parse().ok()).flatten()
+}
+
+fn buttons<'a>(all: &'a [Block], out: &mut Vec<&'a Button>) {
+    for b in all {
+        match b {
+            Block::Row { buttons, .. } => out.extend(buttons),
+            Block::Buttons { items } => out.extend(items),
+            Block::Columns { parts } => parts.iter().for_each(|p| buttons(p, out)),
+            _ => {}
+        }
+    }
+}
+
+/// A page's place without what is asked of it: "day?when=evening" is the page "day".
+pub fn page_of(at: &str) -> &str {
+    at.split('?').next().unwrap_or(at)
+}
+
 impl Bar {
     /// Seconds by now, `since` seconds after it was told.
     pub fn now(&self, since: f64) -> f64 {
@@ -140,6 +206,26 @@ impl Bar {
     /// None: nobody has said how long it may take.
     pub fn part(&self, since: f64) -> Option<f32> {
         (self.all > 0.0).then(|| (self.now(since) / self.all) as f32)
+    }
+}
+
+/// When the closed notch shows the task that runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shown {
+    /// While nothing more urgent is there.
+    Always,
+    /// For a moment when it begins, and again each time so long after.
+    Every(std::time::Duration),
+    Never,
+}
+
+impl Shown {
+    pub fn named(name: &str, minutes: f64) -> Shown {
+        match name {
+            "always" => Shown::Always,
+            "never" => Shown::Never,
+            _ => Shown::Every(std::time::Duration::from_secs_f64((minutes * 60.0).clamp(60.0, 86400.0))),
+        }
     }
 }
 
@@ -190,6 +276,34 @@ pub struct AddOn {
     pub bad: bool,
     /// The page it is to show.
     pub at: String,
+    /// What someone calls it, and which pages they want in front (none: as it says itself).
+    called: String,
+    pub front: Vec<String>,
+    /// Its pages as they were the last time: shown at once, until there is an answer.
+    pages: BTreeMap<String, Sheet>,
+    /// Nothing is known of the page yet that is to be shown.
+    pub blank: bool,
+    /// Where someone was before: back there if the page can't be had.
+    back: Option<String>,
+    /// Someone waits for the answer; and this was pressed for it.
+    asked: bool,
+    doing: String,
+    /// It saves by itself. What is wanted meanwhile comes after that.
+    auto: bool,
+    later: Option<Later>,
+    /// The pages that someone lets save by themselves; what was sent for that (page, form, fields); and a page where
+    /// that would perhaps make something new each time.
+    pub saves: Vec<String>,
+    /// The page where new tasks are made ("": nobody has said), and those that are to be written there.
+    pub tasks: String,
+    pub offers: Vec<(u64, String)>,
+    trial: Option<(String, String, Value)>,
+    pub stopped: Option<String>,
+    /// Where the numbers in its lists are from ("owner/name"), and the addresses of some that it has told itself.
+    pub repo: Option<String>,
+    issues: BTreeMap<u64, String>,
+    /// So often fields were taken.
+    pub saved: u64,
     calls: Vec<Call>,
     turn: u64,
     waits: bool,
@@ -199,6 +313,19 @@ pub struct AddOn {
     /// When each notice may come again.
     told: BTreeMap<String, f64>,
     focus: Option<Focus>,
+}
+
+/// What is on one of its pages.
+#[derive(Clone, Default)]
+struct Sheet {
+    at: String,
+    form: String,
+    blocks: Vec<Block>,
+}
+
+enum Later {
+    Go(String, Value),
+    Send(String, Value, bool),
 }
 
 /// The Pomodoro is for this task.
@@ -224,7 +351,8 @@ impl AddOn {
     /// From the settings.
     pub fn set(&mut self, link: &str, keep: &BTreeMap<String, String>) {
         if self.link != link {
-            *self = AddOn { link: link.into(), turn: self.turn + 1, ..AddOn::default() };
+            *self = AddOn { link: link.into(), turn: self.turn + 1, called: std::mem::take(&mut self.called), front: std::mem::take(&mut self.front), saves: std::mem::take(&mut self.saves), tasks: std::mem::take(&mut self.tasks), repo: self.repo.take(), ..AddOn::default() };
+            self.tell_name();
         }
         if self.keep != *keep {
             self.keep = keep.clone();
@@ -239,34 +367,136 @@ impl AddOn {
         (self.fault, self.next) = (None, 0.0);
     }
 
+    /// From the settings: its name ("": the one it has itself), and the pages in front.
+    pub fn call(&mut self, name: &str, front: &[String]) {
+        (self.called, self.front) = (name.trim().into(), front.to_vec());
+        self.tell_name();
+    }
+
+    fn tell_name(&self) {
+        let name = if !self.on() { "" } else if self.called.is_empty() { self.view.name.trim() } else { &self.called };
+        CALLED.set(if name.is_empty() { "" } else { lasting(name) });
+    }
+
     fn ask(&mut self, act: Value, fields: Value, page: bool) {
         self.turn += 1;
-        self.waits = true;
+        (self.waits, self.asked) = (true, false);
+        self.doing.clear();
         let at = if page { self.at.as_str() } else { "" };
         let body = json!({"v": 1, "page": page, "at": at, "do": act, "fields": fields, "keep": self.keep, "lang": crate::i18n::current().code()});
         self.calls.push(Call { turn: self.turn, link: self.link.clone(), body: body.to_string(), page });
     }
 
+    /// Show what is known of this page.
+    fn put(&mut self, at: &str) {
+        let sheet = self.pages.get(at).cloned();
+        // (another view of the same page: what is there stays until it comes)
+        if sheet.is_none() && page_of(at) == page_of(&self.view.at) && !self.blank {
+            return;
+        }
+        self.blank = sheet.is_none();
+        let s = sheet.unwrap_or_else(|| Sheet { at: at.into(), ..Sheet::default() });
+        (self.view.at, self.view.form, self.view.blocks) = (s.at, s.form, s.blocks);
+    }
+
     /// Another page of it.
     pub fn go(&mut self, at: &str, fields: Value) {
-        if self.on() && !self.acts {
-            (self.at, self.said) = (at.into(), String::new());
-            self.ask(Value::Null, fields, true);
+        if !self.on() {
+            return;
         }
+        if self.acts {
+            self.later = Some(Later::Go(at.into(), fields));
+            return;
+        }
+        let was = std::mem::replace(&mut self.at, at.into());
+        if !self.view.name.is_empty() {
+            self.back.get_or_insert(was);
+            self.put(at);
+        }
+        self.said.clear();
+        self.ask(Value::Null, fields, true);
+        self.asked = true;
+    }
+
+    /// The page that is wanted, also when it comes after something else.
+    pub fn wanted(&self) -> &str {
+        if let Some(Later::Go(at, _)) = &self.later { at } else { &self.at }
     }
 
     /// Do this. `page`: someone looks at its page.
     pub fn send(&mut self, what: &str, fields: Value, page: bool) {
-        // (one after the other: a second click is not a second task)
-        if self.on() && !self.acts && !what.is_empty() {
-            self.said.clear();
-            self.ask(what.into(), fields, page);
-            self.acts = true;
+        if !self.on() || what.is_empty() {
+            return;
+        }
+        if self.acts {
+            // (one after the other: a second click is not a second task)
+            if self.auto {
+                self.later = Some(Later::Send(what.into(), fields, page));
+            }
+            return;
+        }
+        self.said.clear();
+        self.ask(what.into(), fields, page);
+        (self.acts, self.asked, self.doing) = (true, true, what.into());
+    }
+
+    /// The same without anyone having pressed it.
+    pub fn save(&mut self, what: &str, fields: Value) {
+        if !self.acts {
+            self.trial = Some((self.view.at.clone(), self.view.form.clone(), fields.clone()));
+            self.send(what, fields, true);
+            self.auto = self.acts;
         }
     }
 
+    /// Its pages (place, name) on which something can be saved, as far as that is known.
+    pub fn forms(&self) -> Vec<(String, String)> {
+        let main = |s: &Sheet| {
+            let mut all = Vec::new();
+            buttons(&s.blocks, &mut all);
+            all.iter().any(|b| b.main && b.fields)
+        };
+        self.view.tabs.iter().filter(|t| self.pages.get(&t.at).is_none_or(main)).map(|t| (t.at.clone(), t.label.clone())).collect()
+    }
+
+    /// Write this task on the page for that. Someone looks at it there and sends it.
+    pub fn hand(&mut self, id: u64, text: &str) {
+        if self.offers.iter().all(|o| o.0 != id) {
+            self.offers.push((id, text.into()));
+        }
+        // (as someone has it open: this morning's stays this morning's)
+        let at = if page_of(self.wanted()) == page_of(&self.tasks) { self.wanted().to_string() } else { self.tasks.clone() };
+        self.go(&at, Value::Null);
+    }
+
+    /// Someone lets this page save by itself.
+    pub fn saves(&self) -> bool {
+        self.saves.iter().any(|p| p == page_of(&self.view.at))
+    }
+
+    /// Where the number in this line leads, if that is known.
+    pub fn issue(&self, line: &str) -> Option<String> {
+        let n = number(line)?;
+        self.issues.get(&n).filter(|u| !u.is_empty()).cloned().or_else(|| Some(format!("https://github.com/{}/issues/{n}", self.repo.as_ref()?)))
+    }
+
+    #[cfg(test)]
     pub fn busy(&self) -> bool {
         self.waits
+    }
+
+    /// Someone waits for a page; not for news that nobody has asked for.
+    pub fn loads(&self) -> bool {
+        self.waits && self.asked && !self.acts
+    }
+
+    /// It is doing something; and what was pressed for that.
+    pub fn acts(&self) -> bool {
+        self.acts
+    }
+
+    pub fn doing(&self) -> &str {
+        if self.waits { &self.doing } else { "" }
     }
 
     /// The page is open: see to it that it is not too old.
@@ -300,14 +530,20 @@ impl AddOn {
         if turn != self.turn {
             return None; // (something newer was asked meanwhile, or it is another add-on's)
         }
-        self.waits = false;
+        (self.waits, self.auto) = (false, false);
         let acted = std::mem::take(&mut self.acts);
-        match view {
+        let trial = self.trial.take();
+        let came = match view {
             Err(e) if acted => {
                 (self.said, self.bad) = (e.clone(), true);
                 Some((e, true))
             }
             Err(e) => {
+                // (back to where someone was, and say why)
+                if let Some(at) = self.back.take() {
+                    self.at.clone_from(&at);
+                    self.put(&at);
+                }
                 self.next = time + FAILED;
                 self.fault = Some(e);
                 None
@@ -318,10 +554,33 @@ impl AddOn {
                 if !page {
                     (v.at, v.blocks, v.form) = (std::mem::take(&mut self.view.at), std::mem::take(&mut self.view.blocks), std::mem::take(&mut self.view.form));
                 } else {
-                    self.at.clone_from(&v.at);
-                    self.paged = time;
+                    if self.pages.len() >= PAGES {
+                        self.pages.clear();
+                    }
+                    let sheet = Sheet { at: v.at.clone(), form: v.form.clone(), blocks: v.blocks.clone() };
+                    // (it may be called something else than what was asked for)
+                    for at in [std::mem::replace(&mut self.at, v.at.clone()), v.at.clone()] {
+                        self.pages.insert(at, sheet.clone());
+                    }
+                    (self.paged, self.blank, self.back) = (time, false, None);
+                    if let Some((at, form, sent)) = trial {
+                        if made_new((&at, &form), &sent, &v) {
+                            self.stopped = Some(page_of(&at).into());
+                        }
+                    }
+                    let mut all = Vec::new();
+                    buttons(&v.blocks, &mut all);
+                    for (n, url) in all.iter().filter_map(|b| Some((issue_of(&b.url)?, &b.url))) {
+                        // (two that have the same number, from two places: nobody knows which)
+                        let known = self.issues.entry(n).or_insert_with(|| url.clone());
+                        if known != url {
+                            known.clear();
+                        }
+                    }
                 }
+                self.saved += (acted && page) as u64;
                 self.view = *v;
+                self.tell_name();
                 (self.got, self.fault) = (time, None);
                 self.next = time + self.every();
                 // (what is over may come back another day)
@@ -332,7 +591,13 @@ impl AddOn {
                 }
                 (acted && !say.is_empty()).then_some((say, false))
             }
+        };
+        match self.later.take() {
+            Some(Later::Go(at, fields)) => self.go(&at, fields),
+            Some(Later::Send(what, fields, page)) => self.send(&what, fields, page),
+            None => {}
         }
+        came
     }
 
     /// The notices whose time has come.
@@ -404,6 +669,14 @@ impl AddOn {
             self.send(&r.toggle, Value::Null, false);
         }
     }
+}
+
+thread_local!(static CALLED: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") });
+
+/// What its page is called.
+pub fn called() -> &'static str {
+    let name = CALLED.get();
+    if name.is_empty() { t("page.addon") } else { name }
 }
 
 /// The same words, for as long as the app runs: the pill's buttons keep theirs so. There are only a few different ones.
@@ -559,14 +832,122 @@ mod tests {
         a.send("save", Value::Null, true);
         a.go("three", Value::Null);
         let all: Vec<_> = a.calls().into_iter().skip(1).collect();
-        assert_eq!((all.len(), a.at.as_str()), (1, "two"), "it is at work");
+        assert_eq!((all.len(), a.at.as_str(), a.wanted(), a.doing()), (1, "two", "three", "save"), "it is at work: that comes later");
         assert_eq!(a.take(T, old.turn, true, Ok(Box::new(sample()))), None);
         assert!(a.busy() && a.view.blocks.is_empty());
         assert_eq!(a.take(T, all[0].turn, true, Ok(Box::new(View { say: "Hi".into(), ..sample() }))), Some(("Hi".into(), false)));
+        assert_eq!((a.at.as_str(), a.saved), ("three", 1));
+        tell(&mut a, T, sample());
         a.send("save", Value::Null, true);
-        let turn = a.calls()[0].turn;
+        let turn = a.calls().pop().unwrap().turn;
         assert_eq!(a.take(T, turn, true, Err("No".into())), Some(("No".into(), true)));
         assert!(a.bad && a.fault.is_none() && !a.view.blocks.is_empty(), "what was written is still there");
+    }
+
+    fn page(at: &str) -> View {
+        View { name: "x".into(), at: at.into(), form: at.into(), blocks: vec![Block::Title { text: at.into() }], ..View::default() }
+    }
+
+    #[test]
+    fn a_page_that_is_known_is_there_at_once() {
+        let mut a = new();
+        a.go("one", Value::Null);
+        tell(&mut a, T, page("one"));
+        a.go("two", Value::Null);
+        assert!(a.blank && a.view.blocks.is_empty() && a.loads(), "nobody knows it yet");
+        tell(&mut a, T, page("two"));
+        a.go("one", Value::Null);
+        assert_eq!((a.blank, &a.view.blocks), (false, &page("one").blocks));
+        // (another view of the same one: what is there stays)
+        a.go("one?day=2", Value::Null);
+        assert_eq!((a.blank, &a.view.blocks), (false, &page("one").blocks));
+        tell(&mut a, T, page("one?day=2"));
+        // it can't be had: back to where someone was
+        a.go("three", Value::Null);
+        a.go("four", Value::Null);
+        let c = a.calls().pop().unwrap();
+        a.take(T, c.turn, true, Err("Away".into()));
+        assert_eq!((a.at.as_str(), &a.view.blocks, a.fault.as_deref()), ("one?day=2", &page("one?day=2").blocks, Some("Away")));
+        // what nobody has asked for is no reason to show that it works
+        a.look(T + 1e5);
+        assert!(a.busy() && !a.loads());
+    }
+
+    #[test]
+    fn what_is_wanted_while_it_saves_by_itself_comes_after_that() {
+        let mut a = new();
+        a.go("one", Value::Null);
+        tell(&mut a, T, page("one"));
+        a.save("save", json!({"note": "x"}));
+        a.send("done 1", Value::Null, true);
+        assert_eq!(a.calls().len(), 1);
+        let turn = a.turn;
+        a.take(T, turn, true, Ok(Box::new(page("one"))));
+        assert_eq!((a.saved, a.doing()), (1, "done 1"));
+    }
+
+    fn form(at: &str, form: &str, note: &str) -> View {
+        View { form: form.into(), blocks: vec![Block::Field { id: "note".into(), label: String::new(), hint: String::new(), value: note.into(), lines: 1 }], ..page(at) }
+    }
+
+    #[test]
+    fn it_stops_saving_by_itself_where_that_makes_something_new() {
+        // (what comes back after "x" was sent, and whether that is the end of it)
+        for (v, stops) in [(form("day", "1", "x"), false), (form("day", "2", "x"), false), (form("day", "1", "y"), false), (form("day", "2", ""), true), (form("day", "1", ""), true), (form("jobs", "1", "x"), true), (form("day?when=now", "1", "x"), false)] {
+            let mut a = new();
+            a.go("day", Value::Null);
+            tell(&mut a, T, form("day", "1", ""));
+            a.save("keep", json!({"note": "x"}));
+            tell(&mut a, T, v.clone());
+            assert_eq!(a.stopped, stops.then(|| "day".into()), "{v:?}");
+        }
+        // someone goes to another page meanwhile: that says nothing
+        let mut a = new();
+        a.go("day", Value::Null);
+        tell(&mut a, T, form("day", "1", ""));
+        a.save("keep", json!({"note": "x"}));
+        a.go("jobs", Value::Null);
+        let c = a.calls().pop().unwrap();
+        a.take(T, c.turn, true, Ok(Box::new(form("day", "1", "x"))));
+        assert_eq!((a.stopped.as_ref(), a.at.as_str()), (None, "jobs"));
+        // and what is pressed is no trial
+        let mut a = new();
+        a.go("day", Value::Null);
+        tell(&mut a, T, form("day", "1", ""));
+        a.send("keep", json!({"note": "x"}), true);
+        tell(&mut a, T, form("day", "2", ""));
+        assert_eq!(a.stopped, None);
+    }
+
+    #[test]
+    fn where_a_number_leads() {
+        for (s, want) in [("owner/some-name", Some("owner/some-name")), (" https://github.com/owner/name.git ", Some("owner/name")), ("https://github.com/owner/name/issues", Some("owner/name")), ("github.com/a/b/", Some("a/b")), ("owner", None), ("https://example.org/a/b", None), ("a b/c", None), ("", None), ("../x", None)] {
+            assert_eq!(repository(s).as_deref(), want, "{s}");
+        }
+        for (s, want) in [("In progress · no estimate · #465", Some(465)), ("#7", Some(7)), ("(#7)", Some(7)), ("a#7", None), ("#7b", None), ("# 7", None), ("#", None), ("#a, #12", Some(12)), ("é #3", Some(3))] {
+            assert_eq!(number(s), want, "{s}");
+        }
+        let mut a = new();
+        assert_eq!(a.issue("#12"), None, "nobody has said where: no guess");
+        let button = |url: &str| Block::Buttons { items: vec![Button { url: url.into(), ..Button::default() }] };
+        a.go("one", Value::Null);
+        tell(&mut a, T, View { blocks: vec![button("https://github.com/a/b/pull/12"), button("https://github.com/a/b/issues/13"), button("https://github.com/a/c/issues/13"), button("https://example.org/issues/14")], ..page("one") });
+        assert_eq!((a.issue("open · #12").as_deref(), a.issue("#13"), a.issue("#14")), (Some("https://github.com/a/b/pull/12"), None, None));
+        a.repo = Some("a/d".into());
+        assert_eq!(a.issue("#14").as_deref(), Some("https://github.com/a/d/issues/14"));
+    }
+
+    #[test]
+    fn it_has_a_name() {
+        let mut a = new();
+        assert_eq!(called(), t("page.addon"));
+        a.go("", Value::Null);
+        tell(&mut a, T, sample());
+        assert_eq!(called(), "Garden club");
+        a.call(" My garden ", &[]);
+        assert_eq!(called(), "My garden");
+        a.set("", &BTreeMap::new());
+        assert_eq!(called(), t("page.addon"));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{Action, Cx, Outcome, Page, PageId};
 use crate::days;
 use crate::draw::{Align, Icon};
-use crate::i18n::{self, t};
+use crate::i18n::{self, t, tf};
 use crate::tasks::Task;
 use crate::ui::access::Is;
 use crate::ui::textfield::TextField;
@@ -31,6 +31,9 @@ pub enum Do {
     /// Begin a Pomodoro for it.
     Focus(u64),
     Delete(u64),
+    /// Write it on the add-on's page for new tasks; and that is this one of its pages.
+    Hand(u64),
+    Place(usize),
     /// More rows of the list.
     Turn(i32),
     When(Which, Option<f64>),
@@ -50,11 +53,12 @@ pub struct Tasks {
     form: Option<Form>,
     pen: bool,
     from: usize, // the first row shown
+    hand: Option<u64>, // this one is to be sent, but where to?
 }
 
 impl Tasks {
     pub fn new() -> Tasks {
-        Tasks { form: None, pen: false, from: 0 }
+        Tasks { form: None, pen: false, from: 0, hand: None }
     }
 
     fn save(&mut self, cx: &mut Cx) {
@@ -149,6 +153,23 @@ impl Page for Tasks {
         }
         let (th, green) = (*ui.theme, ui.theme.accents.tasks);
         let act = |d: Do| Action::Tasks(d);
+        if self.hand.is_some() {
+            // (asked once; the Settings have it, too)
+            ui.label(&tf("tasks.where", &[("name", crate::addon::called())]), area.x + 6.0, area.y + 14.0, 11.5, true, th.text, Some(area.w - 12.0), Align::Left);
+            ui.p.text_block(t("tasks.where_hint"), area.x + 6.0, area.y + 28.0, area.w - 12.0, 2, 9.5, false, th.dim, ui.a);
+            let (mut x, mut y) = (area.x + 6.0, area.y + 70.0);
+            for (i, tab) in cx.addon.view.tabs.iter().enumerate() {
+                let w = (ui.p.text_width(&tab.label, 9.5, true) + 30.0).min(area.w - 12.0);
+                if x + w > area.x + area.w {
+                    (x, y) = (area.x + 6.0, y + 38.0);
+                }
+                ui.button(Rect::new(x, y, w, 30.0), &tab.label, act(Do::Place(i)));
+                x += w + 8.0;
+            }
+            let w = (ui.p.text_width(t("tasks.cancel"), 9.5, true) + 28.0).max(90.0);
+            ui.button(Rect::new(area.x + area.w - w, area.y + area.h - 36.0, w, 32.0), t("tasks.cancel"), act(Do::Cancel));
+            return;
+        }
         let list = cx.tasks.list(cx.time);
         if list.is_empty() {
             // (nothing to count: only what one can do here)
@@ -203,6 +224,19 @@ impl Page for Tasks {
                 let w = ui.p.text_width(t("page.focus"), 9.5, true) + 26.0;
                 ui.of(&task.text, |ui| ui.button(Rect::new(right - w, cy - 14.0, w, 28.0), t("page.focus"), act(Do::Focus(task.id))));
                 end = right - w - 12.0;
+                // (only with an add-on: it has this one, or someone may send it there)
+                if cx.addon.on() && !cx.addon.view.tabs.is_empty() {
+                    let name = crate::addon::called();
+                    if task.sent {
+                        ui.p.icon(Icon::Check, end - 13.0, cy - 6.5, 13.0, green, ui.a);
+                        end -= 19.0 + ui.label(name, end - 19.0, cy, 8.5, false, th.dim, Some(90.0), Align::Right);
+                    } else {
+                        let label = crate::addon::lasting(&tf("tasks.send", &[("name", name)]));
+                        ui.of(&task.text, |ui| ui.round_button(Icon::Send, end - 14.0, cy, 28.0, None, label, act(Do::Hand(task.id))));
+                        end -= 28.0;
+                    }
+                    end -= 12.0;
+                }
             }
             if let (Some(at), false) = (task.due.or(task.start), done) {
                 let late = task.due.is_some_and(|d| d < cx.time);
@@ -249,7 +283,24 @@ impl Page for Tasks {
                 }
             }
             Do::Save => self.save(cx),
-            Do::Cancel => self.form = None,
+            Do::Cancel => (self.form, self.hand) = (None, None),
+            Do::Hand(id) => {
+                let known = cx.addon.view.tabs.iter().any(|t| t.at == cx.addon.tasks);
+                let text = cx.tasks.get(id)?.text.clone();
+                if !known {
+                    self.hand = Some(id);
+                    return None;
+                }
+                cx.addon.hand(id, &text);
+                return Some(Outcome::GoTo(PageId::AddOn));
+            }
+            Do::Place(i) => {
+                let (id, at) = (self.hand.take()?, cx.addon.view.tabs.get(i)?.at.clone());
+                let text = cx.tasks.get(id)?.text.clone();
+                cx.addon.tasks.clone_from(&at);
+                cx.addon.hand(id, &text);
+                return Some(Outcome::AddOnTasks(at));
+            }
             Do::Focus(id) => {
                 cx.act(&Action::FocusOn(id));
                 return Some(Outcome::GoTo(PageId::Focus));
@@ -269,7 +320,7 @@ impl Page for Tasks {
     }
 
     fn left(&mut self, _cx: &mut Cx) {
-        self.pen = false; // (what is being written stays)
+        (self.pen, self.hand) = (false, None); // (what is being written stays)
     }
 
     fn moving_parts(&self, _cx: &Cx, area: Rect) -> Vec<Rect> {

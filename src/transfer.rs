@@ -916,7 +916,7 @@ pub mod tests {
 
     #[test]
     fn a_code_for_the_address() {
-        let (n, dark) = qr("http://192.168.100.200:54321/#0123456789abcdef0123456789abcdef0123456789a").unwrap();
+        let (n, dark) = qr("http://192.0.2.200:54321/#0123456789abcdef0123456789abcdef0123456789a").unwrap();
         assert_eq!(dark.len(), n * n);
         assert!(n >= 29 && (0..7).all(|i| dark[i]), "a corner square");
     }

@@ -522,6 +522,9 @@ impl App {
         if s.add_on.is_empty() {
             hidden.push(PageId::AddOn.key().into());
         }
+        self.island.cx.addon.call(&s.add_on_name, &s.add_on_front);
+        (self.island.cx.addon.saves, self.island.cx.addon.repo, self.island.cx.addon.tasks) = (s.add_on_saves.clone(), crate::addon::repository(&s.add_on_repo), s.add_on_tasks.clone());
+        self.island.task_shown = crate::addon::Shown::named(&s.add_on_task_shown, s.add_on_task_every);
         self.island.cx.addon.set(&s.add_on, &s.add_on_keeps);
         self.island.arrange_pages(&s.page_order, &hidden, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
@@ -996,12 +999,24 @@ impl App {
             Answer::Kept(Ok(add_on)) => {
                 let same = self.settings.add_on == add_on;
                 let add_on_keeps = if same { self.settings.add_on_keeps.clone() } else { Default::default() };
-                self.change_settings(Settings { add_on, add_on_keeps, ..self.settings.clone() });
+                let mut s = Settings { add_on, add_on_keeps, ..self.settings.clone() };
+                if !same {
+                    (s.add_on_name, s.add_on_front, s.add_on_saves, s.add_on_repo, s.add_on_tasks) = Default::default();
+                }
+                self.change_settings(s);
                 self.island.cx.addon.again();
             }
             Answer::View { turn, page, view } => {
                 let time = crate::island::unix_now();
-                if let Some((said, bad)) = self.island.cx.addon.take(time, turn, page, view) {
+                let came = self.island.cx.addon.take(time, turn, page, view);
+                // (each time would perhaps make something new: that is not for the app to do)
+                if let Some(page) = self.island.cx.addon.stopped.take() {
+                    let mut s = self.settings.clone();
+                    s.add_on_saves.retain(|p| *p != page);
+                    self.change_settings(s);
+                    self.island.cx.addon.said = t("addon.auto_off").into();
+                }
+                if let Some((said, bad)) = came {
                     // (its page says so itself)
                     if !page {
                         self.announce(&said, "", if bad { "bell" } else { "check" }, "");
@@ -1572,6 +1587,11 @@ impl App {
                 s.add_on_keeps.insert(id, value);
                 self.change_settings(s);
             }
+            Some(Outcome::AddOnTasks(add_on_tasks)) => {
+                self.change_settings(Settings { add_on_tasks, ..self.settings.clone() });
+                self.island.open_on(PageId::AddOn);
+            }
+            Some(Outcome::AddOnFront(add_on_front)) => self.change_settings(Settings { add_on_front, ..self.settings.clone() }),
             Some(Outcome::Say(e)) => self.announce(&e, "", "", ""),
             Some(Outcome::GoTo(_) | Outcome::Back) | None => {} // (the island did it)
         }
@@ -2223,6 +2243,7 @@ fn shown<'a>(
 ) -> Shown<'a> {
     Shown {
         settings,
+        add_on: (island.cx.addon.view.tabs.iter().map(|t| (t.at.clone(), t.label.clone())).collect(), island.cx.addon.forms()),
         theme: theme::choose(&settings.style, &settings.theme, dark),
         pages: island.all_pages().into_iter().filter(|p| match p {
             PageId::Agents => settings.any_agent(),

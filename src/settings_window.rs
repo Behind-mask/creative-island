@@ -46,6 +46,8 @@ const GOALS: [f64; 11] = [1000.0, 1250.0, 1500.0, 1750.0, 2000.0, 2250.0, 2500.0
 const GLASSES: [f64; 9] = [100.0, 150.0, 200.0, 250.0, 300.0, 330.0, 400.0, 500.0, 750.0];
 const BEFORE: [f64; 6] = [0.0, 5.0, 10.0, 15.0, 20.0, 30.0];
 const EVERY: [f64; 8] = [15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0];
+/// In minutes, between two times that the running task is seen.
+const PINGS: [f64; 13] = [1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0];
 const DOCK_SIZES: [f64; 9] = [32.0, 36.0, 40.0, 46.0, 52.0, 58.0, 64.0, 72.0, 80.0];
 /// In percent.
 const NOTCH_SIZES: [f64; 9] = [80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0];
@@ -129,6 +131,8 @@ impl Section {
 /// What the window shows besides its own state.
 pub struct Shown<'a> {
     pub settings: &'a Settings,
+    /// The add-on's pages (place, name), and those of them on which something can be saved.
+    pub add_on: (Vec<(String, String)>, Vec<(String, String)>),
     pub theme: Theme,
     /// The pages that exist.
     pub pages: Vec<PageId>,
@@ -205,6 +209,9 @@ enum Act {
     AskAgain(usize),
     /// A short word of Search's.
     RemoveWord(String),
+    /// This page of the add-on saves by itself, or no longer; and on this one new tasks are made.
+    AddOnSaves(String),
+    AddOnTasks(String),
     AddLink,
     Ask(Ask),
 }
@@ -229,6 +236,12 @@ pub struct SettingsWindow {
     /// The control the keyboard is on, where it was drawn.
     at: Option<Rect>,
     link: TextField,
+    /// In the section of the pages it is the add-on's name; it has what is in the settings.
+    named: bool,
+    /// There is a second field: this one, where it is; and the two have changed places. (`link` is the one that is written in.)
+    spare: TextField,
+    spare_at: Option<Rect>,
+    swapped: bool,
     link_at: Option<Rect>,
     typing: bool, // the pointer was pressed in the field
     recording: Option<&'static str>,
@@ -261,6 +274,10 @@ impl SettingsWindow {
             fields: Vec::new(),
             at: None,
             link: TextField::new("", false),
+            named: false,
+            spare: TextField::new("", false),
+            spare_at: None,
+            swapped: false,
             link_at: None,
             typing: false,
             recording: None,
@@ -322,7 +339,10 @@ impl SettingsWindow {
         self.dirty = true;
         self.pointer = Some((x, y));
         (self.recording, self.at) = (None, None);
-        let in_field = self.section == Section::Calendar && self.link.contains(x, y);
+        if self.has_field() && self.spare_at.is_some_and(|r| r.contains(x, y)) {
+            self.swap();
+        }
+        let in_field = self.has_field() && self.link.contains(x, y);
         if in_field != self.link.focused {
             self.link.focus(in_field);
         }
@@ -340,9 +360,36 @@ impl SettingsWindow {
         }
     }
 
+    /// There is something to write in now.
+    fn has_field(&self) -> bool {
+        self.section == Section::Calendar || self.section == Section::Pages && self.named
+    }
+
+    /// The other field is the one that is written in now.
+    fn swap(&mut self) {
+        if let Some(at) = self.spare_at {
+            self.link.focus(false);
+            std::mem::swap(&mut self.link, &mut self.spare);
+            (self.spare_at, self.link_at, self.swapped) = (self.link_at, Some(at), !self.swapped);
+        }
+    }
+
+    /// The add-on's name and its repository, if one was changed: they are saved as they are written.
+    fn new_name(&self, shown: &Shown) -> Option<Ask> {
+        if self.section != Section::Pages || !self.named {
+            return None;
+        }
+        let (name, repo) = if self.swapped { (self.spare.text(), self.link.text()) } else { (self.link.text(), self.spare.text()) };
+        let s = shown.settings;
+        ((&name, &repo) != (&s.add_on_name, &s.add_on_repo)).then(|| save(shown, |s| (s.add_on_name, s.add_on_repo) = (name, repo))).flatten()
+    }
+
     pub fn release(&mut self, shown: &Shown) -> Option<Ask> {
         self.dirty = true;
         self.typing = false;
+        if let name @ Some(_) = self.new_name(shown) {
+            return name;
+        }
         if let Some(d) = self.dragged.take() {
             if d.order == arrange(&shown.pages, &shown.settings.page_order, &[]) {
                 return None;
@@ -397,6 +444,11 @@ impl SettingsWindow {
                     s.agent_always.remove(i);
                 }
             }),
+            Act::AddOnSaves(at) => save(shown, |s| match s.add_on_saves.iter().position(|p| *p == at) {
+                Some(i) => _ = s.add_on_saves.remove(i),
+                None => s.add_on_saves.push(at),
+            }),
+            Act::AddOnTasks(at) => save(shown, |s| s.add_on_tasks = at),
             Act::AddLink => Some(Ask::AddCalendar(self.link.text())),
             Act::Ask(a) => Some(a),
         }
@@ -408,6 +460,7 @@ impl SettingsWindow {
 
     pub fn show(&mut self, s: Section) {
         (self.section, self.scroll, self.key_fault, self.at) = (s, 0.0, None, None);
+        self.named &= s != Section::Pages; // (what is in the settings is written there anew)
         self.link.focus(false);
         self.dirty = true;
     }
@@ -435,7 +488,7 @@ impl SettingsWindow {
             (Wish::Write(text), What::Field(_)) => self.link.set_text(&text, e),
             _ => {}
         }
-        None
+        self.new_name(shown)
     }
 
     /// The keyboard goes to the next control, or the one before.
@@ -455,6 +508,9 @@ impl SettingsWindow {
     /// The keyboard goes to this control, and it comes into view.
     fn go(&mut self, r: Rect) {
         self.at = Some(r);
+        if self.has_field() && self.spare_at == Some(r) {
+            self.swap();
+        }
         self.link.focus(self.link_at == Some(r));
         if r.x >= SIDE {
             let (above, below) = (r.y - EDGE, r.y + r.h + EDGE - self.size.1);
@@ -525,11 +581,12 @@ impl SettingsWindow {
         }
         if self.link.focused {
             match self.link.key(key, text, m, clip, e) {
+                Typed::Submit if self.section == Section::Pages => self.link.focus(false),
                 Typed::Submit => return Some(Ask::AddCalendar(self.link.text())),
                 Typed::Leave => self.link.focus(false),
                 Typed::Yes | Typed::No => {}
             }
-            return None;
+            return self.new_name(shown);
         }
         let page = self.size.1 - 60.0;
         match key {
@@ -715,7 +772,7 @@ impl SettingsWindow {
             Section::Appearance => appearance(&mut rows, shown, &mut self.previews),
             Section::Dock => dock(&mut rows, shown),
             Section::Widgets => widgets(&mut rows, shown),
-            Section::Pages => self.pages(&mut rows, shown),
+            Section::Pages => self.pages(&mut rows, shown, now),
             Section::Search => self.search(&mut rows, shown),
             Section::Shortcuts => self.shortcuts(&mut rows, shown),
             Section::Music => {
@@ -752,7 +809,7 @@ impl SettingsWindow {
         (rows.y + self.scroll + EDGE - if rows.joined { BELOW } else { GAP }, rows.cards)
     }
 
-    fn pages(&mut self, rows: &mut Rows, shown: &Shown) {
+    fn pages(&mut self, rows: &mut Rows, shown: &Shown, now: Instant) {
         let s = shown.settings;
         rows.choice("pages.arrows", &[
             ("pages.arrows.sides", Act::Change(|s| s.page_arrows = "sides".into())),
@@ -820,6 +877,53 @@ impl SettingsWindow {
         for ((label, ask), w) in buttons.into_iter().zip(widths).rev() {
             rows.ui.button(Rect::new(x - w, cy - 14.0, w, 28.0), label, Act::Ask(ask));
             x -= w + 8.0;
+        }
+        if here {
+            if !std::mem::replace(&mut self.named, true) {
+                self.swapped = false;
+                self.link.set_text(&s.add_on_name, rows.ui.p.text);
+                self.spare.set_text(&s.add_on_repo, rows.ui.p.text);
+            }
+            let w = (rows.w * 0.45).min(280.0);
+            // (empty: the name it has itself)
+            for (i, (title, hint, empty)) in [("addon.name", None, crate::addon::called()), ("addon.repo", Some("addon.repo_hint"), "owner/name")].into_iter().enumerate() {
+                let (right, cy) = rows.row(t(title), hint.map(t), None, w);
+                let r = Rect::new(right - w, cy - 15.0, w, 30.0);
+                let (field, at) = if (i == 0) != self.swapped { (&mut self.link, &mut self.link_at) } else { (&mut self.spare, &mut self.spare_at) };
+                field.placeholder = empty.into();
+                rows.ui.of(t(title), |ui| field.draw(ui, r, now));
+                *at = Some(r);
+            }
+            let (tabs, forms) = &shown.add_on;
+            if !tabs.is_empty() {
+                let names: Vec<(&str, Act)> = tabs.iter().map(|(at, name)| (name.as_str(), Act::AddOnTasks(at.clone()))).collect();
+                rows.choice_of("addon.tasks", &names, tabs.iter().position(|t| t.0 == s.add_on_tasks).unwrap_or(usize::MAX));
+            }
+            let on = match s.add_on_task_shown.as_str() {
+                "always" => 0,
+                "never" => 2,
+                _ => 1,
+            };
+            rows.choice("addon.shown", &[
+                ("addon.shown.always", Act::Change(|s| s.add_on_task_shown = "always".into())),
+                ("addon.shown.every", Act::Change(|s| s.add_on_task_shown = "every".into())),
+                ("never", Act::Change(|s| s.add_on_task_shown = "never".into())),
+            ], on);
+            if on == 1 {
+                let every = duration(s.add_on_task_every * 60.0);
+                rows.number("addon.shown_every", s.add_on_task_every, every, &PINGS, |v| Act::Set(|s| &mut s.add_on_task_every, v));
+            }
+            // (one after the other, as each page is another matter)
+            if !forms.is_empty() {
+                rows.heading(t("addon.auto"));
+                for (at, name) in forms {
+                    let (right, cy) = rows.row(name, None, None, 40.0);
+                    rows.ui.switch(right, cy, s.add_on_saves.contains(at), name, Some(Act::AddOnSaves(at.clone())));
+                }
+                rows.note(t("addon.auto_hint"));
+            }
+        } else {
+            (self.named, self.spare_at) = (false, None);
         }
         rows.note(t("addon.privacy"));
     }
@@ -921,6 +1025,10 @@ impl SettingsWindow {
         let add = t("calendar.add");
         let w = rows.ui.p.text_width(add, 9.5, true) + 28.0;
         rows.clear();
+        if std::mem::take(&mut self.named) {
+            self.link.set_text("", rows.ui.p.text);
+            self.spare_at = None;
+        }
         self.link.placeholder = t("calendar.link").into();
         let field = Rect::new(rows.x, rows.y + 4.0, rows.w - w - 8.0, 34.0);
         self.link.draw(rows.ui, field, now);
@@ -1790,7 +1898,9 @@ mod tests {
     }
 
     fn shown(s: &Settings) -> Shown<'_> {
+        let pages: Vec<_> = [("day", "Day"), ("new", "New job")].into_iter().filter(|_| !s.add_on.is_empty()).map(|(a, n)| (a.to_string(), n.to_string())).collect();
         Shown {
+            add_on: (pages.clone(), pages),
             sounding: false,
             settings: s,
             theme: theme::choose(&s.style, &s.theme, None),
@@ -1878,7 +1988,7 @@ mod tests {
             }
         }
         // with a link, by the app (`Ask::PasteAddOn`), and on its page; by dragging: see below, and the search window; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
-        changed.extend(["add_on", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words", "notifications_quiet"].map(String::from));
+        changed.extend(["add_on", "add_on_name", "add_on_front", "add_on_saves", "add_on_repo", "add_on_tasks", "add_on_task_shown", "add_on_task_every", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words", "notifications_quiet"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
             changed.extend(["glass_in_saver", "dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "notifications_win_n", "show_screenshots", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
@@ -1978,6 +2088,71 @@ mod tests {
                 assert_eq!(&asks, wanted, "{}", l.code());
             }
         }
+    }
+
+    /// The add-on's part, as a picture: CREATIVE_ISLAND_PICTURES=/some/folder cargo test picture_of_the_add_on -- --ignored
+    #[test]
+    #[ignore]
+    fn picture_of_the_add_on() {
+        let Some(dir) = std::env::var_os("CREATIVE_ISLAND_PICTURES").map(std::path::PathBuf::from) else { return };
+        let mut t = T::new();
+        (t.s.add_on, t.s.add_on_repo, t.s.add_on_tasks, t.s.add_on_saves) = ("https://example.org/x".into(), "garden-club/shed".into(), "new".into(), vec!["day".into()]);
+        t.size = (820.0, 1000.0);
+        t.go(Section::Pages);
+        t.w.wheel(5000.0);
+        t.draw();
+        let mut pm = Pixmap::new(1640, 2000).unwrap();
+        t.w.dirty = true;
+        t.w.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut t.e), t.size, &shown(&t.s), Instant::now());
+        image::save_buffer(dir.join("settings-add-on.png"), pm.data(), 1640, 2000, image::ColorType::Rgba8).unwrap();
+    }
+
+    #[test]
+    fn an_add_on_is_renamed() {
+        let mut t = T::new();
+        t.s.add_on = "https://example.org/x".into();
+        t.s.add_on_name = "Garden".into();
+        t.go(Section::Pages);
+        assert_eq!(t.w.link.text(), "Garden");
+        let r = t.w.link_at.unwrap();
+        t.w.go(r);
+        t.w.link.insert("!", &mut t.e);
+        let Some(Ask::Save(s)) = t.w.new_name(&shown(&t.s)) else { panic!("not saved") };
+        assert_eq!(s.add_on_name, "Garden!");
+        t.s = *s;
+        assert_eq!(t.w.new_name(&shown(&t.s)), None);
+        // the field below is for its repository
+        let r = t.w.spare_at.unwrap();
+        t.press(r.x + 20.0, r.y + 10.0);
+        t.w.link.insert("me/garden", &mut t.e);
+        let Some(Ask::Save(s)) = t.w.new_name(&shown(&t.s)) else { panic!("not saved") };
+        assert_eq!((s.add_on_name.as_str(), s.add_on_repo.as_str()), ("Garden!", "me/garden"));
+        t.s = *s;
+        // its pages: which save by themselves, and where new tasks go
+        t.draw();
+        let act = |t: &T, label: &str, of: &str| t.w.hits.iter().find(|h| h.label == label && h.of == of).unwrap_or_else(|| panic!("no {label} of {of}")).action(0.0, 0.0);
+        let a = act(&t, "Day", "Day");
+        let Some(Ask::Save(s)) = t.w.act(a, &shown(&t.s)) else { panic!("not saved") };
+        assert_eq!(s.add_on_saves, ["day"]);
+        let a = act(&t, "New job", super::t("addon.tasks"));
+        let Some(Ask::Save(s)) = t.w.act(a, &shown(&t.s)) else { panic!("not saved") };
+        assert_eq!(s.add_on_tasks, "new");
+        // its running task: now and then, and how often is asked only then
+        let a = act(&t, super::t("more"), &format!("{}, {}", super::t("addon.shown_every"), duration(900.0)));
+        let Some(Ask::Save(s)) = t.w.act(a, &shown(&t.s)) else { panic!("not saved") };
+        assert_eq!((s.add_on_task_shown.as_str(), s.add_on_task_every), ("every", 20.0));
+        for (label, name) in [("never", "never"), ("addon.shown.always", "always")] {
+            let a = act(&t, super::t(label), super::t("addon.shown"));
+            let Some(Ask::Save(s)) = t.w.act(a, &shown(&t.s)) else { panic!("not saved") };
+            assert_eq!(s.add_on_task_shown, name);
+            t.s = *s;
+            t.w.dirty = true;
+            t.draw();
+            assert!(!t.w.hits.iter().any(|h| h.of.starts_with(super::t("addon.shown_every"))));
+        }
+        // the field for calendars is another one
+        t.go(Section::Calendar);
+        assert_eq!((t.w.link.text().as_str(), t.w.new_name(&shown(&t.s))), ("", None));
     }
 
     #[test]

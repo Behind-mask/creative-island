@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::{Action, Cx, Outcome, Page, PageId, PAGE};
-use crate::draw::{Align, Icon, Painter};
+use crate::draw::{Align, Icon};
 use crate::i18n::{t, tf};
 use crate::notify::Kept;
 use crate::ui::{self, Rect, Ui};
@@ -367,7 +367,7 @@ impl Notes {
         }
         let (th, right, was) = (*ui.theme, card.x + card.w, ui.a);
         let wide = 2.0 * one + 8.0;
-        Notes::inside(ui, Rect::new(right - wide, seen.y, wide, seen.h), |ui| {
+        ui.inside(Rect::new(right - wide, seen.y, wide, seen.h), |ui| {
             ui.a *= shown * (one / BUTTON).powi(2);
             let clear = if stack { Do::RemoveOf(k.note.app.clone()) } else { Do::Remove(k.id) };
             for (x, label, what) in [(right - wide, t("notes.options"), Do::Options(k.id)), (right - one, t(if stack { "notes.clear" } else { "notes.clear_one" }), clear)] {
@@ -384,29 +384,6 @@ impl Notes {
             }
         });
         ui.a = was;
-    }
-
-    /// Paint in `r` and nowhere else; what can be pressed is kept as far as it is in there.
-    fn inside(ui: &mut Ui<Action>, r: Rect, f: impl FnOnce(&mut Ui<Action>)) {
-        if r.w <= 1.0 || r.h <= 1.0 {
-            return;
-        }
-        let (th, a, at, spot) = (*ui.theme, ui.a, ui.pointer.filter(|(x, y)| r.contains(*x, *y)), ui.spot);
-        let mut hits = Vec::new();
-        ui.p.below(r.x, r.y, r.w, r.h, r.y, |p: &mut Painter| {
-            let mut inner = Ui::new(p, &th, a, at);
-            inner.spot = spot;
-            f(&mut inner);
-            hits = std::mem::take(&mut inner.hits);
-        });
-        for mut h in hits {
-            let (x0, y0) = (h.rect.x.max(r.x), h.rect.y.max(r.y));
-            let (x1, y1) = ((h.rect.x + h.rect.w).min(r.x + r.w), (h.rect.y + h.rect.h).min(r.y + r.h));
-            if x1 - x0 > 4.0 && y1 - y0 > 4.0 {
-                h.rect = Rect::new(x0, y0, x1 - x0, y1 - y0);
-                ui.hits.push(h);
-            }
-        }
     }
 
     /// What a pull has come to: it goes, its buttons stay, or it is as it was.
@@ -568,11 +545,11 @@ impl Page for Notes {
                 if deep >= 1.0 {
                     // (only its edge is seen)
                     let much = c.much;
-                    Notes::inside(ui, seen, |ui| ui.face(r, ROUND, false, much));
+                    ui.inside(seen, |ui| ui.face(r, ROUND, false, much));
                 } else if x.abs() < 0.5 && seen.h > h - 0.5 {
                     draw(ui, r);
                 } else {
-                    Notes::inside(ui, seen, |ui| draw(ui, Rect::new(r.x + x, r.y, r.w, r.h)));
+                    ui.inside(seen, |ui| draw(ui, Rect::new(r.x + x, r.y, r.w, r.h)));
                     // what can be done with it, where it was
                     let shown = 1.0 - ((-x - BOTH) / FURTHER).clamp(0.0, 1.0);
                     Notes::buttons(ui, c.kept, c.row.hidden > 0, r, seen, -x, shown);
@@ -583,7 +560,7 @@ impl Page for Notes {
                         let (inset, y) = (STACK.1 * (i + 1) as f32, r.y + h + STACK.0 * i as f32);
                         let b = Rect::new(r.x + inset, y + STACK.0 - 2.5 * ROUND, r.w - 2.0 * inset, 2.5 * ROUND);
                         let (much, cut) = (c.much * (0.8 - 0.25 * i as f32), y.min(area.y + low + STACK.0 * 2.0).max(area.y));
-                        Notes::inside(ui, Rect::new(b.x, cut, b.w, b.y + b.h - cut), |ui| ui.face(b, ROUND, false, much));
+                        ui.inside(Rect::new(b.x, cut, b.w, b.y + b.h - cut), |ui| ui.face(b, ROUND, false, much));
                     }
                 }
             }
@@ -600,7 +577,7 @@ impl Page for Notes {
             let was = ui.a;
             ui.a *= (g.live.a.at / 100.0).clamp(0.0, 1.0);
             let hits = ui.hits.len();
-            Notes::inside(ui, seen, |ui| Notes::card(ui, cx.time, &look, Rect::new(r.x + g.live.x.at, r.y, r.w, r.h)));
+            ui.inside(seen, |ui| Notes::card(ui, cx.time, &look, Rect::new(r.x + g.live.x.at, r.y, r.w, r.h)));
             // (they fade where they are, and are not taken along; nothing of them is left when the others close up)
             if let Some(stack) = g.side {
                 Notes::buttons(ui, &g.kept, stack, r, seen, BOTH, ((g.live.a.at - LEAVES) / (100.0 - LEAVES)).clamp(0.0, 1.0));

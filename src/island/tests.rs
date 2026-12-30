@@ -4376,6 +4376,383 @@ fn an_add_on_is_written_in_and_sent() {
     assert_eq!(told(&mut r, quiet())["fields"], serde_json::json!({"done": "", "plan": "", "marks": []}));
 }
 
+/// An add-on with several pages: `at` is open, with a field and a button.
+fn pages_of(at: &str, form: &str, note: &str) -> crate::addon::View {
+    let tabs: Vec<_> = ["day", "jobs", "new", "code", "options"].map(|t| serde_json::json!({"at": t, "label": format!("Page {t}")})).into();
+    serde_json::from_value::<crate::addon::View>(serde_json::json!({
+        "name": "Garden club", "at": at, "form": form, "tabs": tabs, "every": 3600,
+        "blocks": [
+            {"kind": "field", "id": "note", "label": "Note", "lines": 3, "value": note},
+            {"kind": "buttons", "items": [{"label": "Keep it", "do": "keep", "main": true, "fields": true}]},
+        ],
+    })).unwrap()
+}
+
+#[test]
+fn an_add_on_is_simple_at_first() {
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::AddOn);
+    r.ms(300);
+    add_on(&mut r, pages_of("day", "1", ""));
+    let there = |r: &Run, s: &str| r.i.hits.iter().any(|h| h.label == s);
+    // the first pages are in front, the others behind a button; and someone can change that
+    assert!(there(&r, "Page day") && there(&r, "Page new") && !there(&r, "Page code"));
+    assert_eq!(r.press("Its pages"), None);
+    r.ms(50);
+    assert!(there(&r, "Page code"));
+    let b = r.i.hits.iter().find(|h| h.of == "Page code").unwrap().rect;
+    assert_eq!(r.i.click(b.x + 5.0, b.y + 5.0, false), Some(Outcome::AddOnFront(["day", "jobs", "new", "code"].map(String::from).into())));
+    r.i.cx.addon.call("Mine", &["new".into(), "code".into()]);
+    assert_eq!(r.press("Done"), None);
+    r.ms(50);
+    assert!(there(&r, "Page code") && there(&r, "Page day") && !there(&r, "Page jobs"), "the open one is always there");
+    assert_eq!(PageId::AddOn.title(), "Mine");
+    r.press("Keep it");
+    r.ms(50);
+    assert!(!there(&r, "Keep it") && !r.i.current().spinners(&r.i.cx).is_empty(), "it shows that it works");
+    let c = r.i.cx.addon.calls().pop().unwrap();
+    r.i.cx.addon.take(r.i.cx.time, c.parts().0, true, Err("Something is missing".into()));
+    r.i.touch();
+    r.ms(50);
+    // its button stays in sight, however much is above it
+    let b = r.i.hits.iter().find(|h| h.label == "Keep it").unwrap().rect;
+    let mut long = pages_of("day", "1", "");
+    long.blocks.splice(0..0, (0..12).map(|i| crate::addon::Block::Text { text: format!("Line {i}"), warn: false }));
+    r.i.cx.addon.look(r.i.cx.time + 1e5);
+    told(&mut r, long);
+    let now = r.i.hits.iter().find(|h| h.label == "Keep it").unwrap().rect;
+    assert!(now.h == b.h && now.y + now.h <= r.i.pill_rect().3 - 20.0, "{now:?}");
+    // a page nobody knows yet: grey lines, and its name is chosen at once
+    r.press("Page new");
+    r.ms(50);
+    assert!(r.i.cx.addon.blank && r.i.fields().is_empty());
+    assert!(r.i.hits.iter().any(|h| h.label == "Page new" && h.is == crate::ui::access::Is::Choice(true)));
+}
+
+#[test]
+fn what_is_written_in_an_add_on_is_not_lost() {
+    let write = |r: &mut Run, s: &str| {
+        let (_, f) = (r.ms(20), r.i.fields().into_iter().next().unwrap() as *mut crate::ui::textfield::TextField);
+        // SAFETY: the field stays where it is while this is done.
+        unsafe { &mut *f }.insert(s, &mut r.text);
+        r.i.touch();
+        r.ms(20);
+    };
+    let text = |r: &mut Run| r.i.fields()[0].text();
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::AddOn);
+    r.ms(300);
+    add_on(&mut r, pages_of("day", "1", ""));
+    write(&mut r, "Mowed");
+    // it is asked again, and even has another form by now: what is written stays, and so does the caret
+    r.i.cx.addon.look(r.i.cx.time + 1e5);
+    told(&mut r, pages_of("day", "2", ""));
+    assert_eq!(text(&mut r), "Mowed");
+    write(&mut r, " it");
+    // on another page and back
+    r.press("Page jobs");
+    told(&mut r, pages_of("jobs", "1", ""));
+    assert_eq!(text(&mut r), "");
+    r.press("Page day");
+    r.ms(50);
+    assert_eq!(text(&mut r), "Mowed it", "at once");
+    assert_eq!(told(&mut r, pages_of("day", "2", ""))["do"], serde_json::Value::Null);
+    // sent: what was written meanwhile is still new
+    r.press("Keep it");
+    write(&mut r, "!");
+    assert_eq!(told(&mut r, pages_of("day", "3", ""))["fields"]["note"], "Mowed it");
+    assert_eq!(text(&mut r), "Mowed it!");
+    r.press("Keep it");
+    told(&mut r, pages_of("day", "4", ""));
+    assert_eq!(text(&mut r), "", "all of it was sent");
+    // nothing saves by itself, unless someone turns that on for this page
+    write(&mut r, "x");
+    r.ms(5000);
+    assert!(r.i.rests(r.t).is_none() && r.i.cx.addon.calls().is_empty());
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::AddOn);
+    r.ms(300);
+    r.i.cx.addon.saves = vec!["day".into()];
+    add_on(&mut r, pages_of("day", "1", ""));
+    r.i.rests(r.t);
+    r.ms(5000);
+    r.i.rests(r.t);
+    assert!(r.i.cx.addon.calls().is_empty(), "there is nothing to save");
+    write(&mut r, "Mow");
+    r.i.rests(r.t);
+    r.ms(1000);
+    write(&mut r, "ed");
+    r.i.rests(r.t);
+    r.ms(1000);
+    r.i.rests(r.t);
+    assert!(r.i.cx.addon.calls().is_empty(), "someone still writes");
+    r.ms(600);
+    r.i.rests(r.t);
+    assert_eq!(told(&mut r, pages_of("day", "1", "Mowed"))["fields"]["note"], "Mowed");
+    r.ms(3000);
+    r.i.rests(r.t);
+    assert!(r.i.cx.addon.calls().is_empty() && text(&mut r) == "Mowed" && r.i.cx.addon.stopped.is_none(), "once is enough");
+    write(&mut r, "!");
+    r.i.go(PageId::Home);
+    r.ms(500);
+    // (and if that began something new, the app is told to stop)
+    assert_eq!(told(&mut r, pages_of("day", "2", ""))["fields"]["note"], "Mowed!", "also when someone goes away");
+    assert_eq!(r.i.cx.addon.stopped.as_deref(), Some("day"));
+}
+
+/// A task of one's own is written on the add-on's page for new ones; nothing goes there unless someone sends it.
+#[test]
+fn a_task_is_handed_to_an_add_on() {
+    let d = crate::store::TestDir::new("hand");
+    let mut r = Run::new(Island::new());
+    r.i.cx.tasks.load(crate::store::Store::load_in(&d.0, "tasks", 1, |_, v| v).0);
+    let id = r.i.cx.tasks.save(r.t, r.i.cx.time, None, "Water the roses", None, None);
+    r.open();
+    r.i.go(PageId::Tasks);
+    r.ms(500);
+    let there = |r: &Run, s: &str| r.i.hits.iter().any(|h| h.label == s);
+    assert!(!there(&r, "Send to Garden club"), "there is no add-on");
+    add_on(&mut r, pages_of("day", "1", ""));
+    r.i.touch();
+    r.ms(50);
+    // the first time it is asked where new ones are made
+    assert_eq!(r.press("Send to Garden club"), None);
+    r.ms(50);
+    assert!(r.i.cx.addon.calls().is_empty());
+    assert_eq!(r.press("Page new"), Some(Outcome::AddOnTasks("new".into())));
+    r.i.go(PageId::AddOn);
+    r.ms(100);
+    assert!(r.i.rests(r.t).is_none());
+    let asked = told(&mut r, pages_of("new", "1", ""));
+    assert_eq!((&asked["at"], &asked["do"]), (&"new".into(), &serde_json::Value::Null), "only its page is asked for");
+    r.i.rests(r.t);
+    r.i.touch();
+    r.ms(50);
+    assert_eq!(r.i.fields()[0].text(), "Water the roses");
+    assert!(r.i.cx.addon.calls().is_empty() && !r.i.cx.tasks.get(id).unwrap().sent);
+    // refused, and then taken
+    r.press("Keep it");
+    let c = r.i.cx.addon.calls().pop().unwrap();
+    r.i.cx.addon.take(r.i.cx.time, c.parts().0, true, Err("Not now".into()));
+    r.i.rests(r.t);
+    assert!(!r.i.cx.tasks.get(id).unwrap().sent);
+    r.i.touch();
+    r.ms(50);
+    r.press("Keep it");
+    assert_eq!(told(&mut r, pages_of("new", "2", ""))["fields"]["note"], "Water the roses");
+    r.i.rests(r.t);
+    assert!(r.i.cx.tasks.get(id).unwrap().sent);
+    r.i.go(PageId::Tasks);
+    r.ms(500);
+    assert!(!there(&r, "Send to Garden club"), "it is there already");
+    if let Some(dir) = std::env::var_os("UI_GALLERY") {
+        r.i.cx.tasks.save(r.t, r.i.cx.time, None, "Order seeds", None, None);
+        r.i.touch();
+        let mut pm = Pixmap::new(1520, 600).unwrap();
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        image::save_buffer(std::path::Path::new(&dir).join("tasks-send.png"), pm.data(), 1520, 600, image::ColorType::Rgba8).unwrap();
+        return;
+    }
+    // the next one goes straight there, but not over what someone is writing
+    r.i.cx.tasks.save(r.t, r.i.cx.time, None, "Mow the lawn", None, None);
+    r.i.touch();
+    r.ms(50);
+    r.press("Send to Garden club");
+    r.ms(500);
+    assert_eq!(r.i.page, PageId::AddOn);
+    told(&mut r, pages_of("new", "2", ""));
+    r.i.rests(r.t);
+    r.i.touch();
+    r.ms(50);
+    assert_eq!(r.i.fields()[0].text(), "Mow the lawn");
+    // another one meanwhile: in a field with several lines it comes below, and neither goes
+    r.i.cx.addon.hand(77, "Order seeds");
+    told(&mut r, pages_of("new", "2", ""));
+    r.i.rests(r.t);
+    r.i.touch();
+    r.ms(50);
+    assert_eq!(r.i.fields()[0].text(), "Mow the lawn\nOrder seeds");
+    r.press("Keep it");
+    told(&mut r, pages_of("new", "3", ""));
+    r.i.rests(r.t);
+    assert!(r.i.cx.tasks.list(r.i.cx.time).iter().all(|t| t.sent) && r.i.cx.tasks.list(r.i.cx.time).len() == 2);
+}
+
+/// One line has room for one task: the next waits until that is sent. And what the service has written stays.
+#[test]
+fn no_task_takes_the_place_of_another() {
+    let page = |form: &str, title: &str| serde_json::from_value::<crate::addon::View>(serde_json::json!({
+        "name": "Garden club", "at": "new", "form": form, "every": 3600, "tabs": [{"at": "new", "label": "New"}],
+        "blocks": [{"kind": "field", "id": "title", "label": "Title", "value": title}, {"kind": "buttons", "items": [{"label": "Add", "do": "add", "main": true, "fields": true}]}],
+    })).unwrap();
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::AddOn);
+    r.ms(300);
+    add_on(&mut r, page("1", ""));
+    r.i.cx.addon.tasks = "new".into();
+    let look = |r: &mut Run| {
+        r.i.rests(r.t);
+        r.i.touch();
+        r.ms(50);
+        r.i.fields()[0].text()
+    };
+    for (id, text) in [(1, "One"), (2, "Two"), (3, "Three"), (2, "Two")] {
+        r.i.cx.addon.hand(id, text);
+        told(&mut r, page("1", ""));
+        assert_eq!(look(&mut r), "One");
+    }
+    assert_eq!(r.i.cx.addon.said, "It comes when this one is sent");
+    // each is sent for itself, one after the other
+    for (n, text) in ["One", "Two", "Three"].into_iter().enumerate() {
+        assert_eq!(look(&mut r), text);
+        r.press("Add");
+        let sent = told(&mut r, page(&format!("{}", n + 2), ""));
+        assert_eq!((&sent["do"], &sent["fields"]["title"]), (&"add".into(), &text.into()));
+    }
+    assert_eq!(look(&mut r), "", "each only once");
+    // what the page has in it already is not replaced either
+    r.i.cx.addon.look(r.i.cx.time + 1e5);
+    told(&mut r, page("9", "From the service"));
+    r.i.cx.addon.hand(4, "Four");
+    told(&mut r, page("9", "From the service"));
+    assert_eq!(look(&mut r), "From the service");
+}
+
+/// A page with several boxes, and a morning and an evening: someone says which box, and the time of day stays.
+#[test]
+fn a_task_goes_into_the_box_someone_says() {
+    let page = |when: &str| serde_json::from_value::<crate::addon::View>(serde_json::json!({
+        "name": "Garden club", "at": format!("day?when={when}"), "form": when, "every": 3600, "tabs": [{"at": "day", "label": "Day"}, {"at": "jobs", "label": "Jobs"}],
+        "blocks": [
+            {"kind": "choice", "id": "when", "label": "Day", "values": [{"value": "morning", "label": "Morning"}, {"value": "evening", "label": "Evening"}], "value": [when], "go": "day"},
+            {"kind": "columns", "parts": [[{"kind": "field", "id": "done", "label": "Done today", "lines": 3}], [{"kind": "field", "id": "plan", "label": "Plan for tomorrow", "lines": 3}]]},
+            {"kind": "field", "id": "stops", "label": "In the way", "hint": "if anything"},
+            {"kind": "buttons", "items": [{"label": "Save", "do": "save", "main": true, "fields": true}]},
+        ],
+    })).unwrap();
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::AddOn);
+    r.ms(300);
+    add_on(&mut r, page("evening"));
+    r.i.cx.addon.tasks = "day".into();
+    let look = |r: &mut Run| {
+        r.i.rests(r.t);
+        r.i.touch();
+        r.ms(50);
+    };
+    // someone has the morning open: it stays that one
+    r.press("Morning");
+    told(&mut r, page("morning"));
+    r.i.cx.addon.hand(1, "Order seeds");
+    assert_eq!(told(&mut r, page("morning"))["at"], "day?when=morning");
+    look(&mut r);
+    assert!(r.i.fields().is_empty(), "first it is asked where it goes");
+    if let Some(dir) = std::env::var_os("UI_GALLERY") {
+        let mut pm = Pixmap::new(r.i.win.0 as u32 * 2, r.i.win.1 as u32 * 2).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(60, 70, 96, 255));
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        image::save_buffer(std::path::Path::new(&dir).join("into.png"), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+    }
+    // (it is seen which one that is, and can be changed there)
+    r.press("Evening");
+    assert_eq!(told(&mut r, page("evening"))["at"], "day");
+    look(&mut r);
+    assert!(r.i.fields().is_empty());
+    r.press("Morning");
+    told(&mut r, page("morning"));
+    look(&mut r);
+    r.press("Plan for tomorrow");
+    look(&mut r);
+    let texts = |r: &mut Run| r.i.fields().into_iter().map(|f| f.text()).collect::<Vec<_>>();
+    assert_eq!(texts(&mut r), ["", "Order seeds", ""]);
+    // the next one may be for the other box; and what is there stays
+    for (id, text, to) in [(2, "Mowed the lawn", "Done today"), (3, "Plant tulips", "Plan for tomorrow")] {
+        r.i.cx.addon.hand(id, text);
+        told(&mut r, page("morning"));
+        look(&mut r);
+        r.press(to);
+        look(&mut r);
+    }
+    assert_eq!(texts(&mut r), ["Mowed the lawn", "Order seeds\nPlant tulips", ""]);
+    // or for none of them
+    r.i.cx.addon.hand(4, "Nothing");
+    told(&mut r, page("morning"));
+    look(&mut r);
+    r.press("Cancel");
+    look(&mut r);
+    assert_eq!(texts(&mut r)[0], "Mowed the lawn");
+    r.press("Save");
+    let sent = told(&mut r, page("morning"));
+    assert_eq!((&sent["at"], &sent["fields"]["done"], &sent["fields"]["plan"], &sent["fields"]["when"][0]), (&"day?when=morning".into(), &"Mowed the lawn".into(), &"Order seeds\nPlant tulips".into(), &"morning".into()));
+}
+
+/// In the app's own list a new task comes to the others.
+#[test]
+fn a_new_task_joins_the_others() {
+    let d = crate::store::TestDir::new("joins");
+    let mut r = Run::new(Island::new());
+    r.i.cx.tasks.load(crate::store::Store::load_in(&d.0, "tasks", 1, |_, v| v).0);
+    r.open();
+    r.i.go(PageId::Tasks);
+    r.ms(500);
+    for (n, text) in ["One", "Two", "Two", "Three"].into_iter().enumerate() {
+        r.press("New task");
+        r.ms(50);
+        let f = r.i.fields().into_iter().next().unwrap() as *mut crate::ui::textfield::TextField;
+        // SAFETY: the field stays where it is while this is done.
+        unsafe { &mut *f }.insert(text, &mut r.text);
+        r.press("Save");
+        r.ms(50);
+        assert_eq!(r.i.cx.tasks.list(r.i.cx.time).len(), n + 1);
+    }
+    let all: Vec<_> = r.i.cx.tasks.list(r.i.cx.time).iter().map(|t| t.text.clone()).collect();
+    assert_eq!(all, ["One", "Two", "Two", "Three"]);
+}
+
+#[test]
+fn an_add_ons_list_glides() {
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::AddOn);
+    r.ms(300);
+    let rows: Vec<_> = (0..30).map(|i| serde_json::json!({"kind": "row", "title": format!("Job {i}"), "sub": format!("open · #{i}"), "at": format!("job {i}")})).collect();
+    let v = || serde_json::from_value::<crate::addon::View>(serde_json::json!({"name": "Garden club", "at": "jobs", "form": "1", "blocks": rows})).unwrap();
+    add_on(&mut r, v());
+    // (the lower edge: the upper one is cut)
+    let place = |r: &Run, s: &str| r.i.hits.iter().find(|h| h.label == s && h.of.is_empty()).map(|h| h.rect.y + h.rect.h);
+    let from = place(&r, "Job 2").unwrap();
+    r.point(0.0, 200.0);
+    r.i.roll(1.0, r.t);
+    let mut was = from;
+    for _ in 0..40 {
+        r.t += Duration::from_millis(16);
+        r.step();
+        r.draw();
+        let now = place(&r, "Job 2").unwrap();
+        assert!(now <= was && was - now < 14.0, "a little at a time: {was} {now}");
+        was = now;
+    }
+    assert!((from - was - 48.0).abs() < 1.0, "{from} {was}");
+    // it is asked again: the place stays
+    r.i.cx.addon.look(r.i.cx.time + 1e5);
+    told(&mut r, v());
+    assert_eq!(place(&r, "Job 2").unwrap(), was);
+    // the number of a row leads to its issue, once someone has said where that is (and the notch closes then)
+    assert!(!r.i.hits.iter().any(|h| h.label == "Open the link"), "nobody has said where it is");
+    r.i.cx.addon.repo = Some("me/garden".into());
+    r.point(0.0, 200.0);
+    r.i.touch();
+    r.ms(50);
+    let n = r.i.hits.iter().position(|h| h.label == "Open the link").unwrap();
+    let of: String = r.i.hits[n].of.chars().filter(char::is_ascii_digit).collect();
+    assert_eq!(r.press("Open the link"), Some(Outcome::OpenUrl(format!("https://github.com/me/garden/issues/{of}"))));
+}
+
 #[test]
 fn an_add_on_reminds_and_its_task_is_in_the_pill_and_on_home() {
     let mut r = Run::new(Island::new());
@@ -4389,6 +4766,9 @@ fn an_add_on_reminds_and_its_task_is_in_the_pill_and_on_home() {
     r.i.expanded = false;
     r.i.set_pointer(None, r.t);
     r.ms(1500);
+    assert!(!r.i.pings(), "it was seen on its page");
+    r.i.task_shown = crate::addon::Shown::Always;
+    r.ms(500);
     assert_eq!(r.i.mode, Some(Mode::Live), "the task runs");
     assert!(r.i.task_in_pill().is_some());
     r.i.set_home(&["add-on medium".into()], &[]);
@@ -4401,6 +4781,119 @@ fn an_add_on_reminds_and_its_task_is_in_the_pill_and_on_home() {
     r.press("Pause");
     let sent = told(&mut r, crate::addon::sample());
     assert_eq!((&sent["do"], &sent["page"]), (&"pause 3".into(), &false.into()));
+}
+
+/// The task that runs is seen for a moment when it begins, and then every so many minutes.
+#[test]
+fn a_task_is_seen_now_and_then() {
+    use crate::addon::Shown;
+    let mut r = Run::new(Island::new());
+    let task = |id: &str, runs: bool| {
+        let mut v = crate::addon::sample();
+        v.notices.clear();
+        let t = v.running.as_mut().unwrap();
+        (t.id, t.bar.runs) = (id.into(), runs);
+        v
+    };
+    // in so many minutes: the seconds at which it comes, and how long it is there altogether
+    let watch = |r: &mut Run, minutes: u64| {
+        let (from, mut came, mut there, mut steps) = (r.t, vec![], 0.0, 0);
+        let end = from + Duration::from_secs(60 * minutes);
+        while r.t < end {
+            let (was, s) = (r.i.pings(), r.step());
+            r.i.cx.addon.calls();
+            if r.i.pings() && !was {
+                came.push((r.t - from).as_secs());
+            }
+            if r.i.pings() {
+                assert_eq!(r.i.mode, Some(Mode::Live));
+                assert!(r.i.task_in_pill().is_some() && r.i.agent_in_pill().is_none() && !r.i.only_bars());
+            }
+            let next = s.wake.max(r.t + Duration::from_millis(4)).min(end);
+            there += if r.i.pings() { (next - r.t).as_secs_f64() } else { 0.0 };
+            r.t = next;
+            steps += 1;
+        }
+        (came, there, steps)
+    };
+    r.i.task_shown = Shown::Every(Duration::from_secs(600));
+    add_on(&mut r, task("1", true));
+    assert!(r.i.pings(), "it has just begun");
+    let begun = r.i.pinged.as_ref().unwrap().1.unwrap();
+    r.t = begun;
+    let (came, there, steps) = watch(&mut r, 25);
+    assert_eq!(came, [600, 1200]);
+    assert!((23.0..26.0).contains(&there), "{there} s");
+    assert!(steps < 20_000, "{steps}");
+    assert_eq!(r.i.mode, Some(Mode::Idle), "not in between");
+    // also while music plays, which comes back
+    r.i.set_media(Some(media(true)));
+    assert_eq!(watch(&mut r, 10).0, [300]);
+    assert!(r.i.music_in_pill());
+    // not over a timer or a full-screen program, but after it
+    r.i.cx.timer.start(r.t, 900.0);
+    assert!(watch(&mut r, 12).0.is_empty());
+    r.i.cx.timer.cancel();
+    r.i.fullscreen = true;
+    assert!(watch(&mut r, 1).0.is_empty());
+    r.i.fullscreen = false;
+    assert_eq!(watch(&mut r, 1).0, [0]);
+    // another one begins; one that rests is not seen, and is when it goes on
+    let tell = |r: &mut Run, v| {
+        r.i.cx.addon.go("", Default::default());
+        told(r, v);
+    };
+    assert!(!r.i.pings());
+    tell(&mut r, task("2", true));
+    assert!(r.i.pings());
+    tell(&mut r, task("2", false));
+    assert!(watch(&mut r, 15).0.is_empty());
+    tell(&mut r, task("2", true));
+    r.ms(500);
+    assert!(r.i.pings());
+    // opened then, it is on the task's page; and that counts as seen
+    r.open();
+    assert_eq!((r.i.page, r.i.pings()), (PageId::AddOn, false));
+    r.i.expanded = false;
+    r.i.set_pointer(None, r.t);
+    assert!(watch(&mut r, 5).0.is_empty());
+    // sooner from now on; always; never
+    r.i.task_shown = Shown::Every(Duration::from_secs(60));
+    assert_eq!(watch(&mut r, 2).0, [0, 60]);
+    r.i.set_media(None);
+    r.i.task_shown = Shown::Never;
+    r.ms(100);
+    assert!(watch(&mut r, 5).0.is_empty());
+    assert_eq!(r.i.mode, Some(Mode::Idle));
+    r.i.task_shown = Shown::Always;
+    r.ms(500);
+    assert!(r.i.task_in_pill().is_some() && r.i.mode == Some(Mode::Live) && !r.i.pings());
+    assert_eq!(Shown::named("every", 0.0), Shown::Every(Duration::from_secs(60)));
+}
+
+/// The task as it comes up, as pictures: UI_GALLERY=/some/folder cargo test picture_of_a_task_seen -- --ignored
+#[test]
+#[ignore]
+fn picture_of_a_task_seen() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    for (theme, th) in crate::ui::theme::all().into_iter().filter(|(n, _)| ["gradient-dark", "matte-light"].contains(&n.as_ref())) {
+        for (name, all) in [("free", 0.0), ("on-time", 7200.0), ("late", 2000.0)] {
+            let mut r = Run::new(Island::new());
+            r.i.set_theme(th);
+            let mut v = crate::addon::sample();
+            v.notices.clear();
+            let t = v.running.as_mut().unwrap();
+            (t.title, t.bar.done, t.bar.all, t.bar.runs) = ("Paint the garden fence".into(), 2700.0, all, true);
+            add_on(&mut r, v);
+            r.ms(900);
+            assert!(r.i.pings());
+            let (w, h) = r.i.win;
+            let mut pm = Pixmap::new((w * 3.0) as u32, (h * 3.0) as u32).unwrap();
+            pm.fill(tiny_skia::Color::from_rgba8(120, 140, 160, 255));
+            r.i.draw(&mut Painter::new(pm.as_mut(), 3.0, &mut r.text), true);
+            image::save_buffer(dir.join(format!("ping-{theme}-{name}.png")), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+        }
+    }
 }
 
 /// An add-on's answers as pictures: ADD_ON=/folder/with/json UI_GALLERY=/some/folder cargo test add_on_gallery -- --ignored
@@ -4441,6 +4934,66 @@ fn add_on_gallery() {
             told(&mut r, crate::addon::View { notices: bells, ..quiet });
             r.ms(1500);
             save(&mut r, "told");
+        }
+    }
+}
+
+/// The page of an add-on in use, as pictures: UI_GALLERY=/some/folder cargo test add_on_in_use -- --ignored
+#[test]
+#[ignore]
+fn add_on_in_use() {
+    use serde_json::json;
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    let tabs = json!([{"at": "day", "label": "Day"}, {"at": "jobs", "label": "Jobs"}, {"at": "new", "label": "New job"}, {"at": "shed", "label": "Shed"}, {"at": "options", "label": "Options"}]);
+    let view = |at: &str, blocks: serde_json::Value| serde_json::from_value::<crate::addon::View>(json!({"name": "Garden club", "at": at, "form": at, "tabs": tabs, "blocks": blocks})).unwrap();
+    let chips = |into: &str| json!([{"label": "J-12 Water the roses", "text": "Water the roses", "mark": format!("{into} 1")}, {"label": "J-14 Mow the lawn", "text": "Mow the lawn", "mark": format!("{into} 2")}, {"label": "J-15 Mend the fence behind the shed", "text": "Mend the fence", "mark": format!("{into} 3")}, {"label": "J-18 Order seeds", "text": "Order seeds", "mark": format!("{into} 4")}, {"label": "J-19 Sharpen the tools", "text": "Sharpen", "mark": format!("{into} 5")}]);
+    let day = view("day", json!([
+        {"kind": "columns", "parts": [
+            [{"kind": "field", "id": "done", "label": "Done today", "lines": 3}, {"kind": "chips", "into": "done", "items": chips("done")}],
+            [{"kind": "field", "id": "plan", "label": "Plan for tomorrow", "lines": 3}, {"kind": "chips", "into": "plan", "items": chips("plan")}],
+        ]},
+        {"kind": "field", "id": "stops", "label": "In the way", "hint": "if anything"},
+        {"kind": "buttons", "items": [{"label": "Save", "do": "save", "main": true, "fields": true}]},
+    ]));
+    let new = view("new", json!([
+        {"kind": "field", "id": "title", "label": "What is to be done?"},
+        {"kind": "field", "id": "about", "label": "More about it", "lines": 3},
+        {"kind": "choice", "id": "size", "label": "How large", "values": [{"value": "s", "label": "Small"}, {"value": "m", "label": "Medium"}, {"value": "l", "label": "Large"}], "value": ["m"]},
+        {"kind": "buttons", "items": [{"label": "Add the job", "do": "add", "main": true, "fields": true}]},
+    ]));
+    let row = |i: usize| json!({"kind": "row", "title": format!("J-{} {}", 12 + i, ["Water the roses", "Mow the lawn and rake the leaves", "Mend the fence behind the shed", "Order seeds", "Sharpen the tools"][i % 5]), "sub": format!("{} · #{}", ["In progress", "Not started", "On hold"][i % 3], 300 + 7 * i),
+        "bar": {"done": 900 * i, "all": if i % 2 == 0 { 7200 } else { 0 }, "runs": i == 0}, "buttons": [{"icon": if i == 0 { "pause" } else { "play" }, "label": "Go", "do": format!("go {i}"), "main": true}, {"icon": "check", "label": "Done", "do": format!("done {i}")}]});
+    let jobs = view("jobs", (0..14).map(row).collect());
+    for (theme, th) in crate::ui::theme::all().into_iter().filter(|(n, _)| ["gradient-dark", "glass-light"].contains(&n.as_ref())) {
+        for what in ["day", "written", "new", "jobs", "scrolled", "blank", "pages"] {
+            let mut r = Run::new(Island::new());
+            r.i.set_theme(th);
+            r.i.win = (760.0, 460.0);
+            r.open();
+            r.i.go(PageId::AddOn);
+            r.ms(300);
+            r.i.cx.addon.repo = Some("me/garden".into());
+            r.i.cx.addon.saves = if what == "written" { vec!["day".into()] } else { Vec::new() };
+            add_on(&mut r, match what { "new" => new.clone(), "jobs" | "scrolled" => jobs.clone(), _ => day.clone() });
+            match what {
+                "written" => ["J-12 Water the roses", "J-18 Order seeds"].iter().for_each(|c| _ = (r.press(c), r.ms(50))),
+                "scrolled" => {
+                    r.press("Go");
+                    r.point(0.0, 200.0);
+                    (0..4).for_each(|_| r.i.roll(1.0, r.t));
+                    glide(&mut r, 900);
+                }
+                "blank" => _ = (r.press("New job"), r.ms(50)),
+                "pages" => _ = (r.press("Its pages"), r.ms(50)),
+                _ => {}
+            }
+            let (w, h) = (r.i.win.0 as u32 * 2, 920);
+            let mut pm = wall(w, h);
+            if th.style.is_clear() {
+                r.i.set_glass(glass_over(&pm, crate::shell::Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th));
+            }
+            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+            image::save_buffer(dir.join(format!("addon-{theme}-{what}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
         }
     }
 }

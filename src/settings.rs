@@ -194,6 +194,17 @@ pub struct Settings {
     /// Where the add-on is, if there is one (its key is in the system's key store), and what was chosen in it.
     pub add_on: String,
     pub add_on_keeps: BTreeMap<String, String>,
+    /// What it is called (empty: as it says itself), and which of its pages are in front (none: as it says).
+    pub add_on_name: String,
+    pub add_on_front: Vec<String>,
+    /// Those that save by themselves; and where the issue numbers on them are from ("owner/name").
+    pub add_on_saves: Vec<String>,
+    pub add_on_repo: String,
+    /// The one on which new tasks are made.
+    pub add_on_tasks: String,
+    /// Its running task in the closed notch: "always", "every" (so many minutes, for a moment) or "never".
+    pub add_on_task_shown: String,
+    pub add_on_task_every: f64,
     /// Remember what was copied, in memory only.
     pub clipboard_history: bool,
     /// Win+V opens it instead of Windows' own (Windows only).
@@ -339,6 +350,13 @@ impl Default for Settings {
             agent_always: Vec::new(),
             add_on: String::new(),
             add_on_keeps: BTreeMap::new(),
+            add_on_name: String::new(),
+            add_on_front: Vec::new(),
+            add_on_saves: Vec::new(),
+            add_on_repo: String::new(),
+            add_on_tasks: String::new(),
+            add_on_task_shown: "every".into(),
+            add_on_task_every: 15.0,
             clipboard_history: false,
             clipboard_win_v: true,
             currency: "auto".into(),

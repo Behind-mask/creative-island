@@ -7,6 +7,7 @@
 pub mod access;
 pub mod textfield;
 pub mod theme;
+pub mod glide;
 pub mod widgets;
 
 use std::rc::Rc;

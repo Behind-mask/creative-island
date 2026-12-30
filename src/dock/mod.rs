@@ -3813,7 +3813,7 @@ mod tests {
         }
         // a long name is there to its end, unless there is no end to it
         let mut text = TextEngine::new();
-        let long = "caze-emailhandler-release [SSH: 192.168.100.117]";
+        let long = "garden-seedcounter-release [SSH: 192.0.2.17]";
         for (name, whole) in [(long.to_string(), true), (long.repeat(4), false)] {
             open(&mut r, 1.0);
             r.d.set_jumps("b", vec![Jump::test(&name, Kind::Recent)], &mut text);
