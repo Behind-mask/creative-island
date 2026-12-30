@@ -1777,11 +1777,11 @@ struct Column {
 }
 
 impl Column {
-    /// What is seen through it, in a row of this glass.
-    fn seen(&self, soft: &[u8], sharp: Option<&[u8]>) -> [f32; 3] {
+    /// What is seen through it, in a row of this glass (rounded as `Notch::seen` does it: it is to be the same).
+    fn seen(&self, soft: &[u8], sharp: Option<&[u8]>) -> [u8; 3] {
         let c = &soft[self.at..self.at + 3];
-        let Some(sharp) = sharp.filter(|_| self.bent > 0.0) else { return [c[0], c[1], c[2]].map(|v| v as f32) };
-        std::array::from_fn(|i| c[i] as f32 + (sharp[self.from[i]] as f32 - c[i] as f32) * self.bent)
+        let Some(sharp) = sharp.filter(|_| self.bent > 0.0) else { return [c[0], c[1], c[2]] };
+        std::array::from_fn(|i| (c[i] as f32 + (sharp[self.from[i]] as f32 - c[i] as f32) * self.bent + 0.5) as u8)
     }
 }
 
@@ -2520,9 +2520,10 @@ impl Painter<'_> {
                 let mut seen = c.seen(now.0, now.1);
                 if let Some((next, k)) = next {
                     let to = c.seen(next.0, next.1);
-                    seen = std::array::from_fn(|i| seen[i] + (to[i] - seen[i]) * k);
+                    seen = std::array::from_fn(|i| (seen[i] as f32 + (to[i] as f32 - seen[i] as f32) * k + 0.5) as u8);
                 }
-                let v: [f32; 3] = std::array::from_fn(|i| (c.dark[i] + (own.rgb[i] + seen[i] / 255.0 * own.see) * c.of[i]).min(1.0));
+                let colour = own.mixed(seen);
+                let v: [f32; 3] = std::array::from_fn(|i| (c.dark[i] + colour[i] * c.of[i]).min(1.0));
                 [v[0], v[1], v[2], c.dark[3]]
             };
             let sides = if part == NotchPart::Inside { (left..left).chain(right..right) } else { (left..a).chain(b..right) };
@@ -2545,10 +2546,10 @@ impl Painter<'_> {
                 if !page || look.a < 1.0 {
                     // (it is as far from the edge everywhere: only what is seen through it differs)
                     let mid = (a + b) as f32 / 2.0;
-                    let (dark, grey) = (n.over(mid, py, [0; 3]), n.over(mid, py, [51; 3])); // (a fifth: see `Sides::of`)
+                    let (dark, light) = (n.over(mid, py, [0; 3]), n.over(mid, py, [255; 3]));
                     let under = if cut { 0 } else { ((1.0 - dark[3]) * 65536.0) as u32 };
                     let own: [u32; 4] = std::array::from_fn(|i| (dark[i] * 255.0 * 65536.0) as u32 + 32768);
-                    let see: [u32; 3] = std::array::from_fn(|i| ((grey[i] - dark[i]).max(0.0) * 5.0 * 65536.0) as u32);
+                    let see: [u32; 3] = std::array::from_fn(|i| ((light[i] - dark[i]).max(0.0) * 65536.0) as u32);
                     for (d, c) in line[a * 4..b * 4].chunks_exact_mut(4).zip(from.chunks_exact(4)) {
                         for i in 0..3 {
                             d[i] = ((own[i] + c[i] as u32 * see[i] + d[i] as u32 * under) >> 16).min(255) as u8;
@@ -3002,7 +3003,8 @@ mod tests {
                         for (i, c) in pm.data().chunks_exact(4).enumerate() {
                             let (x, y) = (i as u32 % pm.width(), i as u32 / pm.width());
                             let right = n.at(x as f32 + 0.5, y as f32 + 0.5).map(|v| (v * 255.0 + 0.5) as u8);
-                            assert!(c.iter().zip(right).all(|(a, b)| a.abs_diff(b) <= 2), "{scale} light {light} {top_r} {high} {a} ({x}, {y}): {c:?} {right:?}");
+                            // (light: along the lower edge what is brighter than white is cut off sooner)
+                            assert!(c.iter().zip(right).all(|(a, b)| a.abs_diff(b) <= if light { 10 } else { 2 }), "{scale} light {light} {top_r} {high} {a} ({x}, {y}): {c:?} {right:?}");
                         }
                     }
                 }

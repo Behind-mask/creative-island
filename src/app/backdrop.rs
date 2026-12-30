@@ -130,7 +130,7 @@ impl Backdrop {
 impl App {
     /// Once a second, and before a window opens on the pointer's screen.
     pub(super) fn look_behind(&mut self, el: &ActiveEventLoop) {
-        if !Style::of(&self.settings.style).is_clear() || glass::saving_power() {
+        if !Style::of(&self.settings.style).is_clear() || glass::unwanted() {
             if !self.backdrop.eyes.is_empty() {
                 self.backdrop = Backdrop::default();
                 self.windows_again();
@@ -185,7 +185,7 @@ impl App {
             return;
         }
         e.watch.ask(part);
-        e.watch.live(Some(if open { pace(self.backdrop.changed, Instant::now()) } else { CLOSED }));
+        e.watch.live(Some(if !open { CLOSED } else if self.island.cx.frugal { NEVER_STILL } else { pace(self.backdrop.changed, Instant::now()) }));
     }
 
     /// What was asked for is there; `live`: with the windows on the wallpaper. The Settings make both look at the

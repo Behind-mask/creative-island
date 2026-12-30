@@ -95,10 +95,11 @@ impl Drop for Watch {
     }
 }
 
-/// Whether to do without: the battery is to last, or someone wants nothing see-through. Asks the
-/// system each time, which takes some microseconds.
-pub fn saving_power() -> bool {
-    imp::saving_power()
+/// Whether someone wants nothing see-through (a setting of the system). Asks it each time, which takes some
+/// microseconds. (To save the battery is no reason: the theme stays as it was chosen, and what is behind is looked at
+/// less often.)
+pub fn unwanted() -> bool {
+    imp::unwanted()
 }
 
 /// What came of a look.

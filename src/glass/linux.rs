@@ -426,7 +426,7 @@ pub fn watch(stop: &Stop, tell: &mut dyn FnMut(Area, Option<Pixmap>, bool, bool)
 }
 
 /// No common way to know.
-pub fn saving_power() -> bool {
+pub fn unwanted() -> bool {
     false
 }
 
