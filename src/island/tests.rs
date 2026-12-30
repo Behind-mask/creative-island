@@ -4621,6 +4621,20 @@ fn the_notification_centre() {
     let Some(Outcome::Quiet(q)) = r.press("Mute always") else { panic!("not muted") };
     assert_eq!(q.into_iter().collect::<Vec<_>>(), [("Backup".to_string(), 0.0)]);
     glide(&mut r, 300);
+    // its buttons stop growing at their size, however far it is pulled, and fade before it goes
+    let wide = |r: &Run| r.i.hits.iter().find(|h| h.label == "Options").map(|h| h.rect.w);
+    let b = r.i.hits.iter().find(|h| h.of.starts_with("Backup finished")).unwrap().rect;
+    let (x, y) = (r.i.win.0 / 2.0, b.y + 24.0);
+    r.i.press(x, y, false, &mut r.text);
+    let mut seen = Vec::new();
+    for by in [60.0, 120.0, 180.0, 200.0, 240.0] {
+        r.i.pull(x - by, y, &mut r.text);
+        r.ms(32);
+        seen.push(wide(&r));
+    }
+    assert!(seen[0] < seen[1] && seen[1] < seen[2] && seen[2] == seen[3] && seen[4].is_none(), "{seen:?}");
+    r.i.release(false);
+    glide(&mut r, 900);
     // pulled far it goes: one, or the whole stack; to either side
     assert_eq!(pull(&mut r, "Backup finished", -420.0), Some(Outcome::NotesGone(vec![5], None)));
     assert_eq!(pull(&mut r, "Lunch", 420.0), Some(Outcome::NotesGone(vec![9, 7, 4], None)));
@@ -4740,6 +4754,50 @@ fn notes_in_use() {
             r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
             image::save_buffer(dir.join(format!("use-{theme}-{what}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
         }
+    }
+}
+
+/// A card on its way out, frame by frame: UI_GALLERY=/some/folder cargo test notes_going -- --ignored
+#[test]
+#[ignore]
+fn notes_going() {
+    let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
+    for (name, by) in [("click", -190.0f32), ("left", -300.0), ("right", 230.0)] {
+        let mut r = Run::new(Island::new());
+        r.i.set_theme(Theme::of(Style::Gradient, true));
+        r.i.win = (760.0, 520.0);
+        were_told(&mut r, &[(3, "Mail", "Lunch on Friday?", "Hi! Shall we meet?", 0.2), (2, "Messages", "Sam", "On my way", 4.0), (1, "Backups", "Backup finished", "", 200.0)]);
+        r.i.toggle_notes();
+        glide(&mut r, 900);
+        let (w, h) = (r.i.win.0 as u32 * 2, 440);
+        let mut strip = Pixmap::new(w, h * 12).unwrap();
+        let mut n = 0;
+        let mut shot = |r: &mut Run| {
+            let mut pm = wall(w, 1040);
+            r.i.set_glass(glass_over(&pm, crate::shell::Area { x: 0, y: 0, w: w as i32, h: 1040 }, &r.i.theme));
+            r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+            let (one, from) = ((w * h * 4) as usize, (w * 180 * 4) as usize);
+            strip.data_mut()[n * one..(n + 1) * one].copy_from_slice(&pm.data()[from..from + one]);
+            n += 1;
+        };
+        let (x, y) = (r.i.win.0 / 2.0, 165.0);
+        r.i.press(x, y, false, &mut r.text);
+        for i in 1..=5 {
+            r.i.pull(x + by * i as f32 / 5.0, y, &mut r.text);
+            r.ms(16);
+            shot(&mut r);
+        }
+        r.i.release(true);
+        if name == "click" {
+            glide(&mut r, 600);
+            let b = r.i.hits.iter().find(|h| h.label == "Clear" && h.rect.w > 50.0).unwrap().rect;
+            r.i.click(b.x + b.w / 2.0, b.y + b.h / 2.0, false);
+        }
+        for _ in 0..7 {
+            r.ms(32);
+            shot(&mut r);
+        }
+        image::save_buffer(dir.join(format!("going-{name}.png")), strip.data(), w, h * 12, image::ColorType::Rgba8).unwrap();
     }
 }
 

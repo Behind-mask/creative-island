@@ -35,10 +35,16 @@ const STIFF: f32 = 17.0;
 const FRAME: Duration = Duration::from_millis(16);
 /// Pulled by more than this it is no click.
 const PULLS: f32 = 6.0;
-/// Its buttons: how wide each is. Pulled half of that they stay.
-const BUTTON: f32 = 86.0;
-/// Pulled by this share of its width it is cleared.
-const AWAY: f32 = 0.42;
+/// Its buttons: how wide each is, and both with the room between them and the card. Pulled by one of them they stay.
+const BUTTON: f32 = 82.0;
+const BOTH: f32 = 2.0 * (BUTTON + 8.0);
+/// Pulled by so much further it is cleared: its buttons have faded away by then. To the right there are none.
+const FURTHER: f32 = 64.0;
+const RIGHT: f32 = 170.0;
+/// A cleared one goes quickly: how much (see `ui::spring`), and with which speed it sets out.
+const GOES: (f32, f32) = (24.0, 1500.0);
+/// So much of it is left (of 100) when the others close up.
+const LEAVES: f32 = 30.0;
 /// Held for so long it opens.
 const HOLD: Duration = Duration::from_millis(450);
 /// The touchpad has let go when nothing has come for so long.
@@ -146,7 +152,11 @@ impl Way {
 
     /// True: it has not arrived.
     fn go(&mut self, to: f32, dt: f32) -> bool {
-        (self.at, self.speed) = ui::spring(self.at, self.speed, to, STIFF, dt);
+        self.go_as(to, STIFF, dt)
+    }
+
+    fn go_as(&mut self, to: f32, stiff: f32, dt: f32) -> bool {
+        (self.at, self.speed) = ui::spring(self.at, self.speed, to, stiff, dt);
         if (self.at - to).abs() < 0.3 && self.speed.abs() < 4.0 {
             *self = Way::new(to);
             return false;
@@ -171,6 +181,8 @@ struct Gone {
     kept: Kept,
     live: Live,
     to: f32,
+    /// Its buttons were there, and whether they were those of a stack.
+    side: Option<bool>,
 }
 
 /// What is pressed or pulled.
@@ -341,6 +353,34 @@ impl Notes {
         ui.label(app, r.x + 20.0, cy, 11.0, true, th.text, Some((x - r.x - 28.0).max(10.0)), Align::Left);
     }
 
+    /// The buttons of a card that is pulled to the left by `room`: they grow with that until they have their size, and
+    /// stay where they are then. `shown`: how much there is of them.
+    fn buttons(ui: &mut Ui<Action>, k: &Kept, stack: bool, card: Rect, seen: Rect, room: f32, shown: f32) {
+        let one = (room.min(BOTH) / 2.0 - 8.0).min(BUTTON);
+        if one < 6.0 || shown <= 0.02 {
+            return;
+        }
+        let (th, right, was) = (*ui.theme, card.x + card.w, ui.a);
+        let wide = 2.0 * one + 8.0;
+        Notes::inside(ui, Rect::new(right - wide, seen.y, wide, seen.h), |ui| {
+            ui.a *= shown * (one / BUTTON).powi(2);
+            let clear = if stack { Do::RemoveOf(k.note.app.clone()) } else { Do::Remove(k.id) };
+            for (x, label, what) in [(right - wide, t("notes.options"), Do::Options(k.id)), (right - one, t(if stack { "notes.clear" } else { "notes.clear_one" }), clear)] {
+                let b = Rect::new(x, card.y, one, card.h);
+                let over = ui.hovered(b);
+                ui.face(b, ROUND.min(one / 2.0), over, 1.3);
+                // (the words come when there is room for them)
+                if one > BUTTON * 0.7 {
+                    ui.label(label, b.x + b.w / 2.0, b.y + b.h / 2.0, 10.0, true, th.text, Some(b.w - 12.0), Align::Center);
+                }
+                if shown > 0.5 {
+                    ui.of(&k.note.title, |ui| ui.click(b, label, Action::Notes(what)));
+                }
+            }
+        });
+        ui.a = was;
+    }
+
     /// Paint in `r` and nowhere else; what can be pressed is kept as far as it is in there.
     fn inside(ui: &mut Ui<Action>, r: Rect, f: impl FnOnce(&mut Ui<Action>)) {
         if r.w <= 1.0 || r.h <= 1.0 {
@@ -367,13 +407,13 @@ impl Notes {
     /// What a pull has come to: it goes, its buttons stay, or it is as it was.
     fn settle(&mut self, id: u32, cx: &mut Cx) -> Option<Outcome> {
         let x = self.live.get(&id)?.x.at;
-        if x.abs() > self.wide * AWAY {
+        if x < -(BOTH + FURTHER) || x > RIGHT {
             let i = cx.notes.iter().position(|k| k.id == id)?;
             let app = cx.notes[i].note.app.clone();
             let stack = self.open.as_deref() != Some(&app);
             return self.act(Action::Notes(if stack { Do::RemoveOf(app) } else { Do::Remove(id) }), cx);
         }
-        self.side = (x < -BUTTON).then_some(id);
+        self.side = (x < -(BUTTON + 8.0)).then_some(id);
         None
     }
 
@@ -406,8 +446,8 @@ impl Page for Notes {
             self.gone.clear();
         }
         for g in &mut self.gone {
-            g.live.x.go(g.to, dt);
-            g.live.a.go(0.0, dt);
+            g.live.x.go_as(g.to, GOES.0, dt);
+            g.live.a.go_as(0.0, GOES.0, dt);
         }
         self.gone.retain(|g| g.live.a.at > 2.0);
         if cx.notes.is_empty() && self.gone.is_empty() {
@@ -458,22 +498,30 @@ impl Page for Notes {
         let ids: std::collections::HashSet<u32> = rows.iter().map(|r| cx.notes[r.at].id).collect();
         self.live.retain(|id, _| ids.contains(id));
         let mut leader = 0.0;
-        for (y, h, c) in &all {
+        // (what lies below one that goes waits until that is nearly gone)
+        let waits = self.gone.iter().filter(|g| g.live.a.at > LEAVES).map(|g| g.live.y.at).fold(f32::MAX, f32::min);
+        for (y, h, c) in &mut all {
             let id = c.kept.id;
             if c.row.leads {
                 leader = self.live.get(&id).map_or(*y, |l| l.y.at);
             }
+            let (y, h) = (&*y, &*h);
             let l = self.live.entry(id).or_insert_with(|| {
                 // (a new one comes from above, those of a stack out of it)
                 let from = if begins { *y } else if c.row.leads { *y - 0.6 * h } else { leader };
                 Live { y: Way::new(from), h: Way::new(*h), x: Way::default(), a: Way::new(if begins { 100.0 } else { 0.0 }) }
             });
             let held = self.held.is_some_and(|h| h.id == id && h.pulls) || self.pan.is_some_and(|p| p.0 == id);
-            let rest = if self.side == Some(id) { -2.0 * BUTTON - 8.0 } else { 0.0 };
+            let rest = if self.side == Some(id) { -BOTH } else { 0.0 };
             if begins {
                 *l = Live { y: Way::new(*y), h: Way::new(*h), x: Way::new(rest), a: Way::new(100.0) };
             }
-            let mut moves = l.y.go(*y, dt) | l.h.go(*h, dt) | l.a.go(100.0, dt);
+            let mut moves = l.a.go(100.0, dt);
+            if l.y.at <= waits {
+                moves |= l.y.go(*y, dt) | l.h.go(*h, dt);
+            }
+            // (it is laid out as the first once it has grown for that)
+            c.first &= l.h.at > (FIRST + CARD) / 2.0;
             if !held {
                 moves |= l.x.go(rest, dt);
             }
@@ -515,30 +563,8 @@ impl Page for Notes {
                 } else {
                     Notes::inside(ui, seen, |ui| draw(ui, Rect::new(r.x + x, r.y, r.w, r.h)));
                     // what can be done with it, where it was
-                    let room = -x - 8.0;
-                    if room > 12.0 {
-                        let one = if room > 2.0 * BUTTON { (room - 8.0) / 2.0 } else { (BUTTON - 4.0).min(room) };
-                        let n = &c.kept.note;
-                        let stack = c.row.hidden > 0;
-                        let right = r.x + r.w;
-                        Notes::inside(ui, Rect::new(right - room, seen.y, room, seen.h), |ui| {
-                            let was = ui.a;
-                            ui.a *= (room / BUTTON).clamp(0.0, 1.0);
-                            let clear = if stack { Do::RemoveOf(n.app.clone()) } else { Do::Remove(c.kept.id) };
-                            let mut one = |x: f32, label: &str, what: Do| {
-                                let b = Rect::new(x, r.y, one, r.h);
-                                let over = ui.hovered(b);
-                                ui.face(b, ROUND, over, 1.3);
-                                ui.label(label, b.x + b.w / 2.0, b.y + b.h / 2.0, 10.0, true, th.text, Some(b.w - 12.0), Align::Center);
-                                ui.of(&n.title, |ui| ui.click(b, label, Action::Notes(what)));
-                            };
-                            one(right - room, t("notes.options"), Do::Options(c.kept.id));
-                            if room > BUTTON + 8.0 {
-                                one(right - room + (BUTTON - 4.0).max((room - 8.0) / 2.0) + 8.0, if stack { t("notes.clear") } else { t("notes.clear_one") }, clear);
-                            }
-                            ui.a = was;
-                        });
-                    }
+                    let shown = 1.0 - ((-x - BOTH) / FURTHER).clamp(0.0, 1.0);
+                    Notes::buttons(ui, c.kept, c.row.hidden > 0, r, seen, -x, shown);
                 }
                 // those of a stack, below it
                 if c.row.hidden > 0 && deep == 0.0 && x.abs() < 0.5 {
@@ -564,6 +590,10 @@ impl Page for Notes {
             ui.a *= (g.live.a.at / 100.0).clamp(0.0, 1.0);
             let hits = ui.hits.len();
             Notes::inside(ui, seen, |ui| Notes::card(ui, cx.time, &look, Rect::new(r.x + g.live.x.at, r.y, r.w, r.h)));
+            // (they fade where they are, and are not taken along; nothing of them is left when the others close up)
+            if let Some(stack) = g.side {
+                Notes::buttons(ui, &g.kept, stack, r, seen, BOTH, ((g.live.a.at - LEAVES) / (100.0 - LEAVES)).clamp(0.0, 1.0));
+            }
             ui.hits.truncate(hits);
             ui.a = was;
         }
@@ -632,8 +662,10 @@ impl Page for Notes {
         for (i, k) in cx.notes.iter().filter(|k| gone.contains(&k.id)).enumerate() {
             let Some(live) = self.live.get(&k.id).copied().filter(|_| i < 8) else { continue };
             // (the way it was pulled; else to the right)
-            let to = if live.x.at < -1.0 { -self.wide * 1.05 } else { self.wide * 1.05 };
-            self.gone.push(Gone { kept: k.clone(), live, to });
+            let way = if live.x.at < -1.0 { -1.0 } else { 1.0 };
+            let live = Live { x: Way { speed: way * GOES.1, ..live.x }, ..live };
+            let stack = self.open.as_deref() != Some(&k.note.app) && cx.notes.iter().filter(|o| o.note.app == k.note.app).count() > 1;
+            self.gone.push(Gone { kept: k.clone(), live, to: way * self.wide * 1.05, side: (side == Some(k.id)).then_some(stack) });
         }
         cx.notes.retain(|k| !gone.contains(&k.id));
         if self.open.as_ref().is_some_and(|a| cx.notes.iter().filter(|k| k.note.app == *a).count() < 2) {
