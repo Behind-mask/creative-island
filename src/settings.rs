@@ -194,6 +194,9 @@ pub struct Settings {
     /// Where the add-on is, if there is one (its key is in the system's key store), and what was chosen in it.
     pub add_on: String,
     pub add_on_keeps: BTreeMap<String, String>,
+    /// What it is called (empty: as it says itself), and which of its pages are in front (none: as it says).
+    pub add_on_name: String,
+    pub add_on_front: Vec<String>,
     /// Remember what was copied, in memory only.
     pub clipboard_history: bool,
     /// Win+V opens it instead of Windows' own (Windows only).
@@ -339,6 +342,8 @@ impl Default for Settings {
             agent_always: Vec::new(),
             add_on: String::new(),
             add_on_keeps: BTreeMap::new(),
+            add_on_name: String::new(),
+            add_on_front: Vec::new(),
             clipboard_history: false,
             clipboard_win_v: true,
             currency: "auto".into(),

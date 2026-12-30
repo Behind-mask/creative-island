@@ -58,6 +58,32 @@ impl<A> Ui<'_, '_, A> {
         self.face(r, radius, over, 1.0);
     }
 
+    /// Paint in `r` and nowhere else; what can be pressed or written in is there as far as it is in sight.
+    pub fn inside(&mut self, r: Rect, f: impl FnOnce(&mut Ui<A>)) {
+        if r.w <= 1.0 || r.h <= 1.0 {
+            return;
+        }
+        let (th, a, at) = (*self.theme, self.a, self.pointer.filter(|(x, y)| r.contains(*x, *y)));
+        let (spot, tone, flat, of) = (self.spot, self.tone, self.flat, self.of.clone());
+        let (mut hits, mut fields) = (Vec::new(), Vec::new());
+        self.p.below(r.x, r.y, r.w, r.h, r.y, |p| {
+            let mut inner = Ui::new(p, &th, a, at);
+            (inner.spot, inner.tone, inner.flat, inner.of) = (spot, tone, flat, of);
+            f(&mut inner);
+            (hits, fields) = (std::mem::take(&mut inner.hits), std::mem::take(&mut inner.fields));
+        });
+        let seen = |b: &mut Rect| {
+            let (x0, y0) = (b.x.max(r.x), b.y.max(r.y));
+            let (x1, y1) = ((b.x + b.w).min(r.x + r.w), (b.y + b.h).min(r.y + r.h));
+            *b = Rect::new(x0, y0, x1 - x0, y1 - y0);
+            b.w > 4.0 && b.h > 4.0
+        };
+        hits.retain_mut(|h| seen(&mut h.rect));
+        fields.retain_mut(|f| seen(&mut f.rect));
+        self.hits.append(&mut hits);
+        self.fields.append(&mut fields);
+    }
+
     /// What a control is on, `much` of it: flat, or on glass a veil with a hairline.
     pub fn face(&mut self, r: Rect, radius: f32, over: bool, much: f32) {
         let th = self.theme;

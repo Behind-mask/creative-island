@@ -164,6 +164,9 @@ impl PageId {
     }
 
     pub fn title(self) -> &'static str {
+        if self == PageId::AddOn {
+            return crate::addon::called();
+        }
         t(match self {
             PageId::Home => "page.home",
             PageId::Music => "page.music",
@@ -331,6 +334,8 @@ pub enum Outcome {
     AllowAlways(crate::agents::Always),
     /// What was chosen in the add-on, for good.
     AddOnKeeps(String, String),
+    /// These of its pages are in front.
+    AddOnFront(Vec<String>),
     /// Something went wrong.
     Say(String),
 }

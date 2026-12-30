@@ -23,12 +23,16 @@ const SLOW: Duration = Duration::from_secs(25);
 const OFTEN: (f64, f64) = (20.0, 3600.0);
 const FAILED: f64 = 120.0;
 const MOST: usize = 200;
+/// So many pages are remembered.
+const PAGES: usize = 24;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Tab {
     pub at: String,
     pub label: String,
+    /// It is not needed often: not in front, unless someone puts it there.
+    pub more: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -44,6 +48,8 @@ pub struct Button {
     /// The thing to do next; and it takes the page's fields along.
     pub main: bool,
     pub fields: bool,
+    /// It changes what is there and makes nothing new: it may be done by itself once someone stops typing.
+    pub auto: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -77,7 +83,7 @@ pub struct Chip {
 pub enum Block {
     Title { text: String },
     Text { text: String, #[serde(default)] warn: bool },
-    Row { title: String, #[serde(default)] sub: String, #[serde(default)] warn: bool, #[serde(default)] at: String, #[serde(default)] bar: Option<Bar>, #[serde(default)] buttons: Vec<Button> },
+    Row { title: String, #[serde(default)] sub: String, #[serde(default)] warn: bool, #[serde(default)] at: String, #[serde(default)] link: String, #[serde(default)] bar: Option<Bar>, #[serde(default)] buttons: Vec<Button> },
     Field { id: String, #[serde(default)] label: String, #[serde(default)] hint: String, #[serde(default)] value: String, #[serde(default)] lines: usize },
     Choice { id: String, label: String, values: Vec<Choice>, #[serde(default)] value: Vec<String>, #[serde(default)] many: bool, #[serde(default)] keep: bool, #[serde(default)] go: String },
     Chips { into: String, items: Vec<Chip> },
@@ -125,10 +131,26 @@ pub struct View {
     /// While it is the same, what was typed stays.
     pub form: String,
     pub blocks: Vec<Block>,
+    /// Those of them that are only shown when someone wants more (see `View::read`).
+    #[serde(skip)]
+    pub more: BTreeSet<usize>,
     pub running: Option<Running>,
     pub notices: Vec<Notice>,
     pub every: f64,
     pub say: String,
+}
+
+impl View {
+    /// From an answer. (Any block can say `more`: that is no part of what it is.)
+    pub fn read(v: Value) -> Result<View, serde_json::Error> {
+        let more = v["blocks"].as_array().into_iter().flatten().enumerate().filter(|(_, b)| b["more"] == true).map(|(i, _)| i).collect();
+        Ok(View { more, ..serde_json::from_value(v)? })
+    }
+}
+
+/// A page's place without what is asked of it: "day?when=evening" is the page "day".
+pub fn page_of(at: &str) -> &str {
+    at.split('?').next().unwrap_or(at)
 }
 
 impl Bar {
@@ -190,6 +212,24 @@ pub struct AddOn {
     pub bad: bool,
     /// The page it is to show.
     pub at: String,
+    /// What someone calls it, and which pages they want in front (none: as it says itself).
+    called: String,
+    pub front: Vec<String>,
+    /// Its pages as they were the last time: shown at once, until there is an answer.
+    pages: BTreeMap<String, Sheet>,
+    /// Nothing is known of the page yet that is to be shown.
+    pub blank: bool,
+    /// Where someone was before: back there if the page can't be had.
+    back: Option<String>,
+    /// Someone waits for the answer; and this was pressed for it.
+    asked: bool,
+    doing: String,
+    /// It saves by itself. What is wanted meanwhile comes after that.
+    auto: bool,
+    later: Option<Later>,
+    /// So often fields were taken, and so often they were not.
+    pub saved: u64,
+    pub refused: u64,
     calls: Vec<Call>,
     turn: u64,
     waits: bool,
@@ -199,6 +239,20 @@ pub struct AddOn {
     /// When each notice may come again.
     told: BTreeMap<String, f64>,
     focus: Option<Focus>,
+}
+
+/// What is on one of its pages.
+#[derive(Clone, Default)]
+struct Sheet {
+    at: String,
+    form: String,
+    blocks: Vec<Block>,
+    more: BTreeSet<usize>,
+}
+
+enum Later {
+    Go(String, Value),
+    Send(String, Value, bool),
 }
 
 /// The Pomodoro is for this task.
@@ -224,7 +278,8 @@ impl AddOn {
     /// From the settings.
     pub fn set(&mut self, link: &str, keep: &BTreeMap<String, String>) {
         if self.link != link {
-            *self = AddOn { link: link.into(), turn: self.turn + 1, ..AddOn::default() };
+            *self = AddOn { link: link.into(), turn: self.turn + 1, called: std::mem::take(&mut self.called), front: std::mem::take(&mut self.front), ..AddOn::default() };
+            self.tell_name();
         }
         if self.keep != *keep {
             self.keep = keep.clone();
@@ -239,34 +294,103 @@ impl AddOn {
         (self.fault, self.next) = (None, 0.0);
     }
 
+    /// From the settings: its name ("": the one it has itself), and the pages in front.
+    pub fn call(&mut self, name: &str, front: &[String]) {
+        (self.called, self.front) = (name.trim().into(), front.to_vec());
+        self.tell_name();
+    }
+
+    fn tell_name(&self) {
+        let name = if !self.on() { "" } else if self.called.is_empty() { self.view.name.trim() } else { &self.called };
+        CALLED.set(if name.is_empty() { "" } else { lasting(name) });
+    }
+
     fn ask(&mut self, act: Value, fields: Value, page: bool) {
         self.turn += 1;
-        self.waits = true;
+        (self.waits, self.asked) = (true, false);
+        self.doing.clear();
         let at = if page { self.at.as_str() } else { "" };
         let body = json!({"v": 1, "page": page, "at": at, "do": act, "fields": fields, "keep": self.keep, "lang": crate::i18n::current().code()});
         self.calls.push(Call { turn: self.turn, link: self.link.clone(), body: body.to_string(), page });
     }
 
+    /// Show what is known of this page.
+    fn put(&mut self, at: &str) {
+        let sheet = self.pages.get(at).cloned();
+        // (another view of the same page: what is there stays until it comes)
+        if sheet.is_none() && page_of(at) == page_of(&self.view.at) && !self.blank {
+            return;
+        }
+        self.blank = sheet.is_none();
+        let s = sheet.unwrap_or_else(|| Sheet { at: at.into(), ..Sheet::default() });
+        (self.view.at, self.view.form, self.view.blocks, self.view.more) = (s.at, s.form, s.blocks, s.more);
+    }
+
     /// Another page of it.
     pub fn go(&mut self, at: &str, fields: Value) {
-        if self.on() && !self.acts {
-            (self.at, self.said) = (at.into(), String::new());
-            self.ask(Value::Null, fields, true);
+        if !self.on() {
+            return;
         }
+        if self.acts {
+            self.later = Some(Later::Go(at.into(), fields));
+            return;
+        }
+        let was = std::mem::replace(&mut self.at, at.into());
+        if !self.view.name.is_empty() {
+            self.back.get_or_insert(was);
+            self.put(at);
+        }
+        self.said.clear();
+        self.ask(Value::Null, fields, true);
+        self.asked = true;
+    }
+
+    /// The page that is wanted, also when it comes after something else.
+    pub fn wanted(&self) -> &str {
+        if let Some(Later::Go(at, _)) = &self.later { at } else { &self.at }
     }
 
     /// Do this. `page`: someone looks at its page.
     pub fn send(&mut self, what: &str, fields: Value, page: bool) {
-        // (one after the other: a second click is not a second task)
-        if self.on() && !self.acts && !what.is_empty() {
-            self.said.clear();
-            self.ask(what.into(), fields, page);
-            self.acts = true;
+        if !self.on() || what.is_empty() {
+            return;
+        }
+        if self.acts {
+            // (one after the other: a second click is not a second task)
+            if self.auto {
+                self.later = Some(Later::Send(what.into(), fields, page));
+            }
+            return;
+        }
+        self.said.clear();
+        self.ask(what.into(), fields, page);
+        (self.acts, self.asked, self.doing) = (true, true, what.into());
+    }
+
+    /// The same without anyone having pressed it.
+    pub fn save(&mut self, what: &str, fields: Value) {
+        if !self.acts {
+            self.send(what, fields, true);
+            self.auto = self.acts;
         }
     }
 
     pub fn busy(&self) -> bool {
         self.waits
+    }
+
+    /// Someone waits for a page; not for news that nobody has asked for.
+    pub fn loads(&self) -> bool {
+        self.waits && self.asked && !self.acts
+    }
+
+    /// It is doing something; and what was pressed for that.
+    pub fn acts(&self) -> bool {
+        self.acts
+    }
+
+    pub fn doing(&self) -> &str {
+        if self.waits { &self.doing } else { "" }
     }
 
     /// The page is open: see to it that it is not too old.
@@ -300,14 +424,20 @@ impl AddOn {
         if turn != self.turn {
             return None; // (something newer was asked meanwhile, or it is another add-on's)
         }
-        self.waits = false;
+        (self.waits, self.auto) = (false, false);
         let acted = std::mem::take(&mut self.acts);
-        match view {
+        let came = match view {
             Err(e) if acted => {
+                self.refused += 1;
                 (self.said, self.bad) = (e.clone(), true);
                 Some((e, true))
             }
             Err(e) => {
+                // (back to where someone was, and say why)
+                if let Some(at) = self.back.take() {
+                    self.at.clone_from(&at);
+                    self.put(&at);
+                }
                 self.next = time + FAILED;
                 self.fault = Some(e);
                 None
@@ -316,12 +446,21 @@ impl AddOn {
                 v.blocks.truncate(MOST);
                 v.notices.truncate(8);
                 if !page {
-                    (v.at, v.blocks, v.form) = (std::mem::take(&mut self.view.at), std::mem::take(&mut self.view.blocks), std::mem::take(&mut self.view.form));
+                    (v.at, v.blocks, v.form, v.more) = (std::mem::take(&mut self.view.at), std::mem::take(&mut self.view.blocks), std::mem::take(&mut self.view.form), std::mem::take(&mut self.view.more));
                 } else {
-                    self.at.clone_from(&v.at);
-                    self.paged = time;
+                    if self.pages.len() >= PAGES {
+                        self.pages.clear();
+                    }
+                    let sheet = Sheet { at: v.at.clone(), form: v.form.clone(), blocks: v.blocks.clone(), more: v.more.clone() };
+                    // (it may be called something else than what was asked for)
+                    for at in [std::mem::replace(&mut self.at, v.at.clone()), v.at.clone()] {
+                        self.pages.insert(at, sheet.clone());
+                    }
+                    (self.paged, self.blank, self.back) = (time, false, None);
                 }
+                self.saved += (acted && page) as u64;
                 self.view = *v;
+                self.tell_name();
                 (self.got, self.fault) = (time, None);
                 self.next = time + self.every();
                 // (what is over may come back another day)
@@ -332,7 +471,13 @@ impl AddOn {
                 }
                 (acted && !say.is_empty()).then_some((say, false))
             }
+        };
+        match self.later.take() {
+            Some(Later::Go(at, fields)) => self.go(&at, fields),
+            Some(Later::Send(what, fields, page)) => self.send(&what, fields, page),
+            None => {}
         }
+        came
     }
 
     /// The notices whose time has come.
@@ -406,6 +551,14 @@ impl AddOn {
     }
 }
 
+thread_local!(static CALLED: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") });
+
+/// What its page is called.
+pub fn called() -> &'static str {
+    let name = CALLED.get();
+    if name.is_empty() { t("page.addon") } else { name }
+}
+
 /// The same words, for as long as the app runs: the pill's buttons keep theirs so. There are only a few different ones.
 pub fn lasting(s: &str) -> &'static str {
     static ALL: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
@@ -461,7 +614,7 @@ fn ask(c: &Call, key: &str) -> Result<Box<View>, String> {
     let r = r.send()?;
     let v: Value = serde_json::from_slice(&r.body).unwrap_or_default();
     if r.ok() && v["ok"] == true {
-        return serde_json::from_value(v["data"].clone()).map(Box::new).map_err(|_| t("addon.unclear").into());
+        return View::read(v["data"].clone()).map(Box::new).map_err(|_| t("addon.unclear").into());
     }
     let why = v["error"]["message"].as_str().map(|s| s.chars().take(200).collect::<String>()).filter(|s| !s.is_empty());
     Err(why.unwrap_or_else(|| t(if r.status == 401 { "addon.bad_key" } else { "addon.unclear" }).into()))
@@ -559,14 +712,71 @@ mod tests {
         a.send("save", Value::Null, true);
         a.go("three", Value::Null);
         let all: Vec<_> = a.calls().into_iter().skip(1).collect();
-        assert_eq!((all.len(), a.at.as_str()), (1, "two"), "it is at work");
+        assert_eq!((all.len(), a.at.as_str(), a.wanted(), a.doing()), (1, "two", "three", "save"), "it is at work: that comes later");
         assert_eq!(a.take(T, old.turn, true, Ok(Box::new(sample()))), None);
         assert!(a.busy() && a.view.blocks.is_empty());
         assert_eq!(a.take(T, all[0].turn, true, Ok(Box::new(View { say: "Hi".into(), ..sample() }))), Some(("Hi".into(), false)));
+        assert_eq!((a.at.as_str(), a.saved), ("three", 1));
+        tell(&mut a, T, sample());
         a.send("save", Value::Null, true);
-        let turn = a.calls()[0].turn;
+        let turn = a.calls().pop().unwrap().turn;
         assert_eq!(a.take(T, turn, true, Err("No".into())), Some(("No".into(), true)));
         assert!(a.bad && a.fault.is_none() && !a.view.blocks.is_empty(), "what was written is still there");
+    }
+
+    fn page(at: &str) -> View {
+        View { name: "x".into(), at: at.into(), form: at.into(), blocks: vec![Block::Title { text: at.into() }], ..View::default() }
+    }
+
+    #[test]
+    fn a_page_that_is_known_is_there_at_once() {
+        let mut a = new();
+        a.go("one", Value::Null);
+        tell(&mut a, T, page("one"));
+        a.go("two", Value::Null);
+        assert!(a.blank && a.view.blocks.is_empty() && a.loads(), "nobody knows it yet");
+        tell(&mut a, T, page("two"));
+        a.go("one", Value::Null);
+        assert_eq!((a.blank, &a.view.blocks), (false, &page("one").blocks));
+        // (another view of the same one: what is there stays)
+        a.go("one?day=2", Value::Null);
+        assert_eq!((a.blank, &a.view.blocks), (false, &page("one").blocks));
+        tell(&mut a, T, page("one?day=2"));
+        // it can't be had: back to where someone was
+        a.go("three", Value::Null);
+        a.go("four", Value::Null);
+        let c = a.calls().pop().unwrap();
+        a.take(T, c.turn, true, Err("Away".into()));
+        assert_eq!((a.at.as_str(), &a.view.blocks, a.fault.as_deref()), ("one?day=2", &page("one?day=2").blocks, Some("Away")));
+        // what nobody has asked for is no reason to show that it works
+        a.look(T + 1e5);
+        assert!(a.busy() && !a.loads());
+    }
+
+    #[test]
+    fn what_is_wanted_while_it_saves_by_itself_comes_after_that() {
+        let mut a = new();
+        a.go("one", Value::Null);
+        tell(&mut a, T, page("one"));
+        a.save("save", json!({"note": "x"}));
+        a.send("done 1", Value::Null, true);
+        assert_eq!(a.calls().len(), 1);
+        let turn = a.turn;
+        a.take(T, turn, true, Ok(Box::new(page("one"))));
+        assert_eq!((a.saved, a.doing()), (1, "done 1"));
+    }
+
+    #[test]
+    fn it_has_a_name() {
+        let mut a = new();
+        assert_eq!(called(), t("page.addon"));
+        a.go("", Value::Null);
+        tell(&mut a, T, sample());
+        assert_eq!(called(), "Garden club");
+        a.call(" My garden ", &[]);
+        assert_eq!(called(), "My garden");
+        a.set("", &BTreeMap::new());
+        assert_eq!(called(), t("page.addon"));
     }
 
     #[test]
@@ -710,7 +920,8 @@ mod tests {
 
     #[test]
     fn what_is_new_to_it_is_passed_over() {
-        let v: View = serde_json::from_value(json!({"name": "x", "later": 1, "blocks": [{"kind": "hologram", "size": 3}, {"kind": "text", "text": "a", "extra": true}]})).unwrap();
+        let v = View::read(json!({"name": "x", "later": 1, "blocks": [{"kind": "hologram", "size": 3}, {"kind": "text", "text": "a", "extra": true, "more": true}]})).unwrap();
+        assert_eq!(v.more, BTreeSet::from([1]));
         assert_eq!(v.blocks, [Block::Unknown, Block::Text { text: "a".into(), warn: false }]);
         assert_eq!((hours(3900.0), hours(59.0)), ("1:05".into(), "0:00".into()));
     }

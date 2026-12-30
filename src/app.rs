@@ -522,6 +522,7 @@ impl App {
         if s.add_on.is_empty() {
             hidden.push(PageId::AddOn.key().into());
         }
+        self.island.cx.addon.call(&s.add_on_name, &s.add_on_front);
         self.island.cx.addon.set(&s.add_on, &s.add_on_keeps);
         self.island.arrange_pages(&s.page_order, &hidden, if s.open_last_page { &s.last_page } else { "" });
         // (someone who has hidden the page keeps Windows' own)
@@ -996,7 +997,8 @@ impl App {
             Answer::Kept(Ok(add_on)) => {
                 let same = self.settings.add_on == add_on;
                 let add_on_keeps = if same { self.settings.add_on_keeps.clone() } else { Default::default() };
-                self.change_settings(Settings { add_on, add_on_keeps, ..self.settings.clone() });
+                let (add_on_name, add_on_front) = if same { (self.settings.add_on_name.clone(), self.settings.add_on_front.clone()) } else { Default::default() };
+                self.change_settings(Settings { add_on, add_on_keeps, add_on_name, add_on_front, ..self.settings.clone() });
                 self.island.cx.addon.again();
             }
             Answer::View { turn, page, view } => {
@@ -1572,6 +1574,7 @@ impl App {
                 s.add_on_keeps.insert(id, value);
                 self.change_settings(s);
             }
+            Some(Outcome::AddOnFront(add_on_front)) => self.change_settings(Settings { add_on_front, ..self.settings.clone() }),
             Some(Outcome::Say(e)) => self.announce(&e, "", "", ""),
             Some(Outcome::GoTo(_) | Outcome::Back) | None => {} // (the island did it)
         }
