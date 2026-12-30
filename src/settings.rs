@@ -68,6 +68,8 @@ pub struct Settings {
     pub show_notifications: bool,
     /// Win+N opens our list of them (Windows).
     pub notifications_win_n: bool,
+    /// Programs the pill does not tell of, and until when (Unix seconds; 0: for good).
+    pub notifications_quiet: BTreeMap<String, f64>,
     /// ... with what they say, not only who it is from.
     pub notification_text: bool,
     /// Show meetings from the calendars below.
@@ -272,6 +274,7 @@ impl Default for Settings {
             battery_low: 20,
             show_notifications: true,
             notifications_win_n: true,
+            notifications_quiet: BTreeMap::new(),
             notification_text: true,
             show_meetings: true,
             calendars: Vec::new(),

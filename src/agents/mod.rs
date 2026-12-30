@@ -344,7 +344,11 @@ impl Agents {
         match h.what {
             What::Began => {}
             What::Prompt(p) => {
-                (s.state, s.since, s.prompt) = (State::Working, now, p);
+                (s.state, s.since) = (State::Working, now);
+                // (nothing in it: the tool told itself something. What the person asked last stays)
+                if !p.is_empty() {
+                    s.prompt = p;
+                }
                 s.said.clear();
                 s.steps.clear();
                 (s.been, s.at, s.change) = ([false; 3], None, None);
@@ -534,6 +538,28 @@ pub fn brief(s: &str) -> String {
     plain(&words.join(" ")).chars().take(300).collect()
 }
 
+/// What the person has asked, without what the tool itself puts there. Empty: it is all its own, as when some work in
+/// the background has ended or another session has written. (Only what is known: somebody may ask about a `<div>`.)
+fn asked(s: &str) -> String {
+    const NOTES: [&str; 1] = ["system-reminder"];
+    const OWN: [&str; 3] = ["task-notification", "cross-session-message", "agent-message"];
+    let mut rest = s.to_string();
+    for name in NOTES {
+        let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+        while let Some(from) = rest.find(&open) {
+            // (one that does not end goes on to the end)
+            let to = rest[from..].find(&close).map_or(rest.len(), |i| from + i + close.len());
+            rest.replace_range(from..to, " ");
+        }
+    }
+    let text = rest.trim();
+    let tag = |name: &&str| text.strip_prefix('<').and_then(|t| t.strip_prefix(*name)).is_some_and(|t| t.is_empty() || t.starts_with(['>', ' ', '\n']));
+    if OWN.iter().any(tag) || text.starts_with("[SYSTEM NOTIFICATION") || text.starts_with("Another Claude session sent a message") {
+        return String::new();
+    }
+    text.to_string()
+}
+
 /// What a tool is used on, in a few words.
 fn about(name: &str, input: &Value) -> String {
     let first = ["command", "cmd", "file_path", "notebook_path", "path", "pattern", "query", "url", "description", "prompt"];
@@ -601,7 +627,7 @@ fn read(tool: Tool, v: &Value, ask: Option<(u64, Sender<Verdict>)>) -> Option<He
     let change = || change(&name, input, v.get("tool_response").unwrap_or(&Value::Null));
     let what = match s("hook_event_name") {
         "SessionStart" => What::Began,
-        "UserPromptSubmit" => What::Prompt(brief(s("prompt"))),
+        "UserPromptSubmit" => What::Prompt(brief(&asked(s("prompt")))),
         "PreToolUse" => What::Step { id, about: about(&name, input), change: change(), name: tool_name(&name) },
         e @ ("PostToolUse" | "PostToolUseFailure") => What::Stepped { id, about: about(&name, input), change: change(), name: tool_name(&name), well: e == "PostToolUse" },
         "PermissionRequest" => {
@@ -660,6 +686,37 @@ pub mod tests {
         assert_eq!(a.liveliest().unwrap().id, "claude:one");
         a.hear(t, heard("SessionEnd", json!({})));
         assert_eq!(a.sessions.len(), 1);
+    }
+
+    /// What a tool tells itself comes the same way as what the person asks, but is not that.
+    #[test]
+    fn only_what_the_person_asked_is_shown() {
+        for own in [
+            "<task-notification>\n<task-id>a1</task-id>\n<summary>done</summary>\n</task-notification>", "<task-notification>\n<task-id>a1", "  <cross-session-message from=\"x\">Hello</cross-session-message>",
+            "<agent-message from=\"y\">Hello", "[SYSTEM NOTIFICATION - NOT USER INPUT]\nIt has ended.", "Another Claude session sent a message:\n<cross-session-message>Hi</cross-session-message>",
+            "<system-reminder>The date has changed.</system-reminder>", "<system-reminder>It never ends", "", " \n ",
+        ] {
+            assert_eq!(asked(own), "", "{own}");
+        }
+        assert_eq!(asked("<system-reminder>a note</system-reminder>\nWater the roses<system-reminder>b</system-reminder>"), "Water the roses");
+        assert_eq!(asked("Water the roses <system-reminder>it never ends"), "Water the roses");
+        // (what somebody writes themselves stays)
+        for theirs in ["<div> is not in the middle, why?", "why does it show <task-notification>?", "<task-notifications> is a table of ours", "Go"] {
+            assert_eq!(asked(theirs), theirs);
+        }
+        // the last thing asked stays, and the work and its time begin anew
+        let (mut a, t) = (Agents::default(), Instant::now());
+        a.hear(t, heard("UserPromptSubmit", json!({"prompt": "Water the roses"})));
+        a.hear(t + LONG, heard("Stop", json!({"last_assistant_message": "It runs."})));
+        let long = format!("<system-reminder>{}</system-reminder>", "word ".repeat(200));
+        a.hear(t + LONG * 3, heard("UserPromptSubmit", json!({"prompt": long + "<task-notification>x</task-notification>"})));
+        assert_eq!((a.sessions[0].state, a.sessions[0].prompt.as_str()), (State::Working, "Water the roses"));
+        let news = a.hear(t + LONG * 4, heard("Stop", json!({"last_assistant_message": "All wet."})));
+        assert_eq!(news, Some(News::Done(Tool::Claude, "garden".into(), "Water the roses".into(), LONG)));
+        // nothing was asked yet: what it says itself
+        let mut b = Agents::default();
+        b.hear(t, heard("UserPromptSubmit", json!({"prompt": "<task-notification>x"})));
+        assert_eq!(b.hear(t + LONG, heard("Stop", json!({"last_assistant_message": "All wet."}))), Some(News::Done(Tool::Claude, "garden".into(), "All wet.".into(), LONG)));
     }
 
     #[test]

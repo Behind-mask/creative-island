@@ -26,6 +26,7 @@ The window keeps the settings in a small text file, which you can also edit by h
   "battery_low": 20,
   "show_notifications": true,
   "notifications_win_n": true,
+  "notifications_quiet": {},
   "notification_text": true,
   "show_meetings": true,
   "calendars": ["https://calendar.google.com/calendar/ical/…/basic.ics"],
@@ -103,7 +104,7 @@ for a pair of eyes, and later for a slim pill that peeks out now and then; `idle
 in seconds. Over a full-screen program the pill is hidden, and with `glances` it shows the time,
 the battery or a running timer for a moment every ten minutes (not with `hidden`).
 
-`style` is the theme of the whole app: `glass`, `gradient`, `matte` or `colour`; anything else is taken as `matte`. `theme` is `dark`, `light` or `system` (as the desktop is). `glass_in_saver` keeps `glass` and `gradient` see-through while Windows' battery saver is on; without it they are a plain colour then. `music_look` is `vinyl` (the cover on
+`style` is the theme of the whole app: `glass`, `gradient`, `matte` or `colour`; anything else is taken as `matte`. `theme` is `dark`, `light` or `system` (as the desktop is). `notifications_quiet` has the programs that are muted, by name, and until when (Unix seconds; 0 is for good). `glass_in_saver` keeps `glass` and `gradient` see-through while Windows' battery saver is on; without it they are a plain colour then. `music_look` is `vinyl` (the cover on
 a turning record), `cover` or `cassette`. `lyrics` shows the song's words, and
 with `pill_lyrics` they are in the closed pill, too.
 

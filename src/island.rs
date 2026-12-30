@@ -286,6 +286,7 @@ pub struct Island {
     /// A screen reader wants to know what is on it, and these texts are new to it.
     pub listened: bool,
     said: Option<Vec<Said>>,
+    gripped: bool, // the page wants to know where the pointer goes
     grab: Option<(std::path::PathBuf, (f32, f32))>, // a file that may be dragged out, and where it was taken
     dragged: bool, // it was: letting go is no click
     before: PageId, // the page to go back to from Ask
@@ -628,7 +629,7 @@ impl Island {
             fields: Vec::new(), head: 0,
             keys: false, at: None, at_event: None,
             listened: false, said: None,
-            grab: None,
+            gripped: false, grab: None,
             dragged: false,
             before: shown[0],
             reach: 60.0,
@@ -2550,6 +2551,7 @@ impl Island {
         }
         let (now, f) = (self.cx.now, self.fitted(self.current()).2);
         let hit = hit_at(&self.hits, x, y).cloned();
+        self.gripped = self.page_mut().is_some_and(|p| p.grip((x / f, y / f), now));
         let mut on = false;
         for field in self.fields() {
             if hit.is_none() && field.contains(x / f, y / f) {
@@ -2593,8 +2595,37 @@ impl Island {
             self.dragged = true;
             return Some(Outcome::DragOut(vec![path]));
         }
+        if self.gripped {
+            let f = self.fitted(self.current()).2;
+            if self.page_mut().is_some_and(|p| p.pulled((x / f, y / f))) {
+                (self.dragged, self.dirty, self.push) = (true, true, None);
+                return None;
+            }
+        }
         let a = self.held.as_ref()?.action(x, y);
         self.act(a)
+    }
+
+    fn page_mut(&mut self) -> Option<&mut Box<dyn Page>> {
+        let page = self.page;
+        self.pages.iter_mut().find(|p| p.id() == page)
+    }
+
+    /// Two fingers go to the side on the touchpad, by so many points. False: nothing there takes that.
+    pub fn pan(&mut self, by: f32, now: Instant) -> bool {
+        let Some(at) = self.pointer.filter(|_| self.content == Some(Mode::Open)) else { return false };
+        let f = self.fitted(self.current()).2;
+        let took = self.page_mut().is_some_and(|p| p.pan((at.0 / f, at.1 / f), by / f, now));
+        self.dirty |= took;
+        took
+    }
+
+    /// What has come of something that moved on the page.
+    pub fn rests(&mut self, now: Instant) -> Option<Outcome> {
+        let page = self.page;
+        let what = self.pages.iter_mut().find(|p| p.id() == page)?.rests(now, &mut self.cx);
+        self.dirty |= what.is_some();
+        what
     }
 
     /// The button is up again (`done`), or the touch was called off. True when it held a
@@ -2608,6 +2639,14 @@ impl Island {
             // (all of them: the page may have changed meanwhile)
             for p in &mut self.pages {
                 what = p.let_go(done, &mut self.cx).or(what);
+            }
+        }
+        if std::mem::take(&mut self.gripped) {
+            let page = self.page;
+            if let Some(p) = self.pages.iter_mut().find(|p| p.id() == page) {
+                let (moved, came) = p.let_loose(done, &mut self.cx);
+                (self.dragged, what) = (self.dragged | moved, came.or(what));
+                self.dirty = true;
             }
         }
         self.grab = None;
@@ -2627,6 +2666,12 @@ impl Island {
         let (from, last, scrolls, opens) = (f.at, f.last, f.scrolls, f.opens);
         if opens || self.holding() {
             return self.pull(at.0, at.1, e);
+        }
+        if self.gripped && !scrolls {
+            self.pull(at.0, at.1, e);
+            if self.dragged {
+                return None;
+            }
         }
         let (dx, dy) = (at.0 - from.0, at.1 - from.1);
         let begins = dy.abs() >= PULL && dy.abs() > dx.abs() && self.scroll(from, 0.0).is_some();

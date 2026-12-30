@@ -81,7 +81,7 @@ delete the two folders.
 - **Screenshots** are taken when you ask for one. Text in them is read on your computer. On Windows the pill also shows those that
   Windows takes (off in the Settings): one that you have only copied has a file in the temporary folder, for an hour at most or
   until the next start.
-- **Notifications** of other programs are shown, and listed until you clear them. On Windows that is the system's own list; on Linux it is in
+- **Notifications** of other programs are shown, and listed until you clear them. The names of programs you mute are in the settings file. On Windows that is the system's own list; on Linux it is in
   memory only. The app writes none of it down.
 - What **password managers** mark as secret is left out of the clipboard history.
 

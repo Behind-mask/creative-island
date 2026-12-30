@@ -296,6 +296,7 @@ fn the_clipboard_beside_it() {
     assert_eq!(r.press("Turn on"), Some(Outcome::ClipboardHistory(true)));
     copied(&mut r);
     r.ms(50);
+    assert!(!r.i.hits.iter().any(|h| h.label == "Turn off"), "that is in the Settings");
     for l in i18n::Lang::ALL {
         i18n::choose(l.code());
         r.i.touch();

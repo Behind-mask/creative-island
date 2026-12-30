@@ -29,7 +29,7 @@ pub enum Do {
     /// A favourite, or no longer.
     Keep(u64, bool),
     Forget(u64),
-    History(bool),
+    TurnOn,
 }
 
 #[derive(Default)]
@@ -125,7 +125,7 @@ impl Shelf {
             ui.label(t("clip.off"), mid, r.y + 22.0, 11.5, true, th.text, Some(r.w - 40.0), Align::Center);
             ui.p.text_block(t("clip.off_hint"), r.x + 40.0, r.y + 36.0, r.w - 80.0, 2, 9.0, false, th.dim, ui.a);
             let w = ui.p.text_width(t("clip.turn_on"), 9.5, true) + 28.0;
-            ui.pill_button(mid - w / 2.0, r.y + r.h - 40.0, 32.0, None, t("clip.turn_on"), c, act(Do::History(true)));
+            ui.pill_button(mid - w / 2.0, r.y + r.h - 40.0, 32.0, None, t("clip.turn_on"), c, act(Do::TurnOn));
             return;
         }
         let list: Vec<_> = cx.clips.items.iter().filter(|i| self.only.fits(i)).collect();
@@ -234,13 +234,11 @@ impl Page for Shelf {
         let wide = |ui: &mut Ui<Action>, k: Only, name: &str, short: bool, size: f32, pad: f32| if sign(k, short, false).is_some() { 12.0 + pad } else { ui.p.text_width(t(name), size, true) + pad };
         let all = |ui: &mut Ui<Action>, short: bool, size: f32, pad: f32| Only::EACH.iter().map(|(k, name)| wide(ui, *k, name, short, size, pad) + 2.0).sum::<f32>();
         let clear = if cx.clips.can_clear() { ui.p.text_width(t("shelf.clear"), 9.5, true) + 34.0 } else { 0.0 };
-        let off = ui.p.text_width(t("shortcut.off"), 9.5, true) + 34.0;
-        // still too wide: first the button is a sign, then the names of the two sides are small as well
+        // still too wide: the names of the two sides are small as well
         let choices = clips && cx.clips.on && !cx.clips.items.is_empty();
         let least = if choices { all(ui, true, 7.0, 6.0) } else { 0.0 };
         let room = area.w - clear - 10.0;
-        let tight = choices && least > room - 2.0 * w - off;
-        if tight && least > room - 2.0 * w - 36.0 {
+        if choices && least > room - 2.0 * w {
             w = names.iter().map(|n| ui.p.text_width(n, 7.0, true)).fold(40.0, f32::max) + 12.0;
         }
         ui.tone = Some(th.accents.shelf);
@@ -254,12 +252,7 @@ impl Page for Shelf {
         let r = Rect::new(area.x, area.y + 38.0, area.w, 134.0);
         if clips {
             if cx.clips.on {
-                if tight {
-                    ui.icon_button(Icon::Power, right - 14.0, cy, 28.0, None, t("shortcut.off"), Some(act(Do::History(false))));
-                    right -= 36.0;
-                } else {
-                    button(ui, &mut right, t("shortcut.off"), Do::History(false));
-                }
+                // (the Settings turn it off)
                 if !cx.clips.items.is_empty() {
                     if cx.clips.can_clear() {
                         button(ui, &mut right, t("shelf.clear"), Do::Clear);
@@ -336,7 +329,7 @@ impl Page for Shelf {
                     return Some(Outcome::Say(t("clip.not_kept").into()));
                 }
             }
-            Do::History(on) => return Some(Outcome::ClipboardHistory(on)),
+            Do::TurnOn => return Some(Outcome::ClipboardHistory(true)),
         }
         None
     }
