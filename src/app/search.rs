@@ -110,7 +110,9 @@ impl App {
         self.close_clips();
         let used = self.search.used.get_or_insert_with(|| Store::load("search", 1).0);
         let c = &self.island.cx.control;
+        let tasks = if self.island.has(PageId::Tasks) { self.island.cx.tasks.all().to_vec() } else { Vec::new() };
         let known = Known {
+            tasks,
             apps: std::mem::take(&mut self.search.apps), windows: Vec::new(), recent: Vec::new(), pages: self.island.cx.pages.clone(),
             can_sleep: !c.known || c.state.can_sleep, dock: self.settings.dock, outside: self.settings.search_outside, words: self.settings.search_words.clone(), inside: self.settings.search_files && self.settings.search_contents, pins: self.settings.dock_pins.clone(),
         };

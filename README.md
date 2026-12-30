@@ -30,7 +30,7 @@ It is a single native program written in Rust, with no account, no advertising a
 | **Control Center** | Wi-Fi, Bluetooth, brightness, sound for each program, screenshots and more, on tiles you can arrange |
 | **Everyday pages** | Weather, water, prayer times, finance, and a shelf for files, copied items and transfers to and from your phone |
 | **Dock** | Pinned programs, groups, live window previews and widgets, on one screen or on all of them |
-| **Search** | One field for programs, windows, files, sums, conversions and commands |
+| **Search** | One field for programs, windows, files, your tasks, sums, conversions and commands |
 | **Desktop** | Widgets, a top bar, Standby, Stage Manager and a teleprompter |
 | **Ask** | Quick commands on your computer, and questions for Gemini, OpenAI, Claude or OpenRouter with your own key |
 | **AI agents** | What Claude Code and Codex read, change and run, live in the notch; Allow, Deny or Always allow; a message when they are done |

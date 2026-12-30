@@ -3855,6 +3855,26 @@ fn a_task_from_writing_to_deleting() {
     assert!(r.i.cx.tasks.list(r.i.cx.time).is_empty());
 }
 
+/// Search opens one of them, and what was half written there is kept.
+#[test]
+fn a_task_opens_from_search() {
+    use crate::pages::tasks::Do;
+    let mut r = Run::new(Island::new());
+    let (now, time) = (r.i.cx.now, r.i.cx.time);
+    let id = r.i.cx.tasks.save(now, time, None, "Call Mira", None, None);
+    r.i.cx.tasks.set_done(now, time - 3.0 * 86400.0, id, true);
+    r.i.from_widget(Action::Tasks(Do::New));
+    r.ms(400);
+    r.type_in("Buy tea");
+    r.i.from_widget(Action::Tasks(Do::Edit(id)));
+    r.ms(400);
+    assert_eq!(r.i.page(), PageId::Tasks);
+    assert_eq!(r.i.typing_in().unwrap().text(), "Call Mira");
+    assert_eq!(r.i.cx.tasks.list(r.i.cx.time).iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Buy tea"]);
+    r.i.from_widget(Action::TaskDone(id, false));
+    assert!(r.i.cx.tasks.get(id).unwrap().done.is_none());
+}
+
 /// What is to be done is on its own page: the calendar only says how much that is, on that day.
 #[test]
 fn the_calendar_has_events_and_only_counts_the_tasks() {
