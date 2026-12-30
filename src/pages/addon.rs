@@ -53,8 +53,8 @@ pub enum Do {
     Chip(String, String, String),
     /// Show all values of a choice, or no longer.
     List(Option<String>),
-    /// What is not needed often, or no longer.
-    More,
+    /// This page saves by itself, or no longer.
+    Auto,
     /// All pages of the add-on, or no longer; and this one is in front, or no longer.
     Tabs,
     Front(String),
@@ -199,7 +199,7 @@ pub struct AddOn {
     marks_was: BTreeSet<String>,
     drafts: BTreeMap<(String, String), Draft>,
     list: Option<String>,
-    more: bool,
+    /// All its pages are shown.
     tabs: bool,
     /// All of the chips for these fields are shown.
     chips: BTreeSet<String>,
@@ -209,9 +209,9 @@ pub struct AddOn {
     auto: Option<String>,
     typed: Option<(String, Instant)>,
     refused: Option<String>,
-    /// What was sent, and how often that went well or not when we last looked.
+    /// What was sent, and how often that went well when we last looked.
     sent: Option<Value>,
-    seen: (u64, u64),
+    seen: u64,
     spins: Vec<(f32, f32)>,
 }
 
@@ -255,14 +255,12 @@ fn chip_width(ui: &mut Ui<Action>, label: &str, w: f32) -> f32 {
     (ui.p.text_width(label, 8.5, true) + 36.0).min(((w - 6.0) / 2.0).min(240.0))
 }
 
-/// Which pages are in front: those someone has chosen, else those the service says are, else the first few. And always
-/// the one that is open.
+/// Which pages are in front: those someone has chosen, else the first few. And always the one that is open.
 fn front(v: &View, chosen: &[String], open: &str) -> Vec<usize> {
     let named = v.tabs.iter().any(|t| chosen.contains(&t.at));
-    let says = v.tabs.iter().any(|t| t.more);
     (0..v.tabs.len()).filter(|i| {
         let t = &v.tabs[*i];
-        page_of(open) == t.at || if named { chosen.contains(&t.at) } else if says { !t.more } else { *i < FRONT }
+        page_of(open) == t.at || if named { chosen.contains(&t.at) } else { *i < FRONT }
     }).collect()
 }
 
@@ -314,7 +312,7 @@ impl AddOn {
         (self.drafts, self.seen) = (was.drafts, was.seen);
         if same {
             // (also the caret stays where it is)
-            (self.glide, self.more, self.chips, self.sent) = (was.glide, was.more, was.chips, was.sent);
+            (self.glide, self.chips, self.sent) = (was.glide, was.chips, was.sent);
             self.fields = was.fields;
             if was.marks != was.marks_was {
                 (self.marks, self.marks_was) = (was.marks, was.marks_was);
@@ -334,12 +332,9 @@ impl AddOn {
     /// What the page asks for, filled in; what was written stays while it is the same form.
     fn follow(&mut self, a: &crate::addon::AddOn) {
         let v = &a.view;
-        if self.seen.0 != a.saved {
+        if std::mem::replace(&mut self.seen, a.saved) != a.saved {
             self.taken();
         }
-        // (what it does not like may be among what is not in sight)
-        self.more |= self.seen.1 != a.refused;
-        self.seen = (a.saved, a.refused);
         let form = (v.at.clone(), v.form.clone());
         let new = self.form.as_ref() != Some(&form);
         if new {
@@ -381,10 +376,10 @@ impl AddOn {
             }
             Block::Buttons { items } => {
                 self.main = self.main.take().or(items.iter().find(|b| b.main && b.fields).map(|b| b.act.clone()));
-                self.auto = self.auto.take().or(items.iter().find(|b| b.auto && b.fields).map(|b| b.act.clone()));
             }
             _ => {}
         });
+        self.auto = self.main.clone().filter(|_| a.saves());
         self.fields.retain(|f| asked.contains(&f.id));
         // (those that were on at first are known now)
         self.marks_was.insert(String::new());
@@ -420,7 +415,9 @@ impl AddOn {
     fn save(&mut self, cx: &mut Cx) {
         let Some(what) = self.auto.clone().filter(|_| self.changed() && !cx.addon.acts()) else { return };
         let v = self.values();
-        if self.refused.as_ref() != Some(&v.to_string()) {
+        // (a page with nothing on it is not sent)
+        let empty = self.fields.iter().all(|f| f.text().trim().is_empty()) && self.marks.iter().all(String::is_empty);
+        if !empty && self.refused.as_ref() != Some(&v.to_string()) {
             // (if it does not take that, the same is not sent over and over)
             self.refused = Some(v.to_string());
             self.sent = Some(v.clone());
@@ -480,7 +477,7 @@ impl AddOn {
     }
 
     fn row(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect, b: &Block) {
-        let Block::Row { title, sub, warn, at, link, bar, buttons } = b else { return };
+        let Block::Row { title, sub, warn, at, bar, buttons } = b else { return };
         let th = *ui.theme;
         let cy = r.y + r.h / 2.0;
         ui.card(Rect { h: r.h - 2.0, ..r }, 12.0);
@@ -497,20 +494,20 @@ impl AddOn {
         let (x, w) = (r.x + 14.0, end - r.x - 14.0);
         let up = if sub.is_empty() { 1.0 } else { 9.0 };
         ui.label(title, x, cy - up, 10.0, true, th.text, Some(w), Align::Left);
-        let goes = link.starts_with("https://");
-        let sw = ui.label(sub, x, cy + 8.0, 8.5, false, if *warn { th.accents.calendar } else { th.dim }, Some(w - if goes { 20.0 } else { 0.0 }), Align::Left);
+        let link = cx.addon.issue(sub);
+        let sw = ui.label(sub, x, cy + 8.0, 8.5, false, if *warn { th.accents.calendar } else { th.dim }, Some(w - if link.is_some() { 20.0 } else { 0.0 }), Align::Left);
         if !at.is_empty() {
             ui.click(Rect { w: end - r.x, h: r.h - 2.0, ..r }, title, Action::AddOn(Do::Open(at.clone())));
         }
         // (a small sign right behind the number, that opens it)
-        if goes {
+        if let Some(link) = link {
             let b = Rect::new(x + sw + 3.0, cy - 1.0, 18.0, 18.0);
             let over = ui.hovered(b);
             if over {
                 ui.face(b, 9.0, true, 1.0);
             }
             ui.p.icon(Icon::Expand, b.x + 3.5, b.y + 3.5, 11.0, if over { th.text } else { th.accents.control }, ui.a);
-            ui.of(title, |ui| ui.click(b, t("addon.open_link"), Action::AddOn(Do::Url(link.clone()))));
+            ui.of(title, |ui| ui.click(b, t("addon.open_link"), Action::AddOn(Do::Url(link))));
         }
     }
 
@@ -609,7 +606,11 @@ impl AddOn {
             Block::Buttons { items } => {
                 let from = self.buttons(ui, cx, items, r.x + r.w, cy, 30.0);
                 // (beside them: whether all of it is saved)
-                if items.iter().any(|b| b.fields && (b.main || b.auto)) {
+                if items.iter().any(|b| b.fields && b.main) {
+                    let on = self.auto.is_some();
+                    ui.switch(r.x + 44.0, cy, on, t("addon.auto"), Some(Action::AddOn(Do::Auto)));
+                    let w = ui.label(t("addon.auto"), r.x + 54.0, cy - 7.0, 9.5, true, if on { th.text } else { th.dim }, Some(from - r.x - 170.0), Align::Left);
+                    ui.label(t("addon.auto_hint"), r.x + 54.0, cy + 8.0, 8.0, false, th.dim, Some((from - r.x - 170.0).max(w)), Align::Left);
                     let state = if cx.addon.acts() { "addon.saving" } else if self.changed() { "addon.unsaved" } else { "" };
                     if !state.is_empty() {
                         ui.label(t(state), from - 6.0, cy, 9.0, false, th.dim, Some(from - r.x - 10.0), Align::Right);
@@ -730,7 +731,7 @@ impl AddOn {
 impl AddOn {
     /// What is on the page, as far down as it is.
     fn blocks(&mut self, ui: &mut Ui<Action>, cx: &Cx, r: Rect) {
-        let (th, v) = (*ui.theme, &cx.addon.view);
+        let v = &cx.addon.view;
         let mut listed = None;
         each(&v.blocks, &mut |b| {
             if let Block::Choice { id, label, values, many, .. } = b {
@@ -742,29 +743,19 @@ impl AddOn {
         if let Some((id, label, values, many)) = listed {
             return self.values_of(ui, cx, r, label, id, values, many);
         }
-        // (None: the button for what is not needed often)
-        let mut all: Vec<(Option<&Block>, f32, f32)> = Vec::new();
-        let (mut y, mut said) = (0.0, false);
-        for (i, b) in v.blocks.iter().enumerate() {
-            if v.more.contains(&i) {
-                if !std::mem::replace(&mut said, true) {
-                    all.push((None, y, CHIP));
-                    y += CHIP + GAP;
-                }
-                if !self.more {
-                    continue;
-                }
-            }
+        let mut all: Vec<(&Block, f32, f32)> = Vec::new();
+        let mut y = 0.0;
+        for b in &v.blocks {
             let h = self.high(ui, r.w, b);
             if h > 0.0 {
-                all.push((Some(b), y, h));
+                all.push((b, y, h));
                 y += h + if matches!(b, Block::Row { .. }) { 2.0 } else { GAP };
             }
         }
         // (the buttons at its end stay in sight, whatever is above them)
         let mut r = r;
-        if y - GAP > r.h + 0.5 && matches!(all.last(), Some((Some(Block::Buttons { .. }), ..))) {
-            if let Some((Some(b), at, h)) = all.pop() {
+        if y - GAP > r.h + 0.5 && matches!(all.last(), Some((Block::Buttons { .. }, ..))) {
+            if let Some((b, at, h)) = all.pop() {
                 self.block(ui, cx, Rect::new(r.x, r.y + r.h - h, r.w, h), b);
                 (y, r.h) = (at, r.h - h - GAP);
             }
@@ -777,17 +768,7 @@ impl AddOn {
             if to - from < 1.0 {
                 continue;
             }
-            let mut one = |ui: &mut Ui<Action>| match b {
-                Some(b) => self.block(ui, cx, b_at, b),
-                None => {
-                    let label = t(if self.more { "addon.less" } else { "addon.more" });
-                    let w = ui.p.text_width(label, 9.5, true) + 34.0;
-                    let c = Rect { w, ..b_at };
-                    ui.label(label, c.x + 4.0, c.y + h / 2.0, 9.5, true, th.dim, None, Align::Left);
-                    ui.p.icon(if self.more { Icon::ChevronUp } else { Icon::ChevronDown }, c.x + w - 22.0, c.y + h / 2.0 - 6.0, 12.0, th.dim, ui.a);
-                    ui.click(c, label, Action::AddOn(Do::More));
-                }
-            };
+            let mut one = |ui: &mut Ui<Action>| self.block(ui, cx, b_at, b);
             if to - from > h - 0.5 {
                 one(ui);
             } else {
@@ -859,7 +840,16 @@ impl Page for AddOn {
             }
             Do::Send(what) => cx.addon.send(&what, Value::Null, true),
             Do::Submit(what) => self.submit(&what, cx),
-            Do::More => self.more = !self.more,
+            Do::Auto => {
+                let page = page_of(&cx.addon.view.at).to_string();
+                let mut all = cx.addon.saves.clone();
+                match all.iter().position(|p| *p == page) {
+                    Some(i) => _ = all.remove(i),
+                    None => all.push(page),
+                }
+                (self.refused, self.typed) = (None, None);
+                return Some(Outcome::AddOnSaves(all));
+            }
             Do::Tabs => {
                 self.tabs = !self.tabs;
                 self.glide.reset();

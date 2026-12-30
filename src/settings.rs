@@ -197,6 +197,9 @@ pub struct Settings {
     /// What it is called (empty: as it says itself), and which of its pages are in front (none: as it says).
     pub add_on_name: String,
     pub add_on_front: Vec<String>,
+    /// Those that save by themselves; and where the issue numbers on them are from ("owner/name").
+    pub add_on_saves: Vec<String>,
+    pub add_on_repo: String,
     /// Remember what was copied, in memory only.
     pub clipboard_history: bool,
     /// Win+V opens it instead of Windows' own (Windows only).
@@ -344,6 +347,8 @@ impl Default for Settings {
             add_on_keeps: BTreeMap::new(),
             add_on_name: String::new(),
             add_on_front: Vec::new(),
+            add_on_saves: Vec::new(),
+            add_on_repo: String::new(),
             clipboard_history: false,
             clipboard_win_v: true,
             currency: "auto".into(),

@@ -4376,15 +4376,14 @@ fn an_add_on_is_written_in_and_sent() {
     assert_eq!(told(&mut r, quiet())["fields"], serde_json::json!({"done": "", "plan": "", "marks": []}));
 }
 
-/// An add-on with several pages: `at` is open, with a field, a button and something that is not needed often.
-fn pages_of(at: &str, form: &str, auto: bool) -> crate::addon::View {
+/// An add-on with several pages: `at` is open, with a field and a button.
+fn pages_of(at: &str, form: &str, note: &str) -> crate::addon::View {
     let tabs: Vec<_> = ["day", "jobs", "new", "code", "options"].map(|t| serde_json::json!({"at": t, "label": format!("Page {t}")})).into();
-    crate::addon::View::read(serde_json::json!({
+    serde_json::from_value::<crate::addon::View>(serde_json::json!({
         "name": "Garden club", "at": at, "form": form, "tabs": tabs, "every": 3600,
         "blocks": [
-            {"kind": "field", "id": "note", "label": "Note", "lines": 3},
-            {"kind": "buttons", "items": [{"label": "Keep it", "do": "keep", "main": true, "fields": true, "auto": auto}]},
-            {"kind": "field", "id": "rare", "label": "Rarely needed", "more": true},
+            {"kind": "field", "id": "note", "label": "Note", "lines": 3, "value": note},
+            {"kind": "buttons", "items": [{"label": "Keep it", "do": "keep", "main": true, "fields": true}]},
         ],
     })).unwrap()
 }
@@ -4395,7 +4394,7 @@ fn an_add_on_is_simple_at_first() {
     r.open();
     r.i.go(PageId::AddOn);
     r.ms(300);
-    add_on(&mut r, pages_of("day", "1", false));
+    add_on(&mut r, pages_of("day", "1", ""));
     let there = |r: &Run, s: &str| r.i.hits.iter().any(|h| h.label == s);
     // the first pages are in front, the others behind a button; and someone can change that
     assert!(there(&r, "Page day") && there(&r, "Page new") && !there(&r, "Page code"));
@@ -4409,14 +4408,6 @@ fn an_add_on_is_simple_at_first() {
     r.ms(50);
     assert!(there(&r, "Page code") && there(&r, "Page day") && !there(&r, "Page jobs"), "the open one is always there");
     assert_eq!(PageId::AddOn.title(), "Mine");
-    // what is not needed often is there on request, or when something was refused
-    let fields = |r: &mut Run| r.i.fields().len();
-    assert_eq!(fields(&mut r), 1);
-    r.press("More options");
-    r.ms(50);
-    assert_eq!(fields(&mut r), 2);
-    r.press("Fewer options");
-    r.ms(50);
     r.press("Keep it");
     r.ms(50);
     assert!(!there(&r, "Keep it") && !r.i.current().spinners(&r.i.cx).is_empty(), "it shows that it works");
@@ -4424,13 +4415,10 @@ fn an_add_on_is_simple_at_first() {
     r.i.cx.addon.take(r.i.cx.time, c.parts().0, true, Err("Something is missing".into()));
     r.i.touch();
     r.ms(50);
-    assert_eq!(fields(&mut r), 2);
     // its button stays in sight, however much is above it
     let b = r.i.hits.iter().find(|h| h.label == "Keep it").unwrap().rect;
-    let mut long = pages_of("day", "1", false);
+    let mut long = pages_of("day", "1", "");
     long.blocks.splice(0..0, (0..12).map(|i| crate::addon::Block::Text { text: format!("Line {i}"), warn: false }));
-    long.blocks.truncate(14);
-    long.more.clear();
     r.i.cx.addon.look(r.i.cx.time + 1e5);
     told(&mut r, long);
     let now = r.i.hits.iter().find(|h| h.label == "Keep it").unwrap().rect;
@@ -4438,7 +4426,7 @@ fn an_add_on_is_simple_at_first() {
     // a page nobody knows yet: grey lines, and its name is chosen at once
     r.press("Page new");
     r.ms(50);
-    assert!(r.i.cx.addon.blank && fields(&mut r) == 0);
+    assert!(r.i.cx.addon.blank && r.i.fields().is_empty());
     assert!(r.i.hits.iter().any(|h| h.label == "Page new" && h.is == crate::ui::access::Is::Choice(true)));
 }
 
@@ -4456,38 +4444,46 @@ fn what_is_written_in_an_add_on_is_not_lost() {
     r.open();
     r.i.go(PageId::AddOn);
     r.ms(300);
-    add_on(&mut r, pages_of("day", "1", false));
+    add_on(&mut r, pages_of("day", "1", ""));
     write(&mut r, "Mowed");
     // it is asked again, and even has another form by now: what is written stays, and so does the caret
     r.i.cx.addon.look(r.i.cx.time + 1e5);
-    told(&mut r, pages_of("day", "2", false));
+    told(&mut r, pages_of("day", "2", ""));
     assert_eq!(text(&mut r), "Mowed");
     write(&mut r, " it");
     // on another page and back
     r.press("Page jobs");
-    told(&mut r, pages_of("jobs", "1", false));
+    told(&mut r, pages_of("jobs", "1", ""));
     assert_eq!(text(&mut r), "");
     r.press("Page day");
     r.ms(50);
     assert_eq!(text(&mut r), "Mowed it", "at once");
-    assert_eq!(told(&mut r, pages_of("day", "2", false))["do"], serde_json::Value::Null);
+    assert_eq!(told(&mut r, pages_of("day", "2", ""))["do"], serde_json::Value::Null);
     // sent: what was written meanwhile is still new
     r.press("Keep it");
     write(&mut r, "!");
-    assert_eq!(told(&mut r, pages_of("day", "3", false))["fields"]["note"], "Mowed it");
+    assert_eq!(told(&mut r, pages_of("day", "3", ""))["fields"]["note"], "Mowed it");
     assert_eq!(text(&mut r), "Mowed it!");
     r.press("Keep it");
-    told(&mut r, pages_of("day", "4", false));
+    told(&mut r, pages_of("day", "4", ""));
     assert_eq!(text(&mut r), "", "all of it was sent");
-    // nothing saves by itself, unless the service says so
+    // nothing saves by itself, unless someone turns that on for this page
     write(&mut r, "x");
     r.ms(5000);
     assert!(r.i.rests(r.t).is_none() && r.i.cx.addon.calls().is_empty());
+    let Some(Outcome::AddOnSaves(all)) = r.press("Save by itself") else { panic!("no switch") };
+    assert_eq!(all, ["day"]);
     let mut r = Run::new(Island::new());
+    r.i.cx.addon.saves = all;
     r.open();
     r.i.go(PageId::AddOn);
     r.ms(300);
-    add_on(&mut r, pages_of("day", "1", true));
+    r.i.cx.addon.saves = vec!["day".into()];
+    add_on(&mut r, pages_of("day", "1", ""));
+    r.i.rests(r.t);
+    r.ms(5000);
+    r.i.rests(r.t);
+    assert!(r.i.cx.addon.calls().is_empty(), "there is nothing to save");
     write(&mut r, "Mow");
     r.i.rests(r.t);
     r.ms(1000);
@@ -4498,14 +4494,16 @@ fn what_is_written_in_an_add_on_is_not_lost() {
     assert!(r.i.cx.addon.calls().is_empty(), "someone still writes");
     r.ms(600);
     r.i.rests(r.t);
-    assert_eq!(told(&mut r, pages_of("day", "1", true))["fields"]["note"], "Mowed");
+    assert_eq!(told(&mut r, pages_of("day", "1", "Mowed"))["fields"]["note"], "Mowed");
     r.ms(3000);
     r.i.rests(r.t);
-    assert!(r.i.cx.addon.calls().is_empty() && text(&mut r) == "Mowed", "once is enough");
+    assert!(r.i.cx.addon.calls().is_empty() && text(&mut r) == "Mowed" && r.i.cx.addon.stopped.is_none(), "once is enough");
     write(&mut r, "!");
     r.i.go(PageId::Home);
     r.ms(500);
-    assert_eq!(told(&mut r, pages_of("day", "1", true))["fields"]["note"], "Mowed!", "also when someone goes away");
+    // (and if that began something new, the app is told to stop)
+    assert_eq!(told(&mut r, pages_of("day", "2", ""))["fields"]["note"], "Mowed!", "also when someone goes away");
+    assert_eq!(r.i.cx.addon.stopped.as_deref(), Some("day"));
 }
 
 #[test]
@@ -4514,8 +4512,8 @@ fn an_add_ons_list_glides() {
     r.open();
     r.i.go(PageId::AddOn);
     r.ms(300);
-    let rows: Vec<_> = (0..30).map(|i| serde_json::json!({"kind": "row", "title": format!("Job {i}"), "sub": format!("open · #{i}"), "at": format!("job {i}"), "link": if i == 1 { "https://example.org/1" } else { "" }})).collect();
-    let v = || crate::addon::View::read(serde_json::json!({"name": "Garden club", "at": "jobs", "form": "1", "blocks": rows})).unwrap();
+    let rows: Vec<_> = (0..30).map(|i| serde_json::json!({"kind": "row", "title": format!("Job {i}"), "sub": format!("open · #{i}"), "at": format!("job {i}")})).collect();
+    let v = || serde_json::from_value::<crate::addon::View>(serde_json::json!({"name": "Garden club", "at": "jobs", "form": "1", "blocks": rows})).unwrap();
     add_on(&mut r, v());
     // (the lower edge: the upper one is cut)
     let place = |r: &Run, s: &str| r.i.hits.iter().find(|h| h.label == s && h.of.is_empty()).map(|h| h.rect.y + h.rect.h);
@@ -4536,8 +4534,15 @@ fn an_add_ons_list_glides() {
     r.i.cx.addon.look(r.i.cx.time + 1e5);
     told(&mut r, v());
     assert_eq!(place(&r, "Job 2").unwrap(), was);
-    // the number of a row can have a link of its own (and the notch closes then)
-    assert_eq!(r.press("Open the link"), Some(Outcome::OpenUrl("https://example.org/1".into())));
+    // the number of a row leads to its issue, once someone has said where that is (and the notch closes then)
+    assert!(!r.i.hits.iter().any(|h| h.label == "Open the link"), "nobody has said where it is");
+    r.i.cx.addon.repo = Some("me/garden".into());
+    r.point(0.0, 200.0);
+    r.i.touch();
+    r.ms(50);
+    let n = r.i.hits.iter().position(|h| h.label == "Open the link").unwrap();
+    let of: String = r.i.hits[n].of.chars().filter(char::is_ascii_digit).collect();
+    assert_eq!(r.press("Open the link"), Some(Outcome::OpenUrl(format!("https://github.com/me/garden/issues/{of}"))));
 }
 
 #[test]
@@ -4616,23 +4621,23 @@ fn add_on_in_use() {
     use serde_json::json;
     let Some(dir) = std::env::var_os("UI_GALLERY").map(std::path::PathBuf::from) else { return };
     let tabs = json!([{"at": "day", "label": "Day"}, {"at": "jobs", "label": "Jobs"}, {"at": "new", "label": "New job"}, {"at": "shed", "label": "Shed"}, {"at": "options", "label": "Options"}]);
-    let view = |at: &str, blocks: serde_json::Value| crate::addon::View::read(json!({"name": "Garden club", "at": at, "form": at, "tabs": tabs, "blocks": blocks})).unwrap();
+    let view = |at: &str, blocks: serde_json::Value| serde_json::from_value::<crate::addon::View>(json!({"name": "Garden club", "at": at, "form": at, "tabs": tabs, "blocks": blocks})).unwrap();
     let chips = |into: &str| json!([{"label": "J-12 Water the roses", "text": "Water the roses", "mark": format!("{into} 1")}, {"label": "J-14 Mow the lawn", "text": "Mow the lawn", "mark": format!("{into} 2")}, {"label": "J-15 Mend the fence behind the shed", "text": "Mend the fence", "mark": format!("{into} 3")}, {"label": "J-18 Order seeds", "text": "Order seeds", "mark": format!("{into} 4")}, {"label": "J-19 Sharpen the tools", "text": "Sharpen", "mark": format!("{into} 5")}]);
     let day = view("day", json!([
         {"kind": "columns", "parts": [
             [{"kind": "field", "id": "done", "label": "Done today", "lines": 3}, {"kind": "chips", "into": "done", "items": chips("done")}],
             [{"kind": "field", "id": "plan", "label": "Plan for tomorrow", "lines": 3}, {"kind": "chips", "into": "plan", "items": chips("plan")}],
         ]},
-        {"kind": "field", "id": "stops", "label": "In the way", "hint": "if anything", "more": true},
+        {"kind": "field", "id": "stops", "label": "In the way", "hint": "if anything"},
         {"kind": "buttons", "items": [{"label": "Save", "do": "save", "main": true, "fields": true}]},
     ]));
     let new = view("new", json!([
         {"kind": "field", "id": "title", "label": "What is to be done?"},
         {"kind": "field", "id": "about", "label": "More about it", "lines": 3},
-        {"kind": "choice", "id": "size", "label": "How large", "values": [{"value": "s", "label": "Small"}, {"value": "m", "label": "Medium"}, {"value": "l", "label": "Large"}], "value": ["m"], "more": true},
+        {"kind": "choice", "id": "size", "label": "How large", "values": [{"value": "s", "label": "Small"}, {"value": "m", "label": "Medium"}, {"value": "l", "label": "Large"}], "value": ["m"]},
         {"kind": "buttons", "items": [{"label": "Add the job", "do": "add", "main": true, "fields": true}]},
     ]));
-    let row = |i: usize| json!({"kind": "row", "title": format!("J-{} {}", 12 + i, ["Water the roses", "Mow the lawn and rake the leaves", "Mend the fence behind the shed", "Order seeds", "Sharpen the tools"][i % 5]), "sub": format!("{} · #{}", ["In progress", "Not started", "On hold"][i % 3], 300 + 7 * i), "link": "https://example.org/x",
+    let row = |i: usize| json!({"kind": "row", "title": format!("J-{} {}", 12 + i, ["Water the roses", "Mow the lawn and rake the leaves", "Mend the fence behind the shed", "Order seeds", "Sharpen the tools"][i % 5]), "sub": format!("{} · #{}", ["In progress", "Not started", "On hold"][i % 3], 300 + 7 * i),
         "bar": {"done": 900 * i, "all": if i % 2 == 0 { 7200 } else { 0 }, "runs": i == 0}, "buttons": [{"icon": if i == 0 { "pause" } else { "play" }, "label": "Go", "do": format!("go {i}"), "main": true}, {"icon": "check", "label": "Done", "do": format!("done {i}")}]});
     let jobs = view("jobs", (0..14).map(row).collect());
     for (theme, th) in crate::ui::theme::all().into_iter().filter(|(n, _)| ["gradient-dark", "glass-light"].contains(&n.as_ref())) {
@@ -4643,6 +4648,8 @@ fn add_on_in_use() {
             r.open();
             r.i.go(PageId::AddOn);
             r.ms(300);
+            r.i.cx.addon.repo = Some("me/garden".into());
+            r.i.cx.addon.saves = if what == "written" { vec!["day".into()] } else { Vec::new() };
             add_on(&mut r, match what { "new" => new.clone(), "jobs" | "scrolled" => jobs.clone(), _ => day.clone() });
             match what {
                 "written" => ["J-12 Water the roses", "J-18 Order seeds"].iter().for_each(|c| _ = (r.press(c), r.ms(50))),

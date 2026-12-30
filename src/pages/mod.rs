@@ -336,6 +336,8 @@ pub enum Outcome {
     AddOnKeeps(String, String),
     /// These of its pages are in front.
     AddOnFront(Vec<String>),
+    /// These save by themselves.
+    AddOnSaves(Vec<String>),
     /// Something went wrong.
     Say(String),
 }

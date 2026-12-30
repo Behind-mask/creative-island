@@ -231,6 +231,10 @@ pub struct SettingsWindow {
     link: TextField,
     /// In the section of the pages it is the add-on's name; it has what is in the settings.
     named: bool,
+    /// There is a second field: this one, where it is; and the two have changed places. (`link` is the one that is written in.)
+    spare: TextField,
+    spare_at: Option<Rect>,
+    swapped: bool,
     link_at: Option<Rect>,
     typing: bool, // the pointer was pressed in the field
     recording: Option<&'static str>,
@@ -264,6 +268,9 @@ impl SettingsWindow {
             at: None,
             link: TextField::new("", false),
             named: false,
+            spare: TextField::new("", false),
+            spare_at: None,
+            swapped: false,
             link_at: None,
             typing: false,
             recording: None,
@@ -325,6 +332,9 @@ impl SettingsWindow {
         self.dirty = true;
         self.pointer = Some((x, y));
         (self.recording, self.at) = (None, None);
+        if self.has_field() && self.spare_at.is_some_and(|r| r.contains(x, y)) {
+            self.swap();
+        }
         let in_field = self.has_field() && self.link.contains(x, y);
         if in_field != self.link.focused {
             self.link.focus(in_field);
@@ -348,10 +358,23 @@ impl SettingsWindow {
         self.section == Section::Calendar || self.section == Section::Pages && self.named
     }
 
-    /// The add-on's name, if it was changed: it is saved as it is written.
+    /// The other field is the one that is written in now.
+    fn swap(&mut self) {
+        if let Some(at) = self.spare_at {
+            self.link.focus(false);
+            std::mem::swap(&mut self.link, &mut self.spare);
+            (self.spare_at, self.link_at, self.swapped) = (self.link_at, Some(at), !self.swapped);
+        }
+    }
+
+    /// The add-on's name and its repository, if one was changed: they are saved as they are written.
     fn new_name(&self, shown: &Shown) -> Option<Ask> {
-        let name = self.link.text();
-        (self.section == Section::Pages && self.named && name != shown.settings.add_on_name).then(|| save(shown, |s| s.add_on_name = name)).flatten()
+        if self.section != Section::Pages || !self.named {
+            return None;
+        }
+        let (name, repo) = if self.swapped { (self.spare.text(), self.link.text()) } else { (self.link.text(), self.spare.text()) };
+        let s = shown.settings;
+        ((&name, &repo) != (&s.add_on_name, &s.add_on_repo)).then(|| save(shown, |s| (s.add_on_name, s.add_on_repo) = (name, repo))).flatten()
     }
 
     pub fn release(&mut self, shown: &Shown) -> Option<Ask> {
@@ -473,6 +496,9 @@ impl SettingsWindow {
     /// The keyboard goes to this control, and it comes into view.
     fn go(&mut self, r: Rect) {
         self.at = Some(r);
+        if self.has_field() && self.spare_at == Some(r) {
+            self.swap();
+        }
         self.link.focus(self.link_at == Some(r));
         if r.x >= SIDE {
             let (above, below) = (r.y - EDGE, r.y + r.h + EDGE - self.size.1);
@@ -842,17 +868,22 @@ impl SettingsWindow {
         }
         if here {
             if !std::mem::replace(&mut self.named, true) {
+                self.swapped = false;
                 self.link.set_text(&s.add_on_name, rows.ui.p.text);
+                self.spare.set_text(&s.add_on_repo, rows.ui.p.text);
             }
-            let w = (rows.w * 0.5).min(280.0);
-            let (right, cy) = rows.row(t("addon.name"), None, None, w);
+            let w = (rows.w * 0.45).min(280.0);
             // (empty: the name it has itself)
-            self.link.placeholder = crate::addon::called().into();
-            let field = Rect::new(right - w, cy - 15.0, w, 30.0);
-            rows.ui.of(t("page.addon"), |ui| self.link.draw(ui, field, now));
-            self.link_at = Some(field);
+            for (i, (title, hint, empty)) in [("addon.name", None, crate::addon::called()), ("addon.repo", Some("addon.repo_hint"), "owner/name")].into_iter().enumerate() {
+                let (right, cy) = rows.row(t(title), hint.map(t), None, w);
+                let r = Rect::new(right - w, cy - 15.0, w, 30.0);
+                let (field, at) = if (i == 0) != self.swapped { (&mut self.link, &mut self.link_at) } else { (&mut self.spare, &mut self.spare_at) };
+                field.placeholder = empty.into();
+                rows.ui.of(t(title), |ui| field.draw(ui, r, now));
+                *at = Some(r);
+            }
         } else {
-            self.named = false;
+            (self.named, self.spare_at) = (false, None);
         }
         rows.note(t("addon.privacy"));
     }
@@ -956,6 +987,7 @@ impl SettingsWindow {
         rows.clear();
         if std::mem::take(&mut self.named) {
             self.link.set_text("", rows.ui.p.text);
+            self.spare_at = None;
         }
         self.link.placeholder = t("calendar.link").into();
         let field = Rect::new(rows.x, rows.y + 4.0, rows.w - w - 8.0, 34.0);
@@ -1914,7 +1946,7 @@ mod tests {
             }
         }
         // with a link, by the app (`Ask::PasteAddOn`), and on its page; by dragging: see below, and the search window; by itself, when a page is left; in the file only; in the Dock's menu; on the page itself
-        changed.extend(["add_on", "add_on_name", "add_on_front", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words", "notifications_quiet"].map(String::from));
+        changed.extend(["add_on", "add_on_name", "add_on_front", "add_on_saves", "add_on_repo", "add_on_keeps", "page_order", "last_page", "ask_models", "dock_pins", "dock_still", "dock_order", "control_tiles", "home_daily", "home_work", "search_at", "search_words", "notifications_quiet"].map(String::from));
         // there is no such list of programs there, and no genie
         if cfg!(unix) {
             changed.extend(["glass_in_saver", "dock_background", "dock_genie", "dock_look", "control_win_a", "clipboard_win_v", "notifications_win_n", "show_screenshots", "search_win", "search_win_s", "search_contents", "show_keys"].map(String::from));
@@ -2030,7 +2062,14 @@ mod tests {
         assert_eq!(s.add_on_name, "Garden!");
         t.s = *s;
         assert_eq!(t.w.new_name(&shown(&t.s)), None);
-        // the other field is another one
+        // the field below is for its repository
+        let r = t.w.spare_at.unwrap();
+        t.press(r.x + 20.0, r.y + 10.0);
+        t.w.link.insert("me/garden", &mut t.e);
+        let Some(Ask::Save(s)) = t.w.new_name(&shown(&t.s)) else { panic!("not saved") };
+        assert_eq!((s.add_on_name.as_str(), s.add_on_repo.as_str()), ("Garden!", "me/garden"));
+        t.s = *s;
+        // the field for calendars is another one
         t.go(Section::Calendar);
         assert_eq!((t.w.link.text().as_str(), t.w.new_name(&shown(&t.s))), ("", None));
     }

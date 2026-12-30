@@ -31,8 +31,6 @@ const PAGES: usize = 24;
 pub struct Tab {
     pub at: String,
     pub label: String,
-    /// It is not needed often: not in front, unless someone puts it there.
-    pub more: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -48,8 +46,6 @@ pub struct Button {
     /// The thing to do next; and it takes the page's fields along.
     pub main: bool,
     pub fields: bool,
-    /// It changes what is there and makes nothing new: it may be done by itself once someone stops typing.
-    pub auto: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -83,7 +79,7 @@ pub struct Chip {
 pub enum Block {
     Title { text: String },
     Text { text: String, #[serde(default)] warn: bool },
-    Row { title: String, #[serde(default)] sub: String, #[serde(default)] warn: bool, #[serde(default)] at: String, #[serde(default)] link: String, #[serde(default)] bar: Option<Bar>, #[serde(default)] buttons: Vec<Button> },
+    Row { title: String, #[serde(default)] sub: String, #[serde(default)] warn: bool, #[serde(default)] at: String, #[serde(default)] bar: Option<Bar>, #[serde(default)] buttons: Vec<Button> },
     Field { id: String, #[serde(default)] label: String, #[serde(default)] hint: String, #[serde(default)] value: String, #[serde(default)] lines: usize },
     Choice { id: String, label: String, values: Vec<Choice>, #[serde(default)] value: Vec<String>, #[serde(default)] many: bool, #[serde(default)] keep: bool, #[serde(default)] go: String },
     Chips { into: String, items: Vec<Chip> },
@@ -131,20 +127,68 @@ pub struct View {
     /// While it is the same, what was typed stays.
     pub form: String,
     pub blocks: Vec<Block>,
-    /// Those of them that are only shown when someone wants more (see `View::read`).
-    #[serde(skip)]
-    pub more: BTreeSet<usize>,
     pub running: Option<Running>,
     pub notices: Vec<Notice>,
     pub every: f64,
     pub say: String,
 }
 
-impl View {
-    /// From an answer. (Any block can say `more`: that is no part of what it is.)
-    pub fn read(v: Value) -> Result<View, serde_json::Error> {
-        let more = v["blocks"].as_array().into_iter().flatten().enumerate().filter(|(_, b)| b["more"] == true).map(|(i, _)| i).collect();
-        Ok(View { more, ..serde_json::from_value(v)? })
+/// What is in the fields as the service sends them.
+fn written(all: &[Block], out: &mut BTreeMap<String, String>) {
+    for b in all {
+        match b {
+            Block::Field { id, value, .. } => _ = out.insert(id.clone(), value.clone()),
+            Block::Columns { parts } => parts.iter().for_each(|p| written(p, out)),
+            _ => {}
+        }
+    }
+}
+
+/// Whether to save something by itself again would perhaps make another new thing: the page is not any more what was
+/// sent, but another form or an empty one. `sent`: its fields.
+fn made_new(was: (&str, &str), sent: &Value, now: &View) -> bool {
+    let mut has = BTreeMap::new();
+    written(&now.blocks, &mut has);
+    let kept = has.iter().all(|(id, v)| sent[id.as_str()].as_str() == Some(v.as_str()));
+    let empty = has.values().all(|v| v.trim().is_empty());
+    page_of(&now.at) != page_of(was.0) || !kept && (now.form != was.1 || empty)
+}
+
+/// "owner/name", from that or from its address on GitHub.
+pub fn repository(s: &str) -> Option<String> {
+    let s = s.trim().trim_end_matches('/');
+    let s = ["https://github.com/", "http://github.com/", "github.com/"].iter().find_map(|p| s.strip_prefix(p)).unwrap_or(s);
+    let mut parts = s.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let good = |s: &str| !s.is_empty() && s.len() <= 100 && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    (good(owner) && good(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// The first "#12" in a line.
+fn number(s: &str) -> Option<u64> {
+    s.match_indices('#').find_map(|(i, _)| {
+        let digits: String = s[i + 1..].chars().take_while(char::is_ascii_digit).collect();
+        let (before, after) = (s[..i].chars().next_back(), s[i + 1 + digits.len()..].chars().next());
+        let alone = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '/' && c != '&');
+        (alone(before) && alone(after)).then(|| digits.parse().ok()).flatten()
+    })
+}
+
+/// The number of the issue that an address is of.
+fn issue_of(url: &str) -> Option<u64> {
+    let (rest, n) = url.strip_prefix("https://github.com/")?.trim_end_matches('/').rsplit_once('/')?;
+    (rest.ends_with("/issues") || rest.ends_with("/pull")).then(|| n.parse().ok()).flatten()
+}
+
+fn buttons<'a>(all: &'a [Block], out: &mut Vec<&'a Button>) {
+    for b in all {
+        match b {
+            Block::Row { buttons, .. } => out.extend(buttons),
+            Block::Buttons { items } => out.extend(items),
+            Block::Columns { parts } => parts.iter().for_each(|p| buttons(p, out)),
+            _ => {}
+        }
     }
 }
 
@@ -227,9 +271,16 @@ pub struct AddOn {
     /// It saves by itself. What is wanted meanwhile comes after that.
     auto: bool,
     later: Option<Later>,
-    /// So often fields were taken, and so often they were not.
+    /// The pages that someone lets save by themselves; what was sent for that (page, form, fields); and a page where
+    /// that would perhaps make something new each time.
+    pub saves: Vec<String>,
+    trial: Option<(String, String, Value)>,
+    pub stopped: Option<String>,
+    /// Where the numbers in its lists are from ("owner/name"), and the addresses of some that it has told itself.
+    pub repo: Option<String>,
+    issues: BTreeMap<u64, String>,
+    /// So often fields were taken.
     pub saved: u64,
-    pub refused: u64,
     calls: Vec<Call>,
     turn: u64,
     waits: bool,
@@ -247,7 +298,6 @@ struct Sheet {
     at: String,
     form: String,
     blocks: Vec<Block>,
-    more: BTreeSet<usize>,
 }
 
 enum Later {
@@ -278,7 +328,7 @@ impl AddOn {
     /// From the settings.
     pub fn set(&mut self, link: &str, keep: &BTreeMap<String, String>) {
         if self.link != link {
-            *self = AddOn { link: link.into(), turn: self.turn + 1, called: std::mem::take(&mut self.called), front: std::mem::take(&mut self.front), ..AddOn::default() };
+            *self = AddOn { link: link.into(), turn: self.turn + 1, called: std::mem::take(&mut self.called), front: std::mem::take(&mut self.front), saves: std::mem::take(&mut self.saves), repo: self.repo.take(), ..AddOn::default() };
             self.tell_name();
         }
         if self.keep != *keep {
@@ -323,7 +373,7 @@ impl AddOn {
         }
         self.blank = sheet.is_none();
         let s = sheet.unwrap_or_else(|| Sheet { at: at.into(), ..Sheet::default() });
-        (self.view.at, self.view.form, self.view.blocks, self.view.more) = (s.at, s.form, s.blocks, s.more);
+        (self.view.at, self.view.form, self.view.blocks) = (s.at, s.form, s.blocks);
     }
 
     /// Another page of it.
@@ -370,9 +420,21 @@ impl AddOn {
     /// The same without anyone having pressed it.
     pub fn save(&mut self, what: &str, fields: Value) {
         if !self.acts {
+            self.trial = Some((self.view.at.clone(), self.view.form.clone(), fields.clone()));
             self.send(what, fields, true);
             self.auto = self.acts;
         }
+    }
+
+    /// Someone lets this page save by itself.
+    pub fn saves(&self) -> bool {
+        self.saves.iter().any(|p| p == page_of(&self.view.at))
+    }
+
+    /// Where the number in this line leads, if that is known.
+    pub fn issue(&self, line: &str) -> Option<String> {
+        let n = number(line)?;
+        self.issues.get(&n).filter(|u| !u.is_empty()).cloned().or_else(|| Some(format!("https://github.com/{}/issues/{n}", self.repo.as_ref()?)))
     }
 
     pub fn busy(&self) -> bool {
@@ -426,9 +488,9 @@ impl AddOn {
         }
         (self.waits, self.auto) = (false, false);
         let acted = std::mem::take(&mut self.acts);
+        let trial = self.trial.take();
         let came = match view {
             Err(e) if acted => {
-                self.refused += 1;
                 (self.said, self.bad) = (e.clone(), true);
                 Some((e, true))
             }
@@ -446,17 +508,31 @@ impl AddOn {
                 v.blocks.truncate(MOST);
                 v.notices.truncate(8);
                 if !page {
-                    (v.at, v.blocks, v.form, v.more) = (std::mem::take(&mut self.view.at), std::mem::take(&mut self.view.blocks), std::mem::take(&mut self.view.form), std::mem::take(&mut self.view.more));
+                    (v.at, v.blocks, v.form) = (std::mem::take(&mut self.view.at), std::mem::take(&mut self.view.blocks), std::mem::take(&mut self.view.form));
                 } else {
                     if self.pages.len() >= PAGES {
                         self.pages.clear();
                     }
-                    let sheet = Sheet { at: v.at.clone(), form: v.form.clone(), blocks: v.blocks.clone(), more: v.more.clone() };
+                    let sheet = Sheet { at: v.at.clone(), form: v.form.clone(), blocks: v.blocks.clone() };
                     // (it may be called something else than what was asked for)
                     for at in [std::mem::replace(&mut self.at, v.at.clone()), v.at.clone()] {
                         self.pages.insert(at, sheet.clone());
                     }
                     (self.paged, self.blank, self.back) = (time, false, None);
+                    if let Some((at, form, sent)) = trial {
+                        if made_new((&at, &form), &sent, &v) {
+                            self.stopped = Some(page_of(&at).into());
+                        }
+                    }
+                    let mut all = Vec::new();
+                    buttons(&v.blocks, &mut all);
+                    for (n, url) in all.iter().filter_map(|b| Some((issue_of(&b.url)?, &b.url))) {
+                        // (two that have the same number, from two places: nobody knows which)
+                        let known = self.issues.entry(n).or_insert_with(|| url.clone());
+                        if known != url {
+                            known.clear();
+                        }
+                    }
                 }
                 self.saved += (acted && page) as u64;
                 self.view = *v;
@@ -614,7 +690,7 @@ fn ask(c: &Call, key: &str) -> Result<Box<View>, String> {
     let r = r.send()?;
     let v: Value = serde_json::from_slice(&r.body).unwrap_or_default();
     if r.ok() && v["ok"] == true {
-        return View::read(v["data"].clone()).map(Box::new).map_err(|_| t("addon.unclear").into());
+        return serde_json::from_value(v["data"].clone()).map(Box::new).map_err(|_| t("addon.unclear").into());
     }
     let why = v["error"]["message"].as_str().map(|s| s.chars().take(200).collect::<String>()).filter(|s| !s.is_empty());
     Err(why.unwrap_or_else(|| t(if r.status == 401 { "addon.bad_key" } else { "addon.unclear" }).into()))
@@ -764,6 +840,57 @@ mod tests {
         let turn = a.turn;
         a.take(T, turn, true, Ok(Box::new(page("one"))));
         assert_eq!((a.saved, a.doing()), (1, "done 1"));
+    }
+
+    fn form(at: &str, form: &str, note: &str) -> View {
+        View { form: form.into(), blocks: vec![Block::Field { id: "note".into(), label: String::new(), hint: String::new(), value: note.into(), lines: 1 }], ..page(at) }
+    }
+
+    #[test]
+    fn it_stops_saving_by_itself_where_that_makes_something_new() {
+        // (what comes back after "x" was sent, and whether that is the end of it)
+        for (v, stops) in [(form("day", "1", "x"), false), (form("day", "2", "x"), false), (form("day", "1", "y"), false), (form("day", "2", ""), true), (form("day", "1", ""), true), (form("jobs", "1", "x"), true), (form("day?when=now", "1", "x"), false)] {
+            let mut a = new();
+            a.go("day", Value::Null);
+            tell(&mut a, T, form("day", "1", ""));
+            a.save("keep", json!({"note": "x"}));
+            tell(&mut a, T, v.clone());
+            assert_eq!(a.stopped, stops.then(|| "day".into()), "{v:?}");
+        }
+        // someone goes to another page meanwhile: that says nothing
+        let mut a = new();
+        a.go("day", Value::Null);
+        tell(&mut a, T, form("day", "1", ""));
+        a.save("keep", json!({"note": "x"}));
+        a.go("jobs", Value::Null);
+        let c = a.calls().pop().unwrap();
+        a.take(T, c.turn, true, Ok(Box::new(form("day", "1", "x"))));
+        assert_eq!((a.stopped.as_ref(), a.at.as_str()), (None, "jobs"));
+        // and what is pressed is no trial
+        let mut a = new();
+        a.go("day", Value::Null);
+        tell(&mut a, T, form("day", "1", ""));
+        a.send("keep", json!({"note": "x"}), true);
+        tell(&mut a, T, form("day", "2", ""));
+        assert_eq!(a.stopped, None);
+    }
+
+    #[test]
+    fn where_a_number_leads() {
+        for (s, want) in [("owner/some-name", Some("owner/some-name")), (" https://github.com/owner/name.git ", Some("owner/name")), ("https://github.com/owner/name/issues", Some("owner/name")), ("github.com/a/b/", Some("a/b")), ("owner", None), ("https://example.org/a/b", None), ("a b/c", None), ("", None), ("../x", None)] {
+            assert_eq!(repository(s).as_deref(), want, "{s}");
+        }
+        for (s, want) in [("In progress · no estimate · #465", Some(465)), ("#7", Some(7)), ("(#7)", Some(7)), ("a#7", None), ("#7b", None), ("# 7", None), ("#", None), ("#a, #12", Some(12)), ("é #3", Some(3))] {
+            assert_eq!(number(s), want, "{s}");
+        }
+        let mut a = new();
+        assert_eq!(a.issue("#12"), None, "nobody has said where: no guess");
+        let button = |url: &str| Block::Buttons { items: vec![Button { url: url.into(), ..Button::default() }] };
+        a.go("one", Value::Null);
+        tell(&mut a, T, View { blocks: vec![button("https://github.com/a/b/pull/12"), button("https://github.com/a/b/issues/13"), button("https://github.com/a/c/issues/13"), button("https://example.org/issues/14")], ..page("one") });
+        assert_eq!((a.issue("open · #12").as_deref(), a.issue("#13"), a.issue("#14")), (Some("https://github.com/a/b/pull/12"), None, None));
+        a.repo = Some("a/d".into());
+        assert_eq!(a.issue("#14").as_deref(), Some("https://github.com/a/d/issues/14"));
     }
 
     #[test]
@@ -920,8 +1047,7 @@ mod tests {
 
     #[test]
     fn what_is_new_to_it_is_passed_over() {
-        let v = View::read(json!({"name": "x", "later": 1, "blocks": [{"kind": "hologram", "size": 3}, {"kind": "text", "text": "a", "extra": true, "more": true}]})).unwrap();
-        assert_eq!(v.more, BTreeSet::from([1]));
+        let v: View = serde_json::from_value(json!({"name": "x", "later": 1, "blocks": [{"kind": "hologram", "size": 3}, {"kind": "text", "text": "a", "extra": true}]})).unwrap();
         assert_eq!(v.blocks, [Block::Unknown, Block::Text { text: "a".into(), warn: false }]);
         assert_eq!((hours(3900.0), hours(59.0)), ("1:05".into(), "0:00".into()));
     }
