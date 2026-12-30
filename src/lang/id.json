@@ -1007,6 +1007,7 @@
   "update.found": "Versi {version} tersedia",
   "update.install": "Perbarui",
   "update.news": "Yang baru",
+  "update.get": "Unduh",
   "update.loading": "Mengunduh versi {version}…",
   "update.failed": "Pembaruan tidak berhasil",
   "update.damaged": "unduhan rusak; tidak ada yang diubah",

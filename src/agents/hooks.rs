@@ -159,6 +159,17 @@ pub fn set(tool: Tool, on: bool) -> Result<(), String> {
     write(&file, tool, on.then_some(exe)).map_err(|e| format!("{}: {e}", file.display()))
 }
 
+/// For the uninstaller: the agents must not go on calling a program that is gone.
+pub const LEAVE: &str = "--leave-agents";
+
+pub fn leave() {
+    for tool in Tool::ALL {
+        if let Err(e) = set(tool, false) {
+            eprintln!("creative-island: {e}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1007,6 +1007,7 @@
   "update.found": "A versão {version} está disponível",
   "update.install": "Atualizar",
   "update.news": "Novidades",
+  "update.get": "Transferir",
   "update.loading": "Baixando a versão {version}…",
   "update.failed": "A atualização não funcionou",
   "update.damaged": "o download está danificado; nada foi alterado",

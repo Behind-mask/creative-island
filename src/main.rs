@@ -110,6 +110,9 @@ fn main() {
     if let [agents::door::ARGUMENT, tool] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         return agents::door::run(tool);
     }
+    if let [agents::hooks::LEAVE] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        return agents::hooks::leave();
+    }
     let new = update::is_new();
     let cmd = match ipc::parse(&args) {
         Ok(c) => c,

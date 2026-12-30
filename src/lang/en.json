@@ -1007,6 +1007,7 @@
   "update.found": "Version {version} is available",
   "update.install": "Update",
   "update.news": "What's new",
+  "update.get": "Download",
   "update.loading": "Downloading version {version}…",
   "update.failed": "The update did not work",
   "update.damaged": "the download is damaged; nothing was changed",

@@ -18,9 +18,21 @@ The program is `target/release/creative-island` (`creative-island.exe` on Window
 `cargo test` runs the tests (calendar reading, repeating meetings, timers and Pomodoro, battery
 and brightness, command line).
 
-Pull requests are not tested or built on GitHub. Pushing a tag such as `v0.2.1` tests and builds
+Pull requests are not tested or built on GitHub. Pushing a tag such as `v0.2.4` tests and builds
 both systems and makes a release with the downloads. Before that, start the same by hand on
 `main`: Actions, "build", Run workflow.
+
+## Installers
+
+The build on GitHub makes them, installs each and removes it again.
+
+- **Windows**: `packaging/windows/setup.iss`, for [Inno Setup](https://jrsoftware.org/isinfo.php); its first lines say how
+  to make it by hand. The terms to accept come from `TERMS.md` and `LICENSE` (`packaging/terms.py`).
+- **Debian and Ubuntu**: `packaging/linux/deb.sh dist`, after a release build and `packaging/licences.py`.
+- **Icon**: `packaging/icon.py` draws it, and the pictures of the setup.
+
+The program updates itself from the archives with `portable` in their names. Versions from 0.2.0 on look for
+`creative-island-…-windows-x86_64.zip` and `creative-island-…-linux-x86_64.tar.gz`: keep the beginning and the end.
 
 ## Source layout
 

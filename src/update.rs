@@ -42,7 +42,7 @@ pub struct Release {
     pub version: String,
     /// Its page, with what is new.
     pub page: String,
-    /// None: there is nothing for this system in it.
+    /// None: there is nothing for this system in it, or this program can't put it in its own place.
     pub file: Option<File>,
 }
 
@@ -349,6 +349,19 @@ fn watch(version: &str, exe: &Path, old: &Path, dir: &Path, patience: Duration) 
     false
 }
 
+/// Windows' list of installed apps goes on naming the version of the setup otherwise. Only for the copy
+/// that the setup installed.
+#[cfg(windows)]
+fn name_the_version(exe: &Path) {
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{7C1F0B52-6A0E-4D0B-9C57-2E3B8B1D4A90}_is1";
+    let Some(folder) = exe.parent() else { return };
+    let out = crate::sys::quiet("reg").args(["query", KEY, "/v", "InstallLocation"]).stdout(Stdio::piped()).output();
+    let said = out.map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase()).unwrap_or_default();
+    if said.contains(&folder.display().to_string().to_lowercase()) {
+        let _ = crate::sys::quiet("reg").args(["add", KEY, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", crate::copies::VERSION, "/f"]).status();
+    }
+}
+
 // -- what the app keeps of it ------------------------------------------------
 
 fn load(dir: &Path) -> Store<Saved> {
@@ -375,6 +388,16 @@ pub struct Updates {
     new: bool,
     /// After a look that failed: not before.
     again: f64,
+    /// Whether the program can be replaced: not where a package has put it.
+    ours: bool,
+}
+
+/// Whether files can be made beside the program.
+fn replaceable(exe: &Path) -> bool {
+    let probe = beside(exe, ".try");
+    let good = std::fs::write(&probe, "").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    good
 }
 
 impl Updates {
@@ -384,11 +407,13 @@ impl Updates {
 
     fn in_dir(dir: &Path, exe: Option<PathBuf>, new: bool) -> Updates {
         let file = load(dir);
+        let ours = exe.as_deref().is_some_and(replaceable);
         let state = match &file.get().found {
-            Some(r) if newer(&r.version, crate::copies::VERSION) => State::Found(r.clone()),
+            // (another copy may have found it, one that can be replaced)
+            Some(r) if newer(&r.version, crate::copies::VERSION) => State::Found(Release { file: r.file.clone().filter(|_| ours), ..r.clone() }),
             _ => State::Unknown,
         };
-        Updates { file, dir: dir.into(), state, exe, new, again: 0.0 }
+        Updates { file, dir: dir.into(), state, exe, new, again: 0.0, ours }
     }
 
     /// Whether to look for a new version now by itself.
@@ -405,7 +430,7 @@ impl Updates {
     /// The answer. Some: a version that nobody was told of yet.
     pub fn looked(&mut self, now: f64, r: Result<Release, String>) -> Option<Release> {
         let r = match r {
-            Ok(r) => r,
+            Ok(r) => Release { file: r.file.filter(|_| self.ours), ..r },
             Err(e) => {
                 self.again = now + AGAIN;
                 self.state = State::Failed(e);
@@ -439,6 +464,10 @@ impl Updates {
         }
         if let Err(e) = crate::store::write_atomic(&started_file(&self.dir), crate::copies::VERSION.as_bytes(), true) {
             eprintln!("creative-island: {e}");
+        }
+        #[cfg(windows)]
+        if let Some(exe) = &self.exe {
+            name_the_version(exe);
         }
         true
     }
@@ -539,6 +568,20 @@ mod tests {
         assert_eq!(u.state, State::Newest);
         u.state = State::Loading(String::new());
         assert!(!u.is_time(now + 9.0 * DAY));
+    }
+
+    #[test]
+    fn is_not_offered_where_a_package_put_it() {
+        let d = TestDir::new("updates-package");
+        let with = Release { file: Some(File { url: String::new(), size: 1, sum: String::new() }), ..release("999.0.0") };
+        let mut u = Updates::in_dir(&d.0, Some(d.0.join("app")), false);
+        assert_eq!(u.looked(1.0, Ok(with.clone())), Some(with.clone()));
+        assert!(!d.0.join("app.try").exists());
+        // the same file read by a copy that can't be replaced: news, but nothing to install
+        let mut u = Updates::in_dir(&d.0, Some(d.0.join("missing/app")), false);
+        assert_eq!(u.state, State::Found(release("999.0.0")));
+        u.looked(2.0, Ok(with));
+        assert_eq!(u.state, State::Found(release("999.0.0")));
     }
 
     #[test]

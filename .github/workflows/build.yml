@@ -1,5 +1,5 @@
 # Tests and builds creative-island on Linux and Windows, for a release only: pushing a tag like
-# v0.1.0 also makes a GitHub release with the two downloads. Pull requests are not built.
+# v0.1.0 also makes a GitHub release with the downloads. Pull requests are not built.
 # Before a tag, start it by hand on main (Actions, build, Run workflow): it finds what is broken.
 name: build
 
@@ -17,7 +17,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # The oldest one there is: what is built here does not run on systems with an older C library.
+          - os: ubuntu-22.04
             name: linux-x86_64
           - os: windows-latest
             name: windows-x86_64
@@ -45,7 +46,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ matrix.name }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Test
         run: cargo test --locked
@@ -63,26 +64,50 @@ jobs:
           set -o pipefail
           /usr/bin/python3 packaging/measure.py --check | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # For each system what installs it, and an archive that is only unpacked. The app updates itself from
+      # the archive: its name has to start with creative-island- and end with the system, and the program
+      # has to stay where it is in there.
       - name: Package
         shell: bash
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           mkdir -p dist
-          TEXTS="README.md LICENSE PRIVACY.md TERMS.md ACCESSIBILITY.md CREDITS.md THIRD-PARTY-LICENCES.txt"
+          TEXTS="LICENSE THIRD-PARTY-LICENCES.txt"
           python3 packaging/licences.py "$(rustc -vV | sed -n 's/^host: //p')" THIRD-PARTY-LICENCES.txt
+          ARCHIVE=creative-island-$VERSION-portable-${{ matrix.name }}
           case "${{ runner.os }}" in
             Linux)
               mkdir -p pkg/creative-island
-              cp -r target/release/creative-island packaging/linux/creative-island.desktop $TEXTS docs pkg/creative-island/
-              tar -C pkg -czf dist/creative-island-$VERSION-${{ matrix.name }}.tar.gz creative-island
+              cp target/release/creative-island $TEXTS pkg/creative-island/
+              tar -C pkg -czf dist/$ARCHIVE.tar.gz creative-island
+              packaging/linux/deb.sh dist
               ;;
             Windows)
               mkdir -p pkg
-              cp -r target/release/creative-island.exe $TEXTS docs pkg/
-              (cd pkg && 7z a ../dist/creative-island-$VERSION-${{ matrix.name }}.zip .)
+              cp target/release/creative-island.exe $TEXTS pkg/
+              (cd pkg && 7z a ../dist/$ARCHIVE.zip .)
+              python3 packaging/terms.py target/terms.rtf
+              ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+              [ -x "$ISCC" ] || choco install innosetup --version=6.4.3 --yes --no-progress
+              MSYS2_ARG_CONV_EXCL='*' "$ISCC" "/DVersion=$VERSION" 'packaging\windows\setup.iss'
               ;;
           esac
           ls -la dist
+
+      - name: Install and remove it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb -f dist/*.deb Depends
+          sudo apt-get install -qq ./dist/*.deb >/dev/null
+          creative-island --version
+          test -f /usr/share/applications/creative-island.desktop
+          sudo apt-get remove -qq creative-island >/dev/null
+          test ! -e /usr/bin/creative-island
+
+      - name: Install and remove it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: packaging/windows/try.ps1
 
       - uses: actions/upload-artifact@v4
         with:
