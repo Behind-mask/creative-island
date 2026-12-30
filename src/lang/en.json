@@ -705,6 +705,7 @@
   "notes.less": "Show less",
   "notes.all_text": "Show all of the text",
   "notes.options": "Options",
+  "notes.mute": "Mute",
   "notes.mute_hour": "Mute for 1 hour",
   "notes.mute_today": "Mute today",
   "notes.mute_always": "Mute always",

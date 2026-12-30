@@ -45,6 +45,8 @@ const RIGHT: f32 = 170.0;
 const GOES: (f32, f32) = (24.0, 1500.0);
 /// So much of it is left (of 100) when the others close up.
 const LEAVES: f32 = 30.0;
+/// At the right end of a card are its buttons: who holds one of them does not mean the text.
+const BUTTONS: f32 = 110.0;
 /// Held for so long it opens.
 const HOLD: Duration = Duration::from_millis(450);
 /// The touchpad has let go when nothing has come for so long.
@@ -218,6 +220,8 @@ pub struct Notes {
     sure: Option<Instant>,
     /// Where the cards were drawn: whose, and all of one program.
     places: Vec<(u32, Rect)>,
+    /// Those with more text than is shown at first.
+    texts: Vec<u32>,
     wide: f32,
     now: Option<Instant>,
     moving: bool,
@@ -227,7 +231,7 @@ impl Default for Notes {
     fn default() -> Notes {
         Notes {
             live: HashMap::new(), gone: Vec::new(), scroll: Way::default(), to: 0.0, most: 0.0, open: None, long: None, options: None, side: None, held: None,
-            pan: None, sure: None, places: Vec::new(), wide: PAGE.0, now: None, moving: false,
+            pan: None, sure: None, places: Vec::new(), texts: Vec::new(), wide: PAGE.0, now: None, moving: false,
         }
     }
 }
@@ -292,7 +296,7 @@ impl Notes {
         // (what is told comes first: from whom and when is paler)
         let was = ui.a;
         ui.a = was * QUIET;
-        let mut aw = if over { 24.0 } else { ui.label(&at, end, top, 9.0, false, th.dim, None, Align::Right) };
+        let mut aw = if over { 48.0 } else { ui.label(&at, end, top, 9.0, false, th.dim, None, Align::Right) };
         if c.muted {
             ui.p.icon(Icon::BellOff, end - aw - 18.0, top - 6.5, 13.0, th.dim, ui.a);
             aw += 20.0;
@@ -304,6 +308,7 @@ impl Notes {
         } else {
             ui.of(&name, |ui| ui.round_button(Icon::Close, end - 9.0, top, 20.0, None, t("notes.clear_one"), Action::Notes(Do::Remove(k.id))));
         }
+        ui.of(&n.app, |ui| ui.round_button(if c.muted { Icon::BellLine } else { Icon::BellOff }, end - 33.0, top, 20.0, None, t(if c.muted { "notes.unmute" } else { "notes.mute" }), Action::Notes(Do::Options(k.id))));
         ui.a = was;
         // (what is not shown of this program: under the time)
         let mut side = right;
@@ -464,10 +469,12 @@ impl Page for Notes {
         }
         self.wide = area.w;
         // (held for a while it opens)
-        if let Some(h) = self.held.as_mut().filter(|h| !h.pulls && !h.opened && cx.now >= h.since + HOLD) {
+        let texts = &self.texts;
+        if let Some(h) = self.held.as_mut().filter(|h| !h.pulls && !h.opened && cx.now >= h.since + HOLD && texts.contains(&h.id) && h.from.0 < area.x + area.w - BUTTONS) {
             h.opened = true;
             self.long = Some(h.id);
         }
+        self.texts.clear();
         let rows = rows(&cx.notes, self.open.as_deref());
         // where each belongs
         let low = area.h - LOW;
@@ -480,6 +487,9 @@ impl Page for Notes {
             // (only what may be in sight is measured)
             let lines = if (y - self.scroll.at) < area.h + CARD { ui.p.wrapped(&k.note.body, wide, LINES.1, size).len() } else { 0 };
             let long = self.long == Some(k.id) && lines > LINES.0;
+            if lines > LINES.0 {
+                self.texts.push(k.id);
+            }
             let mut h = if first { FIRST } else { CARD };
             if long {
                 h += (lines - LINES.0) as f32 * ui::widgets::line_height(size);
@@ -514,7 +524,8 @@ impl Page for Notes {
             let held = self.held.is_some_and(|h| h.id == id && h.pulls) || self.pan.is_some_and(|p| p.0 == id);
             let rest = if self.side == Some(id) { -BOTH } else { 0.0 };
             if begins {
-                *l = Live { y: Way::new(*y), h: Way::new(*h), x: Way::new(rest), a: Way::new(100.0) };
+                // (what is pulled is where the pointer has it, also without motion)
+                *l = Live { y: Way::new(*y), h: Way::new(*h), x: if held { l.x } else { Way::new(rest) }, a: Way::new(100.0) };
             }
             let mut moves = l.a.go(100.0, dt);
             if l.y.at <= waits {

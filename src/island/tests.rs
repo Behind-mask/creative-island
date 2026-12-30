@@ -4716,6 +4716,27 @@ fn the_notification_centre() {
     assert!(rect(&r, "Long").h > b.h + 30.0);
     // at rest nothing is painted
     assert_eq!(r.i.current().frame_every(&r.i.cx), None);
+    // a button that is held is a click all the same; and a short text has nothing to open
+    let b = r.i.hits.iter().find(|h| h.label == "Open").unwrap().rect;
+    r.i.press(b.x + b.w / 2.0, b.y + b.h / 2.0, false, &mut r.text);
+    glide(&mut r, 900);
+    assert!(!r.i.release(true).0);
+    were_told(&mut r, &[(2, "Mail", "Short", "a few words", 1.0)]);
+    glide(&mut r, 1200);
+    let b = rect(&r, "Short");
+    r.i.press(b.x + 200.0, b.y + 60.0, false, &mut r.text);
+    glide(&mut r, 900);
+    assert!(!r.i.release(true).0);
+    // muted without pulling, as with the keyboard
+    assert_eq!(r.press("Mute"), None);
+    glide(&mut r, 300);
+    assert!(there(&r, "Mute for 1 hour"));
+    assert_eq!(r.press("Back"), None);
+    glide(&mut r, 300);
+    // and with motion turned off a card can be pulled just the same
+    r.i.cx.calm = true;
+    assert_eq!(pull(&mut r, "Short", -420.0), Some(Outcome::NotesGone(vec![2], None)));
+    r.i.cx.calm = false;
     // the key once more closes it; and turned off there is a way to turn it on
     r.i.toggle_notes();
     r.ms(800);

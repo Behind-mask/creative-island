@@ -705,6 +705,7 @@
   "notes.less": "Свернуть",
   "notes.all_text": "Показать весь текст",
   "notes.options": "Параметры",
+  "notes.mute": "Без звука",
   "notes.mute_hour": "Без звука 1 час",
   "notes.mute_today": "Без звука сегодня",
   "notes.mute_always": "Всегда без звука",

@@ -137,7 +137,7 @@ program there are none.
   - A click opens the program. Where a program has told more, the click fans its stack out; the arrow folds it again.
   - Pull a card to the left, with the mouse, a finger or two fingers on the touchpad: **Options** and **Clear**. Pulled far, to
     either side, it is cleared, and a stack as a whole.
-  - **Options** mutes a program for an hour, for today or for good: the pill does not tell of it then, but it is still listed.
+  - **Options**, or the bell on a card, mutes a program for an hour, for today or for good: the pill does not tell of it then, but it is still listed.
   - Hold a card, or click its arrow, to read a long text. The cross at the bottom clears everything, after a second click.
   - On Windows it is the system's own list: what you clear here is cleared there, too. On Linux it is what has come since the app
     was started.
