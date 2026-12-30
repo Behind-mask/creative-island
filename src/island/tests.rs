@@ -4622,6 +4622,75 @@ fn no_task_takes_the_place_of_another() {
     assert_eq!(look(&mut r), "From the service");
 }
 
+/// A page with several boxes, and a morning and an evening: someone says which box, and the time of day stays.
+#[test]
+fn a_task_goes_into_the_box_someone_says() {
+    let page = |when: &str| serde_json::from_value::<crate::addon::View>(serde_json::json!({
+        "name": "Garden club", "at": format!("day?when={when}"), "form": when, "every": 3600, "tabs": [{"at": "day", "label": "Day"}, {"at": "jobs", "label": "Jobs"}],
+        "blocks": [
+            {"kind": "choice", "id": "when", "label": "Day", "values": [{"value": "morning", "label": "Morning"}, {"value": "evening", "label": "Evening"}], "value": [when], "go": "day"},
+            {"kind": "columns", "parts": [[{"kind": "field", "id": "done", "label": "Done today", "lines": 3}], [{"kind": "field", "id": "plan", "label": "Plan for tomorrow", "lines": 3}]]},
+            {"kind": "field", "id": "stops", "label": "In the way", "hint": "if anything"},
+            {"kind": "buttons", "items": [{"label": "Save", "do": "save", "main": true, "fields": true}]},
+        ],
+    })).unwrap();
+    let mut r = Run::new(Island::new());
+    r.open();
+    r.i.go(PageId::AddOn);
+    r.ms(300);
+    add_on(&mut r, page("evening"));
+    r.i.cx.addon.tasks = "day".into();
+    let look = |r: &mut Run| {
+        r.i.rests(r.t);
+        r.i.touch();
+        r.ms(50);
+    };
+    // someone has the morning open: it stays that one
+    r.press("Morning");
+    told(&mut r, page("morning"));
+    r.i.cx.addon.hand(1, "Order seeds");
+    assert_eq!(told(&mut r, page("morning"))["at"], "day?when=morning");
+    look(&mut r);
+    assert!(r.i.fields().is_empty(), "first it is asked where it goes");
+    if let Some(dir) = std::env::var_os("UI_GALLERY") {
+        let mut pm = Pixmap::new(r.i.win.0 as u32 * 2, r.i.win.1 as u32 * 2).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(60, 70, 96, 255));
+        r.i.draw(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
+        image::save_buffer(std::path::Path::new(&dir).join("into.png"), pm.data(), pm.width(), pm.height(), image::ColorType::Rgba8).unwrap();
+    }
+    // (it is seen which one that is, and can be changed there)
+    r.press("Evening");
+    assert_eq!(told(&mut r, page("evening"))["at"], "day");
+    look(&mut r);
+    assert!(r.i.fields().is_empty());
+    r.press("Morning");
+    told(&mut r, page("morning"));
+    look(&mut r);
+    r.press("Plan for tomorrow");
+    look(&mut r);
+    let texts = |r: &mut Run| r.i.fields().into_iter().map(|f| f.text()).collect::<Vec<_>>();
+    assert_eq!(texts(&mut r), ["", "Order seeds", ""]);
+    // the next one may be for the other box; and what is there stays
+    for (id, text, to) in [(2, "Mowed the lawn", "Done today"), (3, "Plant tulips", "Plan for tomorrow")] {
+        r.i.cx.addon.hand(id, text);
+        told(&mut r, page("morning"));
+        look(&mut r);
+        r.press(to);
+        look(&mut r);
+    }
+    assert_eq!(texts(&mut r), ["Mowed the lawn", "Order seeds\nPlant tulips", ""]);
+    // or for none of them
+    r.i.cx.addon.hand(4, "Nothing");
+    told(&mut r, page("morning"));
+    look(&mut r);
+    r.press("Cancel");
+    look(&mut r);
+    assert_eq!(texts(&mut r)[0], "Mowed the lawn");
+    r.press("Save");
+    let sent = told(&mut r, page("morning"));
+    assert_eq!((&sent["at"], &sent["fields"]["done"], &sent["fields"]["plan"], &sent["fields"]["when"][0]), (&"day?when=morning".into(), &"Mowed the lawn".into(), &"Order seeds\nPlant tulips".into(), &"morning".into()));
+}
+
 /// In the app's own list a new task comes to the others.
 #[test]
 fn a_new_task_joins_the_others() {

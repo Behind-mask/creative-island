@@ -21,6 +21,7 @@ one add-on at a time.
   something new. When the answer looks like that, the app turns it off again.
 - On the **Tasks** page each open task gets a small plane: it writes the task on the add-on's page for new tasks, where you look at
   it and send it. What is written there stays: another task comes below it, or, where there is only one line, after that is sent.
+  When the page has several boxes, such as for what is done and what is planned, you say which one it is for.
   Nothing goes there by itself, and what is done later is not told.
 - With **GitHub repository** in the settings, a number such as `#12` in a list gets a small sign that opens that issue.
 

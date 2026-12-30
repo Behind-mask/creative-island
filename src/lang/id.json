@@ -1081,6 +1081,7 @@
   "addon.repo_hint": "pemilik/nama, agar #12 membuka isu itu",
   "addon.tasks": "Tugas baru dibuat di",
   "addon.written": "Muncul setelah yang ini dikirim",
+  "addon.into": "Ini masuk ke mana?",
   "addon.no_field": "Halaman ini tidak punya kolom untuk itu",
   "tasks.where": "Di halaman {name} mana tugas baru dibuat?",
   "tasks.where_hint": "Tugas ditulis di sana; Anda memeriksa dan mengirimnya. Bisa diubah di Pengaturan.",

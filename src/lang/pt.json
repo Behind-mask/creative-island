@@ -1081,6 +1081,7 @@
   "addon.repo_hint": "dono/nome, para que #12 abra esse problema",
   "addon.tasks": "As tarefas novas criam-se em",
   "addon.written": "Vem quando esta for enviada",
+  "addon.into": "Para onde vai isto?",
   "addon.no_field": "Esta página não tem um campo para isso",
   "tasks.where": "Em que página de {name} se criam as tarefas novas?",
   "tasks.where_hint": "A tarefa é escrita lá; você vê-a e envia-a. Muda-se nas Definições.",

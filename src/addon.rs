@@ -444,7 +444,8 @@ impl AddOn {
         if self.offers.iter().all(|o| o.0 != id) {
             self.offers.push((id, text.into()));
         }
-        let at = self.tasks.clone();
+        // (as someone has it open: this morning's stays this morning's)
+        let at = if page_of(self.wanted()) == page_of(&self.tasks) { self.wanted().to_string() } else { self.tasks.clone() };
         self.go(&at, Value::Null);
     }
 

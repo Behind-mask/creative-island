@@ -1081,6 +1081,7 @@
   "addon.repo_hint": "owner/name, so that #12 opens that issue",
   "addon.tasks": "New tasks are made on",
   "addon.written": "It comes when this one is sent",
+  "addon.into": "Where does this go?",
   "addon.no_field": "This page has no field for it",
   "tasks.where": "On which page of {name} are new tasks made?",
   "tasks.where_hint": "The task is written there; you look at it and send it. The Settings can change this.",

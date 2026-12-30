@@ -58,6 +58,8 @@ pub enum Do {
     Front(String),
     /// All of these chips, or no longer.
     Chips(String),
+    /// The tasks that were sent here go into this field; or nowhere.
+    Into(Option<String>),
     /// Begin a Pomodoro for the task.
     Focus,
 }
@@ -212,6 +214,8 @@ pub struct AddOn {
     seen: u64,
     /// Tasks from the list that were written here, and whether they were sent (and how often something had been then).
     tasks: Vec<(u64, String, Option<u64>)>,
+    /// Into this field they go.
+    into: Option<String>,
     spins: Vec<(f32, f32)>,
 }
 
@@ -284,6 +288,25 @@ impl AddOn {
             }
             Block::Unknown => 0.0,
         }
+    }
+
+    /// Which field a task from the list goes into: the first one, if that is a line, as for a title; of several boxes the
+    /// one that someone has said. None: nobody has.
+    fn place(&self) -> Option<usize> {
+        let boxes = self.boxes();
+        match &self.into {
+            Some(id) => self.fields.iter().position(|f| f.id == *id),
+            None if boxes.len() > 1 => None,
+            None => (!self.fields.is_empty()).then_some(0),
+        }
+    }
+
+    /// The boxes a task could go into, if it is not clear which.
+    fn boxes(&self) -> Vec<usize> {
+        if self.fields.first().is_none_or(|f| !f.field.many_lines()) {
+            return Vec::new();
+        }
+        (0..self.fields.len()).filter(|i| self.fields[*i].field.many_lines()).collect()
     }
 
     /// Something is written or chosen that the service does not know.
@@ -818,6 +841,29 @@ impl Page for AddOn {
         }
         if a.blank {
             Self::blank(ui, r);
+        } else if let Some((_, text)) = a.offers.first().filter(|_| !a.loads() && page_of(&v.at) == page_of(&a.tasks) && self.into.is_none() && self.boxes().len() > 1) {
+            // (which of the boxes: they have the names they have on the page)
+            let r = Self::sheet(ui, r, t("addon.into"), t("tasks.cancel"), Do::Into(None));
+            ui.label(text, r.x + 4.0, r.y + 2.0, 10.0, false, th.dim, Some(r.w - 8.0), Align::Left);
+            let mut names = BTreeMap::new();
+            each(&v.blocks, &mut |b| if let Block::Field { id, label, .. } = b { _ = names.insert(id.clone(), label.clone()) });
+            // (also which view of the page it is, such as the morning's: that can be changed here)
+            let mut top = 20.0;
+            let mut ways = Vec::new();
+            each(&v.blocks, &mut |b| if let Block::Choice { id, label, values, many: false, go, .. } = b { if !go.is_empty() { ways.push((id, label, values)) } });
+            for (id, label, values) in ways.into_iter().take(2) {
+                self.choice(ui, Rect::new(r.x, r.y + top, r.w, LINE), id, label, values, false);
+                top += LINE + 8.0;
+            }
+            for (n, i) in self.boxes().into_iter().enumerate().take(5) {
+                let id = &self.fields[i].id;
+                let b = Rect::new(r.x, r.y + top + (LINE + 6.0) * n as f32, r.w, LINE);
+                let over = ui.hovered(b);
+                let name = names.get(id).filter(|n| !n.is_empty()).unwrap_or(id);
+                ui.face(b, 12.0, over, 0.8);
+                ui.label(name, b.x + 14.0, b.y + LINE / 2.0, 10.0, true, th.text, Some(b.w - 28.0), Align::Left);
+                ui.click(b, name, Action::AddOn(Do::Into(Some(id.clone()))));
+            }
         } else {
             self.blocks(ui, cx, r);
         }
@@ -840,6 +886,8 @@ impl Page for AddOn {
             }
             Do::Send(what) => cx.addon.send(&what, Value::Null, true),
             Do::Submit(what) => self.submit(&what, cx),
+            Do::Into(None) => cx.addon.offers.clear(),
+            Do::Into(to) => self.into = to,
             Do::Tabs => {
                 self.tabs = !self.tabs;
                 self.glide.reset();
@@ -896,8 +944,9 @@ impl Page for AddOn {
         cx.addon.look(cx.time);
     }
 
-    fn fields(&mut self, _cx: &Cx) -> Vec<&mut TextField> {
-        let covered = self.list.is_some() || self.tabs;
+    fn fields(&mut self, cx: &Cx) -> Vec<&mut TextField> {
+        let asks = !cx.addon.offers.is_empty() && self.into.is_none() && self.boxes().len() > 1;
+        let covered = self.list.is_some() || self.tabs || asks;
         self.fields.iter_mut().filter(|f| f.seen && !covered).map(|f| &mut f.field).collect()
     }
 
@@ -934,11 +983,15 @@ impl Page for AddOn {
         let here = !cx.addon.blank && !cx.addon.loads() && !cx.addon.acts() && page_of(&cx.addon.view.at) == page_of(&cx.addon.tasks);
         let ready = here && self.form.as_ref().is_some_and(|f| *f == (cx.addon.view.at.clone(), cx.addon.view.form.clone()));
         while ready && !cx.addon.offers.is_empty() {
-            let Some(f) = self.fields.first_mut() else {
-                cx.addon.offers.clear();
-                cx.addon.said = t("addon.no_field").into();
+            // (where there are several boxes, such as for what is done and what is planned, someone says which)
+            let Some(i) = self.place() else {
+                if self.fields.is_empty() {
+                    cx.addon.offers.clear();
+                    cx.addon.said = t("addon.no_field").into();
+                }
                 break;
             };
+            let f = &mut self.fields[i];
             let text = f.text();
             let (old, new) = (text.trim_end(), cx.addon.offers[0].1.clone());
             if old.trim().is_empty() {
@@ -956,6 +1009,9 @@ impl Page for AddOn {
                 break;
             }
             let (id, text) = cx.addon.offers.remove(0);
+            if cx.addon.offers.is_empty() {
+                self.into = None; // (the next one may be for another)
+            }
             self.tasks.retain(|k| k.0 != id);
             self.tasks.push((id, text, None));
         }
