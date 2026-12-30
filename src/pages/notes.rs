@@ -696,6 +696,11 @@ impl Page for Notes {
         self.settle(id, cx)
     }
 
+    /// (a pull may lead beyond the notch)
+    fn holds(&self, _cx: &Cx) -> bool {
+        self.held.is_some() || self.pan.is_some()
+    }
+
     fn frame_every(&self, _cx: &Cx) -> Option<Duration> {
         if self.moving || self.held.is_some() || self.pan.is_some() { Some(FRAME) } else { self.sure.map(|_| Duration::from_millis(500)) }
     }

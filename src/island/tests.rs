@@ -4660,6 +4660,17 @@ fn the_notification_centre() {
     assert!(matches!(r.i.rests(r.t), Some(Outcome::NotesGone(ids, None)) if ids.len() == 1));
     glide(&mut r, 900);
     assert_eq!(left(&r).len(), 19);
+    // while it is pulled the notch stays, wherever the pointer goes
+    let b = rect(&r, "One more");
+    r.i.press(b.x + 60.0, b.y + 30.0, false, &mut r.text);
+    r.i.set_pointer(Some((-50.0, 600.0)), r.t);
+    r.i.pull(b.x + 20.0, b.y + 30.0, &mut r.text);
+    glide(&mut r, 1500);
+    assert_eq!(r.i.mode, Some(Mode::Open));
+    r.i.release(false);
+    r.point(0.0, 200.0);
+    glide(&mut r, 900);
+    assert_eq!(left(&r).len(), 19);
     // held, it shows all of its text
     were_told(&mut r, &[(1, "Mail", "Long", &"many words that go on and on ".repeat(20), 1.0)]);
     glide(&mut r, 1200);
