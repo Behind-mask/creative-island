@@ -207,8 +207,8 @@ one in use.
   with the central banks' rates. **Voice memo** records into *Voice memos* in your music folder (on Linux it needs `parec`
   or `arecord`); click a recording to hear it right there, and again to stop. **Repeat timer** rings every so many minutes until you stop it. **Notes**, and **Wallpaper** to choose
   another picture for the desktop.
-- The Dock is a plate of **glass** with your wallpaper behind it. While Windows saves power, or its transparency
-  effects are off, it is a plain colour.
+- The Dock is a plate of **glass** with your wallpaper behind it. While Windows' transparency effects are
+  off, it is a plain colour. Battery saver leaves it as it is.
 - **Icons**: the programs' own, all in the same shape, or your own pictures (.png, .jpg, .webp, .svg) from a
   folder. On Linux a program without a picture of its own gets the one from your icon theme.
 - **App animation** (Windows, off unless you turn it on): windows fly into their icon when they are put away, and
