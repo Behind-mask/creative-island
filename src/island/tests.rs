@@ -4561,7 +4561,10 @@ fn the_notification_centre() {
             if th.style.is_clear() {
                 r.i.set_glass(glass_over(&pm, crate::shell::Area { x: 0, y: 0, w: w as i32, h: h as i32 }, &th));
             }
-            r.i.set_pointer(Some((r.i.win.0 / 2.0, 230.0)), r.t);
+            // (as many programs as lie behind each other)
+            let more: Vec<_> = all.iter().copied().chain([(3, "Calendar", "Dentist at 10:30", "Tomorrow", 1600.0), (2, "Updates", "Ready to install", "Restart when you like", 3000.0), (1, "Notes", "Shared with you", "", 5000.0)]).collect();
+            were_told(&mut r, &more);
+            r.i.set_pointer(Some((r.i.win.0 / 2.0, 195.0)), r.t);
             r.ms(300);
             r.i.paint(&mut Painter::new(pm.as_mut(), 2.0, &mut r.text), true);
             image::save_buffer(std::path::Path::new(&dir).join(format!("notes-{theme}.png")), pm.data(), w, h, image::ColorType::Rgba8).unwrap();
@@ -4577,8 +4580,16 @@ fn the_notification_centre() {
     assert_eq!(r.press("Sam, On my way"), Some(Outcome::NotesGone(vec![8], Some("Messages!App".into()))));
     r.ms(300);
     assert_eq!(left(&r), [9, 7, 6, 5, 4]);
-    // all of a program
+    // all of a program: only its latest is there, and more of it on request
+    let there = |r: &Run, s: &str| r.i.hits.iter().any(|h| h.label.starts_with(s));
     r.draw();
+    assert!(there(&r, "Lunch") && !there(&r, "Your invoice"));
+    assert_eq!(r.press("Show all of this program"), None);
+    r.ms(300);
+    assert!(there(&r, "Your invoice"));
+    assert_eq!(r.press("Show only the latest"), None);
+    r.ms(300);
+    assert!(!there(&r, "Your invoice"));
     let i = r.i.hits.iter().position(|h| h.label.contains("Clear all of this program")).unwrap();
     let b = r.i.hits[i].rect;
     assert_eq!(r.i.click(b.x + b.w / 2.0, b.y + b.h / 2.0, false), Some(Outcome::NotesGone(vec![9, 7, 4], None)));
@@ -4588,7 +4599,8 @@ fn the_notification_centre() {
     r.ms(800);
     assert!(r.i.cx.notes.is_empty() && (r.i.pill_rect().3 - PAGE.1).abs() < 1.0);
     // many: the wheel goes through them, and no further than the last
-    let many: Vec<_> = (0..20).map(|i| (100 - i, "Mail", "One more", "with a text", i as f64)).collect();
+    let names: Vec<&str> = "a b c d e f g h i j k l m n o p q r s t".split(' ').collect();
+    let many: Vec<_> = (0..20).map(|i| (100 - i, names[i as usize], "One more", "with a text", i as f64)).collect();
     were_told(&mut r, &many);
     r.ms(800);
     r.draw();

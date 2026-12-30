@@ -7,11 +7,18 @@ use crate::i18n::{t, tf};
 use crate::notify::Kept;
 use crate::ui::{Rect, Ui};
 
-const HIGH: (f32, f32) = (PAGE.0, 392.0);
-const TOP: f32 = 30.0;
-const HEAD: f32 = 28.0;
-const CARD: f32 = 54.0;
-const GAP: f32 = 6.0;
+const HIGH: (f32, f32) = (PAGE.0, 434.0);
+/// The latest of all is larger than the others, and brighter; each further down is a little paler.
+const FIRST: f32 = 92.0;
+const CARD: f32 = 60.0;
+const GAP: f32 = 8.0;
+const ROUND: f32 = 20.0;
+/// Below the cards, for those that lie behind the last one and for the button that clears all.
+const LOW: f32 = 58.0;
+const PALER: f32 = 0.12;
+const QUIET: f32 = 0.78;
+/// The one behind the last looks out by so much, and is so much narrower at each side.
+const BEHIND: (f32, f32) = (11.0, 14.0);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
@@ -20,24 +27,24 @@ pub enum Do {
     Remove(u32),
     /// All of this program.
     RemoveOf(String),
+    /// Show all of this program, or only its latest again.
+    Unfold(String),
     Clear,
 }
 
-/// One below the other: the name of a program, and what it tells.
+/// One card: a notification, and what else its program has told.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Row {
-    Head(usize),
-    Note(usize),
+struct Row {
+    at: usize,
+    /// The program's latest. So many of it are not shown.
+    leads: bool,
+    hidden: usize,
+    /// It has more than one.
+    several: bool,
 }
 
-impl Row {
-    fn high(self) -> f32 {
-        if matches!(self, Row::Head(_)) { HEAD } else { CARD + GAP }
-    }
-}
-
-/// By program: the one with the latest first, and in each the latest first.
-fn rows(all: &[Kept]) -> Vec<Row> {
+/// By program: the one with the latest first. Of each only the latest is shown, or all of the `open` one.
+fn rows(all: &[Kept], open: Option<&str>) -> Vec<Row> {
     let mut apps: Vec<&str> = Vec::new();
     for k in all {
         if !apps.contains(&k.note.app.as_str()) {
@@ -47,17 +54,22 @@ fn rows(all: &[Kept]) -> Vec<Row> {
     let mut out = Vec::new();
     for a in apps {
         let of: Vec<usize> = (0..all.len()).filter(|i| all[*i].note.app == a).collect();
-        out.push(Row::Head(of[0]));
-        out.extend(of.into_iter().map(Row::Note));
+        let shown = if open == Some(a) { of.len() } else { 1 };
+        out.extend(of.iter().take(shown).enumerate().map(|(n, i)| Row { at: *i, leads: n == 0, hidden: of.len() - shown, several: of.len() > 1 }));
     }
     out
 }
 
-/// The last row that may be at the top: from there on all that follow are in sight.
-fn last(rows: &[Row], high: f32) -> usize {
-    let mut room = high;
-    let fit = rows.iter().rev().take_while(|r| { room -= r.high(); room >= -GAP }).count();
-    rows.len() - fit
+/// How high the card in this place is.
+fn high(i: usize) -> f32 {
+    if i == 0 { FIRST } else { CARD }
+}
+
+/// The last card that may be at the top: from there on all that follow are in sight.
+fn last(n: usize, room: f32) -> usize {
+    let mut left = room + GAP;
+    let fit = (0..n).rev().take_while(|i| { left -= high(*i) + GAP; left >= 0.0 }).count();
+    n - fit.max(1).min(n)
 }
 
 /// How long ago, or the day.
@@ -72,31 +84,94 @@ fn when(then: f64, now: f64) -> String {
 
 #[derive(Default)]
 pub struct Notes {
-    /// The row at the top.
+    /// The card at the top.
     from: usize,
-    /// How many there are, and the last that can be at the top: as it was drawn.
+    /// The last that can be at the top, as it was drawn.
     most: usize,
+    /// All of this program are shown.
+    open: Option<String>,
 }
 
 impl Notes {
-    fn note(&self, ui: &mut Ui<Action>, cx: &Cx, k: &Kept, r: Rect) {
+    fn card(&self, ui: &mut Ui<Action>, cx: &Cx, row: Row, first: bool, much: f32, r: Rect) {
         let th = *ui.theme;
+        let k = &cx.notes[row.at];
+        let n = &k.note;
         let over = ui.hovered(r);
-        ui.face(r, 14.0, over, 0.8);
-        let (x, right) = (r.x + 14.0, r.x + r.w - 14.0);
-        let at = when(k.time, cx.time);
-        let aw = if over { 26.0 } else { ui.label(&at, right, r.y + 14.0, 8.5, false, th.dim, None, Align::Right) };
-        ui.label(&k.note.title, x, r.y + 14.0, 10.0, true, th.text, Some(right - x - aw - 10.0), Align::Left);
-        ui.p.text_block(&k.note.body, x, r.y + 23.0, right - x - 26.0, 2, 9.0, false, th.dim, ui.a);
-        let name = if k.note.body.is_empty() { k.note.title.clone() } else { format!("{}, {}", k.note.title, k.note.body) };
-        if k.note.open.is_some() {
+        ui.face(r, ROUND, over, much);
+        let name = if n.body.is_empty() { n.title.clone() } else { format!("{}, {}", n.title, n.body) };
+        if n.open.is_some() {
             ui.click(r, &name, Action::Notes(Do::Open(k.id)));
         }
-        // (always there for the keyboard and for screen readers; seen where the pointer is)
+        let size = if first { 42.0 } else { 34.0 };
+        let (ix, iy) = (r.x + 16.0 + (42.0 - size) / 2.0, if first { r.y + 16.0 } else { r.y + (r.h - size) / 2.0 });
+        match &n.art {
+            Some(a) => ui.p.image(a, ix, iy, size, size * 0.28, ui.a),
+            None => {
+                ui.p.circle(ix + size / 2.0, iy + size / 2.0, size / 2.0, th.dim, 0.18 * ui.a);
+                ui.p.icon(Icon::Bubble, ix + size * 0.25, iy + size * 0.25, size * 0.5, th.text, ui.a);
+            }
+        }
+        let (x, right) = (r.x + 74.0, r.x + r.w - 16.0);
+        let top = r.y + if first { 20.0 } else { 19.0 };
+        // when it came, and how many more there are
+        let mut end = right;
+        if row.leads && row.several {
+            let (label, icon) = if row.hidden > 0 { (t("notes.more"), Icon::ChevronDown) } else { (t("notes.less"), Icon::ChevronUp) };
+            ui.p.icon(icon, end - 12.0, top - 6.5, 13.0, th.dim, ui.a);
+            ui.of(&n.app, |ui| ui.click(Rect::new(end - 20.0, top - 14.0, 28.0, 28.0), label, Action::Notes(Do::Unfold(n.app.clone()))));
+            end -= 20.0;
+        }
+        let at = when(k.time, cx.time);
+        // (what is told comes first: from whom and when is paler)
         let was = ui.a;
+        ui.a = was * QUIET;
+        let aw = if over { 24.0 } else { ui.label(&at, end, top, 9.0, false, th.dim, None, Align::Right) };
+        // (always there for the keyboard and for screen readers; seen where the pointer is)
         ui.a = if over { was } else { 0.0 };
-        ui.of(&name, |ui| ui.round_button(Icon::Close, right - 6.0, r.y + 15.0, 20.0, None, t("notes.clear_one"), Action::Notes(Do::Remove(k.id))));
+        if row.hidden > 0 {
+            ui.of(&n.app, |ui| ui.round_button(Icon::Close, end - 9.0, top, 20.0, None, t("notes.clear_of"), Action::Notes(Do::RemoveOf(n.app.clone()))));
+        } else {
+            ui.of(&name, |ui| ui.round_button(Icon::Close, end - 9.0, top, 20.0, None, t("notes.clear_one"), Action::Notes(Do::Remove(k.id))));
+        }
         ui.a = was;
+        // (what is not shown of this program: under the time)
+        let mut side = right;
+        if row.hidden > 0 && !first {
+            let more = format!("+{}", row.hidden);
+            side -= ui.label(&more, right, r.y + r.h - 18.0, 9.0, true, th.dim, None, Align::Right) + 10.0;
+        }
+        let wide = end - aw - 12.0 - x;
+        if first {
+            let app = if n.app.is_empty() { t("notes.other") } else { &n.app };
+            let app = if row.hidden > 0 { format!("{app}  +{}", row.hidden) } else { app.to_string() };
+            ui.a = was * QUIET;
+            ui.label(&app, x, top, 9.5, false, th.dim, Some(wide), Align::Left);
+            ui.a = was;
+            if n.open.is_some() {
+                let label = t("notify.open");
+                let w = ui.p.text_width(label, 9.5, true) + 28.0;
+                ui.of(&name, |ui| ui.button(Rect::new(right - w, r.y + r.h - 42.0, w, 28.0), label, Action::Notes(Do::Open(k.id))));
+                side -= w + 14.0;
+            }
+            ui.label(&n.title, x, r.y + 38.0, 12.5, true, th.text, Some(side - x), Align::Left);
+            ui.p.text_block(&n.body, x, r.y + 48.0, side - x, 2, 10.0, false, th.text, 0.82 * ui.a);
+        } else if n.body.is_empty() {
+            ui.label(&n.title, x, r.y + r.h / 2.0, 11.0, true, th.text, Some(wide), Align::Left);
+        } else {
+            ui.label(&n.title, x, top - 2.0, 11.0, true, th.text, Some(wide), Align::Left);
+            ui.p.text_block(&n.body, x, r.y + 27.0, side - x, 2, 9.5, false, th.text, 0.78 * ui.a);
+        }
+    }
+
+    /// Those that follow lie behind the last card in sight, each a little narrower and paler.
+    fn behind(ui: &mut Ui<Action>, card: Rect, n: usize, much: f32) {
+        let (th, a) = (*ui.theme, ui.a);
+        for i in 0..n.min(2) {
+            let (from, inset) = (card.y + card.h + BEHIND.0 * i as f32, BEHIND.1 * (i + 1) as f32);
+            let r = Rect::new(card.x + inset, from + BEHIND.0 - 3.0 * ROUND, card.w - 2.0 * inset, 3.0 * ROUND);
+            ui.p.below(r.x, r.y, r.w, r.h, from + 1.0, |p| Ui::<Action>::new(p, &th, a, None).face(r, ROUND, false, much * (0.75 - 0.25 * i as f32)));
+        }
     }
 }
 
@@ -126,42 +201,30 @@ impl Page for Notes {
             }
             return;
         }
-        ui.label(&tf("notes.count", &[("n", &cx.notes.len().to_string())]), area.x + 2.0, area.y + 12.0, 9.5, true, th.dim, None, Align::Left);
-        let label = t("notes.clear");
-        let w = ui.p.text_width(label, 9.5, true) + 28.0;
-        ui.button(Rect::new(area.x + area.w - w, area.y - 1.0, w, 26.0), label, Action::Notes(Do::Clear));
-
-        let rows = rows(&cx.notes);
-        let low = area.y + area.h;
-        self.most = last(&rows, area.h - TOP);
+        let rows = rows(&cx.notes, self.open.as_deref());
+        let low = area.y + area.h - LOW;
+        self.most = last(rows.len(), area.h - LOW);
         self.from = self.from.min(self.most);
-        let mut y = area.y + TOP;
-        for row in &rows[self.from..] {
-            if y + row.high() - GAP > low + 0.5 {
+        let (mut y, mut shown) = (area.y, None);
+        for (i, row) in rows.iter().enumerate().skip(self.from) {
+            if shown.is_some() && y + high(i) > low + 0.5 {
                 break;
             }
-            match *row {
-                Row::Head(i) => {
-                    let n = &cx.notes[i].note;
-                    let cy = y + HEAD / 2.0;
-                    match &n.art {
-                        Some(a) => ui.p.image(a, area.x + 4.0, cy - 9.0, 18.0, 5.0, ui.a),
-                        None => ui.p.icon(Icon::Bubble, area.x + 5.0, cy - 8.0, 16.0, th.dim, ui.a),
-                    }
-                    let name = if n.app.is_empty() { t("notes.other") } else { &n.app };
-                    ui.label(name, area.x + 30.0, cy, 10.0, true, th.text, Some(area.w - 80.0), Align::Left);
-                    ui.of(name, |ui| ui.icon_button(Icon::Close, area.x + area.w - 13.0, cy, 20.0, None, t("notes.clear_of"), Some(Action::Notes(Do::RemoveOf(n.app.clone())))));
-                }
-                Row::Note(i) => self.note(ui, cx, &cx.notes[i], Rect::new(area.x, y, area.w, CARD)),
-            }
-            y += row.high();
+            let r = Rect::new(area.x, y, area.w, high(i));
+            // (the further down, the paler)
+            let much = 1.15 - PALER * (i - self.from).min(6) as f32;
+            self.card(ui, cx, *row, i == 0, much, r);
+            shown = Some((i, r, much));
+            y += high(i) + GAP;
         }
-        // (how far down it is)
-        if self.most > 0 {
-            let (top, all) = (area.y + TOP, area.h - TOP);
-            let h = (all * (rows.len() - self.most) as f32 / rows.len() as f32).max(24.0);
-            ui.p.round_rect(area.x + area.w + 5.0, top + (all - h) * self.from as f32 / self.most as f32, 3.0, h, 1.5, th.faint, ui.a);
+        if let Some((i, r, much)) = shown {
+            Self::behind(ui, r, rows.len() - 1 - i, much);
         }
+        let (r, th) = (Rect::new(area.x + area.w / 2.0 - 42.0, area.y + area.h - 32.0, 84.0, 32.0), *ui.theme);
+        let over = ui.hovered(r);
+        ui.face(r, 16.0, over, 1.5);
+        ui.p.icon(Icon::Close, r.x + 34.0, r.y + 8.0, 16.0, th.text, ui.a);
+        ui.click(r, t("notes.clear"), Action::Notes(Do::Clear));
     }
 
     fn act(&mut self, a: Action, cx: &mut Cx) -> Option<Outcome> {
@@ -173,6 +236,10 @@ impl Page for Notes {
         let gone: Vec<u32> = match &what {
             Do::Open(id) | Do::Remove(id) => vec![*id],
             Do::RemoveOf(app) => cx.notes.iter().filter(|k| k.note.app == *app).map(|k| k.id).collect(),
+            Do::Unfold(app) => {
+                self.open = if self.open.as_ref() == Some(app) { None } else { Some(app.clone()) };
+                return None;
+            }
             Do::Clear => cx.notes.iter().map(|k| k.id).collect(),
         };
         let open = matches!(what, Do::Open(_)).then(|| cx.notes.iter().find(|k| gone.contains(&k.id))?.note.open.clone()).flatten();
@@ -192,7 +259,7 @@ impl Page for Notes {
     }
 
     fn left(&mut self, _cx: &mut Cx) {
-        self.from = 0;
+        (self.from, self.open) = (0, None);
     }
 }
 
@@ -208,10 +275,12 @@ mod tests {
     #[test]
     fn by_program_and_the_latest_first() {
         let all = [kept(9, "Mail"), kept(8, "Talk"), kept(7, "Mail")];
-        assert_eq!(rows(&all), [Row::Head(0), Row::Note(0), Row::Note(2), Row::Head(1), Row::Note(1)]);
-        assert!(rows(&[]).is_empty());
-        // all fit; the last two do; not even one
-        assert_eq!([400.0, HEAD + CARD, 10.0].map(|h| last(&rows(&all), h)), [0, 3, 5]);
+        let row = |at, leads, hidden, several| Row { at, leads, hidden, several };
+        assert_eq!(rows(&all, None), [row(0, true, 1, true), row(1, true, 0, false)]);
+        assert_eq!(rows(&all, Some("Mail")), [row(0, true, 0, true), row(2, false, 0, true), row(1, true, 0, false)]);
+        assert!(rows(&[], None).is_empty());
+        // all fit; the last two do; and one is always there
+        assert_eq!([FIRST + 2.0 * (CARD + GAP), 2.0 * CARD + GAP, 10.0].map(|h| last(3, h)), [0, 1, 2]);
     }
 
     #[test]
