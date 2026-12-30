@@ -4427,8 +4427,6 @@ fn an_add_on_is_simple_at_first() {
     assert_eq!(fields(&mut r), 2);
     // its button stays in sight, however much is above it
     let b = r.i.hits.iter().find(|h| h.label == "Keep it").unwrap().rect;
-    r.press("More options");
-    r.ms(50);
     let mut long = pages_of("day", "1", false);
     long.blocks.splice(0..0, (0..12).map(|i| crate::addon::Block::Text { text: format!("Line {i}"), warn: false }));
     long.blocks.truncate(14);
