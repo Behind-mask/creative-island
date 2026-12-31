@@ -473,7 +473,7 @@
   "pages.hint": "Seret halaman ke urutan yang Anda suka. Satu halaman selalu aktif.",
   "pages.move": "Pindahkan {name}: Alt+Atas, Alt+Bawah",
   "pages.last": "Buka di halaman terakhir",
-  "pages.last_hint": "Jika tidak, di halaman yang sesuai dengan keadaan",
+  "pages.last_hint": "Timer, rapat, atau musik di pil tetap membuka halamannya sendiri",
   "shortcut.hint": "Berfungsi di program mana pun. Klik salah satu, lalu tekan tombolnya.",
   "shortcut.toggle_pin": "Biarkan notch terbuka, atau tidak lagi",
   "shortcut.open_notch": "Buka atau tutup notch",

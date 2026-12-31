@@ -71,6 +71,7 @@ const BATTERY: Duration = Duration::from_millis(3000);
 const BATTERY_LOW: Duration = Duration::from_secs(8);
 const EVENT: Duration = Duration::from_millis(3400);
 const HOVER_OPEN: Duration = Duration::from_millis(220);
+const HOVER_READ: Duration = Duration::from_millis(600); // on a message: its buttons are to be reached first
 const LEAVE_CLOSE: Duration = Duration::from_millis(450);
 const SAME_SPOT: f32 = 12.0; // a hand at rest moves the pointer less than this
 /// On Linux they only bounce by themselves; on Windows they follow the sound, in step with the screen.
@@ -185,6 +186,8 @@ struct Announcement {
     note: Option<NoteLook>,
     /// From an agent that writes code.
     agent: Option<AgentLook>,
+    /// Where it comes from: resting on it or clicking it opens that page.
+    page: Option<PageId>,
 }
 
 #[derive(Clone)]
@@ -757,7 +760,7 @@ impl Island {
     /// for the pill otherwise.
     pub fn window_size(&self) -> (f32, f32) {
         let closed = (CLOSED_WIN.0, CLOSED_WIN.1 + self.top + self.low - LOW);
-        if !self.fixed_window && !self.expanded && self.hover_since.is_none() && self.cur[1] < self.low && self.cur[0] <= BELL_W {
+        if !self.fixed_window && !self.expanded && (self.hover_since.is_none() || self.mode == Some(Mode::Event)) && self.cur[1] < self.low && self.cur[0] <= BELL_W {
             return closed;
         }
         self.room(self.fixed_window)
@@ -783,24 +786,29 @@ impl Island {
     fn open(&mut self) {
         self.expanded = true;
         self.leave_since = None;
-        let agent = self.agent_in_pill().is_some() && !self.fullscreen && self.shown.contains(&PageId::Agents);
         if !self.shown.contains(&self.page) {
             self.page = if self.shown.contains(&self.before) { self.before } else { self.shown[0] };
         }
-        if !self.open_last_page {
-            let fits = if self.cx.timer.busy() {
-                Some(PageId::Focus)
-            } else if self.meeting().is_some() {
-                Some(PageId::Calendar)
-            } else if self.cx.playing() {
-                Some(PageId::Music)
-            } else {
-                None
-            };
-            self.page = fits.filter(|p| self.shown.contains(p)).unwrap_or(self.shown[0]);
-        }
-        if agent {
-            self.page = PageId::Agents;
+        // what the pill shows comes first, in the order `draw_live` picks it
+        let fits = if self.cx.timer.done.is_some() {
+            Some(PageId::Focus)
+        } else if self.meeting().is_some() {
+            Some(PageId::Calendar)
+        } else if self.cx.timer.busy() {
+            Some(PageId::Focus)
+        } else if self.agent_in_pill().is_some() && !self.fullscreen {
+            Some(PageId::Agents)
+        } else if self.task_in_pill().is_some() && !self.fullscreen {
+            Some(PageId::AddOn)
+        } else if self.cx.playing() {
+            Some(PageId::Music)
+        } else {
+            None
+        };
+        match fits.filter(|p| self.shown.contains(p)) {
+            Some(p) => self.page = p,
+            None if !self.open_last_page => self.page = self.shown[0],
+            None => {}
         }
         self.slide = 0.0;
         self.dirty = true;
@@ -1648,8 +1656,16 @@ impl Island {
             buttons: Vec::new(),
             note: None,
             agent: None,
+            page: None,
         });
         self.dirty = true;
+    }
+
+    /// The message that was just announced is about this page.
+    pub fn about(&mut self, page: PageId) {
+        if let Some(e) = &mut self.event {
+            e.page = Some(page);
+        }
     }
 
     /// A reminder in the pill. It waits for the one that is there now.
@@ -1659,7 +1675,7 @@ impl Island {
         let room = buttons.iter().map(|(_, w, _)| w + 8.0).sum::<f32>();
         let width = 58.0 + text.width(&b.title, 10.0, true).max(text.width(&b.body, 9.0, false)) + 14.0 + room;
         self.waiting.push_back(Announcement {
-            icon: b.icon, colour: b.colour, title: b.title, body: b.body, width: width.min(BELL_W), until: Instant::now(), buttons, note: None, agent: None,
+            icon: b.icon, colour: b.colour, title: b.title, body: b.body, width: width.min(BELL_W), until: Instant::now(), buttons, note: None, agent: None, page: b.kind.page(),
         });
         self.dirty = true;
     }
@@ -1754,7 +1770,7 @@ impl Island {
         Announcement {
             icon, colour: BLUE, title, body: String::new(),
             width: (taken + wide.min(room) + 2.0).clamp(COMPACT.0 + 40.0, widest), until: self.cx.now, buttons,
-            note: Some(NoteLook { told: false, app, art, lines, file: None, from: String::new() }), agent: None,
+            note: Some(NoteLook { told: false, app, art, lines, file: None, from: String::new() }), agent: None, page: None,
         }
     }
 
@@ -1790,7 +1806,7 @@ impl Island {
                 let title = pages::agents::wants(a.tool, &a.name);
                 self.asked.push(Announcement {
                     icon: Icon::Prompt, colour: self.theme.alarm, title, body: String::new(), width: ASK_W, until: a.until, buttons: Vec::new(), note: None,
-                    agent: Some(look),
+                    agent: Some(look), page: Some(PageId::Agents),
                 });
                 true
             }
@@ -1814,7 +1830,7 @@ impl Island {
         let title = format!("{place}: {first}");
         self.waiting.push_back(Announcement {
             icon: Icon::Prompt, colour, title, body: then.clone(), width: (48.0 + head.max(below) + 22.0).clamp(COMPACT.0 + 60.0, BELL_W), until: self.cx.now,
-            buttons: Vec::new(), note: None, agent: Some(AgentLook::Tells { place, first, then, time }),
+            buttons: Vec::new(), note: None, agent: Some(AgentLook::Tells { place, first, then, time }), page: Some(PageId::Agents),
         });
         true
     }
@@ -2093,10 +2109,12 @@ impl Island {
         let bells = remind::due(&mut self.cx);
         // hover: open after a short rest on the pill, close a little after leaving it
         if let Some(since) = self.hover_since {
-            if now >= since + HOVER_OPEN {
+            if now >= since + self.hover_wait() {
                 self.hover_since = None;
                 if matches!(self.mode, Some(Mode::Idle) | Some(Mode::Live)) && !self.expanded {
                     self.open();
+                } else if self.mode == Some(Mode::Event) {
+                    self.open_source();
                 }
             }
         }
@@ -2313,7 +2331,7 @@ impl Island {
             soonest(t + COVER_COMES);
         }
         if let Some(s) = self.hover_since {
-            soonest(s + HOVER_OPEN);
+            soonest(s + self.hover_wait());
         }
         if let Some(s) = self.leave_since {
             soonest(s + LEAVE_CLOSE);
@@ -2519,6 +2537,8 @@ impl Island {
                 self.dirty = true;
             }
         }
+        // (or the message has grown under it)
+        let moved = at != self.pointer || inside != self.inside;
         self.pointer = at;
         if inside != self.inside {
             self.inside = inside;
@@ -2535,6 +2555,32 @@ impl Island {
             }
             self.dirty = true;
         }
+        // a message opens its page once the pointer rests on it, beside the buttons
+        if moved && self.open_on_hover && self.mode == Some(Mode::Event) {
+            let rests = inside && self.source().is_some() && at.is_some_and(|(x, y)| hit_at(&self.hits, x, y).is_none());
+            self.hover_since = rests.then_some(now);
+        }
+    }
+
+    fn hover_wait(&self) -> Duration {
+        if self.mode == Some(Mode::Event) { HOVER_READ } else { HOVER_OPEN }
+    }
+
+    /// The page the message now there is about, if that is one of the pages.
+    fn source(&self) -> Option<PageId> {
+        self.event.as_ref().and_then(|e| e.page).filter(|p| self.shown.contains(p))
+    }
+
+    /// Leave the message for its page.
+    fn open_source(&mut self) {
+        let Some(page) = self.source() else { return };
+        // (the page may be smaller than the message: where that was still counts as on it)
+        let stay = self.pointer.filter(|_| self.inside).map(|at| Stay { size: (self.cur[0], self.cur[1]), at, by: None });
+        self.event = None;
+        self.open_on(page);
+        // the window grows around its middle: the pointer is elsewhere in it then
+        let grown = (self.window_size().0 - self.win.0) / 2.0;
+        self.stay = stay.map(|s| Stay { at: (s.at.0 + grown, s.at.1), ..s });
     }
 
     /// The button goes down at (x, y): a slider there follows the pointer from now on.
@@ -2805,6 +2851,11 @@ impl Island {
             }
             Some(Mode::Event) => {
                 let mut what = hit_at(&self.hits, x, y).map(|h| h.action(x, y));
+                self.hover_since = None;
+                if what.is_none() && self.source().is_some() {
+                    self.open_source();
+                    return None;
+                }
                 if what.is_none() && self.event.as_ref().is_some_and(|e| e.agent.is_some()) {
                     what = Some(Action::GoTo(PageId::Agents)); // (a question can't be waved away: someone waits)
                 }

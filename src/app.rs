@@ -2134,6 +2134,7 @@ impl ApplicationHandler<AppEvent> for App {
         }
         if let Some((title, body, colour)) = step.notice.take() {
             self.announce(&title, &body, "alarm", colour);
+            self.island.about(crate::pages::PageId::Focus);
         }
         if news {
             // look again before drawing, so the message is the first thing to show

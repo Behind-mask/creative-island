@@ -473,7 +473,7 @@
   "pages.hint": "Arraste as páginas para a ordem que preferir. Fica sempre uma ativa.",
   "pages.move": "Mover {name}: Alt+Cima, Alt+Baixo",
   "pages.last": "Abrir na última página usada",
-  "pages.last_hint": "Senão, na que se adequa ao que está a acontecer",
+  "pages.last_hint": "Um temporizador, reunião ou música na pílula continuam a abrir a própria página",
   "shortcut.hint": "Funcionam em qualquer programa. Clique num e prima as teclas.",
   "shortcut.toggle_pin": "Manter o notch aberto, ou deixar de o fazer",
   "shortcut.open_notch": "Abrir ou fechar o notch",
