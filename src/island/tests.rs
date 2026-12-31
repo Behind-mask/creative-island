@@ -3748,6 +3748,47 @@ fn the_record_turns_only_while_it_plays() {
 }
 
 #[test]
+fn a_reminder_leads_to_its_page() {
+    for click_it in [false, true] {
+        let mut r = Run::new(Island::new());
+        r.i.open_last_page = true;
+        r.i.cx.water.remind = true;
+        r.i.cx.water.every = 60.0;
+        r.i.cx.water.rung(r.i.cx.time);
+        r.i.cx.remind.hours = remind::Hours { from: 0, to: 0 };
+        r.ms(61_000);
+        assert_eq!(r.i.mode, Some(Mode::Event));
+        // on its text, beside the buttons
+        let (x, y, _, h, _) = r.i.pill_rect();
+        let at = (x + 60.0, y + h / 2.0);
+        let off = at.0 - r.i.win.0 / 2.0; // from the middle, where it stays while the window grows
+        r.point(off, at.1);
+        if click_it {
+            r.i.click(at.0, at.1, false);
+        }
+        for _ in 0..125 {
+            r.point(off, at.1);
+            r.ms(16);
+        }
+        assert_eq!((r.i.mode, r.i.page()), (Some(Mode::Open), PageId::Water), "clicked: {click_it}");
+        assert_eq!(r.i.cx.water.today(r.i.cx.time), 0, "only looked at");
+    }
+}
+
+/// Even when the page used last is wanted otherwise.
+#[test]
+fn a_meeting_on_the_pill_opens_the_calendar() {
+    let mut r = Run::new(Island::new());
+    r.i.open_last_page = true;
+    r.i.arrange_pages(&[], &[], "water");
+    r.i.cx.meetings = vec![Meeting { title: "Team".into(), start: r.i.cx.time + 300.0, end: r.i.cx.time + 3600.0, link: String::new() }];
+    r.i.start_timer(600.0); // the pill shows the meeting, not this
+    r.ms(500);
+    r.open();
+    assert_eq!(r.i.page(), PageId::Calendar);
+}
+
+#[test]
 fn a_reminder_with_buttons() {
     let mut r = Run::new(Island::new());
     r.i.cx.water.remind = true;
@@ -3774,6 +3815,7 @@ fn a_reminder_with_buttons() {
     r.ms(500);
     assert_eq!(r.i.mode, Some(Mode::Event));
     r.ms(28_000);
+    r.i.open_on_hover = false; // or resting on it would open its page
     r.point(0.0, 12.0);
     r.ms(10_000);
     assert_eq!(r.i.mode, Some(Mode::Event), "someone is reading it");

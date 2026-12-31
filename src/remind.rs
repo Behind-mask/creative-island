@@ -33,6 +33,20 @@ pub enum Kind {
     AddOn,
 }
 
+impl Kind {
+    /// The page it is about.
+    pub fn page(self) -> Option<PageId> {
+        match self {
+            Kind::Water => Some(PageId::Water),
+            Kind::Note => Some(PageId::Reminder),
+            Kind::Start(_) | Kind::Due(_) | Kind::Tasks => Some(PageId::Tasks),
+            Kind::Prayer(_) | Kind::PrayerSoon(_) => Some(PageId::Prayer),
+            Kind::AddOn => Some(PageId::AddOn),
+            Kind::Repeat => None, // a card of the Dock, not a page
+        }
+    }
+}
+
 /// The hours in which repeating reminders may come, in minutes after midnight. They may go
 /// past midnight; from and to the same: always.
 #[derive(Clone, Copy, PartialEq, Debug)]

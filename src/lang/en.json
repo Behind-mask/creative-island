@@ -473,7 +473,7 @@
   "pages.hint": "Drag the pages into the order you like. One page always stays on.",
   "pages.move": "Move {name}: Alt+Up, Alt+Down",
   "pages.last": "Open on the page used last",
-  "pages.last_hint": "Otherwise on the one that fits what is going on",
+  "pages.last_hint": "A timer, meeting or music on the pill still opens its own page",
   "shortcut.hint": "These work in any program. Click one, then press the keys.",
   "shortcut.toggle_pin": "Keep the notch open, or no longer",
   "shortcut.open_notch": "Open or close the notch",
